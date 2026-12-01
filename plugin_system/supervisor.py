@@ -393,6 +393,10 @@ class PluginSupervisor(QObject):
                 lambda params, p=peer: self._component_dispatch_event(p, params),
             )
             peer.register_handler(
+                "component.event.has_subscribers",
+                lambda params, p=peer: self._component_has_event_subscribers(p, params),
+            )
+            peer.register_handler(
                 "component.event.notify",
                 lambda params, p=peer: self._component_notify_event(p, params),
             )
@@ -934,6 +938,10 @@ class PluginSupervisor(QObject):
         self._session(peer, "component")
         data = _require_dict(params)
         self.notify_event(str(data.get("event", "")), data.get("payload", {}))
+
+    def _component_has_event_subscribers(self, peer: RpcPeer, params: Any) -> bool:
+        self._session(peer, "component")
+        return bool(self.events.subscriptions(str(_require_dict(params).get("event", ""))))
 
     def _component_plugin_call(self, peer: RpcPeer, params: Any) -> Any:
         self._session(peer, "component")

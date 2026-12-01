@@ -46,8 +46,9 @@ from bandori_llm.token_usage import (
     history_message_query_limit,
     normalize_history_message_limit,
 )
-from bandori_audio.tts_common import SingleShotTTSCallbacksMixin, clean_tts_payload
+from bandori_audio.tts_common import SingleShotTTSCallbacksMixin, TTSStreamText, clean_tts_payload, should_stream_tts_input
 from bandori_audio.tts_manager import TTSPlayer, TTSRequestWorker, is_tts_enabled
+from bandori_audio.tts_realtime import TTSInput
 from chat_window.chat_window_base import ChatWindowMixin
 _TTS_AVAILABLE = True
 
@@ -216,6 +217,8 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
         self._current_response_actions: list[str] = []
         self._action_tag_stream_buffer = ""
         self._tts_worker = None
+        self._tts_input: TTSInput | None = None
+        self._tts_text_filter = TTSStreamText()
         self._tts_generation = 0
         self._tts_playing_character = ""
         self._tts_player = TTSPlayer(self)
@@ -1236,6 +1239,7 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
                 action for action in chunk_actions
                 if action not in self._current_response_actions
             )
+        self._stream_tts_text(text)
         clean = strip_action_tags(text)
         if not clean:
             return
@@ -1267,6 +1271,10 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
         if behavior and (not self._cfg or self._cfg.get("emotion_behavior_enabled", True)):
             publish_emotion_behavior(self._character, behavior)
         self._current_tts_rate = emotion_tts_rate(full_text, acts)
+        text_input = self._tts_input
+        self._tts_input = None
+        if text_input is not None:
+            text_input.finish(self._current_tts_rate, final_text=self._clean_tts_payload(clean))
         if clean:
             self._stream_text = clean
             self._set_output_text(clean)
@@ -1286,7 +1294,8 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
                 reasoning_clean,
                 tool_trace=tool_trace,
             )
-            self._speak_tts_text(clean, self._character)
+            if text_input is None:
+                self._speak_tts_text(clean, self._character)
         self._apply_relationship_update(clean, acts)
         for action in acts:
             self.action_triggered.emit(action)
@@ -1581,6 +1590,8 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
 
     def _reset_tts(self, stop_player: bool = True):
         self._tts_generation += 1
+        self._tts_input = None
+        self._tts_text_filter = TTSStreamText()
         worker = self._tts_worker
         self._tts_worker = None
         if worker is not None and worker.isRunning():
@@ -1592,6 +1603,15 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
                 publish_lip_sync(self._tts_playing_character, 0.0)
         self._tts_playing_character = ""
 
+    def _stream_tts_text(self, text: str):
+        delta = self._tts_text_filter.append(text)
+        if self._tts_input is not None:
+            self._tts_input.append(delta)
+        elif delta.strip() and self._tts_enabled() and should_stream_tts_input(self._cfg):
+            self._tts_input = TTSInput()
+            self._tts_input.append(delta)
+            self._start_tts_worker(self._tts_input, self._character, 1.0)
+
     def _speak_tts_text(self, text: str, character: str):
         if not self._tts_enabled():
             return
@@ -1599,11 +1619,14 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
         if not payload:
             return
         self._reset_tts(stop_player=True)
+        self._start_tts_worker(payload, character, getattr(self, "_current_tts_rate", emotion_tts_rate(text, [])))
+
+    def _start_tts_worker(self, text: str | TTSInput, character: str, speed_rate: float):
         generation = self._tts_generation
         self._tts_playing_character = character
         config = tts_config_snapshot(self._cfg)
-        config["tts_speed_rate"] = getattr(self, "_current_tts_rate", emotion_tts_rate(text, []))
-        worker = TTSRequestWorker(0, generation, payload, character, config, self)
+        config["tts_speed_rate"] = speed_rate
+        worker = TTSRequestWorker(0, generation, text, character, config, self)
         self._tts_worker = worker
         worker.audio_ready.connect(self._on_tts_audio_ready)
         worker.error.connect(self._on_tts_error)

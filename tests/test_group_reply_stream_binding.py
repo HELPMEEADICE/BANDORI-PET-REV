@@ -57,6 +57,7 @@ class _ReplyStreamHarness:
     _start_next_group_response = ChatWindow._start_next_group_response
     _on_response_error = ChatWindow._on_response_error
     _flush_tts_text = ChatWindow._flush_tts_text
+    _register_tts_sequence = ChatWindow._register_tts_sequence
 
     def __init__(self):
         self._worker = None
@@ -84,8 +85,9 @@ class _ReplyStreamHarness:
         self.sync_input_calls = 0
 
         self._tts_request_allowed = True
-        self._tts_tag_buffer = ""
+        self._tts_input = None
         self._tts_text_buffer = ""
+        self._tts_queue = []
         self._tts_next_sequence = 0
         self._tts_bubbles = {}
         self._tts_characters = {}
@@ -241,6 +243,25 @@ class GroupReplyStreamBindingTests(unittest.TestCase):
         self.assertIs(segment_bubble, harness._tts_bubbles[0])
         self.assertEqual("character-a", harness._tts_characters[0])
         self.assertEqual([(0, "segment speech", "character-a")], harness.queued_tts)
+
+    def test_tts_registers_incremental_input_on_the_first_chunk(self):
+        harness = _ReplyStreamHarness()
+        bubble = _BubbleStub()
+        stream = ReplyStreamBinding(1, "character-a", object(), bubble, origin="android:device")
+        harness.activate(stream)
+        harness._enqueue_tts_text = ChatWindow._enqueue_tts_text.__get__(harness)
+        harness._can_stream_tts_input = lambda: True
+
+        harness._on_chunk_received(stream, "Hello ", "")
+
+        [(sequence, text_input, character)] = harness._tts_queue
+        self.assertEqual("character-a", character)
+        self.assertIs(bubble, harness._tts_bubbles[sequence])
+        self.assertEqual("android:device", harness._tts_destinations[sequence])
+        harness._on_chunk_received(stream, "world!", "")
+        harness._flush_tts_text(character, bubble)
+        self.assertEqual("Hello world!", text_input.wait_for_text())
+        self.assertEqual([], harness.queued_tts)
 
     def test_stream_error_aborts_remaining_group_queue_and_detaches(self):
         harness = _ReplyStreamHarness()

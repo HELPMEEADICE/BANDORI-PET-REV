@@ -172,6 +172,10 @@ BandoriPet 支持接入本地 Qwen3TTS 推理后端，让角色用声音回应�
 
 下载后解压，运行后端 API 服务（默认监听 `http://127.0.0.1:9880/`），然后在设置面板 → **TTS 配置** 中开启并调整参数即可。
 
+如需在聊天回复生成期间听到语音，可启动带 `--backend native` 的新版 `streaming_lora_service.app.server`，在 **TTS 配置** 中填写服务的 HTTP 基础地址并开启 TTS 流式请求。桌宠在 `/healthz` 确认 `capabilities.continuous_text_to_audio` 为 `true` 后使用双向 WebSocket。未确认支持时使用半流式 HTTP，在回复文本准备完成后边合成边播放。需要整段翻译或由插件处理完整台词的回复也使用 HTTP。
+
+新版服务使用 `/v1/voices` 中与参考角色匹配的音色别名或说话人名称，找不到匹配项时使用服务的默认音色。旧版 API 继续使用本地参考音频及 LoRA 设置。
+
 > 💡 **语音克隆**：`audio_reference/` 目录下已内置 63 位角色的日文参考音频（含泽海奏多、薇欧拉），TTS 会自动根据当前聊天角色选择对应的声线。
 
 ---

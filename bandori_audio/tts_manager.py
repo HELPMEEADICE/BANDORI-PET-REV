@@ -1,3 +1,4 @@
+import asyncio
 import json
 import io
 import queue
@@ -18,6 +19,7 @@ from bandori_llm.llm_api_compat import (
 from bandori_llm.llm_thinking import split_thinking_text
 from bandori_core.process_utils import app_base_dir
 from bandori_audio.tts_common import strip_tts_action_tags
+from bandori_audio.tts_realtime import QwenTTSService, TTSInput, decode_pcm_delta
 
 
 _DIALOG_GROUPS_KEY = "__groups"
@@ -450,20 +452,60 @@ class TTSRequestWorker(_CancelableTTSWorker):
     audio_ready = Signal(int, int, bytes, str)
     error = Signal(str)
 
-    def __init__(self, sequence: int, generation: int, text: str, character: str, config: dict, parent=None):
+    def __init__(self, sequence: int, generation: int, text: str | TTSInput, character: str, config: dict, parent=None):
         super().__init__(parent)
         self.sequence = sequence
         self.generation = generation
-        self._text = text
+        self._text_input = text if isinstance(text, TTSInput) else None
+        self._text = text if isinstance(text, str) else ""
         self._character = character
         self._config = config
         self.prepared_text = ""
         self.prepared_language = ""
+        self._lip_sync_text = ""
+        self._realtime_task = None
+        self._audio_emitted = False
+
+    def cancel(self):
+        self._cancelled.set()
+        if self._text_input is not None:
+            self._text_input.finish()
+        with self._io_lock:
+            if self._realtime_task is not None:
+                loop, task = self._realtime_task
+                loop.call_soon_threadsafe(task.cancel)
+        super().cancel()
 
     def run(self):
+        if self._cancelled.is_set():
+            return
+        session = None
+        response = None
         try:
             selected_language = self._config.get("tts_language", "Chinese") or "Chinese"
             text_language = selected_language
+            self.prepared_language = text_language
+            session = _requests().Session()
+            self._set_session(session)
+            tts_url = self._tts_url()
+            service = QwenTTSService.probe(session, tts_url, self._reference_character())
+            if self._text_input is not None:
+                if (not self._cancelled.is_set() and service is not None and service.continuous
+                        and self._config.get("tts_streaming", True)
+                        and not self._should_translate(selected_language)):
+                    try:
+                        asyncio.run(self._run_realtime(service, text_language))
+                        if self._audio_emitted or self._cancelled.is_set():
+                            return
+                    except Exception as exc:
+                        if self._audio_emitted:
+                            if not self._cancelled.is_set():
+                                self.error.emit(f"TTS: {exc}")
+                            return
+                self._text = self._text_input.wait_for_text()
+                if self._cancelled.is_set():
+                    return
+                self._config = {**self._config, "tts_speed_rate": self._text_input.speed_rate}
             text = strip_tts_action_tags(self._text)
             if not text:
                 return
@@ -478,7 +520,11 @@ class TTSRequestWorker(_CancelableTTSWorker):
                     if translated:
                         text = translated
             self.prepared_text = text
-            self.prepared_language = text_language
+            if self._cancelled.is_set():
+                return
+            if service is not None:
+                self._run_qwen_http(session, service, text, text_language)
+                return
 
             payload = {
                 "refer_wav_path": self._reference_audio_path(),
@@ -497,7 +543,6 @@ class TTSRequestWorker(_CancelableTTSWorker):
             self._apply_qwen_lora(payload)
             speed_applied = self._apply_speed_factor(payload)
 
-            tts_url = self._tts_url()
             try_streaming = (
                 bool(self._config.get("tts_streaming", True))
                 and tts_url not in _streaming_unavailable_urls
@@ -505,9 +550,6 @@ class TTSRequestWorker(_CancelableTTSWorker):
             streaming = try_streaming
             cache_streaming_rejection = False
             last_error = ""
-            session = _requests().Session()
-            self._set_session(session)
-            response = None
             while True:
                 payload["stream_mode"] = "normal" if streaming else "close"
                 if streaming:
@@ -563,9 +605,9 @@ class TTSRequestWorker(_CancelableTTSWorker):
                                     response.close()
                                     return
                                 if chunk:
-                                    self.audio_ready.emit(self.sequence, self.generation, chunk, "ogg")
+                                    self._emit_audio(chunk, "ogg")
                     elif response.content and not self._cancelled.is_set():
-                        self.audio_ready.emit(self.sequence, self.generation, response.content, "wav")
+                        self._emit_audio(response.content, "wav")
                     return
                 except urllib.error.HTTPError as exc:
                     body = exc.read().decode("utf-8", errors="replace")
@@ -579,7 +621,7 @@ class TTSRequestWorker(_CancelableTTSWorker):
                     except Exception:
                         pass
                     response = None
-                if streaming:
+                if streaming and not self._audio_emitted:
                     streaming = False
                     continue
                 break
@@ -595,8 +637,6 @@ class TTSRequestWorker(_CancelableTTSWorker):
             if not self._cancelled.is_set():
                 self.error.emit(f"TTS: {exc}")
         finally:
-            response = locals().get("response")
-            session = locals().get("session")
             if response is not None:
                 self._release_response(response)
                 try:
@@ -609,6 +649,79 @@ class TTSRequestWorker(_CancelableTTSWorker):
                     session.close()
                 except Exception:
                     pass
+
+    async def _run_realtime(self, service: QwenTTSService, language: str):
+        with self._io_lock:
+            if self._cancelled.is_set():
+                return
+            self._realtime_task = (asyncio.get_running_loop(), asyncio.current_task())
+        try:
+            await service.stream(self._text_input, language, self._append_prepared_text, self._emit_audio)
+        except asyncio.CancelledError:
+            if not self._cancelled.is_set():
+                raise
+        finally:
+            with self._io_lock:
+                self._realtime_task = None
+
+    def _append_prepared_text(self, text: str):
+        self.prepared_text += text
+
+    def prepare_lip_sync(self, player):
+        text = self.prepared_text
+        if text == self._lip_sync_text:
+            return
+        append = bool(self._lip_sync_text and text.startswith(self._lip_sync_text))
+        delta = text[len(self._lip_sync_text):] if append else text
+        player.prepare_lip_sync_text(delta, self.prepared_language, append=append)
+        self._lip_sync_text = text
+
+    def _emit_audio(self, audio: bytes, media_type: str = "wav"):
+        if audio and not self._cancelled.is_set():
+            self._audio_emitted = True
+            self.audio_ready.emit(self.sequence, self.generation, audio, media_type)
+
+    def _run_qwen_http(self, session, service: QwenTTSService, text: str, language: str):
+        settings = {"model": service.model, "voice": service.voice, "language_type": language, "text": text}
+        if self._config.get("tts_streaming", True):
+            try:
+                if self._request_qwen_http(session, service, settings, streaming=True):
+                    return
+            except Exception:
+                if self._audio_emitted or self._cancelled.is_set():
+                    raise
+        if not self._cancelled.is_set():
+            self._request_qwen_http(session, service, settings, streaming=False)
+
+    def _request_qwen_http(self, session, service: QwenTTSService, settings: dict, *, streaming: bool) -> bool:
+        url = service.base_url + "v1/audio/speech"
+        with session.post(url, json={**settings, "stream": streaming}, stream=streaming, timeout=120) as response:
+            if not self._track_response(response):
+                return True
+            try:
+                response.raise_for_status()
+                if streaming:
+                    for line in response.iter_lines(chunk_size=None):
+                        if self._cancelled.is_set():
+                            return True
+                        if line:
+                            delta = json.loads(line)["output"]["audio"].get("data")
+                            if delta:
+                                self._emit_audio(decode_pcm_delta(delta))
+                    return self._audio_emitted
+                audio_id = response.json()["output"]["audio"]["id"]
+            finally:
+                self._release_response(response)
+        if self._cancelled.is_set():
+            return True
+        with session.get(service.audio_url(audio_id), timeout=120, stream=True) as response:
+            if self._track_response(response):
+                try:
+                    response.raise_for_status()
+                    self._emit_audio(response.content)
+                finally:
+                    self._release_response(response)
+        return self._audio_emitted
 
     def _read_framed_stream(self, response):
         buffer = bytearray()
@@ -631,8 +744,7 @@ class TTSRequestWorker(_CancelableTTSWorker):
                 audio = bytes(buffer[:expected_size])
                 del buffer[:expected_size]
                 expected_size = None
-                if audio:
-                    self.audio_ready.emit(self.sequence, self.generation, audio, "ogg")
+                self._emit_audio(audio, "ogg")
 
     def _tts_url(self) -> str:
         url = str(self._config.get("tts_api_url", "") or "").strip() or "http://127.0.0.1:9880/"
@@ -767,9 +879,11 @@ class TTSPlayer(QObject):
         with self._queue.mutex:
             self._queue.queue.clear()
 
-    def prepare_lip_sync_text(self, text: str, language: str = ""):
+    def prepare_lip_sync_text(self, text: str, language: str = "", *, append: bool = False):
         with self._state_lock:
-            self._pending_visemes = deque(_estimate_viseme_units(text, language))
+            if not append:
+                self._pending_visemes.clear()
+            self._pending_visemes.extend(_estimate_viseme_units(text, language))
             self._pending_language = str(language or "")
 
     def enqueue(self, audio: bytes, media_type: str = "wav"):

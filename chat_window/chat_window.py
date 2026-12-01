@@ -71,8 +71,9 @@ from bandori_llm.token_usage import (
     history_message_query_limit,
     normalize_history_message_limit,
 )
-from bandori_audio.tts_common import clean_tts_payload
+from bandori_audio.tts_common import TTSStreamText, clean_tts_payload, should_stream_tts_input
 from bandori_audio.tts_manager import TTSPlayer, TTSRequestWorker, TTSTranslationWorker, flush_tts_sentence, is_tts_enabled
+from bandori_audio.tts_realtime import TTSInput
 from .chat_window_base import ChatWindowMixin
 _TTS_AVAILABLE = True
 
@@ -447,8 +448,9 @@ class ChatWindow(ChatWindowMixin, QWidget):
         self._stream_search_sources: list[dict] = []
         self._pending_source_json = ""
         self._tts_text_buffer = ""
-        self._tts_tag_buffer = ""
-        self._tts_queue: list[tuple[int, str, str]] = []
+        self._tts_text_filter = TTSStreamText()
+        self._tts_input: TTSInput | None = None
+        self._tts_queue: list[tuple[int, str | TTSInput, str]] = []
         self._tts_active_workers: dict[int, TTSRequestWorker] = {}
         self._tts_translation_workers: dict[int, TTSTranslationWorker] = {}
         self._tts_audio_buffers: dict[int, list[tuple[bytes, str]]] = {}
@@ -6641,6 +6643,7 @@ class ChatWindow(ChatWindowMixin, QWidget):
             if not self._stream_flush_timer.isActive():
                 self._stream_flush_timer.start()
 
+        tts_clean = self._clean_tts_stream_text(text)
         text = self._extract_stream_search_sources(text)
         chunk_actions, self._action_tag_stream_buffer = consume_stream_action_tags(
             self._action_tag_stream_buffer,
@@ -6651,7 +6654,6 @@ class ChatWindow(ChatWindowMixin, QWidget):
                 action for action in chunk_actions
                 if action not in self._current_response_actions
             )
-        tts_clean = self._clean_tts_stream_text(text)
         if tts_clean:
             self._current_tts_rate = emotion_tts_rate(
                 self._visible_stream_text + self._stream_buffer + tts_clean,
@@ -6980,7 +6982,8 @@ class ChatWindow(ChatWindowMixin, QWidget):
                 None if remote_target == "*" else remote_target,
             )
         self._tts_text_buffer = ""
-        self._tts_tag_buffer = ""
+        self._tts_text_filter = TTSStreamText()
+        self._tts_input = None
         self._tts_queue.clear()
         self._clear_tts_bubble_highlights()
         for worker in list(self._tts_active_workers.values()):
@@ -7009,33 +7012,58 @@ class ChatWindow(ChatWindowMixin, QWidget):
             self._tts_player.stop()
 
     def _enqueue_tts_text(self, text: str, character: str):
+        if self._tts_input is not None:
+            self._tts_input.append(text)
+            return
         if not self._tts_enabled():
             return
-        text = self._clean_tts_payload(text)
-        if not text:
-            return
         self._tts_request_allowed = True
+        if text.strip() and not self._tts_text_buffer.strip() and self._can_stream_tts_input():
+            text_input = TTSInput()
+            text_input.append(self._tts_text_buffer + text)
+            self._tts_input = text_input
+            self._tts_text_buffer = ""
+            sequence = self._register_tts_sequence(character, self._current_bubble)
+            self._tts_queue.append((sequence, text_input, character))
+            self._start_next_tts_request()
+            return
         self._tts_text_buffer += text
 
+    def _can_stream_tts_input(self) -> bool:
+        if not should_stream_tts_input(self._cfg):
+            return False
+        origin = self._active_reply_stream.origin if self._active_reply_stream is not None else "desktop"
+        bridge = None if str(origin).startswith("android:") else getattr(self, "_plugin_bridge", None)
+        try:
+            return bridge is None or not bridge.has_event_subscribers("tts.request.before")
+        except Exception:
+            return False
+
     def _flush_tts_text(self, character: str, bubble: MessageBubble | None = None):
+        self._tts_text_filter = TTSStreamText()
+        if self._tts_input is not None:
+            self._tts_input.finish(self._current_tts_rate)
+            self._tts_input = None
+            return
         if not self._tts_enabled() or not self._tts_request_allowed:
             return
-        self._tts_tag_buffer = ""
         text = self._clean_tts_payload(flush_tts_sentence(self._tts_text_buffer))
         self._tts_text_buffer = ""
         if text:
-            sequence = self._tts_next_sequence
-            self._tts_next_sequence += 1
             target_bubble = bubble if bubble is not None else self._current_bubble
-            if target_bubble:
-                self._tts_bubbles[sequence] = target_bubble
-            self._tts_characters[sequence] = character
-            active_stream = self._active_reply_stream
-            self._tts_destinations[sequence] = (
-                str(active_stream.origin or "desktop") if active_stream is not None else "desktop"
-            )
+            sequence = self._register_tts_sequence(character, target_bubble)
             self._queue_tts_request(sequence, text, character)
         self._start_next_tts_request()
+
+    def _register_tts_sequence(self, character: str, bubble: MessageBubble | None) -> int:
+        sequence = self._tts_next_sequence
+        self._tts_next_sequence += 1
+        if bubble is not None:
+            self._tts_bubbles[sequence] = bubble
+        self._tts_characters[sequence] = character
+        active_stream = self._active_reply_stream
+        self._tts_destinations[sequence] = str(active_stream.origin or "desktop") if active_stream is not None else "desktop"
+        return sequence
 
     def _clear_tts_bubble_highlights(self):
         for seq, bubble in list(self._tts_bubbles.items()):
@@ -7065,18 +7093,12 @@ class ChatWindow(ChatWindowMixin, QWidget):
                 "text": text,
                 "character": character,
             })
-            if result.get("cancelled"):
-                if sequence == self._tts_next_play_sequence:
-                    self._tts_next_play_sequence += 1
-                    QTimer.singleShot(0, self._start_next_tts_request)
-                return
             patched = result.get("payload", {})
             text = str(patched.get("text", text) or "").strip()
             character = str(patched.get("character", character) or character)
-            if not text:
-                if sequence == self._tts_next_play_sequence:
-                    self._tts_next_play_sequence += 1
-                    QTimer.singleShot(0, self._start_next_tts_request)
+            if result.get("cancelled") or not text:
+                self._tts_completed_sequences.add(sequence)
+                self._release_tts_audio_in_order()
                 return
         if self._tts_should_translate():
             worker = TTSTranslationWorker(sequence, self._tts_generation, text, character, tts_config_snapshot(self._cfg), self)
@@ -7099,33 +7121,7 @@ class ChatWindow(ChatWindowMixin, QWidget):
         return language not in {"Chinese", "zh", "中文"}
 
     def _clean_tts_stream_text(self, text: str) -> str:
-        source = self._tts_tag_buffer + text
-        self._tts_tag_buffer = ""
-        output = []
-        i = 0
-        while i < len(source):
-            if source[i] != "[":
-                output.append(source[i])
-                i += 1
-                continue
-
-            end = source.find("]", i + 1)
-            if end < 0:
-                fragment = source[i:]
-                if re.fullmatch(r"\[[A-Za-z0-9_.\-]*", fragment):
-                    self._tts_tag_buffer = fragment
-                else:
-                    output.append(source[i])
-                    output.append(fragment[1:])
-                break
-
-            tag = source[i + 1:end]
-            if tag == "DONE" or re.fullmatch(r"[A-Za-z0-9_.\-]+", tag):
-                i = end + 1
-                continue
-            output.append(source[i:end + 1])
-            i = end + 1
-        return "".join(output)
+        return self._tts_text_filter.append(text)
 
     def _start_next_tts_request(self):
         if not self._tts_request_allowed:
@@ -7174,10 +7170,7 @@ class ChatWindow(ChatWindowMixin, QWidget):
                 "size": len(audio),
             })
         if worker is not None:
-            self._tts_player.prepare_lip_sync_text(
-                getattr(worker, "prepared_text", ""),
-                getattr(worker, "prepared_language", ""),
-            )
+            worker.prepare_lip_sync(self._tts_player)
         routing = str(self._cfg.get("companion_tts_routing", "origin") or "origin") if self._cfg else "origin"
         remote_device = destination.split(":", 1)[1] if destination.startswith("android:") else ""
         controller = getattr(self, "_companion_controller", None)
@@ -7231,17 +7224,8 @@ class ChatWindow(ChatWindowMixin, QWidget):
             publish_lip_sync(character, level, form)
 
     def _on_tts_playback_finished(self):
-        sequence = self._tts_playing_sequence
-        character = self._tts_characters.get(sequence, "")
-        destination = str(self._tts_destinations.get(sequence, "desktop") or "desktop")
         self._release_tts_audio_in_order()
         self._start_next_tts_request()
-        bridge = None if destination.startswith("android:") else getattr(self, "_plugin_bridge", None)
-        if bridge is not None:
-            bridge.notify_event("tts.playback.finished", {
-                "sequence": sequence,
-                "character": character,
-            })
 
     def _on_tts_worker_finished(self):
         worker = self.sender()
@@ -7277,8 +7261,11 @@ class ChatWindow(ChatWindowMixin, QWidget):
             self._tts_playing_sequence = None
             self._set_tts_bubble_playing(None)
             self._tts_bubbles.pop(sequence, None)
-            self._tts_characters.pop(sequence, None)
-            self._tts_destinations.pop(sequence, None)
+            character = self._tts_characters.pop(sequence, "")
+            destination = self._tts_destinations.pop(sequence, "desktop")
+            bridge = None if destination.startswith("android:") else getattr(self, "_plugin_bridge", None)
+            if bridge is not None:
+                bridge.notify_event("tts.playback.finished", {"sequence": sequence, "character": character})
 
         while self._tts_next_play_sequence in self._tts_completed_sequences and not self._tts_audio_buffers.get(self._tts_next_play_sequence):
             self._tts_bubbles.pop(self._tts_next_play_sequence, None)

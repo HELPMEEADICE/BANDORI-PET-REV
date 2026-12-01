@@ -96,6 +96,11 @@ class PluginComponentBridge(QObject):
             except Exception:
                 pass
 
+    def has_event_subscribers(self, event: str) -> bool:
+        if not self.connect() or self.peer is None:
+            return False
+        return bool(self.peer.call("component.event.has_subscribers", {"event": event}, timeout_ms=1000))
+
     def contributions(self, kind: str = "ui", location: str = "") -> list[dict[str, Any]]:
         if not self.connect() or self.peer is None:
             return []
