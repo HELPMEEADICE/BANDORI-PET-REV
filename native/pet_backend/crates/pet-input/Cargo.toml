@@ -6,8 +6,13 @@ rust-version.workspace = true
 license.workspace = true
 description = "CPU hit testing (triangle + texture alpha), region classification, name matching."
 
+[features]
+default = ["hit-test"]
+hit-test = ["dep:neocari"]
+
 [dependencies]
 pet-config.workspace = true
 pet-util.workspace = true
-neocari.workspace = true
+neocari = { workspace = true, optional = true }
+regex-automata = { version = "0.4", default-features = false, features = ["std", "meta", "unicode-perl"] }
 tracing.workspace = true

@@ -25,7 +25,7 @@ pet-assets = { path = "crates/pet-assets" }
 pet-live2d = { path = "crates/pet-live2d" }
 pet-vrm = { path = "crates/pet-vrm" }
 pet-render = { path = "crates/pet-render" }
-pet-input = { path = "crates/pet-input" }
+pet-input = { path = "crates/pet-input", default-features = false }
 pet-behavior = { path = "crates/pet-behavior" }
 pet-window = { path = "crates/pet-window" }
 pet-util = { path = "crates/pet-util" }
@@ -100,7 +100,7 @@ pet-config.workspace = true
 pet-assets.workspace = true
 pet-live2d.workspace = true
 pet-render.workspace = true
-pet-input.workspace = true
+pet-input = { workspace = true, features = ["hit-test"] }
 pet-behavior.workspace = true
 pet-window.workspace = true
 pet-util.workspace = true

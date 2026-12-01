@@ -43,8 +43,10 @@ def portrait_archive(tmp_path):
 def test_portrait_recovers_after_startup_archive_scan_fails(portrait_archive, full_scan):
     archive, expected = portrait_archive
     with patch.object(model_manager, "model_search_dirs", return_value=[archive.parent]):
-        with patch.object(model_manager, "scan_model_archive", side_effect=OSError("busy")):
-            manager = ModelManager(scan_models=full_scan)
+        contents = archive.read_bytes()
+        archive.write_bytes(b"incomplete archive")
+        manager = ModelManager(scan_models=full_scan)
+        archive.write_bytes(contents)
         assert not manager._character_images.get("tomorin")
         assert manager.get_character_image_path("tomorin") == ""
         assert manager.get_character_image_data("tomorin") == expected
@@ -239,8 +241,10 @@ def test_chat_avatar_widgets_recover_on_first_open(portrait_archive, view, failu
     app = QApplication.instance() or QApplication([])
     archive, expected = portrait_archive
     with patch.object(model_manager, "model_search_dirs", return_value=[archive.parent]):
-        with patch.object(model_manager, "scan_model_archive", side_effect=OSError("busy")):
-            manager = ModelManager(scan_models=False)
+        contents = archive.read_bytes()
+        archive.write_bytes(b"incomplete archive")
+        manager = ModelManager(scan_models=False)
+        archive.write_bytes(contents)
         if failure == "first_read":
             manager._character_images["tomorin"] = f"{archive}::character.png"
         harness = SimpleNamespace(

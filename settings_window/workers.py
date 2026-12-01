@@ -6,6 +6,11 @@ import urllib.parse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from settings_window.constants import *
+from bandori_live2d.click_motion_presets import (
+    BUILTIN_PROFILE_NAMES,
+    builtin_click_motion_profiles,
+    resolve_preset_to_actions,
+)
 from settings_window.images import read_scaled_image
 from bandori_llm.llm_api_compat import openai_compat_headers
 from bandori_services.network_worker import CancelableNetworkWorker
@@ -289,18 +294,13 @@ class ModelDetailMetadataWorker(QThread):
             self.error.emit(str(exc))
 
     def _profile_actions(self, name: str, motions: list[str], expressions: list[str]) -> dict | None:
-        from bandori_live2d.click_motion_presets import BUILTIN_CLICK_MOTION_PROFILES, BUILTIN_PROFILE_NAMES, resolve_preset_to_actions
-
         name = str(name or "").strip()
         if not name:
             return None
         character = self._item.get("character", "")
         if name in BUILTIN_PROFILE_NAMES:
-            preset = next((p for p in BUILTIN_CLICK_MOTION_PROFILES if p["name"] == name), None)
-            if not preset:
-                return None
             return normalize_click_motion_actions(
-                resolve_preset_to_actions(preset, motions, expressions, character),
+                resolve_preset_to_actions(name, motions, expressions, character),
                 motions,
                 expressions,
             )
@@ -318,8 +318,6 @@ class ModelDetailMetadataWorker(QThread):
         return profile_actions is not None and profile_actions == actions
 
     def _matching_click_motion_profile_name(self, motions: list[str], expressions: list[str], actions: dict) -> str:
-        from bandori_live2d.click_motion_presets import BUILTIN_CLICK_MOTION_PROFILES, BUILTIN_PROFILE_NAMES
-
         stored_name = str(self._item.get("click_motion_profile_name", "") or "").strip()
         if stored_name:
             if stored_name in BUILTIN_PROFILE_NAMES:
@@ -327,7 +325,7 @@ class ModelDetailMetadataWorker(QThread):
             if self._profile_matches(stored_name, motions, expressions, actions):
                 return stored_name
 
-        for preset in BUILTIN_CLICK_MOTION_PROFILES:
+        for preset in builtin_click_motion_profiles():
             name = preset.get("name", "")
             if name and self._profile_matches(name, motions, expressions, actions):
                 return name

@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import bandori_models.model_manager as model_manager
 from bandori_models.model_manager import ModelManager
+from tests.test_native_assets import write_archive
 
 
 class ModelManagerArchivePrecedenceTest(unittest.TestCase):
@@ -32,24 +33,16 @@ class ModelManagerArchivePrecedenceTest(unittest.TestCase):
                 encoding="utf-8",
             )
             archive_path = models / "arisa.zst"
-            archive_path.write_bytes(b"archive")
+            write_archive(archive_path, {"model.json": b"{}"})
             archive_model_path = f"{archive_path.resolve()}::model.json"
-            archive_result = {
-                "character": "arisa",
-                "costumes": [{"id": "default", "path": archive_model_path}],
-                "image_path": "",
-                "model_paths": [("arisa", "default", archive_model_path)],
-            }
 
             with (
                 patch.object(model_manager, "MODELS_DIR", models),
                 patch.object(model_manager, "OUTFIT_JSON", root / "missing-outfit.json"),
                 patch.object(model_manager, "BAND_JSON", root / "missing-band.json"),
-                patch.object(ModelManager, "_read_model_archive", return_value=archive_result) as read_archive,
             ):
                 manager = ModelManager()
 
-            read_archive.assert_called_once_with(archive_path)
             self.assertEqual(["default"], [item["id"] for item in manager.get_costumes("arisa")])
             self.assertEqual(archive_model_path, manager.get_model_json_path("arisa", "default"))
 
@@ -61,20 +54,13 @@ class ModelManagerArchivePrecedenceTest(unittest.TestCase):
 
             dir_model_path = self._write_dir_model(models, "mutsumi", "folder_costume")
             archive_path = models / "mutsumi.zst"
-            archive_path.write_bytes(b"archive")
+            write_archive(archive_path, {"archive_costume/model.json": b"{}"})
             archive_model_path = f"{archive_path.resolve()}::archive_costume/model.json"
-            archive_result = {
-                "character": "mutsumi",
-                "costumes": [{"id": "archive_costume", "path": archive_model_path}],
-                "image_path": "",
-                "model_paths": [("mutsumi", "archive_costume", archive_model_path)],
-            }
 
             with (
                 patch.object(model_manager, "MODELS_DIR", models),
                 patch.object(model_manager, "OUTFIT_JSON", root / "missing-outfit.json"),
                 patch.object(model_manager, "BAND_JSON", root / "missing-band.json"),
-                patch.object(ModelManager, "_read_model_archive", return_value=archive_result),
             ):
                 manager = ModelManager()
 
@@ -90,20 +76,13 @@ class ModelManagerArchivePrecedenceTest(unittest.TestCase):
 
             self._write_dir_model(models, "mutsumi", "default")
             archive_path = models / "mutsumi.zst"
-            archive_path.write_bytes(b"archive")
+            write_archive(archive_path, {"default/model.json": b"{}"})
             archive_model_path = f"{archive_path.resolve()}::default/model.json"
-            archive_result = {
-                "character": "mutsumi",
-                "costumes": [{"id": "default", "path": archive_model_path}],
-                "image_path": "",
-                "model_paths": [("mutsumi", "default", archive_model_path)],
-            }
 
             with (
                 patch.object(model_manager, "MODELS_DIR", models),
                 patch.object(model_manager, "OUTFIT_JSON", root / "missing-outfit.json"),
                 patch.object(model_manager, "BAND_JSON", root / "missing-band.json"),
-                patch.object(ModelManager, "_read_model_archive", return_value=archive_result),
             ):
                 manager = ModelManager()
 
@@ -182,14 +161,8 @@ class ModelManagerArchivePrecedenceTest(unittest.TestCase):
 
             self._write_dir_model(models, "mutsumi", "folder_costume")
             archive_path = models / "mutsumi.zst"
-            archive_path.write_bytes(b"archive")
+            write_archive(archive_path, {"default/model.json": b"{}"})
             archive_model_path = f"{archive_path.resolve()}::default/model.json"
-            archive_result = {
-                "character": "mutsumi",
-                "costumes": [{"id": "default", "path": archive_model_path}],
-                "image_path": "",
-                "model_paths": [("mutsumi", "default", archive_model_path)],
-            }
             band_json = root / "band.json"
             band_json.write_text(
                 json.dumps({
@@ -208,7 +181,6 @@ class ModelManagerArchivePrecedenceTest(unittest.TestCase):
                 patch.object(model_manager, "MODELS_DIR", models),
                 patch.object(model_manager, "OUTFIT_JSON", root / "missing-outfit.json"),
                 patch.object(model_manager, "BAND_JSON", band_json),
-                patch.object(ModelManager, "_read_model_archive", return_value=archive_result),
             ):
                 manager = ModelManager()
 

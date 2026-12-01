@@ -1515,6 +1515,8 @@ name = "pet-assets"
 version = "0.1.0"
 dependencies = [
  "pet-config",
+ "pet-input",
+ "pet-util",
  "serde",
  "serde_json",
  "tar",
@@ -1578,6 +1580,7 @@ dependencies = [
  "neocari",
  "pet-config",
  "pet-util",
+ "regex-automata",
  "tracing",
 ]
 

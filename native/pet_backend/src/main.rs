@@ -1,7 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 #![allow(dead_code)] // Shared LITE components also expose preview/diagnostic APIs.
 
-mod config;
 mod ipc;
 mod music_service;
 mod music_source;
@@ -96,7 +95,7 @@ impl Args {
 
 struct App {
     args: Args,
-    raw_config: Value,
+    raw_config: serde_json::Map<String, Value>,
     config: Config,
     entry: ModelEntry,
     bus: ipc::Bus,
@@ -122,13 +121,17 @@ struct App {
 
 impl App {
     fn new(args: Args) -> Result<Self, Box<dyn std::error::Error>> {
-        let mut raw_config: Value = serde_json::from_slice(&std::fs::read(&args.config)?)?;
-        if !raw_config.is_object() {
+        let Value::Object(raw_config) = serde_json::from_slice(&std::fs::read(&args.config)?)?
+        else {
             return Err("config root must be an object".into());
-        }
-        raw_config["_native_assets_root"] = json!(args.assets_root);
-        let (config, entry) =
-            config::translate(&raw_config, &args.character, &args.costume, &args.path);
+        };
+        let (config, entry) = pet_config::project_role(
+            &raw_config,
+            &args.character,
+            &args.costume,
+            &args.path,
+            &args.assets_root,
+        );
         let mut bus = ipc::Bus::attach(&args.queues)?;
         bus.send(&format!("REGISTER\tPET\t{}", args.character), true)?;
         Ok(Self {
@@ -233,16 +236,17 @@ impl App {
                     .replace(payload["path"].as_str().map(PathBuf::from));
             }
             "SHUTDOWN" => self.shutdown = true,
-            "SETTINGS" if payload.is_object() => {
-                self.raw_config
-                    .as_object_mut()
-                    .unwrap()
-                    .extend(payload.as_object().unwrap().clone());
-                let (config, entry) = config::translate(
+            "SETTINGS" => {
+                let Value::Object(changes) = payload else {
+                    return;
+                };
+                self.raw_config.extend(changes);
+                let (config, entry) = pet_config::project_role(
                     &self.raw_config,
                     &self.args.character,
                     &self.args.costume,
                     &self.args.path,
+                    &self.args.assets_root,
                 );
                 if let Some(role) = self.role.as_mut() {
                     let defaults_changed = role.entry.default_motion != entry.default_motion
@@ -272,6 +276,7 @@ impl App {
                     let _ = role.apply_scale(&config, role.window.scale_factor());
                 }
                 self.config = config;
+                self.entry = entry;
             }
             "ACTION" if parts.len() >= 2 => {
                 if parts.len() == 2 {
@@ -316,7 +321,13 @@ impl App {
                 if !target.is_empty() && target != self.args.character {
                     return;
                 }
-                if command == "AI_EVENT" && self.raw_config["ai_event_overlay_enabled"] == false {
+                if command == "AI_EVENT"
+                    && self
+                        .raw_config
+                        .get("ai_event_overlay_enabled")
+                        .and_then(Value::as_bool)
+                        == Some(false)
+                {
                     return;
                 }
                 let action = payload["action"].as_str().unwrap_or_else(|| {

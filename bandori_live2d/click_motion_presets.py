@@ -1,209 +1,56 @@
-import re
-import random
+"""Settings-facing access to the native click-motion preset catalogue and matcher."""
 
-from bandori_live2d.live2d_click_actions import CLICK_MOTION_REGIONS, CLICK_MOTION_AUTO
+from functools import cache
 
-BUILTIN_CLICK_MOTION_PROFILES = [
-    {
-        "name": "auto",
-        "i18n_key": "SettingsWindow.click_motion_profile_preset_auto",
-        "is_builtin": True,
-        "tags": {},
-    },
-    {
-        "name": "genki",
-        "i18n_key": "SettingsWindow.click_motion_profile_preset_genki",
-        "is_builtin": True,
-        "tags": {
-            "head": "smile",
-            "upper_body_left": "nf_left",
-            "upper_body_center": "smile",
-            "upper_body_right": "nf_right",
-            "lower_body_left": "smile",
-            "lower_body_center": "kime",
-            "lower_body_right": "smile",
-        },
-    },
-    {
-        "name": "tsundere",
-        "i18n_key": "SettingsWindow.click_motion_profile_preset_tsundere",
-        "is_builtin": True,
-        "tags": {
-            "head": "shame",
-            "upper_body_left": "pui",
-            "upper_body_center": "angry",
-            "upper_body_right": "pui",
-            "lower_body_left": "shame",
-            "lower_body_center": "angry",
-            "lower_body_right": "serious",
-        },
-    },
-    {
-        "name": "shy",
-        "i18n_key": "SettingsWindow.click_motion_profile_preset_shy",
-        "is_builtin": True,
-        "tags": {
-            "head": "shame",
-            "upper_body_left": "nnf_left",
-            "upper_body_center": "shame",
-            "upper_body_right": "nnf_right",
-            "lower_body_left": "sad",
-            "lower_body_center": "shame",
-            "lower_body_right": "sad",
-        },
-    },
-    {
-        "name": "cool",
-        "i18n_key": "SettingsWindow.click_motion_profile_preset_cool",
-        "is_builtin": True,
-        "tags": {
-            "head": "serious",
-            "upper_body_left": "kime",
-            "upper_body_center": "serious",
-            "upper_body_right": "kime",
-            "lower_body_left": "serious",
-            "lower_body_center": "kime",
-            "lower_body_right": "serious",
-        },
-    },
-    {
-        "name": "surprised",
-        "i18n_key": "SettingsWindow.click_motion_profile_preset_surprised",
-        "is_builtin": True,
-        "tags": {
-            "head": "surprised",
-            "upper_body_left": "surprised",
-            "upper_body_center": "surprised",
-            "upper_body_right": "surprised",
-            "lower_body_left": "surprised",
-            "lower_body_center": "surprised",
-            "lower_body_right": "surprised",
-        },
-    },
-    {
-        "name": "random",
-        "i18n_key": "SettingsWindow.click_motion_profile_preset_random",
-        "is_builtin": True,
-        "tags": {"__mode__": "random"},
-    },
+from bandori_live2d.live2d_click_actions import CLICK_MOTION_AUTO, CLICK_MOTION_REGIONS
+from bandori_models import native_assets
+
+__all__ = [
+    "BUILTIN_CLICK_MOTION_PROFILES", "BUILTIN_PROFILE_NAMES",
+    "CLICK_MOTION_AUTO", "CLICK_MOTION_REGIONS", "builtin_click_motion_profiles",
+    "normalize_click_motion_profile", "preset_combo_label", "preset_display_name",
+    "resolve_expression_by_tag", "resolve_motion_by_tag", "resolve_preset_to_actions",
 ]
 
-BUILTIN_PROFILE_NAMES = {p["name"] for p in BUILTIN_CLICK_MOTION_PROFILES}
+BUILTIN_CLICK_MOTION_PROFILES: list[dict]
+
+
+@cache
+def builtin_click_motion_profiles() -> list[dict]:
+    return native_assets.request("presets")
+
+
+def __getattr__(name):
+    # Keep the original list importable without loading pet-assets on config startup.
+    if name == "BUILTIN_CLICK_MOTION_PROFILES":
+        return builtin_click_motion_profiles()
+    raise AttributeError(name)
 
 
 def resolve_motion_by_tag(tag: str, motion_names: list[str], char_name: str = "") -> str:
-    tag_low = tag.lower()
-    char_lower = (char_name or "").lower()
-    candidates = [tag_low]
-    if tag_low == "thinking":
-        candidates.extend(["nf", "nnf", "eeto", "odoodo"])
-
-    matches = []
-    for candidate in candidates:
-        candidate_prefix = f"{char_lower}_{candidate}" if char_lower else candidate
-        for motion_name in motion_names:
-            motion_low = str(motion_name).lower()
-            if motion_low == candidate or motion_low.startswith(candidate):
-                matches.append(str(motion_name))
-            elif motion_low == candidate_prefix or motion_low.startswith(candidate_prefix):
-                matches.append(str(motion_name))
-            elif re.search(rf"(^|[_\-]){re.escape(candidate)}($|[_\-]?\d)", motion_low):
-                matches.append(str(motion_name))
-    return random.choice(matches) if matches else ""
-
-
-_EXPRESSION_TAG_MAP = {
-    "surprised": ["surprised"],
-    "shame": ["shame"],
-    "smile": ["smile"],
-    "angry": ["angry"],
-    "sad": ["sad", "cry"],
-    "serious": ["serious"],
-    "kime": ["kime"],
-    "pui": ["pui"],
-    "nf": ["smile", "idle"],
-    "nf_left": ["smile", "idle"],
-    "nf_right": ["smile", "idle"],
-    "nnf": ["smile", "idle"],
-    "nnf_left": ["smile", "idle"],
-    "nnf_right": ["smile", "idle"],
-    "kandou": ["surprised", "kime"],
-    "cry": ["cry", "sad"],
-    "idle": ["idle", "default"],
-    "scared": ["surprised"],
-    "thinking": ["serious", "idle"],
-    "stare": ["serious", "kime"],
-    "bye": ["smile", "idle"],
-    "odoodo": ["shame", "serious"],
-    "wink": ["smile"],
-    "nod": ["smile", "idle"],
-}
+    return native_assets.request(
+        "resolve_tag", tag=tag, character=char_name or "", motions=motion_names, expressions=[],
+    )["motion"]
 
 
 def resolve_expression_by_tag(tag: str, expression_names: list[str], char_name: str = "") -> str:
-    tag_low = tag.lower()
-    char_lower = (char_name or "").lower()
-    target_tags = _EXPRESSION_TAG_MAP.get(tag_low, [tag_low])
-
-    for expr_tag in target_tags:
-        candidates = [expr_tag]
-        if expr_tag == "default":
-            candidates.append("idle")
-        for candidate in candidates:
-            candidate_prefix = f"{char_lower}_{candidate}" if char_lower else candidate
-            for expr_name in expression_names:
-                expr_low = str(expr_name).lower()
-                if expr_low == candidate or expr_low.startswith(candidate):
-                    return str(expr_name)
-                elif expr_low == candidate_prefix or expr_low.startswith(candidate_prefix):
-                    return str(expr_name)
-                elif re.search(rf"(^|[_\-]){re.escape(candidate)}($|[_\-]?\d)", expr_low):
-                    return str(expr_name)
-
-    for fallback_tag in ("default", "idle", "smile"):
-        for expr_name in expression_names:
-            expr_low = str(expr_name).lower()
-            if fallback_tag in expr_low:
-                return str(expr_name)
-
-    return expression_names[0] if expression_names else ""
+    return native_assets.request(
+        "resolve_tag", tag=tag, character=char_name or "", motions=[], expressions=expression_names,
+    )["expression"]
 
 
 def resolve_preset_to_actions(
-    preset: dict,
+    preset: str | dict,
     motion_names: list[str],
     expression_names: list[str],
     char_name: str = "",
 ) -> dict[str, dict[str, str]]:
-    tags = preset.get("tags", {})
-
-    if tags.get("__mode__") == "random":
-        return {
-            region: {"motion": "__random__", "expression": ""}
-            for region in CLICK_MOTION_REGIONS
-        }
-
-    if not tags:
-        return {
-            region: {"motion": CLICK_MOTION_AUTO, "expression": ""}
-            for region in CLICK_MOTION_REGIONS
-        }
-
-    actions = {}
-    for region in CLICK_MOTION_REGIONS:
-        tag = tags.get(region, "")
-        if not tag:
-            actions[region] = {"motion": CLICK_MOTION_AUTO, "expression": ""}
-            continue
-
-        motion = resolve_motion_by_tag(tag, motion_names, char_name)
-        expression = resolve_expression_by_tag(tag, expression_names, char_name)
-        actions[region] = {
-            "motion": motion or CLICK_MOTION_AUTO,
-            "expression": expression,
-        }
-
-    return actions
+    # Settings resolves built-ins by ID. Plugin callers may supply their own tag map.
+    selector = {"name": preset} if isinstance(preset, str) else {"tags": preset.get("tags", {})}
+    return native_assets.request(
+        "resolve_preset", **selector, character=char_name or "",
+        motions=motion_names, expressions=expression_names,
+    )
 
 
 def normalize_click_motion_profile(profile) -> dict | None:
@@ -239,6 +86,9 @@ _PRESET_DISPLAY_DEFAULTS = {
     "surprised": ("惊讶意外", "对各种触碰都感到惊讶的反应"),
     "random": ("随机", "每次点击随机播放动作"),
 }
+
+# Config files reserve the built-in names even when the renderer is unavailable.
+BUILTIN_PROFILE_NAMES = set(_PRESET_DISPLAY_DEFAULTS)
 
 
 def preset_display_name(preset: dict, tr_func=None) -> str:

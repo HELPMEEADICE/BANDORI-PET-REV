@@ -6,9 +6,10 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
-use serde::Deserialize;
-use serde_json::{json, Value};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
 
+use crate::catalog::{CatalogMode, CatalogRoot};
 use crate::virtual_path::ModelPath;
 use crate::{ArchiveCache, ArchiveRevision, CacheError};
 
@@ -17,6 +18,25 @@ static CACHE: OnceLock<Mutex<ArchiveCache>> = OnceLock::new();
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Request {
+    Catalog {
+        roots: Vec<CatalogRoot>,
+        mode: CatalogMode,
+    },
+    Presets,
+    ResolvePreset {
+        #[serde(default)]
+        name: String,
+        character: String,
+        motions: Vec<String>,
+        expressions: Vec<String>,
+        tags: Option<BTreeMap<String, String>>,
+    },
+    ResolveTag {
+        tag: String,
+        character: String,
+        motions: Vec<String>,
+        expressions: Vec<String>,
+    },
     List {
         archive: String,
     },
@@ -47,34 +67,74 @@ pub struct AssetBuffer {
     len: usize,
 }
 
-fn dispatch(request: Request) -> Result<(Value, Vec<u8>), CacheError> {
+#[derive(Serialize)]
+struct Success<T> {
+    ok: bool,
+    value: T,
+}
+
+fn success(value: impl Serialize, body: Vec<u8>) -> Result<(Vec<u8>, Vec<u8>), CacheError> {
+    // Catalogues and archive listings can be large. Serialize the typed result
+    // directly into its response envelope without building intermediate JSON trees.
+    serde_json::to_vec(&Success { ok: true, value })
+        .map(|metadata| (metadata, body))
+        .map_err(|e| CacheError::Io(e.to_string()))
+}
+
+fn dispatch(request: Request) -> Result<(Vec<u8>, Vec<u8>), CacheError> {
     let path_error =
         |error: crate::virtual_path::VirtualPathError| CacheError::Path(error.to_string());
-    if let Request::Revision { path } = &request {
-        let path = ModelPath::parse(path).map_err(path_error)?;
-        let revision = ArchiveRevision::read(Path::new(&path.archive))?;
-        return Ok((
-            json!(format!("{}:{}", revision.size, revision.mtime_ns)),
-            vec![],
-        ));
+    match &request {
+        Request::Presets => return success(crate::preset_bridge::presets(), vec![]),
+        Request::ResolvePreset {
+            name,
+            character,
+            motions,
+            expressions,
+            tags,
+        } => {
+            return success(
+                crate::preset_bridge::resolve(name, tags.as_ref(), character, motions, expressions),
+                vec![],
+            );
+        }
+        Request::ResolveTag {
+            tag,
+            character,
+            motions,
+            expressions,
+        } => {
+            return success(
+                crate::preset_bridge::resolve_tag(tag, character, motions, expressions),
+                vec![],
+            );
+        }
+        Request::Revision { path } => {
+            let path = ModelPath::parse(path).map_err(path_error)?;
+            let revision = ArchiveRevision::read(Path::new(&path.archive))?;
+            return success(format!("{}:{}", revision.size, revision.mtime_ns), vec![]);
+        }
+        _ => {}
     }
     let mut cache = CACHE
         .get_or_init(|| Mutex::new(ArchiveCache::default()))
         .lock()
         .map_err(|e| CacheError::Io(e.to_string()))?;
     let batch = match request {
+        Request::Catalog { roots, mode } => {
+            let catalog = cache.catalog(&roots, mode);
+            drop(cache);
+            return success(catalog, vec![]);
+        }
         Request::List { archive } => {
-            return Ok((json!(cache.list_files(Path::new(&archive))?), vec![]))
+            return success(cache.list_files(Path::new(&archive))?, vec![]);
         }
         Request::Scan { archive } => {
-            return Ok((
-                json!(cache.scan_model_archive(Path::new(&archive))?),
-                vec![],
-            ))
+            return success(cache.scan_model_archive(Path::new(&archive))?, vec![]);
         }
         Request::Clear => {
             cache.clear();
-            return Ok((Value::Null, vec![]));
+            return success((), vec![]);
         }
         Request::Read {
             path,
@@ -97,9 +157,12 @@ fn dispatch(request: Request) -> Result<(Value, Vec<u8>), CacheError> {
             for (archive, members) in archives {
                 cache.prefetch(Path::new(&archive), &members)?;
             }
-            return Ok((Value::Null, vec![]));
+            return success((), vec![]);
         }
-        Request::Revision { .. } => unreachable!(),
+        Request::Revision { .. }
+        | Request::Presets
+        | Request::ResolvePreset { .. }
+        | Request::ResolveTag { .. } => unreachable!(),
     };
     let mut body = Vec::new();
     let mut members = Vec::new();
@@ -107,7 +170,7 @@ fn dispatch(request: Request) -> Result<(Value, Vec<u8>), CacheError> {
         members.push(json!({ "member": member, "size": data.len() }));
         body.extend_from_slice(&data);
     }
-    Ok((json!(members), body))
+    success(members, body)
 }
 
 #[no_mangle]
@@ -126,8 +189,8 @@ pub unsafe extern "C" fn pet_assets_request(data: *const u8, len: usize) -> Asse
             .map_err(|e| CacheError::Path(e.to_string()))
             .and_then(dispatch)
     };
-    let (meta, body) = match result {
-        Ok((value, body)) => (json!({ "ok": true, "value": value }), body),
+    let (metadata, body) = match result {
+        Ok(response) => response,
         Err(error) => {
             let kind = match &error {
                 CacheError::Path(_) | CacheError::TooLarge(_) => "value",
@@ -136,12 +199,14 @@ pub unsafe extern "C" fn pet_assets_request(data: *const u8, len: usize) -> Asse
                 _ => "archive",
             };
             (
-                json!({ "ok": false, "kind": kind, "error": error.to_string() }),
+                serde_json::to_vec(
+                    &json!({ "ok": false, "kind": kind, "error": error.to_string() }),
+                )
+                .unwrap(),
                 vec![],
             )
         }
     };
-    let metadata = serde_json::to_vec(&meta).unwrap();
     let mut output = Vec::with_capacity(4 + metadata.len() + body.len());
     output.extend_from_slice(&(metadata.len() as u32).to_le_bytes());
     output.extend_from_slice(&metadata);

@@ -46,7 +46,11 @@ def backend(tmp_path):
     from bandori_core.mapped_memory import queue_file_path
     queues = [SharedMemoryLineQueue.create("native-test-" + uuid.uuid4().hex, slot_count=32) for _ in range(4)]
     config = tmp_path / "config.json"
-    config.write_text(json.dumps({"fps": 120, "opacity": 0.8, "models": [{"character": "愛音", "costume": "制服", "path": "missing.model3.json"}]}), encoding="utf-8")
+    config.write_text(json.dumps({
+        "fps": 120, "opacity": 0.8,
+        "models": [{"character": "愛音", "costume": "制服", "path": "missing.model3.json",
+                    "window_x": -150, "default_motion": "idle"}],
+    }), encoding="utf-8")
     _, args = native_program_and_args(ROOT, "愛音", "制服", "missing.model3.json", config_path=config, data_dir=tmp_path)
     flags = ["--inbound", "--reliable-inbound", "--broadcast", "--control"]
     for flag, queue in zip(flags, queues):
@@ -105,6 +109,14 @@ def test_real_rust_process_preserves_settings_unicode_and_control_lane(backend):
     assert state["mouth"] == pytest.approx([0.7, -0.2])
     assert state["models"][0]["character"] == "愛音"
     assert state["models"][0]["default_motion"] == "smile01"
+    assert state["models"][0]["window_placement"]["x"] == -150
+    send('SETTINGS\t{"model_action_settings": {}, "opacity": "bad"}')
+    send('NATIVE_CONTROL\t' + json.dumps({"character": "愛音", "command": "status"}, ensure_ascii=False))
+    updated = receive("status")
+    assert updated["models"][0]["default_motion"] == "idle"
+    assert updated["models"][0]["window_placement"]["x"] == -150
+    assert updated["fps"] == 60
+    assert updated["opacity"] == 1.0
     assert config_path.read_bytes() == original  # Rust is never a second config writer.
     send("SHUTDOWN")
     process.communicate(timeout=5)

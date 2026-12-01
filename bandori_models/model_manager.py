@@ -1,5 +1,4 @@
 import json
-import os
 import sys
 from collections import OrderedDict
 from pathlib import Path, PureWindowsPath
@@ -10,6 +9,7 @@ from PySide6.QtWidgets import QMessageBox
 
 from bandori_core.i18n_manager import tr as _tr
 from bandori_core.process_utils import app_base_dir, app_data_dir
+from bandori_models.native_assets import request as _asset_request
 from bandori_models.zst_model_archive import (
     VIRTUAL_SEP,
     is_virtual_path,
@@ -195,41 +195,7 @@ class ModelManager:
         self._parse_band_json()
 
     def _scan_model_keys(self):
-        self._model_paths = {}
-        self._character_images = {}
-        for root in model_search_dirs():
-            if not root.is_dir():
-                continue
-            entries = [entry for entry in sorted(root.iterdir()) if not entry.name.startswith("_")]
-            override = root == MODELS_DIR and root != BUNDLED_MODELS_DIR
-            for entry in entries:
-                if not entry.is_dir():
-                    continue
-                if not has_valid_model_directory(entry):
-                    continue
-                character = entry.name
-                image_path = self._find_dir_character_image(entry)
-                if image_path:
-                    self._character_images[character] = image_path
-                self._merge_character_costumes(character, [{"id": "default", "path": ""}], override=override)
-
-            archive_cache = self._load_archive_scan_cache(root)
-            for entry in entries:
-                if not (entry.is_file() and entry.suffix.lower() == ".zst"):
-                    continue
-                character = entry.stem
-                cached_result = self._cached_archive_scan_result(entry, archive_cache)
-                if cached_result is not None:
-                    image_path = cached_result.get("image_path", "")
-                else:
-                    try:
-                        result = scan_model_archive(entry)
-                        image_path = result.get("image_path", "") if result else ""
-                    except Exception:
-                        image_path = ""
-                if image_path:
-                    self._character_images[character] = image_path
-                self._merge_character_costumes(character, [{"id": "default", "path": ""}], override=True)
+        self._discover(keys_only=True)
 
     def _scan_advanced_roleplay_support(self) -> dict[str, bool]:
         support = {character: False for character in self.characters}
@@ -254,29 +220,64 @@ class ModelManager:
         return support
 
     def _scan(self):
+        self._discover(keys_only=False)
+
+    def _discover(self, *, keys_only: bool):
+        roots = model_search_dirs()
+        sources = [{"path": str(root), "override_folders": root == MODELS_DIR and root != BUNDLED_MODELS_DIR}
+                   for root in roots]
+        try:
+            catalog = _asset_request("catalog", roots=sources, mode="keys" if keys_only else "full")
+        except ValueError as exc:
+            # Earlier ABI-v1 libraries implement individual archive reads but lack the catalog operation.
+            if "unknown variant" not in str(exc):
+                raise
+        except (OSError, RuntimeError):
+            # Source checkouts may only have loose models and no native library.
+            pass
+        else:
+            self._character_images = catalog["images"]
+            self._model_paths = {}
+            for character, costumes in catalog["characters"]:
+                self._characters.setdefault(character, {})["costumes"] = list(costumes.values())
+                if not keys_only:
+                    self._model_paths.update(((character, item["id"]), item["path"]) for item in costumes.values())
+            return
+        self._scan_compat(roots, keys_only=keys_only)
+
+    def _scan_compat(self, roots: list[Path], *, keys_only: bool):
+        """Discover loose models and reuse existing indexes with an older or unavailable library."""
         self._model_paths = {}
         self._character_images = {}
-        for root in model_search_dirs():
+        placeholder = [{"id": "default", "path": ""}]
+        for root in roots:
             if not root.is_dir():
                 continue
             entries = [entry for entry in sorted(root.iterdir()) if not entry.name.startswith("_")]
             override = root == MODELS_DIR and root != BUNDLED_MODELS_DIR
             for entry in entries:
-                if entry.is_dir():
+                if not entry.is_dir():
+                    continue
+                if not keys_only:
                     self._scan_model_dir(entry, override=override)
+                elif has_valid_model_directory(entry):
+                    self._merge_character_costumes(entry.name, placeholder, override=override)
+                    image = self._find_dir_character_image(entry)
+                    if image:
+                        self._character_images[entry.name] = image
 
             archive_cache = self._load_archive_scan_cache(root)
-            next_archive_cache = {}
             for entry in entries:
                 if entry.is_file() and entry.suffix.lower() == ".zst":
                     result = self._cached_archive_scan_result(entry, archive_cache)
                     if result is None:
                         result = self._read_model_archive(entry)
-                    if result is not None:
+                    if keys_only:
+                        self._merge_character_costumes(entry.stem, placeholder, override=True)
+                        if result and result.get("image_path"):
+                            self._character_images[entry.stem] = result["image_path"]
+                    elif result is not None:
                         self._apply_archive_scan_result(result)
-                        next_archive_cache[str(entry.resolve())] = self._archive_scan_cache_record(entry, result)
-            if next_archive_cache != archive_cache:
-                self._save_archive_scan_cache(root, next_archive_cache)
 
     @staticmethod
     def _load_archive_scan_cache(root: Path) -> dict:
@@ -289,41 +290,6 @@ class ModelManager:
             return {}
         entries = data.get("archives", {})
         return entries if isinstance(entries, dict) else {}
-
-    @staticmethod
-    def _save_archive_scan_cache(root: Path, archives: dict) -> None:
-        cache_path = root / ARCHIVE_SCAN_CACHE_NAME
-        temp_path = root / f"{ARCHIVE_SCAN_CACHE_NAME}.{os.getpid()}.tmp"
-        payload = {
-            "version": ARCHIVE_SCAN_CACHE_VERSION,
-            "archives": archives,
-        }
-        try:
-            temp_path.write_text(
-                json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
-                encoding="utf-8",
-            )
-            temp_path.replace(cache_path)
-        except OSError:
-            try:
-                temp_path.unlink(missing_ok=True)
-            except OSError:
-                pass
-
-    @staticmethod
-    def _archive_scan_cache_record(archive_path: Path, result: dict) -> dict:
-        stat = archive_path.stat()
-        cached_result = {
-            "character": result.get("character", ""),
-            "costumes": result.get("costumes", []),
-            "image_path": result.get("image_path", ""),
-            "model_paths": [list(item) for item in result.get("model_paths", [])],
-        }
-        return {
-            "size": stat.st_size,
-            "mtime_ns": stat.st_mtime_ns,
-            "result": cached_result,
-        }
 
     @staticmethod
     def _cached_archive_scan_result(archive_path: Path, cache: dict):

@@ -1,6 +1,9 @@
 mod archive;
 mod cache;
+mod catalog;
 mod ffi;
+mod manifest;
+mod preset_bridge;
 mod resources;
 pub mod virtual_path;
 pub use archive::{ArchiveCache, ArchiveRevision, MAX_INDEX_BYTES, MAX_MEMBER_BYTES};

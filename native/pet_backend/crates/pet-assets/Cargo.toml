@@ -9,6 +9,8 @@ crate-type = ["rlib", "cdylib"]
 
 [dependencies]
 pet-config.workspace = true
+pet-input.workspace = true
+pet-util.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

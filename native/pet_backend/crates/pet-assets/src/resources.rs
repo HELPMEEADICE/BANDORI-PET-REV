@@ -1,23 +1,24 @@
 use std::path::Path;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::virtual_path::ModelPath;
 use crate::{ArchiveCache, CacheError};
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Costume {
-    id: String,
-    path: String,
-    format: &'static str,
+    pub id: String,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub format: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct CatalogEntry {
-    character: String,
-    costumes: Vec<Costume>,
-    image_path: String,
-    model_paths: Vec<(String, String, String)>,
+    pub character: String,
+    pub costumes: Vec<Costume>,
+    pub image_path: String,
+    pub model_paths: Vec<(String, String, String)>,
 }
 
 impl ArchiveCache {
@@ -56,7 +57,8 @@ impl ArchiveCache {
                     "moc3"
                 } else {
                     "moc"
-                },
+                }
+                .into(),
             });
             model_paths.push((character.clone(), costume.into(), path));
         }
@@ -86,18 +88,21 @@ impl ArchiveCache {
 }
 
 fn spec(archive: &Path, member: &str) -> Result<String, CacheError> {
-    let archive = archive.to_string_lossy();
+    ModelPath::new(public_path(archive), member)
+        .map(|path| path.to_spec())
+        .map_err(|e| CacheError::Path(e.to_string()))
+}
+
+pub(crate) fn public_path(path: &Path) -> String {
+    let archive = path.to_string_lossy();
     // canonicalize uses extended Windows paths for IO; keep the public virtual
     // path compatible with pathlib.resolve and existing config/catalog files.
-    let archive = if let Some(unc) = archive.strip_prefix("\\\\?\\UNC\\") {
+    if let Some(unc) = archive.strip_prefix("\\\\?\\UNC\\") {
         format!("\\\\{unc}")
     } else {
         archive
             .strip_prefix("\\\\?\\")
             .unwrap_or(&archive)
             .to_owned()
-    };
-    ModelPath::new(archive, member)
-        .map(|path| path.to_spec())
-        .map_err(|e| CacheError::Path(e.to_string()))
+    }
 }

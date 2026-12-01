@@ -53,7 +53,9 @@ resource 模块。重建 release 后端后，tomorin casual_spring_01 和 houka 
 
 ## 归档资源服务
 
-`pet-assets` 同时构建 Rust 库和本地动态库（Windows 的 `pet_assets.dll`、Linux 的 `libpet_assets.so`、macOS 的 `libpet_assets.dylib`）。Python 的 `zst_model_archive.py` 通过带版本的 ctypes 接口调用同一套归档枚举、虚拟路径校验、资源批量读取与缓存逻辑；Python 保留角色展示信息、目录/归档合并顺序和界面接口。`BANDORI_PET_ASSETS` 可指定动态库路径。源码从 Cargo 的 release/debug 目录加载，也支持仅构建渲染器时生成在对应 `deps/` 目录中的动态库；发行包携带动态库。
+`pet-assets` 同时构建 Rust 库和本地动态库（Windows 的 `pet_assets.dll`、Linux 的 `libpet_assets.so`、macOS 的 `libpet_assets.dylib`）。`ModelManager` 通过 ctypes 一次传入模型根目录和扫描模式。Rust 按来源顺序合并角色、服装和头像，同一目录内的归档优先于同名松散服装，用户模型优先于内置模型。Python 继续提供乐队分组和显示名称。`zst_model_archive.py` 通过同一接口枚举归档、校验虚拟路径和批量读取资源。`BANDORI_PET_ASSETS` 可指定动态库路径。源码从 Cargo 的 release/debug 目录加载，也支持仅构建渲染器时生成在对应 `deps/` 目录中的动态库。发行包携带动态库。
+
+设置页和后台模型详情加载器也使用该动态库。应用内置点击预设时，一次传入预设名、角色名、动作列表和表情列表，由 `pet-input` 解析七个区域，结果按原有配置格式保存。自定义预设仍可直接读取保存的动作和表情名称。
 
 资源缓存按归档绝对路径、大小与纳秒修改时间失效，最多保留 512 项、64 MiB。单资源上限为 64 MiB，首个 tar 成员中的 `.bandori_zst_index.json` 上限为 4 MiB，非法索引回退到顺序枚举。内存中的枚举结果另有 32 个归档、16 MiB 路径文本限制。模型 JSON 的 Python 解析结果也检查归档版本，角色目录的持久化扫描结果继续保持现有格式。
 
@@ -65,7 +67,7 @@ resource 模块。重建 release 后端后，tomorin casual_spring_01 和 houka 
 - Python 主进程：托盘、设置、聊天、径向菜单、紧凑对话框、插件服务、输出音量采样、服装识别任务及配置持久化。这些界面不会进入宠物进程。
 - 设置进程：异步调用 Neocari 离屏预览命令，由 Qt 显示 PNG；不加载旧渲染运行时。
 
-Rust 只读启动配置，并接收 `SETTINGS` 增量更新；位置变化回报主程序，由主程序加载最新配置并只修改对应角色的几何字段。避免多个语言的进程同时覆写 `config.json`。保留已有模型路径、服装动作方案以及 `.zst::member` 路径，归档按服装解压到 `.cache/neocari/`。
+Rust 在启动时读取配置，收到 `SETTINGS` 后合并增量。两个入口都通过 `pet-config` 读取当前角色的显示、服装动作和窗口位置，支持旧版坐标。位置变化回报主程序，由主程序加载最新配置并只修改对应角色的几何字段。保留已有模型路径、服装动作方案以及 `.zst::member` 路径，归档按服装解压到 `.cache/neocari/`。
 
 
 ## 共享内存协议

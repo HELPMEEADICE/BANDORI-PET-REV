@@ -6,13 +6,16 @@
 //! pool. Expression resolution is deterministic: first match wins, with the
 //! `default → idle → smile → expression_names[0]` fallback chain.
 
+use std::sync::LazyLock;
+
 use pet_config::{preset, ClickAction, ClickProfile, ClickRegion, PresetMode, CLICK_REGIONS};
 use pet_util::Rng;
+use regex_automata::meta::Regex;
 
 /// Tag → expression candidate tags (24 entries, verbatim from
 /// `_EXPRESSION_TAG_MAP`).
 pub fn expression_candidates(tag: &str) -> Vec<&str> {
-    let list: &[&str] = match tag.to_ascii_lowercase().as_str() {
+    let list: &[&str] = match tag.to_lowercase().as_str() {
         "surprised" => &["surprised"],
         "shame" => &["shame"],
         "smile" => &["smile"],
@@ -66,28 +69,20 @@ pub fn boundary_match(name: &str, tag: &str) -> bool {
     if tag.is_empty() || name.len() < tag.len() {
         return false;
     }
-    let bytes = name.as_bytes();
-    let mut search_from = 0usize;
-    while let Some(found) = name[search_from..].find(tag) {
-        let start = search_from + found;
-        let end = start + tag.len();
-        let before_ok = start == 0 || matches!(bytes.get(start - 1), Some(b'_') | Some(b'-'));
-        let rest = &bytes[end..];
-        let after_ok = match rest.first() {
-            None => true,
-            Some(byte) if byte.is_ascii_digit() => true,
-            Some(b'_') | Some(b'-') => rest.get(1).is_some_and(u8::is_ascii_digit),
-            Some(_) => false,
-        };
-        if before_ok && after_ok {
-            return true;
-        }
-        search_from = start + 1;
-        if search_from >= name.len() {
-            break;
-        }
-    }
-    false
+    // As in Python's regex, \d also accepts Unicode decimal digits.
+    static DECIMAL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d").unwrap());
+    let starts = std::iter::once(0).chain(name.match_indices(['_', '-']).map(|(i, _)| i + 1));
+    starts
+        .filter_map(|i| name[i..].strip_prefix(tag))
+        .any(|suffix| {
+            if suffix.is_empty() {
+                return true;
+            }
+            let suffix = suffix.strip_prefix(['_', '-']).unwrap_or(suffix);
+            suffix.as_bytes().first().is_some_and(|byte| {
+                byte.is_ascii_digit() || (!byte.is_ascii() && DECIMAL.is_match(suffix))
+            })
+        })
 }
 
 fn matches_tag(name_lower: &str, candidate: &str, candidate_prefix: &str) -> bool {
@@ -109,44 +104,24 @@ pub fn resolve_motion_by_tag(
     char_name: &str,
     rng: &mut Rng,
 ) -> String {
-    let tag_low = tag.to_ascii_lowercase();
-    if tag_low.is_empty() {
-        return String::new();
-    }
-    let char_lower = char_name.to_ascii_lowercase();
-    let mut candidates = vec![tag_low.clone()];
-    if tag_low == "thinking" {
-        candidates.extend(["nf", "nnf", "eeto", "odoodo"].map(str::to_owned));
-    }
-
-    let mut matches: Vec<&String> = Vec::new();
-    for candidate in &candidates {
-        let candidate_prefix = if char_lower.is_empty() {
-            candidate.clone()
-        } else {
-            format!("{char_lower}_{candidate}")
-        };
-        for name in motion_names {
-            let name_lower = name.to_ascii_lowercase();
-            if matches_tag(&name_lower, candidate, &candidate_prefix) {
-                matches.push(name);
-            }
-        }
-    }
-
-    match rng.pick(&matches) {
-        Some(name) => (*name).clone(),
-        None => String::new(),
-    }
+    let pool = motion_pool(tag, motion_names, char_name);
+    rng.pick(&pool).copied().cloned().unwrap_or_default()
 }
 
 /// Resolves a motion tag to *all* matching names (used by the settings preview).
 pub fn resolve_motion_pool(tag: &str, motion_names: &[String], char_name: &str) -> Vec<String> {
-    let tag_low = tag.to_ascii_lowercase();
+    motion_pool(tag, motion_names, char_name)
+        .into_iter()
+        .cloned()
+        .collect()
+}
+
+fn motion_pool<'a>(tag: &str, motion_names: &'a [String], char_name: &str) -> Vec<&'a String> {
+    let tag_low = tag.to_lowercase();
     if tag_low.is_empty() {
         return Vec::new();
     }
-    let char_lower = char_name.to_ascii_lowercase();
+    let char_lower = char_name.to_lowercase();
     let mut candidates = vec![tag_low.clone()];
     if tag_low == "thinking" {
         candidates.extend(["nf", "nnf", "eeto", "odoodo"].map(str::to_owned));
@@ -159,9 +134,9 @@ pub fn resolve_motion_pool(tag: &str, motion_names: &[String], char_name: &str) 
             format!("{char_lower}_{candidate}")
         };
         for name in motion_names {
-            let name_lower = name.to_ascii_lowercase();
+            let name_lower = name.to_lowercase();
             if matches_tag(&name_lower, candidate, &candidate_prefix) {
-                pool.push(name.clone());
+                pool.push(name);
             }
         }
     }
@@ -174,11 +149,11 @@ pub fn resolve_expression_by_tag(
     expression_names: &[String],
     char_name: &str,
 ) -> String {
-    let tag_low = tag.to_ascii_lowercase();
+    let tag_low = tag.to_lowercase();
     if tag_low.is_empty() || expression_names.is_empty() {
         return String::new();
     }
-    let char_lower = char_name.to_ascii_lowercase();
+    let char_lower = char_name.to_lowercase();
     let mut target_tags = expression_candidates(&tag_low);
     if target_tags.is_empty() {
         target_tags = vec![tag_low.as_str()];
@@ -196,7 +171,7 @@ pub fn resolve_expression_by_tag(
                 format!("{char_lower}_{candidate}")
             };
             for name in expression_names {
-                let name_lower = name.to_ascii_lowercase();
+                let name_lower = name.to_lowercase();
                 if matches_tag(&name_lower, candidate, &candidate_prefix) {
                     return name.clone();
                 }
@@ -301,38 +276,42 @@ pub fn resolve_preset(
     let Some(preset) = preset(preset_name) else {
         return ClickProfile::new();
     };
-    let mut actions = ClickProfile::new();
-    match preset.mode {
-        PresetMode::Auto => {
-            for region in CLICK_REGIONS {
-                actions.insert(region.key().to_owned(), ClickAction::auto());
-            }
-        }
-        PresetMode::Random => {
-            for region in CLICK_REGIONS {
-                actions.insert(
-                    region.key().to_owned(),
-                    ClickAction::new(ClickAction::RANDOM, ""),
-                );
-            }
-        }
-        PresetMode::Tags => {
-            for region in CLICK_REGIONS {
-                let tag = preset.tag_for(region.key()).unwrap_or_default();
-                if tag.is_empty() {
-                    actions.insert(region.key().to_owned(), ClickAction::auto());
-                    continue;
-                }
-                let motion = resolve_motion_by_tag(tag, motion_names, char_name, rng);
-                let expression = resolve_expression_by_tag(tag, expression_names, char_name);
-                actions.insert(
-                    region.key().to_owned(),
-                    ClickAction::new(motion, expression),
-                );
-            }
-        }
-    }
-    actions
+    expand_preset(
+        preset.mode,
+        |region| preset.tag_for(region.key()),
+        motion_names,
+        expression_names,
+        char_name,
+        rng,
+    )
+}
+
+/// Resolves both catalog presets and user-supplied region tags with the same rules.
+pub fn expand_preset<'a>(
+    mode: PresetMode,
+    tag_for: impl Fn(ClickRegion) -> Option<&'a str>,
+    motion_names: &[String],
+    expression_names: &[String],
+    character: &str,
+    rng: &mut Rng,
+) -> ClickProfile {
+    CLICK_REGIONS
+        .into_iter()
+        .map(|region| {
+            let action = match mode {
+                PresetMode::Random => ClickAction::new(ClickAction::RANDOM, ""),
+                PresetMode::Auto => ClickAction::auto(),
+                PresetMode::Tags => match tag_for(region).filter(|tag| !tag.is_empty()) {
+                    Some(tag) => ClickAction::new(
+                        resolve_motion_by_tag(tag, motion_names, character, rng),
+                        resolve_expression_by_tag(tag, expression_names, character),
+                    ),
+                    None => ClickAction::auto(),
+                },
+            };
+            (region.key().to_owned(), action)
+        })
+        .collect()
 }
 
 #[cfg(test)]
