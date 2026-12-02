@@ -5,10 +5,11 @@ from pathlib import Path
 
 from PySide6.QtCore import (
     Qt, Signal, QTimer, QPropertyAnimation, QEasingCurve,
-    QPoint, QRectF, QSize, QUrl,
+    QPoint, QRect, QRectF, QSize, QUrl,
 )
 from PySide6.QtGui import (
-    QFont, QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap, QRegion, QDesktopServices, QCursor,
+    QFont, QColor, QIcon, QImageIOHandler, QImageReader, QPainter, QPainterPath, QPen, QPixmap,
+    QRegion, QDesktopServices, QCursor,
 )
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel,
@@ -1479,6 +1480,48 @@ def _show_local_path_in_folder(path: str) -> bool:
     return QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
 
 
+def _center_square(size: QSize) -> QRect:
+    side = min(size.width(), size.height())
+    return QRect((size.width() - side) // 2, (size.height() - side) // 2, side, side)
+
+
+def _thumbnail_size(source: QSize, bounds: QSize) -> QSize:
+    fitted = source.scaled(bounds, Qt.AspectRatioMode.KeepAspectRatio)
+    return QSize(max(1, fitted.width()), max(1, fitted.height())).boundedTo(source)
+
+
+def _attachment_thumbnail(path: str, bounds: QSize, *, square: bool = False) -> tuple[QPixmap, QSize]:
+    if not path:
+        return QPixmap(), QSize()
+    reader = QImageReader(path)
+    source_size = reader.size()
+    rotated = reader.autoTransform() and bool(
+        reader.transformation() & QImageIOHandler.Transformation.TransformationRotate90
+    )
+    if source_size.isValid():
+        decode_size = source_size
+        if square:
+            crop = _center_square(source_size)
+            reader.setClipRect(crop)
+            decode_size = crop.size()
+        reader.setScaledSize(_thumbnail_size(decode_size, bounds.transposed() if rotated else bounds))
+    image = reader.read()
+    if image.isNull():
+        return QPixmap(), QSize()
+    if source_size.isValid():
+        if rotated:
+            source_size.transpose()
+    else:
+        source_size = image.size()
+        if square:
+            image = image.copy(_center_square(source_size))
+    # Keep the retained pixmap bounded even for image plugins without scaled decoding.
+    size = _thumbnail_size(image.size(), bounds)
+    if image.size() != size:
+        image = image.scaled(size, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
+    return QPixmap.fromImage(image), source_size
+
+
 class ImagePreviewDialog(QDialog):
     def __init__(self, path: str, title: str = "", parent=None):
         super().__init__(parent)
@@ -1635,7 +1678,14 @@ class ChatImagePreview(QWidget):
         self._type = str(self._attachment.get("type", "") or "").strip().lower()
         self._path = str(self._attachment.get("path", "") or "")
         self._name = self._attachment.get("name") or Path(self._path).name or ("image" if self._type == "image" else "file")
-        self._pixmap = QPixmap(self._path) if self._type == "image" and self._path else QPixmap()
+        self._pixmap = QPixmap()
+        self._source_size = QSize()
+        if self._type == "image":
+            screen = self.screen()
+            max_width = max(self._DEFAULT_WIDTH, screen.geometry().width()) if screen else self._DEFAULT_WIDTH
+            scale = self.devicePixelRatioF()
+            bounds = QSize(math.ceil(max_width * scale), math.ceil(self._MAX_HEIGHT * scale))
+            self._pixmap, self._source_size = _attachment_thumbnail(self._path, bounds)
         self._bg = QColor("transparent")
         self._border = QColor("transparent")
         self._empty_text = QColor("#657089")
@@ -1709,8 +1759,8 @@ class ChatImagePreview(QWidget):
         if self._pixmap.isNull():
             return QSize(min(max_width, 220), 52)
 
-        source_w = max(1, self._pixmap.width())
-        source_h = max(1, self._pixmap.height())
+        source_w = self._source_size.width()
+        source_h = self._source_size.height()
         scale = min(max_width / source_w, self._MAX_HEIGHT / source_h)
         if max(source_w, source_h) < 96:
             scale = min(
@@ -1785,15 +1835,14 @@ class ChatImagePreview(QWidget):
             clipped = QPainterPath()
             clipped.addRoundedRect(rect.adjusted(1, 1, -1, -1), 9, 9)
             painter.setClipPath(clipped)
-            scaled = self._pixmap.scaled(
-                max(1, int(rect.width())),
-                max(1, int(rect.height())),
+            fitted = self._source_size.scaled(
+                QSize(max(1, int(rect.width())), max(1, int(rect.height()))),
                 Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
-            )
-            x = int(rect.left() + (rect.width() - scaled.width()) / 2)
-            y = int(rect.top() + (rect.height() - scaled.height()) / 2)
-            painter.drawPixmap(x, y, scaled)
+            ).expandedTo(QSize(1, 1))
+            target = QRectF(0, 0, fitted.width(), fitted.height())
+            target.moveCenter(rect.center())
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            painter.drawPixmap(target, self._pixmap, QRectF(self._pixmap.rect()))
             painter.setClipping(False)
 
         painter.setPen(QPen(self._border, 1))
@@ -1852,7 +1901,10 @@ class ComposerAttachmentCard(QWidget):
             or Path(self._path).name
             or ("image" if self._type == "image" else "file")
         )
-        self._pixmap = QPixmap(self._path) if self._type == "image" and self._path else QPixmap()
+        self._pixmap = QPixmap()
+        if self._type == "image":
+            side = math.ceil(self._IMAGE_SIZE.width() * self.devicePixelRatioF())
+            self._pixmap, _ = _attachment_thumbnail(self._path, QSize(side, side), square=True)
         self._bg = QColor("#ffffff")
         self._border = QColor("#dde4f0")
         self._icon_bg = QColor("#f3f5f9")
@@ -1949,15 +2001,8 @@ class ComposerAttachmentCard(QWidget):
             image_path = QPainterPath()
             image_path.addRoundedRect(rect.adjusted(1, 1, -1, -1), 10, 10)
             painter.setClipPath(image_path)
-            scaled = self._pixmap.scaled(
-                max(1, int(rect.width())),
-                max(1, int(rect.height())),
-                Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-                Qt.TransformationMode.SmoothTransformation,
-            )
-            x = int(rect.center().x() - scaled.width() / 2)
-            y = int(rect.center().y() - scaled.height() / 2)
-            painter.drawPixmap(x, y, scaled)
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            painter.drawPixmap(rect, self._pixmap, QRectF(self._pixmap.rect()))
             painter.restore()
         elif self._type == "image":
             painter.setPen(self._muted)

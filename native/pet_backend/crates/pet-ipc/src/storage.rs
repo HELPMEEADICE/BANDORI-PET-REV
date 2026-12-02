@@ -103,13 +103,21 @@ impl Storage {
         let file = open(path, true)?;
         let map = {
             let _lock = Lock::exclusive(&file)?;
+            if header.is_some() {
+                // Discard bytes left by a crashed owner before opening a new ring.
+                file.set_len(0)?;
+            }
             file.set_len(size as u64)?;
             // SAFETY: exclusive lease prevents resize/removal by every pet-ipc
             // participant. Data access is serialized by the legacy file lock.
             let mut map = unsafe { MmapMut::map_mut(&file)? };
-            map.fill(0);
             if let Some(header) = header {
+                // Only the header is read until a publisher commits a slot.
+                // Leave the unused payload pages untouched.
                 header.encode(&mut map);
+            } else {
+                // Raw regions can be read in full before any writes.
+                map.fill(0);
             }
             map
         };

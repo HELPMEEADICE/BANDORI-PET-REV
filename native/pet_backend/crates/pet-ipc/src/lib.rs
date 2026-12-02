@@ -56,7 +56,7 @@ pub struct Queue {
 }
 
 impl Queue {
-    /// Create a zeroed v1 ring, refusing live owners or surviving participants.
+    /// Create an empty v1 ring, refusing live owners or surviving participants.
     /// The caller supplies the legacy queue file path; parents must exist.
     pub fn create(path: &Path, count: u32, size: u32) -> Result<Self> {
         let extent = memory_size(count, size)?;

@@ -45,6 +45,25 @@ fn independent_cursors_overwrite_limits_and_utf8() {
 }
 
 #[test]
+fn recreating_an_abandoned_queue_starts_at_sequence_zero() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("queue");
+    let count = 4;
+    let size = 4096;
+    std::fs::write(&path, vec![0xff; memory_size(count, size).unwrap()]).unwrap();
+
+    let mut writer = Queue::create(&path, count, size).unwrap();
+    let mut reader = Queue::attach(&path, false).unwrap();
+    assert_eq!(reader.cursor(), 0);
+    assert!(reader.read().unwrap().is_empty());
+
+    let payload = "x".repeat(size as usize);
+    writer.publish(&payload).unwrap();
+    assert_eq!(reader.read().unwrap(), [payload]);
+    assert_eq!(reader.dropped_messages(), 0);
+}
+
+#[test]
 fn lifetime_surviving_reader_prevents_recreate_and_final_reader_cleans_up() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("queue");
