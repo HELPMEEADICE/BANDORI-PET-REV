@@ -5,6 +5,11 @@
 #[allow(dead_code)]
 mod role;
 
+#[cfg(target_os = "linux")]
+#[path = "../src/wayland.rs"]
+#[allow(dead_code)]
+mod wayland;
+
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
