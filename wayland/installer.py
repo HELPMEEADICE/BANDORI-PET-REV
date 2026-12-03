@@ -8,6 +8,7 @@ from pathlib import Path
 
 from bandori_core.process_utils import app_base_dir
 from .environment import detect_compositor, is_wayland_session
+from .kwin_rules import RULE_FILE, configure_window_rule, window_rule_installed
 
 
 GNOME_UUID = "bandoripet-wayland@bandoripet"
@@ -23,13 +24,15 @@ def companion_status(env: dict[str, str] | None = None) -> dict:
     compositor = detect_compositor(env)
     home = Path.home()
     gnome_path = home / ".local" / "share" / "gnome-shell" / "extensions" / GNOME_UUID
-    kwin_path = home / ".local" / "share" / "kwin" / "scripts" / KWIN_ID
+    data_home = Path(env.get("XDG_DATA_HOME") or home / ".local" / "share")
+    kwin_path = data_home / "kwin" / "scripts" / KWIN_ID
     bridge_files = list((Path(app_base_dir()) / "wayland" / "_native").glob("_layer_shell*.so"))
     return {
         "wayland_session": is_wayland_session(env),
         "compositor": compositor,
         "gnome_installed": (gnome_path / "extension.js").is_file(),
         "kwin_installed": (kwin_path / "contents" / "code" / "main.js").is_file(),
+        "kwin_rule_installed": compositor == "plasma" and window_rule_installed(env),
         "native_bridge_built": bool(bridge_files),
         "hyprland_permission": (
             "ask"
@@ -94,10 +97,14 @@ def install_companion(compositor: str | None = None) -> tuple[bool, str]:
         )
         if not enabled:
             return False, detail
+        try:
+            configure_window_rule(source / RULE_FILE)
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            return False, f"Could not install the BandoriPet KWin window rule: {exc}"
         if installed_before:
             _run_optional(["qdbus6", "org.kde.KWin", "/Scripting", "unloadScript", KWIN_ID])
         ok, detail = _run_optional(["qdbus6", "org.kde.KWin", "/KWin", "reconfigure"])
-        return ok, detail if not ok else f"Installed and enabled KWin script {KWIN_ID}"
+        return ok, detail if not ok else "Installed the BandoriPet KWin script and window rule"
     if compositor == "hyprland":
         return True, (
             "No companion files are required. Hyprland will ask for cursorpos "
@@ -117,7 +124,7 @@ def remove_companion(compositor: str | None = None) -> tuple[bool, str]:
             shutil.rmtree(target)
         return True, f"Removed {GNOME_UUID}"
     if compositor == "plasma":
-        _run_optional(
+        disabled, detail = _run_optional(
             [
                 "kwriteconfig6",
                 "--file",
@@ -129,11 +136,22 @@ def remove_companion(compositor: str | None = None) -> tuple[bool, str]:
                 "false",
             ]
         )
-        removed, detail = _run_optional(
-            ["kpackagetool6", "--type", "KWin/Script", "--remove", KWIN_ID]
-        )
-        _run_optional(["qdbus6", "org.kde.KWin", "/KWin", "reconfigure"])
-        return removed, detail or f"Removed KWin script {KWIN_ID}"
+        if not disabled:
+            return False, detail
+        if companion_status()["kwin_installed"]:
+            removed, detail = _run_optional(
+                ["kpackagetool6", "--type", "KWin/Script", "--remove", KWIN_ID]
+            )
+            if not removed:
+                return False, detail
+        try:
+            configure_window_rule(None)
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            return False, f"Could not remove the BandoriPet KWin window rule: {exc}"
+        ok, error = _run_optional(["qdbus6", "org.kde.KWin", "/KWin", "reconfigure"])
+        if not ok:
+            return False, error
+        return True, "Removed the BandoriPet KWin script and window rule"
     if compositor == "hyprland":
         return True, "Remove any saved cursorpos permission from hyprland.conf."
     return False, f"No companion is installed for compositor {compositor!r}"

@@ -13,7 +13,7 @@
 
 3. 启动 `python main.py`。在角色行为设置里开启“头部跟随鼠标”，将鼠标移到其他应用上，角色应继续看向鼠标。KDE 使用 KWin 脚本，GNOME 使用 Shell 扩展。GNOME 首次安装后如未加载，注销再登录，然后在“扩展”中启用 BandoriPet。
 
-可用 `--status` 检查安装文件，`--remove` 移除当前桌面的伴侣。KDE 安装器使用 `kpackagetool6`、`kwriteconfig6` 和 `qdbus6`。GNOME 使用 `gnome-extensions`。桌宠本身无需编译 LayerShellQt 桥，旧桥仍可供 Qt 辅助窗口使用。
+可用 `--status` 检查安装文件，`--remove` 移除当前桌面的伴侣。已经安装过 KDE 伴侣的用户，更新后再点一次“安装/修复伴侣”，即可启用窗口规则。KDE 安装器使用 `kpackagetool6`、`kreadconfig6`、`kwriteconfig6` 和 `qdbus6`。GNOME 使用 `gnome-extensions`。桌宠本身无需编译 LayerShellQt 桥，旧桥仍可供 Qt 辅助窗口使用。
 
 如需使用 Qt 辅助窗口的 LayerShellQt 桥，先安装系统 PySide6、Shiboken6、Qt 6 Base、Qt 6 Wayland 和 LayerShellQt 的开发文件，以及 CMake 和 C++17 编译器。在使用系统 PySide6 的虚拟环境中运行：
 
@@ -32,6 +32,8 @@ BANDORIPET_PYTHON="$VIRTUAL_ENV/bin/python" bash installer/linux/wayland/build_n
 | 拖动、位置恢复、程序移动、普通窗口置顶 | 合成器提供和应用桌面坐标 | 合成器提供和应用桌面坐标 |
 | 右键菜单 | 按点击位置放置 Qt 环形菜单 | 按点击位置放置 Qt 环形菜单 |
 | 全屏游戏 | 使用 KWin 的普通置顶层，全屏窗口可能覆盖桌宠 | 游戏置顶使用 Shell 窗口层，锁屏时撤销 |
+
+在 Plasma 上，KWin 窗口规则让角色和环形菜单在显示、点击及拖动时保留其他应用的键盘焦点，同时从任务栏中隐藏这两类窗口。从菜单打开聊天后，聊天窗口可以正常获得焦点并出现在任务栏。移除伴侣时会一并移除 BandoriPet 的窗口规则。
 
 伴侣坐标使用桌面逻辑像素，渲染和模型命中检测使用窗口的实际缩放比例。伴侣停用后，桌宠继续显示，鼠标追踪限于窗口内，拖动交给合成器。该基础模式下，窗口的绝对位置和透明像素穿透受限。其他 Wayland 桌面使用基础模式；原有 Hyprland / Qt 辅助窗口集成可单独配置。
 

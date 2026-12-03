@@ -20,6 +20,8 @@ class BehaviorPageMixin:
             companion = "已安装" if status["gnome_installed"] else "未安装"
         elif compositor == "plasma":
             companion = "已安装" if status["kwin_installed"] else "未安装"
+            if status["kwin_installed"] and not status["kwin_rule_installed"]:
+                companion = "已安装；请点击“安装/修复伴侣”补上窗口规则"
         elif compositor == "hyprland":
             from wayland.types import HYPRLAND_POINTER_CONSENT_KEY
 
@@ -47,7 +49,8 @@ class BehaviorPageMixin:
     def _manage_wayland_companion(self, install: bool):
         from wayland.environment import detect_compositor
 
-        if detect_compositor() == "hyprland":
+        compositor = detect_compositor()
+        if compositor == "hyprland":
             from wayland.types import HYPRLAND_POINTER_CONSENT_KEY
 
             action = "授权" if install else "撤销授权"
@@ -78,10 +81,11 @@ class BehaviorPageMixin:
             self._refresh_wayland_status()
             return
         action = "安装或修复" if install else "移除"
+        components = "KWin 脚本和桌宠窗口规则" if compositor == "plasma" else "桌面伴侣扩展"
         reply = QMessageBox.question(
             self,
             f"{action} Wayland 伴侣",
-            f"将{action}当前合成器的 BandoriPet 用户级伴侣。此操作只修改当前用户的桌面扩展目录，是否继续？",
+            f"将为当前用户{action} BandoriPet 的{components}。是否继续？",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )

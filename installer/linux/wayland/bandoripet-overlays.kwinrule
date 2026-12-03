@@ -1,0 +1,10 @@
+[bandoripet-passive-overlays]
+Description=BandoriPet desktop pet and radial menu
+wmclass=io.github.bandoripet.BandoriPet
+wmclassmatch=1
+title=\\[bandoripet(-native:p[0-9]+:[0-9a-f]{32}|:p[0-9]+:[0-9a-f]{32}:[0-9a-f]+:radial_overlay)\\]
+titlematch=3
+acceptfocus=false
+acceptfocusrule=2
+skiptaskbar=true
+skiptaskbarrule=2
