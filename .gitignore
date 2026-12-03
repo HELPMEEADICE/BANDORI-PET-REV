@@ -39,4 +39,6 @@ config.json.*
 /bandori_core/_pet_ipc*.so
 /bandori_core/_pet_db*.pyd
 /bandori_core/_pet_db*.so
+/bandori_core/_pet_audio*.pyd
+/bandori_core/_pet_audio*.so
 /.cache/

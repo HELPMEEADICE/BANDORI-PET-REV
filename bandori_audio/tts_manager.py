@@ -1,13 +1,12 @@
 import asyncio
 import json
 import io
-import queue
 import re
 import struct
 import threading
 import urllib.error
 import urllib.request
-from collections import deque
+from contextlib import suppress
 
 from PySide6.QtCore import QObject, QThread, QTimer, Signal
 
@@ -19,7 +18,7 @@ from bandori_llm.llm_api_compat import (
 from bandori_llm.llm_thinking import split_thinking_text
 from bandori_core.process_utils import app_base_dir
 from bandori_audio.tts_common import strip_tts_action_tags
-from bandori_audio.tts_realtime import QwenTTSService, TTSInput, decode_pcm_delta
+from bandori_audio.tts_realtime import QWEN_PCM_MEDIA_TYPE, SAMPLE_RATE, QwenTTSService, TTSInput, decode_pcm_delta
 
 
 _DIALOG_GROUPS_KEY = "__groups"
@@ -27,8 +26,6 @@ _DIALOG_GROUPS_KEY = "__groups"
 
 def is_tts_enabled(tts_available: bool, config_manager) -> bool:
     return bool(tts_available and config_manager and config_manager.get("tts_enabled", False))
-_WORD_RE = re.compile(r"[A-Za-z']+")
-_NUMPY_MODULE = None
 _REQUESTS_MODULE = None
 _SOUNDDEVICE_MODULE = None
 _SOUNDFILE_MODULE = None
@@ -37,14 +34,6 @@ _streaming_unavailable_urls: set[str] = set()
 
 def _streaming_failure_is_incompatible(status_code) -> bool:
     return status_code in {400, 404, 405, 406, 415, 422, 501}
-
-
-def _numpy():
-    global _NUMPY_MODULE
-    if _NUMPY_MODULE is None:
-        import numpy as module
-        _NUMPY_MODULE = module
-    return _NUMPY_MODULE
 
 
 def _requests():
@@ -258,108 +247,6 @@ def _translate_to_selected_language(config: dict, text: str, target_language: st
     return strip_tts_action_tags(translated)
 
 
-_VISEME_POSES = {
-    "aa": (0.55, 0.0),
-    "ow": (0.34, -0.72),
-    "iy": (0.28, 0.82),
-    "uw": (0.22, -1.0),
-    "mbp": (0.0, 0.0),
-    "fv": (0.18, 0.32),
-    "neutral": (0.24, 0.0),
-}
-
-
-def _estimate_viseme_units(text: str, language: str = "") -> list[str]:
-    text = str(text or "").strip()
-    if not text:
-        return []
-    language = str(language or "").lower()
-    units: list[str] = []
-    for token in re.findall(r"[A-Za-z']+|[\u3040-\u30ff]+|[\u3400-\u9fff]+|.", text):
-        if not token or token.isspace():
-            continue
-        if _WORD_RE.fullmatch(token):
-            units.extend(_estimate_latin_word_visemes(token.lower()))
-        elif all("\u3040" <= ch <= "\u30ff" for ch in token):
-            units.extend(_estimate_kana_visemes(token))
-        elif any("\u3400" <= ch <= "\u9fff" for ch in token):
-            fallback = "aa" if language in {"chinese", "zh", "中文"} else "neutral"
-            units.extend([fallback] * len(token))
-        elif token in ",，.。!！?？:：;；、~～-":
-            units.append("mbp")
-        else:
-            units.append("neutral")
-    return units
-
-
-def _estimate_latin_word_visemes(word: str) -> list[str]:
-    units: list[str] = []
-    i = 0
-    while i < len(word):
-        pair3 = word[i:i + 3]
-        pair2 = word[i:i + 2]
-        ch = word[i]
-        if pair2 in {"mb", "mp"}:
-            units.append("mbp")
-            i += 2
-            continue
-        if ch in "mbp":
-            units.append("mbp")
-        elif ch in "fv":
-            units.append("fv")
-        elif pair3 in {"you", "yoo"} or pair2 in {"oo", "uu", "ew"}:
-            units.append("uw")
-            i += 3 if pair3 in {"you", "yoo"} else 2
-            continue
-        elif pair2 in {"ow", "oh", "oa", "ou", "aw", "au"}:
-            units.append("ow")
-            i += 2
-            continue
-        elif pair2 in {"ee", "ea", "ie"} or ch in "iy":
-            units.append("iy")
-        elif ch == "u":
-            units.append("uw")
-        elif ch == "o":
-            units.append("ow")
-        elif ch in "ae":
-            units.append("aa")
-        elif ch in "rlwn":
-            units.append("neutral")
-        else:
-            units.append("aa")
-        i += 1
-    return units
-
-
-def _estimate_kana_visemes(text: str) -> list[str]:
-    units: list[str] = []
-    for ch in text:
-        if ch in "まみむめもマミムメモばびぶべぼバビブベボぱぴぷぺぽパピプペポんン":
-            units.append("mbp")
-        elif ch in "ふフゔヴ":
-            units.append("fv")
-        elif ch in "いきぎしじちぢにひびぴみりイキギシジチヂニヒビピミリぇェゃャ":
-            units.append("iy")
-        elif ch in "うくぐすずつづぬぶぷむゆるウクグスズツヅヌブプムユルぅゥゅュ":
-            units.append("uw")
-        elif ch in "おこごそぞとのほぼぽもよろをオコゴソゾトノホボポモヨロヲぉォょョ":
-            units.append("ow")
-        elif ch in "ぁァあかがさざただなはばぱやらわアカガサザタダナハバパヤラワ":
-            units.append("aa")
-        else:
-            units.append("neutral")
-    return units
-
-
-def _estimate_units_per_second(language: str) -> float:
-    language = str(language or "").lower()
-    if language in {"english", "en", "英文"}:
-        return 10.0
-    if language in {"japanese", "ja", "日文"}:
-        return 8.0
-    return 7.0
-
-
 class _CancelableTTSWorker(QThread):
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -449,7 +336,7 @@ class TTSTranslationWorker(_CancelableTTSWorker):
                 self.translated.emit(self.sequence, self.generation, text, self._character)
 
 class TTSRequestWorker(_CancelableTTSWorker):
-    audio_ready = Signal(int, int, bytes, str)
+    audio_ready = Signal(int, int, bytes, str, object)
     error = Signal(str)
 
     def __init__(self, sequence: int, generation: int, text: str | TTSInput, character: str, config: dict, parent=None):
@@ -656,7 +543,7 @@ class TTSRequestWorker(_CancelableTTSWorker):
                 return
             self._realtime_task = (asyncio.get_running_loop(), asyncio.current_task())
         try:
-            await service.stream(self._text_input, language, self._append_prepared_text, self._emit_audio)
+            await service.stream(self._text_input, language, self._append_prepared_text, self._emit_qwen_pcm)
         except asyncio.CancelledError:
             if not self._cancelled.is_set():
                 raise
@@ -667,19 +554,22 @@ class TTSRequestWorker(_CancelableTTSWorker):
     def _append_prepared_text(self, text: str):
         self.prepared_text += text
 
-    def prepare_lip_sync(self, player):
+    def _take_lip_sync_update(self) -> tuple[str, str, bool] | None:
         text = self.prepared_text
         if text == self._lip_sync_text:
-            return
+            return None
         append = bool(self._lip_sync_text and text.startswith(self._lip_sync_text))
         delta = text[len(self._lip_sync_text):] if append else text
-        player.prepare_lip_sync_text(delta, self.prepared_language, append=append)
         self._lip_sync_text = text
+        return delta, self.prepared_language, append
 
     def _emit_audio(self, audio: bytes, media_type: str = "wav"):
         if audio and not self._cancelled.is_set():
             self._audio_emitted = True
-            self.audio_ready.emit(self.sequence, self.generation, audio, media_type)
+            self.audio_ready.emit(self.sequence, self.generation, audio, media_type, self._take_lip_sync_update())
+
+    def _emit_qwen_pcm(self, pcm: bytes):
+        self._emit_audio(pcm, QWEN_PCM_MEDIA_TYPE)
 
     def _run_qwen_http(self, session, service: QwenTTSService, text: str, language: str):
         settings = {"model": service.model, "voice": service.voice, "language_type": language, "text": text}
@@ -707,7 +597,7 @@ class TTSRequestWorker(_CancelableTTSWorker):
                         if line:
                             delta = json.loads(line)["output"]["audio"].get("data")
                             if delta:
-                                self._emit_audio(decode_pcm_delta(delta))
+                                self._emit_qwen_pcm(decode_pcm_delta(delta))
                     return self._audio_emitted
                 audio_id = response.json()["output"]["audio"]["id"]
             finally:
@@ -837,202 +727,91 @@ class TTSPlayer(QObject):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._queue = queue.Queue()
-        self._state_lock = threading.RLock()
+        try:
+            from bandori_core._pet_audio import NativePlayback
+        except ImportError as exc:
+            raise RuntimeError("Rust TTS playback is required. Run: python tools/build_audio.py") from exc
+        self._playback = NativePlayback()
         self._stream = None
-        self._sample_rate = 0
-        self._channels = 1
-        self._current_chunk = None
-        self._current_visemes = ()
-        self._current_pos = 0
-        self._level = 0.0
-        self._mouth_open_base = 0.0
-        self._mouth_form_base = 0.0
-        self._playback_active = False
-        self._pending_visemes: deque[str] = deque()
-        self._pending_language = ""
+        self._stream_format = None
         self._level_timer = QTimer(self)
         self._level_timer.setInterval(33)
         self._level_timer.timeout.connect(self._emit_level)
 
     def stop(self):
-        try:
-            if self._stream is not None:
-                self._stream.stop()
+        if self._stream is not None:
+            with suppress(Exception):
+                self._stream.abort()
+            with suppress(Exception):
                 self._stream.close()
-        except Exception:
-            pass
-        self._stream = None
-        with self._state_lock:
-            self._current_chunk = None
-            self._current_visemes = ()
-            self._current_pos = 0
-            self._level = 0.0
-            self._mouth_open_base = 0.0
-            self._mouth_form_base = 0.0
-            self._playback_active = False
-            self._pending_visemes.clear()
-            self._pending_language = ""
+            self._stream = None
+            self._stream_format = None
+        self._playback.reset()
+        self._level_timer.stop()
         self.level_changed.emit(0.0)
         self.mouth_pose_changed.emit(0.0, 0.0)
-        self._level_timer.stop()
-        with self._queue.mutex:
-            self._queue.queue.clear()
 
-    def prepare_lip_sync_text(self, text: str, language: str = "", *, append: bool = False):
-        with self._state_lock:
-            if not append:
-                self._pending_visemes.clear()
-            self._pending_visemes.extend(_estimate_viseme_units(text, language))
-            self._pending_language = str(language or "")
-
-    def enqueue(self, audio: bytes, media_type: str = "wav"):
+    def enqueue(self, audio: bytes, media_type: str = "wav", lip_sync: tuple[str, str, bool] | None = None):
         if not audio:
             return
+        pcm16 = media_type == QWEN_PCM_MEDIA_TYPE
         try:
-            data, sample_rate = _soundfile().read(io.BytesIO(audio), dtype="float32")
-            _numpy()
+            if pcm16:
+                if len(audio) % 2:
+                    raise ValueError("Incomplete PCM16 sample")
+                data, sample_rate, channels = audio, SAMPLE_RATE, 1
+            else:
+                with _soundfile().SoundFile(io.BytesIO(audio)) as source:
+                    data = bytes(source.buffer_read(dtype="float32"))
+                    sample_rate, channels = source.samplerate, source.channels
         except Exception as exc:
             self.error.emit(f"TTS audio decode failed: {exc}")
             return
-        if data.size == 0:
+        if not data:
             return
-        if data.ndim == 1:
-            data = data.reshape(-1, 1)
-        if self._stream is not None and sample_rate != self._sample_rate:
+
+        if self._stream is not None and self._stream_format != (sample_rate, channels):
             self.stop()
-        if not self._ensure_stream(sample_rate, data.shape[1]):
+        if not self._ensure_stream(sample_rate, channels):
             return
-        with self._state_lock:
-            visemes = self._allocate_chunk_visemes(len(data), sample_rate)
-        self._queue.put_nowait((data, tuple(visemes)))
-        with self._state_lock:
-            self._playback_active = True
-        if not self._level_timer.isActive():
+        if self._playback.enqueue(data, sample_rate, channels, pcm16, lip_sync) and not self._level_timer.isActive():
             self._level_timer.start()
 
-    def _allocate_chunk_visemes(self, frame_count: int, sample_rate: int) -> list[tuple[int, float, float]]:
-        if frame_count <= 0 or sample_rate <= 0:
-            return []
-        duration = frame_count / float(sample_rate)
-        count = max(1, int(round(duration * _estimate_units_per_second(self._pending_language))))
-        raw_units: list[str] = []
-        while self._pending_visemes and len(raw_units) < count:
-            raw_units.append(self._pending_visemes.popleft())
-        if not raw_units:
-            raw_units.append("neutral")
-        per_unit = max(1, frame_count // len(raw_units))
-        result: list[tuple[int, float, float]] = []
-        for index, name in enumerate(raw_units, start=1):
-            end_frame = frame_count if index == len(raw_units) else min(frame_count, per_unit * index)
-            open_value, form_value = _VISEME_POSES.get(name, _VISEME_POSES["neutral"])
-            result.append((end_frame, open_value, form_value))
-        return result
-
     def is_idle(self) -> bool:
-        with self._state_lock:
-            return (
-                not self._playback_active
-                or (
-                    self._queue.empty()
-                    and (self._current_chunk is None or self._current_pos >= len(self._current_chunk))
-                )
-            )
+        return self._playback.is_idle()
 
-    def _ensure_stream(self, sample_rate: int, channels: int):
+    def _ensure_stream(self, sample_rate: int, channels: int) -> bool:
         if self._stream is not None:
             return True
-        self._sample_rate = sample_rate
-        self._channels = max(1, channels)
+
+        def callback(outdata, frames, _time_info, _status):
+            outdata[:] = self._playback.render(frames, channels)
+
+        stream = None
         try:
-            self._stream = _sounddevice().OutputStream(
+            stream = _sounddevice().RawOutputStream(
                 samplerate=sample_rate,
-                channels=self._channels,
+                channels=channels,
                 dtype="float32",
-                callback=self._audio_callback,
+                callback=callback,
                 blocksize=0,
             )
-            self._stream.start()
-            if not self._level_timer.isActive():
-                self._level_timer.start()
-            return True
+            stream.start()
         except Exception as exc:
-            self._stream = None
+            if stream is not None:
+                with suppress(Exception):
+                    stream.close()
             self.error.emit(f"TTS playback failed: {exc}")
             return False
-
-    def _audio_callback(self, outdata, frames, time_info, status):
-        del time_info, status
-        outdata.fill(0)
-        filled = 0
-        with self._state_lock:
-            while filled < frames:
-                if self._current_chunk is None or self._current_pos >= len(self._current_chunk):
-                    try:
-                        self._current_chunk, self._current_visemes = self._queue.get_nowait()
-                    except queue.Empty:
-                        return
-                    self._current_pos = 0
-
-                available = len(self._current_chunk) - self._current_pos
-                take = min(available, frames - filled)
-                chunk = self._current_chunk[self._current_pos:self._current_pos + take]
-                try:
-                    np = _numpy()
-                    rms = float(np.sqrt(np.mean(chunk * chunk)))
-                    peak = float(np.max(np.abs(chunk)))
-                    self._level = max(self._level, min(max(rms * 4.0, peak * 0.35), 0.55))
-                except Exception:
-                    pass
-                self._update_mouth_pose_for_range(self._current_pos, take)
-                if chunk.shape[1] == self._channels:
-                    outdata[filled:filled + take] = chunk
-                elif self._channels == 1:
-                    outdata[filled:filled + take, 0] = chunk[:, 0]
-                else:
-                    outdata[filled:filled + take, :chunk.shape[1]] = chunk
-                self._current_pos += take
-                filled += take
-
-    def _update_mouth_pose_for_range(self, start_frame: int, frame_count: int):
-        if not self._current_visemes:
-            self._mouth_open_base, self._mouth_form_base = _VISEME_POSES["neutral"]
-            return
-        probe = start_frame + max(0, frame_count // 2)
-        for end_frame, open_value, form_value in self._current_visemes:
-            if probe < end_frame:
-                self._mouth_open_base = open_value
-                self._mouth_form_base = form_value
-                return
-        self._mouth_open_base, self._mouth_form_base = self._current_visemes[-1][1:]
+        self._stream = stream
+        self._stream_format = (sample_rate, channels)
+        return True
 
     def _emit_level(self):
-        with self._state_lock:
-            level = self._level
-            self._level *= 0.55
-            if self._mouth_open_base < 0.05:
-                mouth_open = min(level * 0.2, 0.04)
-                mouth_form = 0.0
-            else:
-                activity = min(1.0, level / 0.18) if level > 0.01 else 0.0
-                mouth_open = min(0.55, max(level * 0.9, self._mouth_open_base * activity))
-                mouth_form = self._mouth_form_base * max(0.25, activity) if activity > 0.0 else 0.0
-            done = (
-                self._queue.empty()
-                and (self._current_chunk is None or self._current_pos >= len(self._current_chunk))
-            )
-            playback_active = self._playback_active
-            if done and level < 0.01:
-                self._playback_active = False
-                self._current_chunk = None
-                self._current_visemes = ()
-                self._current_pos = 0
-        if done and level < 0.01:
+        level, mouth_open, mouth_form, finished = self._playback.tick()
+        if finished:
             self._level_timer.stop()
-            self.level_changed.emit(0.0)
-            self.mouth_pose_changed.emit(0.0, 0.0)
-            if playback_active:
-                self.playback_finished.emit()
-            return
         self.level_changed.emit(level)
-        self.mouth_pose_changed.emit(mouth_open, max(-1.0, min(1.0, mouth_form)))
+        self.mouth_pose_changed.emit(mouth_open, mouth_form)
+        if finished:
+            self.playback_finished.emit()

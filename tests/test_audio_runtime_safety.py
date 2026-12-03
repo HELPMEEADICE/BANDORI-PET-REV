@@ -1,12 +1,13 @@
 import os
+import io
+import struct
 import threading
 import tempfile
 import unittest
+import wave
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
-
-import numpy as np
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -15,6 +16,7 @@ from PySide6.QtWidgets import QApplication
 import bandori_audio.asr_manager as asr_manager
 import bandori_audio.tts_manager as tts_manager
 from bandori_audio.tts_manager import TTSPlayer
+from bandori_audio.tts_realtime import QWEN_PCM_MEDIA_TYPE
 
 
 class AudioRuntimeSafetyTest(unittest.TestCase):
@@ -24,32 +26,66 @@ class AudioRuntimeSafetyTest(unittest.TestCase):
 
     def test_tts_does_not_queue_audio_when_output_stream_cannot_start(self):
         player = TTSPlayer()
-        soundfile = SimpleNamespace(read=Mock(return_value=(np.ones(20, dtype="float32"), 16000)))
+        stream = Mock()
+        stream.start.side_effect = OSError("device unavailable")
+        with patch("bandori_audio.tts_manager._sounddevice", return_value=Mock(RawOutputStream=Mock(return_value=stream))):
+            player.enqueue(b"\x00\x01", QWEN_PCM_MEDIA_TYPE)
 
-        with (
-            patch("bandori_audio.tts_manager._soundfile", return_value=soundfile),
-            patch("bandori_audio.tts_manager._numpy", return_value=np),
-            patch.object(player, "_ensure_stream", return_value=False),
-        ):
-            player.enqueue(b"audio", "wav")
-
-        self.assertTrue(player._queue.empty())
+        stream.close.assert_called_once_with()
         self.assertTrue(player.is_idle())
+        self.assertFalse(player._level_timer.isActive())
 
-    def test_tts_releases_completed_decoded_audio_chunk(self):
+    def test_tts_pcm_callback_keeps_viseme_across_packets_and_resets_on_stop(self):
         player = TTSPlayer()
-        player._current_chunk = np.ones((32000, 1), dtype="float32")
-        player._current_visemes = ((32000, 0.5, 0.0),)
-        player._current_pos = len(player._current_chunk)
-        player._playback_active = True
-        player._level = 0.0
+        poses = []
+        player.mouth_pose_changed.connect(lambda opened, form: poses.append((opened, form)))
+        device = Mock()
+        pcm = b"\x00\x10" * 1200
+        with (
+            patch("bandori_audio.tts_manager._sounddevice", return_value=device),
+            patch("bandori_audio.tts_manager._soundfile", side_effect=AssertionError("PCM must bypass decoding")),
+        ):
+            player.enqueue(pcm, QWEN_PCM_MEDIA_TYPE, ("bo", "English", False))
+            player.enqueue(pcm, QWEN_PCM_MEDIA_TYPE)
+            player.enqueue(pcm, QWEN_PCM_MEDIA_TYPE)
 
-        player._emit_level()
+        options = device.RawOutputStream.call_args.kwargs
+        self.assertEqual((24000, 1, "float32"), (options["samplerate"], options["channels"], options["dtype"]))
+        callback = options["callback"]
+        output = bytearray(1200 * 4)
+        for _ in range(3):
+            callback(output, 1200, None, None)
+            self.assertEqual(struct.pack("=f", 0.125) * 1200, output)
+            player._emit_level()
+        self.assertEqual([0.0, 0.0], [form for _, form in poses[:2]])
+        self.assertLessEqual(max(opened for opened, _ in poses[:2]), 0.04)
+        self.assertLess(poses[2][1], -0.5)
 
-        self.assertIsNone(player._current_chunk)
-        self.assertEqual((), player._current_visemes)
-        self.assertEqual(0, player._current_pos)
         self.assertTrue(player.is_idle())
+        player.stop()
+        device.RawOutputStream.return_value.abort.assert_called_once_with()
+        self.assertEqual((0.0, 0.0), poses[-1])
+        self.assertFalse(player._level_timer.isActive())
+        callback(output, 1200, None, None)
+        self.assertEqual(bytes(len(output)), output)
+
+    def test_tts_wav_fallback_reopens_device_for_new_channel_layout(self):
+        player = TTSPlayer()
+        device = Mock(side_effect=[Mock(), Mock()])
+        wav = io.BytesIO()
+        with wave.open(wav, "wb") as writer:
+            writer.setparams((2, 2, 24000, 0, "NONE", "not compressed"))
+            writer.writeframes(struct.pack("<hh", -32768, 16384))
+
+        with patch("bandori_audio.tts_manager._sounddevice", return_value=SimpleNamespace(RawOutputStream=device)):
+            player.enqueue(b"\x00\x00", QWEN_PCM_MEDIA_TYPE)
+            player.enqueue(wav.getvalue(), "wav", ("you", "English", False))
+
+        self.assertEqual([1, 2], [call.kwargs["channels"] for call in device.call_args_list])
+        output = bytearray(16)
+        device.call_args.kwargs["callback"](output, 2, None, None)
+        self.assertEqual((-1.0, 0.5, 0.0, 0.0), struct.unpack("=4f", output))
+        player.stop()
 
     def test_only_protocol_rejections_cache_streaming_incompatibility(self):
         self.assertTrue(tts_manager._streaming_failure_is_incompatible(400))

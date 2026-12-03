@@ -9,6 +9,8 @@ from urllib.parse import quote, urlsplit
 
 
 SAMPLE_RATE = 24000
+QWEN_PCM_MEDIA_TYPE = "pcm_s16le"
+PCM_WAV_HEADER_SIZE = 44
 _CONTINUOUS_TEXT_LIMIT = 4096
 _PROBE_TIMEOUT = 2
 
@@ -182,10 +184,13 @@ async def _receive_event(websocket, timeout: float) -> dict:
 
 def decode_pcm_delta(delta: str) -> bytes:
     pcm = base64.b64decode(delta, validate=True)
-    if not pcm:
-        return b""
     if len(pcm) % 2:
         raise ValueError("Incomplete PCM16 sample")
+    return pcm
+
+
+def qwen_pcm_as_wav(pcm: bytes) -> bytes:
+    """Wrap Qwen audio for recipients that expect WAV."""
     buffer = io.BytesIO()
     with wave.open(buffer, "wb") as output:
         output.setparams((1, 2, SAMPLE_RATE, 0, "NONE", "not compressed"))

@@ -1527,6 +1527,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "pet-audio"
+version = "0.1.0"
+
+[[package]]
+name = "pet-audio-python"
+version = "0.1.0"
+dependencies = [
+ "pet-audio",
+ "pyo3",
+ "pyo3-build-config",
+]
+
+[[package]]
 name = "pet-behavior"
 version = "0.1.0"
 dependencies = [

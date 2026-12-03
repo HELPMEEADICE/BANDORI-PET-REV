@@ -62,6 +62,10 @@ def validate_db_extension(directory, target, arch):
     return validate_native_extension(directory, target, arch, "_pet_db", "database")
 
 
+def validate_audio_extension(directory, target, arch):
+    return validate_native_extension(directory, target, arch, "_pet_audio", "TTS audio")
+
+
 def validate_native_extension(directory, target, arch, module, label):
     suffix = ".pyd" if target == "windows" else ".so"
     extensions = list(directory.rglob("*" + module + "*" + suffix))
@@ -106,6 +110,7 @@ def validate_build(directory, target, arch):
         raise ValueError(f"Missing pet-assets library: {assets_library}")
     validate_ipc_extension(directory, target, arch)
     validate_db_extension(directory, target, arch)
+    validate_audio_extension(directory, target, arch)
     for name in EXECUTABLES:
         path = directory / (name + (".exe" if target == "windows" else ""))
         with path.open("rb") as binary:

@@ -65,13 +65,12 @@ class TTSStreamText:
 
 
 class SingleShotTTSCallbacksMixin:
-    def _on_tts_audio_ready(self, sequence: int, generation: int, audio: bytes, media_type: str):
+    def _on_tts_audio_ready(self, sequence: int, generation: int, audio: bytes, media_type: str, lip_sync):
         del sequence
         if generation != self._tts_generation or self.sender() is not self._tts_worker:
             return
         if self._tts_worker is not None and self._tts_player is not None:
-            self._tts_worker.prepare_lip_sync(self._tts_player)
-            self._tts_player.enqueue(audio, media_type)
+            self._tts_player.enqueue(audio, media_type, lip_sync)
 
     def _on_tts_error(self, error_msg: str):
         logging.getLogger(type(self).__module__).warning("TTS error: %s", error_msg)

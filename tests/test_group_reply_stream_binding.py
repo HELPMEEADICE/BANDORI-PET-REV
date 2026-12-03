@@ -1,8 +1,13 @@
+import io
 import os
 import unittest
+import wave
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from bandori_audio.tts_realtime import QWEN_PCM_MEDIA_TYPE
 from chat_window.chat_window import ChatWindow, _stream_flush_batch_size
 from chat_window.reply_stream import ReplyStreamBinding
 
@@ -144,6 +149,53 @@ def _stream(generation, character):
 
 
 class GroupReplyStreamBindingTests(unittest.TestCase):
+    def test_qwen_audio_keeps_desktop_pcm_and_companion_wav(self):
+        harness = SimpleNamespace(
+            _tts_generation=4,
+            _tts_playing_sequence=0,
+            _tts_next_play_sequence=0,
+            _tts_active_workers={0: SimpleNamespace(prepared_text="hello")},
+            _tts_destinations={0: "desktop"},
+            _tts_characters={0: "character-a"},
+            _tts_remote_chunk_sequence=0,
+            _cfg={"companion_tts_routing": "both"},
+            _companion_controller=Mock(),
+            _plugin_bridge=Mock(),
+            _tts_player=Mock(),
+            _set_companion_backend_status=Mock(),
+        )
+        pcm = b"\x00\x10"
+        lip_sync = ("hello", "English", False)
+        ChatWindow._on_tts_audio_ready(harness, 0, 4, pcm, QWEN_PCM_MEDIA_TYPE, lip_sync)
+
+        harness._tts_player.enqueue.assert_called_once_with(pcm, QWEN_PCM_MEDIA_TYPE, lip_sync)
+        _, payload = harness._companion_controller.publish_tts_audio.call_args.args
+        self.assertEqual("wav", payload["mediaType"])
+        with wave.open(io.BytesIO(payload["audio"])) as audio:
+            self.assertEqual(pcm, audio.readframes(1))
+        event, metadata = harness._plugin_bridge.notify_event.call_args.args
+        self.assertEqual("tts.audio.ready", event)
+        self.assertEqual(("wav", len(payload["audio"])), (metadata["media_type"], metadata["size"]))
+
+    def test_cancelling_tts_closes_the_playing_characters_mouth(self):
+        harness = _ReplyStreamHarness()
+        harness._tts_generation = 4
+        harness._tts_playing_sequence = 0
+        harness._tts_characters = {0: "character-a"}
+        harness._tts_active_workers = {}
+        harness._tts_translation_workers = {}
+        harness._tts_audio_buffers = {}
+        harness._tts_completed_sequences = set()
+        harness._tts_player = Mock()
+        harness._clear_tts_bubble_highlights = Mock()
+
+        with patch("chat_window.chat_window.publish_lip_sync") as publish:
+            ChatWindow._reset_tts_stream(harness)
+
+        harness._tts_player.stop.assert_called_once_with()
+        publish.assert_called_once_with("character-a", 0.0, 0.0)
+        self.assertEqual(5, harness._tts_generation)
+
     def test_large_stream_backlogs_are_drained_in_bounded_adaptive_batches(self):
         self.assertEqual(4, _stream_flush_batch_size(6))
         self.assertEqual(13, _stream_flush_batch_size(100))

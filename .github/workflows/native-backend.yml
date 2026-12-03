@@ -92,6 +92,7 @@ jobs:
         run: |
           python tools/build_ipc.py --debug
           python tools/build_db.py --debug
+          python tools/build_audio.py --debug
           cargo build --manifest-path native/pet_backend/Cargo.toml -p pet-ipc --example ipc_peer --locked
           cargo build --manifest-path native/pet_backend/Cargo.toml -p pet-ipc --example level_peer --locked
           cargo build --manifest-path native/pet_backend/Cargo.toml -p pet-behavior --example music_trace --locked

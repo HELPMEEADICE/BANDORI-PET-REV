@@ -1,9 +1,7 @@
 import asyncio
 import base64
-import io
 import json
 import threading
-import wave
 from concurrent.futures import Future
 from contextlib import contextmanager
 from unittest.mock import patch
@@ -13,7 +11,7 @@ from aiohttp import web
 
 from bandori_audio.tts_common import TTSStreamText
 from bandori_audio.tts_manager import TTSRequestWorker
-from bandori_audio.tts_realtime import TTSInput
+from bandori_audio.tts_realtime import QWEN_PCM_MEDIA_TYPE, TTSInput
 
 
 _PCM = b"\x01\x02\x03\x04"
@@ -150,12 +148,7 @@ def test_continuous_audio_arrives_before_llm_finishes_and_preserves_deltas():
         {"type": "session.finish"},
     ]
     assert not server.http_requests
-    assert len(audio) == 2
-    for data, media_type in audio:
-        assert media_type == "wav"
-        with wave.open(io.BytesIO(data)) as wav:
-            assert (wav.getframerate(), wav.getnchannels(), wav.getsampwidth()) == (24000, 1, 2)
-            assert wav.readframes(wav.getnframes()) == _PCM
+    assert audio == [(_PCM, QWEN_PCM_MEDIA_TYPE)] * 2
 
 
 def test_continuous_input_opens_a_new_session_at_the_backend_limit():
@@ -187,7 +180,7 @@ def test_missing_capability_or_rejected_session_falls_back_to_semi_streaming(cap
     server = _QwenStub(capabilities, legacy=legacy, websocket_error=websocket_error)
     text_input = TTSInput()
     text_input.append("Hello ")
-    with _serve(server.app) as url, _speak(url, text_input) as (worker, first_audio, _):
+    with _serve(server.app) as url, _speak(url, text_input) as (worker, first_audio, audio):
         assert not first_audio.wait(0.15)
         text_input.append("world!")
         text_input.finish()
@@ -199,8 +192,10 @@ def test_missing_capability_or_rejected_session_falls_back_to_semi_streaming(cap
     assert request["text"] == "Hello world!"
     if legacy:
         assert request["stream_mode"] == "normal"
+        assert audio == [(b"audio", "ogg")]
     else:
         assert request["stream"] is True
+        assert audio == [(_PCM, QWEN_PCM_MEDIA_TYPE)]
 
 
 @pytest.mark.parametrize("inference_fails", [False, True])
@@ -222,3 +217,23 @@ def test_stream_text_preserves_whitespace_and_filters_split_metadata():
     cleaner = TTSStreamText()
     chunks = ['Hello [smi', 'le]wor', 'ld { "web_search_', 'sources" : ', '[{"title":"ref"}', ']} again!']
     assert "".join(cleaner.append(chunk) for chunk in chunks) == "Hello world  again!"
+
+
+def test_audio_signals_capture_lip_text_at_emission_and_skip_cancelled_audio():
+    worker = TTSRequestWorker(2, 3, "Hello", "kasumi", {})
+    worker.prepared_language = "English"
+    audio = []
+    worker.audio_ready.connect(lambda *args: audio.append(args))
+    worker._append_prepared_text("Hello")
+    worker._emit_qwen_pcm(_PCM)
+    worker._append_prepared_text(" world")
+    worker._emit_qwen_pcm(_PCM)
+    worker._emit_qwen_pcm(_PCM)
+    worker.cancel()
+    worker._emit_qwen_pcm(_PCM)
+
+    assert audio == [
+        (2, 3, _PCM, QWEN_PCM_MEDIA_TYPE, ("Hello", "English", False)),
+        (2, 3, _PCM, QWEN_PCM_MEDIA_TYPE, (" world", "English", True)),
+        (2, 3, _PCM, QWEN_PCM_MEDIA_TYPE, None),
+    ]

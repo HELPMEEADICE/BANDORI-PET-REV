@@ -73,7 +73,7 @@ from bandori_llm.token_usage import (
 )
 from bandori_audio.tts_common import TTSStreamText, clean_tts_payload, should_stream_tts_input
 from bandori_audio.tts_manager import TTSPlayer, TTSRequestWorker, TTSTranslationWorker, flush_tts_sentence, is_tts_enabled
-from bandori_audio.tts_realtime import TTSInput
+from bandori_audio.tts_realtime import PCM_WAV_HEADER_SIZE, QWEN_PCM_MEDIA_TYPE, TTSInput, qwen_pcm_as_wav
 from .chat_window_base import ChatWindowMixin
 _TTS_AVAILABLE = True
 
@@ -453,7 +453,7 @@ class ChatWindow(ChatWindowMixin, QWidget):
         self._tts_queue: list[tuple[int, str | TTSInput, str]] = []
         self._tts_active_workers: dict[int, TTSRequestWorker] = {}
         self._tts_translation_workers: dict[int, TTSTranslationWorker] = {}
-        self._tts_audio_buffers: dict[int, list[tuple[bytes, str]]] = {}
+        self._tts_audio_buffers: dict[int, list[tuple[bytes, str, tuple[str, str, bool] | None]]] = {}
         self._tts_bubbles: dict[int, MessageBubble] = {}
         self._tts_characters: dict[int, str] = {}
         self._tts_destinations: dict[int, str] = {}
@@ -6973,6 +6973,7 @@ class ChatWindow(ChatWindowMixin, QWidget):
         return is_tts_enabled(_TTS_AVAILABLE, self._cfg)
 
     def _reset_tts_stream(self, stop_player: bool = True):
+        playing_character = self._tts_characters.get(self._tts_playing_sequence)
         remote_target = str(getattr(self, "_tts_remote_target", "") or "")
         controller = getattr(self, "_companion_controller", None)
         if remote_target and controller is not None:
@@ -7010,6 +7011,8 @@ class ChatWindow(ChatWindowMixin, QWidget):
         self._tts_playing_sequence = None
         if stop_player:
             self._tts_player.stop()
+        if playing_character:
+            publish_lip_sync(playing_character, 0.0, 0.0)
 
     def _enqueue_tts_text(self, text: str, character: str):
         if self._tts_input is not None:
@@ -7155,22 +7158,22 @@ class ChatWindow(ChatWindowMixin, QWidget):
             return
         self._tts_translation_workers.pop(sequence, None)
 
-    def _on_tts_audio_ready(self, sequence: int, generation: int, audio: bytes, media_type: str):
+    def _on_tts_audio_ready(self, sequence: int, generation: int, audio: bytes, media_type: str, lip_sync):
         if generation != self._tts_generation or sequence not in self._tts_active_workers:
             return
         self._set_companion_backend_status("tts")
         worker = self._tts_active_workers.get(sequence)
         destination = str(self._tts_destinations.get(sequence, "desktop") or "desktop")
+        pcm16 = media_type == QWEN_PCM_MEDIA_TYPE
+        published_media_type = "wav" if pcm16 else media_type
         bridge = None if destination.startswith("android:") else getattr(self, "_plugin_bridge", None)
         if bridge is not None:
             bridge.notify_event("tts.audio.ready", {
                 "sequence": sequence,
                 "character": self._tts_characters.get(sequence, ""),
-                "media_type": media_type,
-                "size": len(audio),
+                "media_type": published_media_type,
+                "size": len(audio) + (PCM_WAV_HEADER_SIZE if pcm16 else 0),
             })
-        if worker is not None:
-            worker.prepare_lip_sync(self._tts_player)
         routing = str(self._cfg.get("companion_tts_routing", "origin") or "origin") if self._cfg else "origin"
         remote_device = destination.split(":", 1)[1] if destination.startswith("android:") else ""
         controller = getattr(self, "_companion_controller", None)
@@ -7185,8 +7188,8 @@ class ChatWindow(ChatWindowMixin, QWidget):
             controller.publish_tts_audio(remote_device, {
                 "streamId": stream_id,
                 "chunkSequence": chunk_sequence,
-                "audio": audio,
-                "mediaType": media_type,
+                "audio": qwen_pcm_as_wav(audio) if pcm16 else audio,
+                "mediaType": published_media_type,
                 "characterId": self._tts_characters.get(sequence, ""),
                 "text": getattr(worker, "prepared_text", "") if worker is not None else "",
             })
@@ -7199,9 +7202,9 @@ class ChatWindow(ChatWindowMixin, QWidget):
                 self._tts_playing_sequence = sequence
                 self._set_tts_bubble_playing(sequence)
             if self._tts_playing_sequence == sequence:
-                self._tts_player.enqueue(audio, media_type)
+                self._tts_player.enqueue(audio, media_type, lip_sync)
                 return
-        self._tts_audio_buffers.setdefault(sequence, []).append((audio, media_type))
+        self._tts_audio_buffers.setdefault(sequence, []).append((audio, media_type, lip_sync))
 
     def _on_tts_error(self, error_msg: str):
         self._set_companion_backend_status("tts", error_msg)
@@ -7252,8 +7255,8 @@ class ChatWindow(ChatWindowMixin, QWidget):
             if self._tts_playing_sequence not in self._tts_completed_sequences or not self._tts_player.is_idle():
                 return
             sequence = self._tts_playing_sequence
-            for audio, media_type in self._tts_audio_buffers.pop(sequence, []):
-                self._tts_player.enqueue(audio, media_type)
+            for chunk in self._tts_audio_buffers.pop(sequence, []):
+                self._tts_player.enqueue(*chunk)
             if not self._tts_player.is_idle():
                 return
             self._tts_completed_sequences.remove(sequence)
@@ -7262,6 +7265,8 @@ class ChatWindow(ChatWindowMixin, QWidget):
             self._set_tts_bubble_playing(None)
             self._tts_bubbles.pop(sequence, None)
             character = self._tts_characters.pop(sequence, "")
+            if character:
+                publish_lip_sync(character, 0.0, 0.0)
             destination = self._tts_destinations.pop(sequence, "desktop")
             bridge = None if destination.startswith("android:") else getattr(self, "_plugin_bridge", None)
             if bridge is not None:
@@ -7279,8 +7284,8 @@ class ChatWindow(ChatWindowMixin, QWidget):
             return
         self._tts_playing_sequence = self._tts_next_play_sequence
         self._set_tts_bubble_playing(self._tts_playing_sequence)
-        for audio, media_type in buffers:
-            self._tts_player.enqueue(audio, media_type)
+        for chunk in buffers:
+            self._tts_player.enqueue(*chunk)
 
     def emit_action_for_ipc(self, character: str, action: str):
         publish_action(character, action)
