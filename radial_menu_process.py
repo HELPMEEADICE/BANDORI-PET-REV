@@ -62,6 +62,10 @@ def _item_color(item: dict) -> QColor | None:
 
 
 def _menu_position(payload: dict) -> QPoint:
+    if payload.get("coordinate_space") == "output_center":
+        screen = next((s for s in QGuiApplication.screens() if s.name() == payload.get("screen_name")),
+                      QGuiApplication.primaryScreen())
+        return screen.availableGeometry().center() if screen else QPoint()
     x, y = float(payload.get("x", 0)), float(payload.get("y", 0))
     if payload.get("coordinate_space") != "native_physical":
         # Legacy Qt callers and AppKit already supply desktop logical points.
@@ -163,6 +167,15 @@ def main():
     app.setApplicationName(f"{APP_NAME}-RadialMenu")
     app.setOrganizationName(APP_NAME)
     app.setQuitOnLastWindowClosed(False)
+    surface_controller = None
+    if app.platformName().startswith("wayland"):
+        from bandori_core.app_info import WAYLAND_APP_ID
+        from wayland.controller import create_surface_controller
+        from wayland.types import StackMode
+
+        app.setDesktopFileName(WAYLAND_APP_ID)
+        surface_controller = create_surface_controller(app)
+        app.aboutToQuit.connect(surface_controller.close)
 
     import bandori_platform.macos_patch as macos_patch
     macos_patch.hide_dock_icon_if_needed()
@@ -236,6 +249,8 @@ def main():
                 pass
             menu.deleteLater()
         menu = new_menu
+        if surface_controller is not None:
+            menu.set_surface_controller(surface_controller, StackMode.GAME_OVERLAY)
         menu.closed.connect(on_menu_closed)
         menu.lock_toggled.connect(on_lock_toggled)
 

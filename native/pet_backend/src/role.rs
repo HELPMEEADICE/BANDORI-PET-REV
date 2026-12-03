@@ -54,7 +54,6 @@ struct DragState {
     press_cursor_global: (f32, f32),
     /// Window position when the drag started.
     press_window: (i32, i32),
-    #[cfg(target_os = "macos")]
     press_scale: f64,
     moved: bool,
     total: (f32, f32),
@@ -62,6 +61,8 @@ struct DragState {
 
 /// One role window and everything it owns.
 pub struct Role {
+    #[cfg(target_os = "linux")]
+    pub wayland: Option<crate::wayland::Desktop>,
     music: pet_behavior::music::MusicSpring,
     music_scale: f32,
     /// The winit window.
@@ -208,12 +209,26 @@ impl Role {
             .or_else(|| event_loop.available_monitors().next())
             .map(|monitor| monitor.scale_factor())
             .unwrap_or(1.0);
+        #[cfg(target_os = "linux")]
+        let is_wayland =
+            winit::platform::wayland::ActiveEventLoopExtWayland::is_wayland(event_loop);
+        #[cfg(target_os = "linux")]
+        let monitors = if is_wayland {
+            crate::wayland::monitors(event_loop.available_monitors(), dpr)
+        } else {
+            placement::monitors_for_scale(dpr)
+        };
+        #[cfg(not(target_os = "linux"))]
         let monitors = placement::monitors_for_scale(dpr);
         let scale = config.effective_scale_percent();
         let tracking_reference = tracking_reference(scale, dpr);
         let (width, height) = layout.window_size(scale, dpr);
         let primary = monitors.iter().find(|monitor| monitor.is_primary).cloned();
         let mut stored = entry.window_placement.clone();
+        #[cfg(target_os = "linux")]
+        if is_wayland {
+            stored = placement::placement_at_scale(&stored, dpr);
+        }
         #[cfg(target_os = "macos")]
         {
             stored = placement::placement_at_scale(&stored, dpr);
@@ -267,7 +282,15 @@ impl Role {
             // bitmap underneath it can show through as black on Windows 11.
             .with_no_redirection_bitmap(true);
         #[cfg(target_os = "linux")]
-        let attributes = {
+        let wayland = is_wayland.then(crate::wayland::Desktop::new);
+        #[cfg(target_os = "linux")]
+        let attributes = if let Some(desktop) = &wayland {
+            use winit::platform::wayland::WindowAttributesExtWayland;
+            attributes
+                .with_name(crate::wayland::APP_ID, "bandori-pet")
+                .with_inner_size(PhysicalSize::new(width, height).to_logical::<f64>(dpr))
+                .with_title(desktop.title(&format!("{}-{}", entry.character, entry.costume)))
+        } else {
             use winit::platform::x11::{WindowAttributesExtX11, WindowType};
             attributes
                 .with_name("bandori-pet", "BANDORI-PET-LITE")
@@ -362,6 +385,8 @@ impl Role {
         );
 
         let mut role = Self {
+            #[cfg(target_os = "linux")]
+            wayland,
             music: pet_behavior::music::MusicSpring::new(),
             music_scale: 1.0,
             window,
@@ -452,6 +477,10 @@ impl Role {
 
     /// Applies instant-level settings (fps handled by the loop, opacity/quality here).
     pub fn apply_display_settings(&mut self, config: &Config) {
+        #[cfg(target_os = "linux")]
+        if let Some(desktop) = &mut self.wayland {
+            desktop.overlay = config.game_topmost;
+        }
         self.renderer.set_show_fps(config.show_fps);
         self.renderer.set_opacity(config.opacity);
         let quality = config.live2d_quality.resolution_scale();
@@ -481,8 +510,8 @@ impl Role {
         let (x, y, current_width, current_height) = self.window_rect().unwrap_or((
             self.base_position.0,
             self.base_position.1,
-            width,
-            height,
+            self.window.inner_size().width,
+            self.window.inner_size().height,
         ));
         if current_width == width && current_height == height {
             return Ok(());
@@ -490,9 +519,7 @@ impl Role {
         // Keep the bottom-right corner anchored so the pet does not jump off-screen.
         let new_x = x + (current_width as i32 - width as i32);
         let new_y = y + (current_height as i32 - height as i32);
-        let _ = self
-            .window
-            .request_inner_size(PhysicalSize::new(width, height));
+        self.request_size(width, height);
         self.base_position = (new_x, new_y);
         self.set_position(new_x, new_y);
         self.renderer.resize(PhysicalSize::new(width, height), dpr);
@@ -500,8 +527,24 @@ impl Role {
         Ok(())
     }
 
+    fn request_size(&self, width: u32, height: u32) {
+        let size = PhysicalSize::new(width, height);
+        #[cfg(target_os = "linux")]
+        if self.wayland.is_some() {
+            self.window.set_min_inner_size(Some(size));
+            self.window.set_max_inner_size(Some(size));
+        }
+        let _ = self.window.request_inner_size(size);
+    }
+
     /// Window rect `(x, y, width, height)` in physical pixels.
     pub fn window_rect(&self) -> Option<(i32, i32, u32, u32)> {
+        #[cfg(target_os = "linux")]
+        if let Some(desktop) = &self.wayland {
+            let (x, y) = desktop.origin(self.window.scale_factor())?;
+            let size = self.window.inner_size();
+            return Some((x, y, size.width, size.height));
+        }
         #[cfg(windows)]
         if let Some(hwnd) = win32::hwnd_of(&self.window) {
             return win32::window_rect(hwnd);
@@ -518,6 +561,11 @@ impl Role {
 
     /// Moves the window without activating it.
     pub fn set_position(&mut self, x: i32, y: i32) {
+        #[cfg(target_os = "linux")]
+        if let Some(desktop) = &mut self.wayland {
+            desktop.set_position(x, y, self.window.scale_factor());
+            return;
+        }
         #[cfg(windows)]
         if let Some(hwnd) = win32::hwnd_of(&self.window) {
             let (_, _, width, height) = self.window_rect().unwrap_or((
@@ -532,12 +580,43 @@ impl Role {
         self.window.set_outer_position(PhysicalPosition::new(x, y));
     }
 
+    fn monitors(&self) -> Vec<placement::MonitorInfo> {
+        #[cfg(target_os = "linux")]
+        if let Some(desktop) = &self.wayland {
+            return desktop.monitors(self.window.scale_factor());
+        }
+        placement::monitors_for_scale(self.window.scale_factor())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn poll_wayland(&mut self, config: &Config, index: usize) {
+        if !self.wayland.as_mut().is_some_and(|desktop| desktop.poll()) {
+            return;
+        }
+        let dpr = self.window.scale_factor();
+        let saved = placement::placement_at_scale(&self.entry.window_placement, dpr);
+        let _ = self.apply_scale(config, dpr);
+        let size = self
+            .layout
+            .window_size(config.effective_scale_percent(), dpr);
+        let outputs = self.monitors();
+        let initial = placement::resolve_position(&saved, size, &outputs, outputs.first());
+        let offset = if saved.is_unset() {
+            36 * index as i32
+        } else {
+            0
+        };
+        self.base_position = (initial.x - offset, initial.y - offset);
+        self.set_position(self.base_position.0, self.base_position.1);
+        self.record_placement();
+    }
+
     /// Records the current window rect into the placement record.
     pub fn record_placement(&mut self) {
         let Some((x, y, width, height)) = self.window_rect() else {
             return;
         };
-        let monitors = placement::monitors_for_scale(self.window.scale_factor());
+        let monitors = self.monitors();
         let monitor =
             placement::monitor_at(&monitors, (x + width as i32 / 2, y + height as i32 / 2));
         let Some(monitor) = monitor else {
@@ -559,7 +638,7 @@ impl Role {
         let Some((x, y, width, height)) = self.window_rect() else {
             return;
         };
-        let monitors = placement::monitors_for_scale(self.window.scale_factor());
+        let monitors = self.monitors();
         if let Some(monitor) =
             placement::monitor_at(&monitors, (x + width as i32 / 2, y + height as i32 / 2))
         {
@@ -604,6 +683,16 @@ impl Role {
 
     /// Renders one frame.
     pub fn render(&mut self) -> bool {
+        #[cfg(target_os = "linux")]
+        if let Some(desktop) = &mut self.wayland {
+            if self.hidden || self.hide_live2d_model {
+                if !desktop.cleared && !self.renderer.is_fused() {
+                    desktop.cleared = self.renderer.clear_surface().unwrap_or(false);
+                }
+                return false;
+            }
+            desktop.cleared = false;
+        }
         if self.hidden || self.hide_live2d_model || self.renderer.is_fused() {
             return false;
         }
@@ -630,7 +719,7 @@ impl Role {
 
     /// Current cursor position in screen physical pixels.
     pub fn cursor_global(&self) -> Option<(f32, f32)> {
-        global_cursor(&self.window).or_else(|| {
+        self.desktop_cursor().or_else(|| {
             let cursor = self.cursor_local()?;
             let origin = self.window.inner_position().ok()?;
             Some((origin.x as f32 + cursor.0, origin.y as f32 + cursor.1))
@@ -639,6 +728,15 @@ impl Role {
 
     /// Preserve the click's native coordinate space across the Qt IPC boundary.
     pub fn context_menu_position(&self) -> Option<serde_json::Value> {
+        #[cfg(target_os = "linux")]
+        if self.wayland.is_some() {
+            let scale = self.window.scale_factor();
+            if let Some((x, y)) = self.cursor_global() {
+                return Some(serde_json::json!({"x": f64::from(x)/scale, "y": f64::from(y)/scale}));
+            }
+            return Some(serde_json::json!({"coordinate_space": "output_center",
+                "screen_name": self.window.current_monitor().and_then(|m| m.name())}));
+        }
         let (x, y) = self.cursor_global()?;
         #[cfg(target_os = "macos")]
         {
@@ -649,7 +747,7 @@ impl Role {
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let monitors = placement::monitors_for_scale(self.window.scale_factor());
+            let monitors = self.monitors();
             let mut position =
                 serde_json::json!({"x":x, "y":y, "coordinate_space":"native_physical"});
             if let Some(monitor) = placement::monitor_at(&monitors, (x as i32, y as i32)) {
@@ -683,14 +781,14 @@ impl Role {
     pub fn poll_passthrough(&mut self, config: &Config, now_ms: u64) {
         // A click-through window receives no CursorMoved/Entered events. Use the
         // global cursor so it can become interactive again without a 125ms lag.
-        let near = global_cursor(&self.window)
-            .zip(self.window_rect())
-            .is_some_and(|((cx, cy), (x, y, width, height))| {
+        let near = self.desktop_cursor().zip(self.window_rect()).is_some_and(
+            |((cx, cy), (x, y, width, height))| {
                 cx >= x as f32 - 96.0
                     && cy >= y as f32 - 96.0
                     && cx < x as f32 + width as f32 + 96.0
                     && cy < y as f32 + height as f32 + 96.0
-            });
+            },
+        );
         let interval = if near { 16 } else { 125 };
         if self.last_passthrough_poll.elapsed().as_millis() < interval as u128 {
             return;
@@ -765,20 +863,23 @@ impl Role {
             return hit;
         }
         let Some((x, y, ..)) = self.window_rect() else {
+            #[cfg(target_os = "linux")]
+            if self.wayland.is_some() {
+                let _ = self.window.drag_window();
+            }
             return hit;
         };
         // Drag math uses the *global* cursor: moving the window changes the local
         // cursor by the same amount, which would otherwise create a feedback loop
         // that makes the window lag behind the pointer.
-        let press_cursor_global = global_cursor(&self.window).unwrap_or_else(|| {
+        let press_cursor_global = self.desktop_cursor().unwrap_or_else(|| {
             let (wx, wy) = self.base_position;
             (wx as f32 + cursor.0, wy as f32 + cursor.1)
         });
         self.dragging = Some(DragState {
             press_cursor_global,
             press_window: (x, y),
-            #[cfg(target_os = "macos")]
-            press_scale: self.window.scale_factor(),
+            press_scale: self.desktop_scale(),
             moved: false,
             total: (0.0, 0.0),
         });
@@ -787,36 +888,39 @@ impl Role {
     }
 
     /// Handles cursor movement while dragging; returns whether the window moved.
-    pub fn on_cursor_moved_drag(&mut self, cursor: (f32, f32)) -> bool {
-        let Some(global) = global_cursor(&self.window) else {
+    pub fn on_cursor_moved_drag(&mut self) -> bool {
+        if self.dragging.is_none() {
+            return false;
+        }
+        let Some(global) = self.desktop_cursor() else {
             return false;
         };
+        let scale = self.desktop_scale();
         let Some(drag) = self.dragging.as_mut() else {
             return false;
         };
         // A window's physical desktop coordinates change units as it crosses
-        // between Retina and non-Retina screens. Keep drag deltas in the units
+        // between outputs with different scales. Keep drag deltas in the units
         // captured at the press, then convert the destination to current units.
-        #[cfg(target_os = "macos")]
-        let ratio = self.window.scale_factor() / drag.press_scale;
-        #[cfg(target_os = "macos")]
+        let ratio = scale / drag.press_scale;
         let global = (
             (global.0 as f64 / ratio) as f32,
             (global.1 as f64 / ratio) as f32,
         );
         let dx = global.0 - drag.press_cursor_global.0;
         let dy = global.1 - drag.press_cursor_global.1;
+        if drag.total == (dx, dy) {
+            return false;
+        }
         drag.total = (dx, dy);
         if dx * dx + dy * dy >= 16.0 {
             drag.moved = true;
         }
         if !drag.moved {
-            let _ = cursor;
             return false;
         }
         let new_x = drag.press_window.0 + dx.round() as i32;
         let new_y = drag.press_window.1 + dy.round() as i32;
-        #[cfg(target_os = "macos")]
         let (new_x, new_y) = (
             (new_x as f64 * ratio).round() as i32,
             (new_y as f64 * ratio).round() as i32,
@@ -852,7 +956,8 @@ impl Role {
         // Window events stop outside the window and while it is click-through.
         // Sample the screen cursor every tick, keeping out-of-bounds local
         // coordinates so head tracking still sees targets beyond the window.
-        let cursor_local = global_cursor(&self.window)
+        let cursor_local = self
+            .desktop_cursor()
             .zip(self.window_rect())
             .map(|((cx, cy), (x, y, ..))| (cx - x as f32, cy - y as f32))
             .or(self.cursor);
@@ -926,7 +1031,10 @@ impl Role {
                     self.model.play_motion(&name);
                 }
             }
-            Command::SetDrag(x, y) => self.model.set_drag(*x, *y),
+            Command::SetDrag(x, y) => {
+                tracing::trace!(x, y, "model gaze target");
+                self.model.set_drag(*x, *y);
+            }
             Command::MoveWindow(x, y) => {
                 if !self.dragging.as_ref().is_some_and(|drag| drag.moved) {
                     self.set_position(*x, *y);
@@ -949,7 +1057,7 @@ impl Role {
         if self.hide_live2d_model || self.hidden || config.opacity <= 0.0 {
             return (true, false);
         }
-        let Some(global) = global_cursor(&self.window) else {
+        let Some(global) = self.desktop_cursor() else {
             return (false, self.cursor.is_some());
         };
         let Some((x, y, width, height)) = self.window_rect() else {
@@ -1021,6 +1129,14 @@ impl Role {
 
     /// Current monitor bounds in physical pixels: `(left, top, right, bottom)`.
     pub fn screen_bounds(&self) -> (f32, f32, f32, f32) {
+        #[cfg(target_os = "linux")]
+        if let Some(bounds) = self
+            .wayland
+            .as_ref()
+            .and_then(|desktop| desktop.screen_bounds(self.center(), self.window.scale_factor()))
+        {
+            return bounds;
+        }
         let monitor = self
             .window
             .current_monitor()
@@ -1174,9 +1290,7 @@ impl Role {
             width,
             height,
         ));
-        let _ = self
-            .window
-            .request_inner_size(PhysicalSize::new(width, height));
+        self.request_size(width, height);
         self.set_position(
             x + old_width as i32 - width as i32,
             y + old_height as i32 - height as i32,
@@ -1189,8 +1303,13 @@ impl Role {
         for command in self.behavior.start(0.0) {
             self.apply_command(&command);
         }
-        self.window
-            .set_title(&format!("{}-{}", self.character, self.costume));
+        let title = format!("{}-{}", self.character, self.costume);
+        #[cfg(target_os = "linux")]
+        let title = self
+            .wayland
+            .as_ref()
+            .map_or_else(|| title.clone(), |desktop| desktop.title(&title));
+        self.window.set_title(&title);
         self.renderer.resize(PhysicalSize::new(width, height), dpr);
         self.record_placement();
         info!(character = %entry.character, costume = %entry.costume, "model hot-swapped");
@@ -1241,26 +1360,40 @@ impl Role {
         let size = self.window.inner_size();
         (size.width, size.height)
     }
-}
 
-fn global_cursor(window: &Window) -> Option<(f32, f32)> {
-    #[cfg(not(target_os = "macos"))]
-    let _ = window;
-    #[cfg(windows)]
-    {
-        win32::cursor_position()
+    /// Physical units per point in the compositor's global coordinate space.
+    fn desktop_scale(&self) -> f64 {
+        #[cfg(target_os = "linux")]
+        if self.wayland.is_some() {
+            return self.window.scale_factor();
+        }
+        if cfg!(target_os = "macos") {
+            self.window.scale_factor()
+        } else {
+            1.0
+        }
     }
-    #[cfg(target_os = "macos")]
-    {
-        pet_window::macos::cursor_position(window)
-    }
-    #[cfg(target_os = "linux")]
-    {
-        pet_window::x11::cursor_position()
-    }
-    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-    {
-        None
+
+    fn desktop_cursor(&self) -> Option<(f32, f32)> {
+        #[cfg(windows)]
+        {
+            win32::cursor_position()
+        }
+        #[cfg(target_os = "macos")]
+        {
+            pet_window::macos::cursor_position(&self.window)
+        }
+        #[cfg(target_os = "linux")]
+        {
+            if let Some(desktop) = &self.wayland {
+                return desktop.pointer(self.window.scale_factor());
+            }
+            pet_window::x11::cursor_position()
+        }
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+        {
+            None
+        }
     }
 }
 

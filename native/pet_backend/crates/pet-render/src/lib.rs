@@ -1194,6 +1194,32 @@ impl SceneRenderer {
         result
     }
 
+    /// Wayland xdg-toplevels have no client-controlled visibility flag. Replace
+    /// the last presented buffer once when hiding; keep the surface usable on show.
+    #[cfg(target_os = "linux")]
+    pub fn clear_surface(&mut self) -> Result<bool, RenderError> {
+        let Some(frame) = self.surface.acquire()? else {
+            return Ok(false);
+        };
+        let view = frame.texture.create_view(&Default::default());
+        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        self.gpu.queue.submit([encoder.finish()]);
+        self.gpu.queue.present(frame);
+        Ok(true)
+    }
+
     fn render_inner(&mut self, model: &ModelGpu) -> Result<bool, RenderError> {
         let Some(frame) = self.surface.acquire()? else {
             return Ok(false);

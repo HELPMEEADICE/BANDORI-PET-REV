@@ -1,145 +1,50 @@
-# BandoriPet 原生 Wayland 运行指南
+# BandoriPet 原生 Wayland
 
-BandoriPet 在 Wayland 会话中只使用 Qt Wayland，不再自动设置
-`QT_QPA_PLATFORM=xcb`。如果用户显式设置了 `xcb`，应用会拒绝启动并给出错误，
-以免用户误以为正在使用原生 Wayland。
+在 Wayland 会话启动 `main.py` 后，每个角色使用独立的 Rust / winit 窗口，通过 Vulkan 绘制透明背景。聊天、设置和环形菜单使用 Qt Wayland。在 Plasma 6 和 GNOME Shell 上，桌面伴侣把合成器的鼠标坐标、窗口位置和显示器工作区传给对应的角色进程。
 
-## 能力矩阵
+## 首次运行
 
-| 合成器 | 透明区域穿透 | 绝对定位/恢复 | 全局鼠标注视 | 全屏游戏置顶 |
-|---|---:|---:|---:|---:|
-| Plasma 6 | 是 | LayerShellQt | KWin 脚本 | overlay layer |
-| Hyprland | 是 | LayerShellQt | `cursorpos` 权限 | overlay layer |
-| GNOME 46+ | 是 | GNOME Shell 扩展 | GNOME Shell 扩展 | Shell top window group |
-| 其他 Wayland | 是 | 仅系统拖动 | 仅窗口内 | 尽力而为 |
+1. 安装发行版提供的 Qt 6 Wayland 插件、Vulkan 驱动和 Rust 构建工具。按 [Neocari 构建说明](NEOCARI_BACKEND.md) 构建桌宠和 Python 扩展。使用发行版 PySide6 时，可创建 `python -m venv --system-site-packages .venv` 并在激活后安装 `requirements-linux-wayland.txt`。
+2. 在目标用户的图形会话中，打开“设置 → 角色行为 → Wayland 原生集成”，点击“安装/修复伴侣”。也可以在项目根目录执行以下命令。
 
-锁屏、认证对话框及其他安全界面始终由合成器置于桌宠之上。GNOME 扩展检测到
-锁屏时会主动撤销游戏 overlay。
+   ```sh
+   python installer/linux/wayland/manage_companion.py --install
+   ```
 
-## 1. 使用系统 Qt/PySide6
+3. 启动 `python main.py`。在角色行为设置里开启“头部跟随鼠标”，将鼠标移到其他应用上，角色应继续看向鼠标。KDE 使用 KWin 脚本，GNOME 使用 Shell 扩展。GNOME 首次安装后如未加载，注销再登录，然后在“扩展”中启用 BandoriPet。
 
-LayerShellQt 使用 QtWayland 私有 ABI。Plasma/Hyprland 源码运行环境必须安装
-同一发行版、同一 Qt minor 的以下组件：
+可用 `--status` 检查安装文件，`--remove` 移除当前桌面的伴侣。KDE 安装器使用 `kpackagetool6`、`kwriteconfig6` 和 `qdbus6`。GNOME 使用 `gnome-extensions`。桌宠本身无需编译 LayerShellQt 桥，旧桥仍可供 Qt 辅助窗口使用。
 
-- Python 3 与系统 PySide6；
-- Qt 6 Base 开发包；
-- Qt 6 Wayland 运行时与开发包；
-- LayerShellQt 运行时与开发包；
-- Shiboken6 开发文件、CMake 和 C++17 编译器。
+如需使用 Qt 辅助窗口的 LayerShellQt 桥，先安装系统 PySide6、Shiboken6、Qt 6 Base、Qt 6 Wayland 和 LayerShellQt 的开发文件，以及 CMake 和 C++17 编译器。在使用系统 PySide6 的虚拟环境中运行：
 
-不要在该环境中安装 PyPI 的 `PySide6` wheel。推荐让虚拟环境读取发行版的
-PySide6：
-
-```bash
-python3 -m venv --system-site-packages venv-wayland
-source venv-wayland/bin/activate
-python -m pip install -r requirements-linux-wayland.txt
+```sh
+BANDORIPET_PYTHON="$VIRTUAL_ENV/bin/python" bash installer/linux/wayland/build_native_bridge.sh
 ```
 
-安装完成后先确认 Qt 确实来自系统环境：
+构建脚本校验系统 Qt 与 PySide6 的版本，将扩展放入 `wayland/_native/`。Hyprland 的 Qt 全局鼠标授权可以在 Wayland 设置卡中授予或撤销。
 
-```bash
-python -c 'from PySide6.QtCore import qVersion; import PySide6; print(qVersion(), PySide6.__file__)'
+## 桌面行为
+
+| 功能 | Plasma 6 | GNOME Shell |
+|---|---|---|
+| 透明模型、动画、窗口内鼠标事件 | 原生 Wayland | 原生 Wayland |
+| 窗口外鼠标追踪和悬停、透明像素点击穿透 | KWin 脚本 | Shell 扩展 |
+| 拖动、位置恢复、程序移动、普通窗口置顶 | 合成器提供和应用桌面坐标 | 合成器提供和应用桌面坐标 |
+| 右键菜单 | 按点击位置放置 Qt 环形菜单 | 按点击位置放置 Qt 环形菜单 |
+| 全屏游戏 | 使用 KWin 的普通置顶层，全屏窗口可能覆盖桌宠 | 游戏置顶使用 Shell 窗口层，锁屏时撤销 |
+
+伴侣坐标使用桌面逻辑像素，渲染和模型命中检测使用窗口的实际缩放比例。伴侣停用后，桌宠继续显示，鼠标追踪限于窗口内，拖动交给合成器。该基础模式下，窗口的绝对位置和透明像素穿透受限。其他 Wayland 桌面使用基础模式；原有 Hyprland / Qt 辅助窗口集成可单独配置。
+
+## 验证
+
+在具有模型和桌面伴侣的 Wayland 会话中执行：
+
+```sh
+python tools/smoke_native_backend.py --wayland-companion \
+  --model 'models/kasumi.zst::live_default/model.json' \
+  --output /tmp/bandori-wayland.png
 ```
 
-GNOME 不需要 LayerShellQt 原生桥，但仍需要 Qt 6 Wayland。
+此测试用临时配置启动真实桌宠，清除角色进程的 `DISPLAY`，截图并请求移动窗口，再从合成器返回的位置验证移动。要观察协议，可对独立运行的桌宠启用 `WAYLAND_DEBUG=client`，查看 `xdg_toplevel.set_app_id` 和 `wl_surface.set_input_region`。
 
-## 2. 构建 LayerShellQt 桥
-
-Plasma 6 与 Hyprland 执行：
-
-```bash
-BANDORIPET_PYTHON=venv-wayland/bin/python \
-  bash installer/linux/wayland/build_native_bridge.sh
-```
-
-脚本会：
-
-1. 从当前 PySide6 读取 Qt 版本；
-2. 用 `find_package(Qt6 <版本> EXACT)` 查找系统开发文件；
-3. 链接 `LayerShellQt::Interface`、PySide6 和 Shiboken6；
-4. 将扩展复制到 `wayland/_native/`；
-5. 在当前 Python 中验证编译期与运行期 Qt minor 一致。
-
-版本不匹配时桥接会失败关闭，应用仍可原生 Wayland 启动，但只提供通用降级能力，
-绝不会切回 XWayland。
-
-## 3. 安装合成器伴侣
-
-也可以在“设置 → 角色行为 → Wayland 原生集成”中安装、刷新或移除。设置页执行
-任何修改前都会显示确认框。
-
-命令行状态：
-
-```bash
-python installer/linux/wayland/manage_companion.py --status
-```
-
-安装当前合成器的伴侣：
-
-```bash
-python installer/linux/wayland/manage_companion.py --install
-```
-
-移除：
-
-```bash
-python installer/linux/wayland/manage_companion.py --remove
-```
-
-### Plasma 6
-
-安装器使用 `kpackagetool6` 安装并启用 `bandoripet-wayland` KWin 脚本。脚本只
-识别带有本次进程随机标记、PID 和 BandoriPet 应用 ID 的窗口，并将
-`workspace.cursorPos` 推送到对应进程。窗口定位与置顶仍完全由 layer-shell
-处理。
-
-### GNOME 46+
-
-安装器复制并启用 `bandoripet-wayland@bandoripet`。部分发行版或 Wayland
-会话需要注销并重新登录后扩展才会加载。扩展只管理 PID、随机会话标记和
-surface ID 同时匹配的 BandoriPet 窗口；禁用扩展会恢复 actor 父级、
-`make_above` 和工作区常驻状态。
-
-### Hyprland
-
-不安装合成器插件。桌宠可见且“头部跟随鼠标”开启时，应用最多以 60 Hz 直接
-访问 Hyprland command socket 的 `cursorpos`。应用首次访问前会先显示明确授权
-对话框，也可在 Wayland 状态卡撤销或重新授权；拒绝后桌宠只保留窗口内跟踪并
-平滑回正。若 Hyprland 本身拒绝 command socket，状态卡会保留降级状态。
-
-## 4. 启动和验证
-
-```bash
-unset QT_QPA_PLATFORM
-python main.py
-```
-
-验证 Qt 平台：
-
-```bash
-QT_LOGGING_RULES='qt.qpa.*=true' python main.py
-```
-
-调试协议提交：
-
-```bash
-WAYLAND_DEBUG=client python main.py 2>wayland.log
-```
-
-验收时应满足：
-
-- 设置卡显示 Qt 平台为 `wayland`；
-- 应用进程未加载 `libqxcb.so`；
-- `xlsclients` 中没有 BandoriPet 窗口；
-- 日志中能看到 `wl_surface.set_input_region`；
-- 透明像素的点击到达下层窗口，模型像素仍可拖动和交互；
-- `game_topmost` 在全屏应用上方，而锁屏仍覆盖桌宠。
-
-## 已知降级
-
-- Generic Wayland 没有跨应用的被动全局鼠标协议，因此只在鼠标进入桌宠表面后
-  跟踪，并在 250 ms 无样本后用 300 ms 平滑回正。
-- Generic xdg-shell 不允许客户端恢复任意全局位置，拖动使用
-  `QWindow.startSystemMove()`，重启后不承诺恢复位置。
-- 首版只支持源码运行；Linux cx_Freeze/便携包不包含原生桥或桌面伴侣。
+本版在 Arch Linux 虚拟机的 Plasma 6.8.3 登录会话、125% 缩放下实测了 Kasumi 的显示、窗口外鼠标、透明处点击、拖动、右键环形菜单、隐藏/显示和重启恢复。在同一台机器上另启 GNOME Shell 51.2 和 1280 × 800 虚拟显示器，验证了扩展自动识别、窗口外鼠标采样、模型渲染和窗口定位。

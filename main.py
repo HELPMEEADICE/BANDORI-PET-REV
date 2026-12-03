@@ -125,7 +125,10 @@ def main():
     app = QApplication(sys.argv)
     from wayland.environment import verify_native_wayland_qpa
 
-    verify_native_wayland_qpa(app)
+    if verify_native_wayland_qpa(app):
+        from bandori_core.app_info import WAYLAND_APP_ID
+
+        app.setDesktopFileName(WAYLAND_APP_ID)
     QPixmapCache.setCacheLimit(1024)
 
     import bandori_platform.macos_patch as macos_patch

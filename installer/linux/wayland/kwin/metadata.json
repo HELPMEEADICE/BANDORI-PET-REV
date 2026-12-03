@@ -1,9 +1,9 @@
 {
   "KPlugin": {
     "Id": "bandoripet-wayland",
-    "Name": "BandoriPet Wayland Pointer Bridge",
-    "Description": "Sends KWin global pointer coordinates only to matching BandoriPet processes.",
-    "Version": "1.0.0",
+    "Name": "BandoriPet Wayland Integration",
+    "Description": "Place native BandoriPet windows and provide their desktop pointer coordinates.",
+    "Version": "2.0.0",
     "License": "MIT",
     "Authors": [
       {

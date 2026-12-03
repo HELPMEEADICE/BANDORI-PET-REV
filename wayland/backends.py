@@ -84,8 +84,20 @@ def select_surface_backend(
 ) -> SurfaceBackend:
     if not str(platform_name or "").lower().startswith("wayland"):
         return LegacySurfaceBackend()
-    if compositor in {"plasma", "hyprland"}:
+    if compositor == "hyprland":
         return LayerShellWaylandBackend()
+    if compositor == "plasma":
+        return PlasmaWaylandBackend()
     if compositor == "gnome":
         return GnomeWaylandBackend()
     return GenericWaylandBackend()
+
+
+class PlasmaWaylandBackend(LayerShellWaylandBackend):
+    uses_companion_geometry = True
+
+    def capabilities(self, *, layer_shell_available=False, companion_connected=False,
+                     global_pointer_available=False):
+        geometry = layer_shell_available or companion_connected
+        return WaylandCapabilities(True, geometry, global_pointer_available,
+                                   layer_shell_available, geometry)

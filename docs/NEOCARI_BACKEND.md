@@ -21,7 +21,7 @@ python main.py
 
 Windows 宠物窗口使用 DirectX 12 + DirectComposition，显式使用预乘 alpha 合成；关闭 GPU 加速时使用 DX12 软件适配器。窗口创建时设置 `WS_EX_NOREDIRECTIONBITMAP`，避免透明部分露出黑色窗口底图，并在鼠标穿透、显示和 OBS 样式切换时保留该标志。Vulkan 和普通 DX12 HWND 交换链不能保证 Windows 11 上的透明合成，因此不再用作 Windows 宠物窗口的呈现路径；离屏预览仍可使用 Vulkan。
 
-macOS 使用 Metal。Linux 宠物窗口使用 X11，在 Wayland 会话中需要 XWayland；原来的 Qt layer-shell 宠物窗口不参与渲染。原生 Wayland 窗口定位与层级协议尚未接入 Rust 后端。此处与原来的 [Qt Wayland 指南](WAYLAND_NATIVE.md) 不同，应以本文为准。
+macOS 使用 Metal。Linux 采用 Vulkan，随桌面会话选择 Wayland 或 X11。Plasma 6 和 GNOME Shell 的桌面伴侣向 Rust 桌宠提供全局鼠标和窗口几何。安装与验证步骤见 [Wayland 运行指南](WAYLAND_NATIVE.md)。
 
 macOS 在请求首帧之前先以不抢焦点的方式显示透明窗口。当前锁定的 wgpu Metal 后端会拒绝为尚未显示的窗口获取 drawable，因此不能套用 Windows 的“首帧成功后才显示”顺序。窗口暂时被遮挡、AppKit 可见状态尚未更新或获取帧超时时，跳过该帧并继续重试，不计入渲染失败熔断；主动隐藏的角色停止绘制，恢复显示后继续渲染。
 

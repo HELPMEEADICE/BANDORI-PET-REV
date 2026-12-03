@@ -7,6 +7,7 @@ import json
 import uuid
 
 from PySide6.QtCore import QObject, QPoint, QProcess, QRect, QTimer
+from PySide6.QtGui import QGuiApplication
 
 from bandori_core.ipc_bus import radial_command_queue_key, radial_event_queue_key
 from bandori_core.process_utils import app_base_dir, process_program_and_args
@@ -24,6 +25,7 @@ class NativePetServices(QObject):
         self._menus = {}
         self._chats = {}
         self._overlays = {}
+        self._surface_controller = None
         self._plugin_bridge = None
         from bandori_audio.music_bounce import NativeMusicService
         self._music = NativeMusicService(self, self._music_source_changed)
@@ -202,6 +204,13 @@ class NativePetServices(QObject):
         if overlay is None:
             from bandori_chat.compact_ai_window import CompactAIWindow
             overlay = CompactAIWindow(char, self.manager, self.cfg)
+            if isinstance(self.parent(), QGuiApplication) and self.parent().platformName().startswith("wayland"):
+                from wayland.controller import create_surface_controller
+                from wayland.types import StackMode
+
+                if self._surface_controller is None:
+                    self._surface_controller = create_surface_controller(self)
+                overlay.attach_surface_controller(self._surface_controller, StackMode.TOP)
             overlay.action_triggered.connect(lambda action, c=char: self.broadcast(f"ACTION\t{c}\t{action}"))
             self._overlays[char] = overlay
         self._position_overlay(char, overlay)
@@ -211,6 +220,9 @@ class NativePetServices(QObject):
         pos = self.roles.get(char, {}).get("position", {})
         x, y = int(pos.get("x", 100)), int(pos.get("y", 100))
         w, h = int(pos.get("w", 400)), int(pos.get("h", 0))
+        scale = pos.get("wayland_scale")
+        if isinstance(scale, (int, float)) and scale > 0:
+            x, y, w, h = (round(value / scale) for value in (x, y, w, h))
         default = QPoint(x + w // 2 - overlay.width() // 2, max(0, y - overlay.height() - 8))
         overlay.place_near_pet(QRect(x, y, w, h), default)
 
@@ -405,6 +417,8 @@ class NativePetServices(QObject):
         self._music.close()
         for overlay in self._overlays.values(): overlay.close()
         self._overlays.clear()
+        if self._surface_controller is not None:
+            self._surface_controller.close()
         for state in list(self._menus.values()):
             state["commands"].publish("QUIT")
             process = state["process"]

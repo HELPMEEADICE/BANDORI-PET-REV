@@ -10,6 +10,8 @@ const DBUS_PATH = '/io/github/bandoripet/PetWayland1';
 const DBUS_INTERFACE = 'io.github.bandoripet.PetWayland1';
 const APP_ID = 'io.github.bandoripet.BandoriPet';
 const MARKER = /\[bandoripet:(p\d+):([0-9a-f]+):([0-9a-f]+):([a-z_]+)\]/;
+const NATIVE = /\[bandoripet-native:(p\d+):([0-9a-f]{32})\]/;
+const NATIVE_IFACE = 'io.github.bandoripet.NativePet1';
 
 const INTROSPECTION = `
 <node>
@@ -62,10 +64,11 @@ export default class BandoriPetWaylandExtension extends Extension {
         this._peerTokens = new Map();
         this._signals = [];
         this._lastPointerAt = 0;
+        this._nativeTimer = 0;
 
         this._signals.push([
-            global.display,
-            global.display.connect('window-created', (_display, window) => this._trackWindow(window)),
+            global.window_manager,
+            global.window_manager.connect('map', (_manager, actor) => this._trackWindow(actor.metaWindow)),
         ]);
         this._signals.push([
             global.stage,
@@ -80,6 +83,9 @@ export default class BandoriPetWaylandExtension extends Extension {
     }
 
     disable() {
+        if (this._nativeTimer)
+            GLib.Source.remove(this._nativeTimer);
+        this._nativeTimer = 0;
         for (const [object, id] of this._signals)
             object.disconnect(id);
         this._signals = [];
@@ -96,7 +102,9 @@ export default class BandoriPetWaylandExtension extends Extension {
     }
 
     _trackWindow(window) {
-        const match = MARKER.exec(String(window.get_title() || ''));
+        const title = String(window.get_title() || '');
+        const native = NATIVE.exec(title);
+        const match = native || MARKER.exec(title);
         if (!match)
             return;
         const markerPid = Number(match[1].slice(1));
@@ -107,13 +115,17 @@ export default class BandoriPetWaylandExtension extends Extension {
             ![gtkApplicationId, wmClass].some(value => value.toLowerCase() === APP_ID.toLowerCase())
         )
             return;
-        const service = `io.github.bandoripet.PetWayland.${match[1]}`;
+        const service = `io.github.bandoripet.${native ? 'NativePet' : 'PetWayland'}.${match[1]}`;
+        if (this._windows.has(native ? service : match[3]))
+            return;
         const frame = window.get_frame_rect();
         const record = {
             window,
             service,
             token: match[2],
-            surfaceId: match[3],
+            surfaceId: native ? service : match[3],
+            native: Boolean(native),
+            busy: false,
             role: match[4],
             originalParent: null,
             originalAbove: window.is_above(),
@@ -124,14 +136,68 @@ export default class BandoriPetWaylandExtension extends Extension {
         this._windows.set(record.surfaceId, record);
         window.make_above();
         window.stick();
-        this._ensureProxy(record);
-        this._signals.push([
-            window,
-            window.connect('unmanaged', () => {
-                this._restoreWindow(record);
-                this._windows.delete(record.surfaceId);
-            }),
-        ]);
+        if (native) {
+            if (!this._nativeTimer)
+                this._nativeTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 32, () => this._syncNative());
+        } else {
+            this._ensureProxy(record);
+        }
+        record.unmanaged = window.connect('unmanaged', () => {
+            this._windows.delete(record.surfaceId);
+            if (![...this._windows.values()].some(w => w.service === service)) {
+                this._proxies.delete(service);
+                this._peerTokens.delete(service);
+            }
+        });
+    }
+
+    _syncNative() {
+        const records = [...this._windows.values()].filter(w => w.native);
+        if (!records.length) {
+            this._nativeTimer = 0;
+            return GLib.SOURCE_REMOVE;
+        }
+        if (Main.sessionMode.isLocked)
+            return GLib.SOURCE_CONTINUE;
+        const [x, y] = global.get_pointer();
+        const rect = r => [r.x, r.y, r.width, r.height];
+        const workspace = global.workspace_manager.get_active_workspace();
+        const outputs = Main.layoutManager.monitors.map(m => ({
+            name: global.display.get_monitor_plug_name?.(m.index) ?? String(m.index),
+            geometry: rect(m), work: rect(workspace.get_work_area_for_monitor(m.index)),
+        }));
+        const layout = JSON.stringify(outputs);
+        for (const record of records) {
+            if (record.busy)
+                continue;
+            record.busy = true;
+            const frame = record.window.get_frame_rect();
+            const sample = JSON.stringify({sample: [x, y, frame.x, frame.y],
+                outputs: layout === record.layout ? null : outputs});
+            Gio.DBus.session.call(record.service, '/io/github/bandoripet/NativePet1',
+                NATIVE_IFACE, 'Exchange', new GLib.Variant('(ss)', [record.token, sample]),
+                new GLib.VariantType('(s)'), Gio.DBusCallFlags.NO_AUTO_START, 500, null, (bus, response) => {
+                    record.busy = false;
+                    if (this._windows.get(record.surfaceId) !== record)
+                        return;
+                    try {
+                        const [json] = bus.call_finish(response).deepUnpack();
+                        if (!json)
+                            return;
+                        record.layout = layout;
+                        const state = JSON.parse(json);
+                        if (state.position)
+                            record.window.move_frame(false, ...state.position);
+                        record.stackMode = state.overlay ? 'game_overlay' : 'top';
+                        this._setOverlay(record, state.overlay && !Main.sessionMode.isLocked);
+                    } catch (e) {
+                        // The role can close while the request is in flight.
+                        if (!e.matches?.(Gio.DBusError, Gio.DBusError.SERVICE_UNKNOWN))
+                            console.debug(`BandoriPet: ${e.message}`);
+                    }
+                });
+        }
+        return GLib.SOURCE_CONTINUE;
     }
 
     _ensureProxy(record) {
@@ -192,13 +258,16 @@ export default class BandoriPetWaylandExtension extends Extension {
         if (!actor)
             return;
         if (enabled && !record.overlay) {
+            const group = global.compositor?.get_top_window_group?.() ?? global.top_window_group;
+            if (!group)
+                return;
             record.originalParent = actor.get_parent();
             if (record.originalParent)
                 record.originalParent.remove_child(actor);
-            global.top_window_group.add_child(actor);
+            group.add_child(actor);
             record.overlay = true;
         } else if (!enabled && record.overlay) {
-            global.top_window_group.remove_child(actor);
+            actor.get_parent()?.remove_child(actor);
             if (record.originalParent)
                 record.originalParent.add_child(actor);
             record.originalParent = null;
@@ -216,6 +285,10 @@ export default class BandoriPetWaylandExtension extends Extension {
     }
 
     _restoreWindow(record) {
+        if (record.unmanaged) {
+            record.window.disconnect(record.unmanaged);
+            record.unmanaged = 0;
+        }
         this._setOverlay(record, false);
         try {
             if (!record.originalAbove)
@@ -235,7 +308,7 @@ export default class BandoriPetWaylandExtension extends Extension {
     }
 
     _capturedEvent(event) {
-        if (event.type() !== Clutter.EventType.MOTION)
+        if (Main.sessionMode.isLocked || event.type() !== Clutter.EventType.MOTION)
             return Clutter.EVENT_PROPAGATE;
         const now = GLib.get_monotonic_time();
         if (now - this._lastPointerAt < 16000)

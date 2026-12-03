@@ -31,38 +31,13 @@ class BehaviorPageMixin:
             )
         else:
             companion = "仅基础能力"
-        bridge = "已构建" if status["native_bridge_built"] else "未构建/不需要"
-        input_region = True
-        absolute_placement = (
-            status["native_bridge_built"] and compositor in {"plasma", "hyprland"}
-        ) or (compositor == "gnome" and status["gnome_installed"])
-        global_pointer = (
-            compositor == "plasma" and status["kwin_installed"]
-        ) or (
-            compositor == "gnome" and status["gnome_installed"]
-        )
-        pointer_text = (
-            (
-                "可用"
-                if self._cfg
-                and self._cfg.get(HYPRLAND_POINTER_CONSENT_KEY, False)
-                else "未授权"
+        if compositor in {"plasma", "gnome"}:
+            helper = "KWin 脚本" if compositor == "plasma" else "GNOME Shell 扩展"
+            return (
+                f"Qt 平台：{QApplication.platformName()}　{helper}：{companion}\n"
+                "桌面伴侣运行时支持窗口外鼠标追踪、透明处点击穿透和位置恢复。"
             )
-            if compositor == "hyprland"
-            else ("可用" if global_pointer else "降级")
-        )
-        capability_text = (
-            f"透明输入区域：{'可用' if input_region else '降级'}　"
-            f"绝对定位：{'可用' if absolute_placement else '降级'}　"
-            f"全局鼠标：{pointer_text}　"
-            f"游戏置顶：{'可用' if absolute_placement else '降级'}　"
-            f"多输出：{'可用' if absolute_placement else '降级'}"
-        )
-        return (
-            f"Qt 平台：{QApplication.platformName()}　"
-            f"合成器：{compositor}　伴侣：{companion}　原生桥：{bridge}\n"
-            f"{capability_text}"
-        )
+        return f"Qt 平台：{QApplication.platformName()}　合成器：{compositor}　伴侣：{companion}"
 
     def _refresh_wayland_status(self):
         label = getattr(self, "_wayland_status_label", None)
@@ -132,8 +107,7 @@ class BehaviorPageMixin:
         self._wayland_status_label.setWordWrap(True)
         layout.addWidget(self._wayland_status_label)
         hint = BodyLabel(
-            "Plasma/Hyprland 的完整定位与游戏置顶需要同版本 Qt/LayerShellQt 原生桥；"
-            "Plasma 的全局鼠标与 GNOME 的窗口管理需要显式安装伴侣。拒绝授权时仍保持纯 Wayland 基础模式。",
+            "在 Plasma 和 GNOME 中安装伴侣后，可在角色行为设置中开启头部跟随鼠标。",
             widget,
         )
         hint.setWordWrap(True)

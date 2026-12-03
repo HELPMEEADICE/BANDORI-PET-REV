@@ -52,7 +52,7 @@ QQ群：1033517952
 ### 1. 环境要求
 
 - **Python 3.10+**、**Rust stable**（构建原生后端）；宠物与预览共用 Neocari，Lua 插件继续使用 LuaJIT 2.1
-- Windows、macOS、Linux（宠物窗口使用 X11 / XWayland）
+- Windows、macOS、Linux（原生 Wayland 或 X11）
 - Windows 宠物窗口需要 DirectX 12（支持软件适配器）；Linux 使用 Vulkan，macOS 使用 Metal
 - 宠物进程已使用 Neocari + wgpu 原生渲染，通过共享内存与主程序通信。构建、协议和平台范围见 [Neocari 后端说明](docs/NEOCARI_BACKEND.md)。
 
@@ -130,7 +130,7 @@ python tools/build_audio.py
 
 `tools/build_audio.py` 为当前 Python 构建 TTS 播放和口型同步扩展。更新 Rust 音频代码后需重新运行。
 
-> **Wayland 用户：** 原生宠物后端目前使用 XWayland。设置和聊天仍使用 Qt。宠物窗口不再使用旧版 Qt layer-shell 桥；具体要求见 [Neocari 后端说明](docs/NEOCARI_BACKEND.md)。
+> 在 Plasma 6 或 GNOME 的 Wayland 会话下，桌宠使用 winit 和 Vulkan，设置与聊天使用 Qt Wayland。在“设置 → 角色行为 → Wayland 原生集成”安装桌面伴侣即可使用窗口外鼠标追踪、窗口定位和透明区域点击穿透。详见 [Wayland 运行指南](docs/WAYLAND_NATIVE.md)。
 
 **第三方依赖（从源码编译时需要）：**
 
@@ -311,7 +311,7 @@ Release 标签应为同一版本号或加 `v` 前缀（例如 `v3.2.1`）。手�
 Linux 包基于 Ubuntu 24.04 构建，需要 glibc 2.39+ 和 OpenGL/音频系统库；
 DEB、RPM 会声明依赖，AppImage、tarball 用户需自行安装相应系统库。
 从 Actions 下载 AppImage 后，先执行 `chmod +x BandoriPet-*.AppImage` 再运行。
-Linux 原生 Wayland 桥及桌面伴侣仍需按 [Wayland 指南](docs/WAYLAND_NATIVE.md)
+Linux 桌面伴侣需按 [Wayland 指南](docs/WAYLAND_NATIVE.md)
 从源码安装。macOS 复用现有 ad-hoc 签名及首次打开辅助文件。
 所有安装包均不含模型和用户数据，模型需另行下载。
 

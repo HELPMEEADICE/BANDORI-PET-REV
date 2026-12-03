@@ -21,12 +21,43 @@ from bandori_core.native_pet import native_program_and_args  # noqa: E402
 from bandori_core.shared_memory_ipc import SharedMemoryLineQueue, decode_ipc_envelope, encode_ipc_envelope  # noqa: E402
 
 
+def check_wayland_placement(queues, character):
+    """Exercise the compositor round trip through the production control queues."""
+    target = None
+    sent = 0
+    deadline = time.monotonic() + 6
+    while time.monotonic() < deadline:
+        for raw in queues[0].read_available():
+            command, _, payload = decode_ipc_envelope(raw).line.partition("\t")
+            if command != "PEER_POS":
+                continue
+            position = json.loads(payload)
+            scale = position.get("wayland_scale")
+            if not scale:
+                continue
+            x, y = position["x"], position["y"]
+            if target is None:
+                target = (x - 24 if x > 24 else x + 24, y)
+                request = {"character": character, "command": "position",
+                           "x": target[0], "y": target[1]}
+                queues[3].publish(encode_ipc_envelope(
+                    "smoke", "NATIVE_CONTROL\t" + json.dumps(request), reliable=True))
+                sent = time.monotonic()
+            elif time.monotonic() - sent > 0.5 and max(abs(x - target[0]), abs(y - target[1])) <= scale:
+                print(f"Wayland compositor returned ({x}, {y}) at {scale}×")
+                return
+        time.sleep(0.03)
+    raise RuntimeError("No confirmed Wayland companion placement after requesting a move")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", required=True)
     parser.add_argument("--character", default="kasumi")
     parser.add_argument("--costume", default="smoke-test")
     parser.add_argument("--pixel", action="store_true")
+    parser.add_argument("--wayland-companion", action="store_true",
+                        help="Verify native display and a KDE/GNOME compositor move with DISPLAY unset")
     parser.add_argument("--show-fps", action="store_true")
     parser.add_argument("--output", default=str(ROOT / ".runtime" / "neocari-smoke.png"))
     args = parser.parse_args()
@@ -41,6 +72,8 @@ def main():
             for flag, queue in zip(["--inbound", "--reliable-inbound", "--broadcast", "--control"], queues):
                 arguments[arguments.index(flag) + 1] = str(queue_file_path(queue.key))
             env = os.environ.copy()
+            if args.wayland_companion:
+                env.pop("DISPLAY", None)
             env["BANDORI_PET_SNAPSHOT"] = str(Path(args.output).resolve())
             arguments.extend(["--exit-after", "30"])
             process = subprocess.Popen([program, *arguments], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -69,6 +102,8 @@ def main():
                 time.sleep(0.03)
             if ready is None: raise RuntimeError("native window did not become ready")
             if not captured: raise RuntimeError("native GPU frame capture did not complete")
+            if args.wayland_companion:
+                check_wayland_placement(queues, args.character)
             try:
                 import psutil
             except ImportError:

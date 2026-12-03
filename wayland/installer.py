@@ -73,16 +73,14 @@ def install_companion(compositor: str | None = None) -> tuple[bool, str]:
         return True, f"Installed and enabled {GNOME_UUID}"
     if compositor == "plasma":
         source_dir = source / "kwin"
-        removed, _detail = _run_optional(
-            ["kpackagetool6", "--type", "KWin/Script", "--remove", KWIN_ID]
-        )
-        del removed
+        installed_before = companion_status()["kwin_installed"]
         installed, detail = _run_optional(
-            ["kpackagetool6", "--type", "KWin/Script", "--install", str(source_dir)]
+            ["kpackagetool6", "--type", "KWin/Script",
+             "--upgrade" if installed_before else "--install", str(source_dir)]
         )
         if not installed:
             return False, detail or "kpackagetool6 could not install the KWin script"
-        _run_optional(
+        enabled, detail = _run_optional(
             [
                 "kwriteconfig6",
                 "--file",
@@ -94,8 +92,12 @@ def install_companion(compositor: str | None = None) -> tuple[bool, str]:
                 "true",
             ]
         )
-        _run_optional(["qdbus6", "org.kde.KWin", "/KWin", "reconfigure"])
-        return True, f"Installed and enabled KWin script {KWIN_ID}"
+        if not enabled:
+            return False, detail
+        if installed_before:
+            _run_optional(["qdbus6", "org.kde.KWin", "/Scripting", "unloadScript", KWIN_ID])
+        ok, detail = _run_optional(["qdbus6", "org.kde.KWin", "/KWin", "reconfigure"])
+        return ok, detail if not ok else f"Installed and enabled KWin script {KWIN_ID}"
     if compositor == "hyprland":
         return True, (
             "No companion files are required. Hyprland will ask for cursorpos "

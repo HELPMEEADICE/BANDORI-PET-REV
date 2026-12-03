@@ -5,6 +5,8 @@ mod ipc;
 mod music_service;
 mod music_source;
 mod role;
+#[cfg(target_os = "linux")]
+mod wayland;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -180,6 +182,14 @@ impl App {
         }
         if let Some((x, y, w, h)) = role.window_rect() {
             let payload = json!({"character": self.args.character, "x": x, "y": y, "w": w, "h": h});
+            #[cfg(target_os = "linux")]
+            let payload = {
+                let mut payload = payload;
+                if role.wayland.is_some() {
+                    payload["wayland_scale"] = json!(role.window.scale_factor());
+                }
+                payload
+            };
             let _ = self.bus.send(&format!("PEER_POS\t{payload}"), false);
             if save {
                 let placement = serde_json::to_value(&role.placement).unwrap();
@@ -221,6 +231,17 @@ impl App {
             self.expression_until = Some(Instant::now() + Duration::from_secs(3));
         }
         self.last_interaction = Instant::now();
+    }
+
+    fn update_drag(&mut self) {
+        let Some(role) = &mut self.role else { return };
+        if role.on_cursor_moved_drag() {
+            if let (Some((id, x, y)), Some((nx, ny, ..))) = (&self.drag_start, role.window_rect()) {
+                let payload = json!({"character": self.args.character, "drag_id": id,
+                    "total_dx": nx - x, "total_dy": ny - y});
+                let _ = self.bus.send(&format!("PEER_DRAG\t{payload}"), false);
+            }
+        }
     }
 
     fn handle(&mut self, line: &str) {
@@ -413,9 +434,20 @@ impl App {
                     if let (Some(x), Some(y)) = (payload["x"].as_f64(), payload["y"].as_f64()) {
                         let w = payload["w"].as_f64().unwrap_or(0.0);
                         let h = payload["h"].as_f64().unwrap_or(0.0);
+                        let peer_scale = payload["wayland_scale"].as_f64().filter(|s| *s > 0.);
+                        let ratio = peer_scale
+                            .and_then(|scale| {
+                                self.role
+                                    .as_ref()
+                                    .map(|role| role.window.scale_factor() / scale)
+                            })
+                            .unwrap_or(1.);
                         self.peers.insert(
                             character.into(),
-                            ((x + w * 0.5) as f32, (y + h * 0.5) as f32),
+                            (
+                                ((x + w * 0.5) * ratio) as f32,
+                                ((y + h * 0.5) * ratio) as f32,
+                            ),
                         );
                     }
                 }
@@ -621,14 +653,7 @@ impl ApplicationHandler for App {
             WindowEvent::CursorMoved { position, .. } => {
                 let cursor = (position.x as f32, position.y as f32);
                 role.set_cursor(Some(cursor));
-                if role.on_cursor_moved_drag(cursor) {
-                    if let (Some((id, x, y)), Some((nx, ny, ..))) =
-                        (&self.drag_start, role.window_rect())
-                    {
-                        let payload = json!({"character":self.args.character,"drag_id":id,"total_dx":nx-x,"total_dy":ny-y});
-                        let _ = self.bus.send(&format!("PEER_DRAG\t{payload}"), false);
-                    }
-                }
+                self.update_drag();
             }
             WindowEvent::MouseInput {
                 state,
@@ -674,6 +699,13 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        #[cfg(target_os = "linux")]
+        if let Some(role) = self.role.as_mut().filter(|role| role.wayland.is_some()) {
+            role.poll_wayland(&self.config, self.args.index);
+            // Pointer samples and winit motion arrive on independent connections.
+            // Consume the final sample even if no further local motion arrives.
+            self.update_drag();
+        }
         match self.bus.read() {
             Ok(lines) => {
                 for line in lines {
@@ -883,8 +915,10 @@ fn main() {
         let mut builder = EventLoop::builder();
         #[cfg(target_os = "linux")]
         {
-            use winit::platform::x11::EventLoopBuilderExtX11;
-            builder.with_x11();
+            if wayland::session() {
+                use winit::platform::wayland::EventLoopBuilderExtWayland;
+                builder.with_wayland();
+            }
         }
         #[cfg(target_os = "macos")]
         {

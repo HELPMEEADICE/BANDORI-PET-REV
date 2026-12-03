@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import os
+import json
 import time
 import uuid
 
-from PySide6.QtCore import QObject, Signal, Slot
+from PySide6.QtCore import ClassInfo, QObject, Signal, Slot
 
 from .types import PointerSample, StackMode, SurfacePlacement, SurfaceRole
 
@@ -14,6 +15,7 @@ DBUS_PATH = "/io/github/bandoripet/PetWayland1"
 DBUS_SERVICE_PREFIX = "io.github.bandoripet.PetWayland.p"
 
 
+@ClassInfo(**{"D-Bus Interface": DBUS_INTERFACE})
 class WaylandCompanionService(QObject):
     PointerReceived = Signal(object)
     GeometryReceived = Signal(str, object)
@@ -29,6 +31,8 @@ class WaylandCompanionService(QObject):
         self.service_name = f"{DBUS_SERVICE_PREFIX}{os.getpid()}"
         self._connection = None
         self._registered = False
+        self._placements = {}
+        self._kwin_surfaces = set()
         self.error = ""
         self._register()
 
@@ -83,6 +87,22 @@ class WaylandCompanionService(QObject):
         self.CompanionConnected.emit(str(version))
         return True
 
+    @Slot(str, str, str, result=str)
+    def Exchange(self, token, surface_id, sample):
+        if token != self.token or surface_id not in self._placements:
+            return ""
+        try:
+            x, y, _, _ = json.loads(sample)
+            self.PushPointer(float(x), float(y), 0, 0, token)
+        except (ValueError, TypeError):
+            return ""
+        if surface_id not in self._kwin_surfaces:
+            self._kwin_surfaces.add(surface_id)
+            self.CompanionReady("kwin-6", token)
+        placement = self._placements[surface_id]
+        self._placements[surface_id] = None
+        return json.dumps({"position": placement})
+
     @Slot(str, result=bool)
     def CompanionGone(self, token: str) -> bool:
         if str(token) != self.token:
@@ -124,6 +144,7 @@ class WaylandCompanionService(QObject):
     ) -> None:
         if not self._registered:
             return
+        self._placements[surface_id] = [placement.x, placement.y]
         self.SurfaceUpsert.emit(
             str(surface_id),
             role.value,
@@ -137,6 +158,8 @@ class WaylandCompanionService(QObject):
         )
 
     def remove(self, surface_id: str) -> None:
+        self._placements.pop(surface_id, None)
+        self._kwin_surfaces.discard(surface_id)
         if self._registered:
             self.SurfaceRemoved.emit(str(surface_id), self.token)
 
