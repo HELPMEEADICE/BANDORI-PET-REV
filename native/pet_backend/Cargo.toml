@@ -2,10 +2,10 @@
 resolver = "2"
 # `vendor/neocari` is a path dependency, not a member: its own unit tests need the
 # upstream sample models (`assets/models/Hiyori`), which the upstream crate excludes
-# from published sources. Keeping it out of the member list keeps
-# `cargo test --workspace` green while still building it as a dependency.
+# from published sources. Cargo includes the root package automatically.
+# Listing `.` in `members` would override the exclusion below.
 exclude = ["vendor/neocari"]
-members = [".", "crates/pet-config", "crates/pet-i18n", "crates/pet-live2d", "crates/pet-render", "crates/pet-input", "crates/pet-behavior", "crates/pet-window", "crates/pet-util", "crates/pet-assets", "crates/pet-vrm", "crates/pet-ipc", "crates/pet-ipc-python", "crates/pet-db", "crates/pet-db-python", "crates/pet-audio", "crates/pet-audio-python"]
+members = ["crates/pet-config", "crates/pet-i18n", "crates/pet-live2d", "crates/pet-render", "crates/pet-input", "crates/pet-behavior", "crates/pet-window", "crates/pet-util", "crates/pet-assets", "crates/pet-vrm", "crates/pet-ipc", "crates/pet-ipc-python", "crates/pet-db", "crates/pet-db-python", "crates/pet-audio", "crates/pet-audio-python"]
 
 [workspace.package]
 version = "0.1.0"
@@ -40,7 +40,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 thiserror = "2"
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter", "time"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
@@ -94,6 +94,8 @@ name = "bandori-pet-native"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+authors.workspace = true
+repository.workspace = true
 
 [dependencies]
 pet-config.workspace = true
@@ -110,7 +112,7 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-subscriber.workspace = true
 pet-ipc.workspace = true
 image.workspace = true
 

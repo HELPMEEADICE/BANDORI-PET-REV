@@ -1099,16 +1099,13 @@ dependencies = [
 name = "neocari"
 version = "0.4.0"
 dependencies = [
- "ab_glyph",
  "bytemuck",
  "image",
  "png",
- "pollster 0.4.0",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
  "wgpu",
- "winit",
 ]
 
 [[package]]
@@ -1641,7 +1638,7 @@ dependencies = [
  "neocari",
  "pet-config",
  "pet-vrm",
- "pollster 1.0.1",
+ "pollster",
  "thiserror 2.0.21",
  "tracing",
  "wgpu",
@@ -1750,12 +1747,6 @@ dependencies = [
  "rustix 1.1.6",
  "windows-sys 0.61.2",
 ]
-
-[[package]]
-name = "pollster"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2f3a9f18d041e6d0e102a0a46750538147e5e8992d3b4873aaafee2520b00ce3"
 
 [[package]]
 name = "pollster"
