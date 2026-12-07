@@ -3,7 +3,8 @@
 //! then concatenated resource bytes. Buffers are freed by their Rust allocator.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
@@ -11,6 +12,7 @@ use serde_json::json;
 
 use crate::catalog::{CatalogMode, CatalogRoot};
 use crate::import::ImportRequest;
+use crate::manifest::{read_vrm_manifest, read_vrm_settings, validate_vrm, vrm_capabilities};
 use crate::virtual_path::ModelPath;
 use crate::{ArchiveCache, ArchiveRevision, CacheError};
 
@@ -23,6 +25,10 @@ enum Request {
     Catalog {
         roots: Vec<CatalogRoot>,
         mode: CatalogMode,
+    },
+    Vrm {
+        path: PathBuf,
+        metadata: VrmMetadata,
     },
     Presets,
     ResolvePreset {
@@ -63,6 +69,15 @@ enum Request {
     Clear,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum VrmMetadata {
+    Validate,
+    Manifest,
+    Settings,
+    Capabilities,
+}
+
 #[repr(C)]
 pub struct AssetBuffer {
     data: *mut u8,
@@ -86,6 +101,19 @@ fn success(value: impl Serialize, body: Vec<u8>) -> Result<(Vec<u8>, Vec<u8>), C
 fn dispatch(request: Request) -> Result<(Vec<u8>, Vec<u8>), CacheError> {
     let request = match request {
         Request::ImportModel(request) => return success(request.run(), vec![]),
+        Request::Vrm { path, metadata } => {
+            let value = match metadata {
+                VrmMetadata::Validate => validate_vrm(&path).map(|()| serde_json::Value::Null),
+                VrmMetadata::Manifest => read_vrm_manifest(&path),
+                VrmMetadata::Settings => read_vrm_settings(&path),
+                VrmMetadata::Capabilities => vrm_capabilities(&path),
+            }
+            .map_err(|error| CacheError::VrmMetadata {
+                kind: error.kind(),
+                detail: error.to_string(),
+            })?;
+            return success(value, vec![]);
+        }
         other => other,
     };
     let path_error =
@@ -167,6 +195,7 @@ fn dispatch(request: Request) -> Result<(Vec<u8>, Vec<u8>), CacheError> {
         }
         Request::Revision { .. }
         | Request::ImportModel(_)
+        | Request::Vrm { .. }
         | Request::Presets
         | Request::ResolvePreset { .. }
         | Request::ResolveTag { .. } => unreachable!(),
@@ -203,6 +232,12 @@ pub unsafe extern "C" fn pet_assets_request(data: *const u8, len: usize) -> Asse
                 CacheError::Path(_) | CacheError::TooLarge(_) => "value",
                 CacheError::MissingMember { .. } => "missing",
                 CacheError::Io(_) => "io",
+                CacheError::VrmMetadata { kind, .. } => match kind {
+                    ErrorKind::InvalidData => "value",
+                    ErrorKind::NotFound => "file_not_found",
+                    ErrorKind::PermissionDenied => "permission_denied",
+                    _ => "io",
+                },
                 _ => "archive",
             };
             (

@@ -84,12 +84,14 @@ def _model_resource_exists(model_json: Path, resource) -> bool:
 
 
 def is_basic_valid_model_manifest(model_json: Path) -> bool:
-    """Check only the resources required to load a Live2D model initially."""
+    """Check the initial Live2D resources or the loose VRM metadata."""
+    if model_json.suffix.lower() == ".vrm":
+        try:
+            _asset_request("vrm", path=str(model_json), metadata="validate")
+        except (OSError, RuntimeError, ValueError):
+            return False
+        return True
     try:
-        if model_json.suffix.lower() == ".vrm":
-            from bandori_models.vrm_manifest import read_vrm_manifest
-            read_vrm_manifest(model_json)
-            return True
         data = json.loads(model_json.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError):
         return False

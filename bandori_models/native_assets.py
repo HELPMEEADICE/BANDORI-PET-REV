@@ -74,7 +74,13 @@ def request(op: str, **arguments):
             raise RuntimeError("Truncated pet-assets metadata")
         metadata = json.loads(ctypes.string_at(buffer.data + 4, meta_size))
         if not metadata["ok"]:
-            error_type = {"value": ValueError, "missing": KeyError, "io": OSError}.get(metadata["kind"], RuntimeError)
+            error_type = {
+                "value": ValueError,
+                "missing": KeyError,
+                "io": OSError,
+                "file_not_found": FileNotFoundError,
+                "permission_denied": PermissionError,
+            }.get(metadata["kind"], RuntimeError)
             raise error_type(metadata["error"])
         value = metadata["value"]
         if op not in {"read", "read_batch"}:
