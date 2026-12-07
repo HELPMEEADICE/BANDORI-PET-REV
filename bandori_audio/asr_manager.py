@@ -1,4 +1,3 @@
-import io
 import math
 import ntpath
 import os
@@ -16,10 +15,7 @@ from PySide6.QtCore import QThread, Signal
 from bandori_core.process_utils import app_base_dir, app_runtime_dir, clamp_int
 
 
-_NUMPY_MODULE = None
 _REQUESTS_MODULE = None
-_SOUNDDEVICE_MODULE = None
-_SOUNDFILE_MODULE = None
 ASR_LOCAL_API_URL = "http://127.0.0.1:8000/v1/audio/transcriptions"
 ASR_LOCAL_SERVER_DIR = app_runtime_dir() / "asr-server"
 ASR_LOCAL_MODEL = "Systran/faster-whisper-small"
@@ -558,36 +554,12 @@ class ASRLocalServerInstallWorker(QThread):
             self.error.emit(str(exc))
 
 
-def _numpy():
-    global _NUMPY_MODULE
-    if _NUMPY_MODULE is None:
-        import numpy as module
-        _NUMPY_MODULE = module
-    return _NUMPY_MODULE
-
-
 def _requests():
     global _REQUESTS_MODULE
     if _REQUESTS_MODULE is None:
         import requests as module
         _REQUESTS_MODULE = module
     return _REQUESTS_MODULE
-
-
-def _sounddevice():
-    global _SOUNDDEVICE_MODULE
-    if _SOUNDDEVICE_MODULE is None:
-        import sounddevice as module
-        _SOUNDDEVICE_MODULE = module
-    return _SOUNDDEVICE_MODULE
-
-
-def _soundfile():
-    global _SOUNDFILE_MODULE
-    if _SOUNDFILE_MODULE is None:
-        import soundfile as module
-        _SOUNDFILE_MODULE = module
-    return _SOUNDFILE_MODULE
 
 
 def normalize_asr_api_url(url: str) -> str:
@@ -654,6 +626,13 @@ class ASRRecorderWorker(QThread):
     def __init__(self, config: dict | None = None, parent=None):
         super().__init__(parent)
         self._config = dict(config or {})
+        self._recorder = None
+
+    def requestInterruption(self):
+        super().requestInterruption()
+        recorder = self._recorder
+        if recorder is not None:
+            recorder.request_stop()
 
     def run(self):
         sample_rate = _asr_sample_rate(self._config.get("asr_sample_rate", 16000))
@@ -663,45 +642,25 @@ class ASRRecorderWorker(QThread):
             minimum=1.0,
             maximum=300.0,
         )
-        channels = 1
-        chunks = []
-        started = time.monotonic()
-        np = _numpy()
-
-        def callback(indata, frames, time_info, status):
-            if status:
-                pass
-            block = indata.copy()
-            chunks.append(block)
-            if block.size:
-                level = float(min(1.0, max(0.0, np.sqrt(np.mean(np.square(block))) * 8.0)))
-                self.level_changed.emit(level)
-
         try:
-            with _sounddevice().InputStream(
-                samplerate=sample_rate,
-                channels=channels,
-                dtype="float32",
-                callback=callback,
-            ):
-                while not self.isInterruptionRequested():
-                    if time.monotonic() - started >= max_seconds:
-                        break
-                    self.msleep(40)
+            try:
+                from bandori_core._pet_audio import NativeRecorder
+            except ImportError as exc:
+                raise RuntimeError("Run: python tools/build_audio.py") from exc
+            recorder = NativeRecorder()
+            self._recorder = recorder
+            if self.isInterruptionRequested():
+                recorder.request_stop()
+            audio = recorder.record(sample_rate, max_seconds, self.level_changed.emit)
         except Exception as exc:
             self.error.emit(f"ASR 录音失败: {exc}")
             return
-
-        if not chunks:
+        finally:
+            self._recorder = None
+        if audio is None:
             self.error.emit("没有录到可识别的音频。")
             return
-        try:
-            audio = np.concatenate(chunks, axis=0)
-            buffer = io.BytesIO()
-            _soundfile().write(buffer, audio, sample_rate, format="WAV", subtype="PCM_16")
-            self.audio_ready.emit(buffer.getvalue(), "audio/wav")
-        except Exception as exc:
-            self.error.emit(f"ASR 音频编码失败: {exc}")
+        self.audio_ready.emit(audio, "audio/wav")
 
 
 class _CancelableASRWorker(QThread):

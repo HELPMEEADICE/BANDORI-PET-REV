@@ -1,4 +1,4 @@
-"""Build the native TTS playback extension for the current Python interpreter."""
+"""Build the native TTS playback and ASR recording extension for this interpreter."""
 import argparse
 
 try:

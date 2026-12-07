@@ -1588,6 +1588,9 @@ dependencies = [
 [[package]]
 name = "pet-audio"
 version = "0.1.0"
+dependencies = [
+ "libloading",
+]
 
 [[package]]
 name = "pet-audio-python"

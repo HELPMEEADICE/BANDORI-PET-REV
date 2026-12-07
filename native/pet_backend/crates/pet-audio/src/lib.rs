@@ -1,9 +1,17 @@
+mod decode;
 mod lip_sync;
+mod output;
+mod portaudio;
+mod recording;
 
 use std::collections::VecDeque;
+use std::mem::MaybeUninit;
 
+pub use decode::{DecodedAudio, SndFileApi};
 pub use lip_sync::Pose;
 use lip_sync::{LipSync, Viseme};
+pub use output::DevicePlayback;
+pub use recording::record_microphone;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SampleFormat {
@@ -20,9 +28,93 @@ impl SampleFormat {
     }
 }
 
+enum Samples {
+    Bytes(Vec<u8>, SampleFormat),
+    Floats(Vec<f32>),
+}
+
+impl Samples {
+    fn len(&self) -> usize {
+        match self {
+            Self::Bytes(bytes, format) => bytes.len() / format.bytes_per_sample(),
+            Self::Floats(samples) => samples.len(),
+        }
+    }
+
+    fn visit(&self, start: usize, end: usize, mut visit: impl FnMut(usize, f32)) {
+        match self {
+            Self::Bytes(bytes, SampleFormat::Pcm16Le) => {
+                for (index, sample) in bytes[start * 2..end * 2].chunks_exact(2).enumerate() {
+                    let value = f32::from(i16::from_le_bytes([sample[0], sample[1]])) / 32768.0;
+                    visit(index, value);
+                }
+            }
+            Self::Bytes(bytes, SampleFormat::Float32Native) => {
+                for (index, sample) in bytes[start * 4..end * 4].chunks_exact(4).enumerate() {
+                    visit(index, f32::from_ne_bytes(sample.try_into().unwrap()));
+                }
+            }
+            Self::Floats(samples) => {
+                for (index, &value) in samples[start..end].iter().enumerate() {
+                    visit(index, value);
+                }
+            }
+        }
+    }
+}
+
+pub struct PlaybackPacket {
+    samples: Samples,
+    sample_rate: u32,
+    channels: usize,
+}
+
+impl PlaybackPacket {
+    pub fn pcm16(bytes: &[u8], sample_rate: u32, channels: usize) -> Result<Self, &'static str> {
+        Self::from_bytes(bytes, SampleFormat::Pcm16Le, sample_rate, channels)
+    }
+
+    fn from_bytes(
+        bytes: &[u8],
+        format: SampleFormat,
+        sample_rate: u32,
+        channels: usize,
+    ) -> Result<Self, &'static str> {
+        if sample_rate == 0 || !bytes.len().is_multiple_of(frame_bytes(channels, format)?) {
+            return Err("Invalid TTS audio frame layout");
+        }
+        Ok(Self {
+            samples: Samples::Bytes(bytes.to_vec(), format),
+            sample_rate,
+            channels,
+        })
+    }
+
+    pub fn decoded(audio: DecodedAudio) -> Result<Self, &'static str> {
+        if audio.sample_rate == 0
+            || audio.channels == 0
+            || !audio.samples.len().is_multiple_of(audio.channels)
+        {
+            return Err("Invalid TTS audio frame layout");
+        }
+        Ok(Self {
+            samples: Samples::Floats(audio.samples),
+            sample_rate: audio.sample_rate,
+            channels: audio.channels,
+        })
+    }
+
+    pub fn layout(&self) -> (u32, usize) {
+        (self.sample_rate, self.channels)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.samples.len() == 0
+    }
+}
+
 struct Chunk {
-    bytes: Vec<u8>,
-    format: SampleFormat,
+    samples: Samples,
     visemes: Vec<(usize, Viseme)>,
     cursor: usize,
 }
@@ -46,13 +138,21 @@ impl Playback {
         channels: usize,
         text: Option<(&str, &str, bool)>,
     ) -> Result<bool, &'static str> {
-        let frame_bytes = frame_bytes(channels, format)?;
-        if sample_rate == 0 || !bytes.len().is_multiple_of(frame_bytes) {
-            return Err("Invalid TTS audio frame layout");
-        }
-        if bytes.is_empty() {
+        self.enqueue_packet(
+            PlaybackPacket::from_bytes(bytes, format, sample_rate, channels)?,
+            text,
+        )
+    }
+
+    fn enqueue_packet(
+        &mut self,
+        packet: PlaybackPacket,
+        text: Option<(&str, &str, bool)>,
+    ) -> Result<bool, &'static str> {
+        if packet.is_empty() {
             return Ok(false);
         }
+        let (sample_rate, channels) = packet.layout();
         if !self.is_idle() && self.channels != channels {
             return Err("TTS channel count changed while audio was queued");
         }
@@ -63,14 +163,15 @@ impl Playback {
             }
             self.lip_sync.prepare(text, language, append);
         }
-        let frames = bytes.len() / frame_bytes;
-        let visemes = match format {
-            SampleFormat::Pcm16Le => self.lip_sync.allocate_stream(frames, sample_rate),
-            SampleFormat::Float32Native => self.lip_sync.allocate(frames, sample_rate),
+        let frames = packet.samples.len() / channels;
+        let visemes = match packet.samples {
+            Samples::Bytes(_, SampleFormat::Pcm16Le) => {
+                self.lip_sync.allocate_stream(frames, sample_rate)
+            }
+            _ => self.lip_sync.allocate(frames, sample_rate),
         };
         self.chunks.push_back(Chunk {
-            bytes: bytes.to_vec(),
-            format,
+            samples: packet.samples,
             visemes,
             cursor: 0,
         });
@@ -86,44 +187,57 @@ impl Playback {
         *self = Self::default();
     }
 
-    /// Fill a PortAudio float32 buffer in native byte order. Only samples
-    /// copied into the requested frames advance the mouth pose.
-    pub fn render(&mut self, mut output: &mut [u8], channels: usize) -> Result<(), &'static str> {
-        let frame_bytes = frame_bytes(channels, SampleFormat::Float32Native)?;
-        if !output.len().is_multiple_of(frame_bytes)
+    /// Render float32 samples in native byte order for the byte-buffer API.
+    pub fn render(&mut self, output: &mut [u8], channels: usize) -> Result<(), &'static str> {
+        if !output.len().is_multiple_of(4) {
+            return Err("Invalid TTS output layout");
+        }
+        self.render_samples(output.len() / 4, channels, |index, value| {
+            let offset = index * 4;
+            output[offset..offset + 4].copy_from_slice(&value.to_ne_bytes());
+        })
+    }
+
+    fn render_device(
+        &mut self,
+        output: &mut [MaybeUninit<f32>],
+        channels: usize,
+    ) -> Result<(), &'static str> {
+        self.render_samples(output.len(), channels, |index, value| {
+            output[index].write(value);
+        })
+    }
+
+    fn render_samples(
+        &mut self,
+        output_len: usize,
+        channels: usize,
+        mut write: impl FnMut(usize, f32),
+    ) -> Result<(), &'static str> {
+        if channels == 0
+            || !output_len.is_multiple_of(channels)
             || (!self.is_idle() && self.channels != channels)
         {
             return Err("Invalid TTS output layout");
         }
-        while !output.is_empty() {
+        let mut written = 0;
+        while written < output_len {
             let Some(chunk) = self.chunks.front_mut() else {
                 break;
             };
-            let sample_bytes = chunk.format.bytes_per_sample();
-            let available = (chunk.bytes.len() - chunk.cursor) / sample_bytes;
-            let samples = available.min(output.len() / 4);
-            let end = chunk.cursor + samples * sample_bytes;
-            let input = &chunk.bytes[chunk.cursor..end];
-            let (written, rest) = output.split_at_mut(samples * 4);
+            let samples = (chunk.samples.len() - chunk.cursor).min(output_len - written);
 
             let mut sum_squares = 0.0_f32;
             let mut peak = 0.0_f32;
-            for (sample, dest) in input
-                .chunks_exact(sample_bytes)
-                .zip(written.chunks_exact_mut(4))
-            {
-                let value = match chunk.format {
-                    SampleFormat::Pcm16Le => {
-                        f32::from(i16::from_le_bytes([sample[0], sample[1]])) / 32768.0
-                    }
-                    SampleFormat::Float32Native => f32::from_ne_bytes(sample.try_into().unwrap()),
-                };
-                dest.copy_from_slice(&value.to_ne_bytes());
-                sum_squares += value * value;
-                peak = peak.max(value.abs());
-            }
+            chunk
+                .samples
+                .visit(chunk.cursor, chunk.cursor + samples, |index, value| {
+                    write(written + index, value);
+                    sum_squares += value * value;
+                    peak = peak.max(value.abs());
+                });
 
-            let start_frame = chunk.cursor / sample_bytes / channels;
+            let start_frame = chunk.cursor / channels;
             let frames = samples / channels;
             let probe = start_frame + frames / 2;
             let viseme_index = chunk
@@ -133,13 +247,15 @@ impl Playback {
             self.lip_sync
                 .observe(viseme, (sum_squares / samples as f32).sqrt(), peak);
 
-            chunk.cursor = end;
-            if end == chunk.bytes.len() {
+            chunk.cursor += samples;
+            if chunk.cursor == chunk.samples.len() {
                 self.chunks.pop_front();
             }
-            output = rest;
+            written += samples;
         }
-        output.fill(0);
+        for index in written..output_len {
+            write(index, 0.0);
+        }
         Ok(())
     }
 
