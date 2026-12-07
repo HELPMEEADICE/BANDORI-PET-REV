@@ -12,10 +12,13 @@ cargo build --release --manifest-path native/pet_backend/Cargo.toml -p bandori-p
 python tools/build_ipc.py
 python tools/build_db.py
 python tools/build_audio.py
+python tools/build_config.py
 python main.py
 ```
 
 源码运行自动查找 `native/pet_backend/target/release/`、`target/debug/`；发行包从主程序目录查找 `bandori-pet-native[.exe]`。`BANDORI_PET_NATIVE` 可以指定可执行文件。找不到后端时会提示构建命令，不会退回 Qt 宠物窗口。`pet_process.py` 是兼容命令行入口，实际启动的仍是 Rust 后端。
+
+设置窗口通过 `pet-assets` 导入 Live2D 文件夹、ZIP 和 VRM。ZIP 最多包含 10,000 个条目，解压总量上限为 2 GiB。资源校验和复制完成后，才将整个角色目录发布到 `models/`。修改导入代码后，使用上面的 Cargo 命令重新构建 `pet-assets`。
 
 模型缩放默认 `100%`，与系统显示缩放独立。MOC、VRM 测量头顶到上半身区域的投影包围框，并按包围面积统一缩放；MOC 的脸部轮廓、VRM 的表情变形网格用于确定该区域，缺少脸部数据时按模型高度估算。MOC3 使用统一的模型坐标比例，不依赖 `cdi3.json`，舞台道具不会改变角色大小。其上半身比例尺为 `0.60` 模型单位，与灯、爱音相同服装的 MOC 半身模型校准；此前的 `0.82` 会使 MOC3 人物明显偏小，此次人物线性尺寸增加约 36.7%。全身 MOC3 应比半身 MOC 显示得更高，头部和身体粗细保持接近，而不是把两者的整个人物高度缩放成一样。MOC3 窗口在 `100%` 时至少为 903 逻辑像素高，宽幅模型增加高度和下移留白；较高模型会继续扩展窗口，保留完整内容及动画边距。缩放始终保留角色比例。旧配置的 `live2d_scale: 0` 也按 `100%` 处理；系统 DPI 只在窗口尺寸转换为物理像素时应用一次，避免在 200% 显示缩放下重复放大。手动设置的模型缩放比例继续保留。
 

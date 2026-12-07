@@ -2,6 +2,7 @@ mod archive;
 mod cache;
 mod catalog;
 mod ffi;
+mod import;
 mod manifest;
 mod preset_bridge;
 mod resources;

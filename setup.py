@@ -90,9 +90,13 @@ class BuildExeWithEmptyModels(build_exe):
         build_db(target=rust_target if sys.platform == "darwin" else None)
         from tools.build_audio import build as build_audio
         build_audio(target=rust_target if sys.platform == "darwin" else None)
+        from tools.build_config import build as build_config
+        build_config(target=rust_target if sys.platform == "darwin" else None)
         super().run()
         build_dir = Path(self.build_exe)
-        from installer.package_release import validate_audio_extension, validate_ipc_extension, validate_db_extension
+        from installer.package_release import (
+            validate_audio_extension, validate_config_extension, validate_db_extension, validate_ipc_extension,
+        )
         validate_ipc_extension(
             build_dir, {"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux"),
             "aarch64" if release_arch_name() == "ARM64" else "x86_64",
@@ -102,6 +106,10 @@ class BuildExeWithEmptyModels(build_exe):
             "aarch64" if release_arch_name() == "ARM64" else "x86_64",
         )
         validate_audio_extension(
+            build_dir, {"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux"),
+            "aarch64" if release_arch_name() == "ARM64" else "x86_64",
+        )
+        validate_config_extension(
             build_dir, {"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux"),
             "aarch64" if release_arch_name() == "ARM64" else "x86_64",
         )
@@ -536,7 +544,7 @@ build_exe_options = {
     "include_files": include_files,
     "includes": [
         "bandori_audio.tts_manager", "lupa.luajit21", "bandori_core._pet_ipc",
-        "bandori_core._pet_db", "bandori_core._pet_audio",
+        "bandori_core._pet_db", "bandori_core._pet_audio", "bandori_core._pet_config",
     ],
     "packages": [
         "OpenGL",

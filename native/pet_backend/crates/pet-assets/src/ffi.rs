@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::catalog::{CatalogMode, CatalogRoot};
+use crate::import::ImportRequest;
 use crate::virtual_path::ModelPath;
 use crate::{ArchiveCache, ArchiveRevision, CacheError};
 
@@ -18,6 +19,7 @@ static CACHE: OnceLock<Mutex<ArchiveCache>> = OnceLock::new();
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Request {
+    ImportModel(ImportRequest),
     Catalog {
         roots: Vec<CatalogRoot>,
         mode: CatalogMode,
@@ -82,6 +84,10 @@ fn success(value: impl Serialize, body: Vec<u8>) -> Result<(Vec<u8>, Vec<u8>), C
 }
 
 fn dispatch(request: Request) -> Result<(Vec<u8>, Vec<u8>), CacheError> {
+    let request = match request {
+        Request::ImportModel(request) => return success(request.run(), vec![]),
+        other => other,
+    };
     let path_error =
         |error: crate::virtual_path::VirtualPathError| CacheError::Path(error.to_string());
     match &request {
@@ -160,6 +166,7 @@ fn dispatch(request: Request) -> Result<(Vec<u8>, Vec<u8>), CacheError> {
             return success((), vec![]);
         }
         Request::Revision { .. }
+        | Request::ImportModel(_)
         | Request::Presets
         | Request::ResolvePreset { .. }
         | Request::ResolveTag { .. } => unreachable!(),

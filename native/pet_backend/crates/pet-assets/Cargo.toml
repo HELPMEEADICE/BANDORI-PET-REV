@@ -8,6 +8,8 @@ license.workspace = true
 crate-type = ["rlib", "cdylib"]
 
 [dependencies]
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+lzma-rust2 = { version = "0.25", default-features = false, features = ["std"] }
 pet-config.workspace = true
 pet-input.workspace = true
 pet-util.workspace = true
@@ -17,6 +19,15 @@ thiserror.workspace = true
 tracing.workspace = true
 zstd.workspace = true
 tar.workspace = true
+tempfile.workspace = true
+walkdir = "2"
+zipcore = { version = "0.10.2", features = ["bzip2", "zstd"] }
 
-[dev-dependencies]
-tempfile = "3"
+[target.'cfg(not(windows))'.dependencies]
+filetime = "0.2"
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }

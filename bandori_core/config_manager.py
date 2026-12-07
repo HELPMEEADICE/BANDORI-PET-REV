@@ -4,7 +4,6 @@ import os
 import re
 import copy
 import shutil
-import tempfile
 import time
 from contextlib import contextmanager
 from datetime import datetime
@@ -34,24 +33,6 @@ from bandori_models.outfit_description_config import (
 
 CONFIG_FILE_LOCK_TIMEOUT_SECONDS = 10.0
 CONFIG_FILE_LOCK_RETRY_SECONDS = 0.05
-
-
-def _try_replace_file(src, dst) -> OSError | None:
-    try:
-        os.replace(src, dst)
-        return None
-    except OSError as exc:
-        return exc
-
-
-def _unlink_if_possible(path: Path) -> bool:
-    try:
-        path.unlink()
-        return True
-    except FileNotFoundError:
-        return True
-    except OSError:
-        return False
 
 
 @contextmanager
@@ -1032,68 +1013,27 @@ class ConfigManager:
 
     def save(self) -> bool:
         try:
-            with _config_file_lock(self._path):
-                data_to_save = self._merged_data_for_save()
-                self._path.parent.mkdir(parents=True, exist_ok=True)
-                fd, tmp_path = tempfile.mkstemp(
-                    prefix=self._path.name + ".",
-                    suffix=".tmp",
-                    dir=str(self._path.parent),
-                )
-                try:
-                    with os.fdopen(fd, "w", encoding="utf-8") as f:
-                        json.dump(data_to_save, f, indent=2, ensure_ascii=False)
-                        f.flush()
-                        os.fsync(f.fileno())
-                    last_error = None
-                    for attempt in range(25):
-                        last_error = _try_replace_file(tmp_path, self._path)
-                        if last_error is None:
-                            self._data = data_to_save
-                            self._loaded_data = copy.deepcopy(data_to_save)
-                            self._loaded_from_file = True
-                            return True
-                        if attempt < 24:
-                            time.sleep(min(0.02 * (attempt + 1), 0.2))
-                    logging.warning("Config save failed after retries: %s", last_error)
-                finally:
-                    _unlink_if_possible(Path(tmp_path))
+            try:
+                from bandori_core._pet_config import save as save_native
+            except ImportError as exc:
+                raise RuntimeError(
+                    "The native config backend could not be imported. Run: python tools/build_config.py"
+                ) from exc
+            saved = save_native(
+                self._path, DEFAULTS, self._data, self._loaded_data, self._loaded_from_file,
+            )
+            self._data = saved
+            self._loaded_data = copy.deepcopy(saved)
+            self._loaded_from_file = True
+            return True
         except (OSError, ValueError) as exc:
-            logging.warning("Config save skipped because existing config could not be merged: %s", exc)
+            logging.warning("Config save could not be completed: %s", exc)
         except Exception as exc:
             logging.warning("Config save failed: %s", exc)
         return False
 
     def flush_save(self):
         """Compatibility hook; saves are already synchronous and durable."""
-
-    def _merged_data_for_save(self) -> dict:
-        try:
-            with open(self._path, "r", encoding="utf-8") as f:
-                current = json.load(f)
-            if not isinstance(current, dict):
-                raise ValueError("config root must be a JSON object")
-        except OSError:
-            if self._path.exists() and not self._loaded_from_file:
-                raise
-            current = copy.deepcopy(self._loaded_data)
-        except (json.JSONDecodeError, ValueError):
-            if self._path.exists():
-                raise
-            current = copy.deepcopy(self._loaded_data)
-        merged = dict(DEFAULTS)
-        for key in DEFAULTS:
-            value = self._data.get(key, DEFAULTS[key])
-            loaded_value = self._loaded_data.get(key, DEFAULTS[key])
-            current_value = current.get(key, DEFAULTS[key])
-            if key == "screen_awareness_enabled" and bool(current.get("desktop_state_awareness_enabled", False)):
-                merged[key] = bool(value)
-                continue
-            if key == "screen_awareness_display_mode" and key not in current:
-                merged[key] = value
-                continue
-            merged[key] = current_value if value == loaded_value and current_value != loaded_value else value
-        return merged
 
     def get(self, key, default=None):
         return self._data.get(key, default)

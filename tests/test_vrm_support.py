@@ -3,6 +3,7 @@ import json
 import os
 import struct
 import subprocess
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -46,6 +47,20 @@ def test_vrm_import_rejects_truncated_container_and_escaping_motion(tmp_path):
     source.write_bytes(source.read_bytes()[:-4])
     with pytest.raises(ValueError, match="header"):
         read_vrm_manifest(source)
+
+
+def test_vrm_zip_import_preserves_nested_motion_resources(tmp_path, monkeypatch):
+    models = tmp_path / "models"
+    monkeypatch.setattr(importer, "MODELS_DIR", models)
+    archive = tmp_path / "avatar.zip"
+    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as handle:
+        handle.write(FIXTURES / "minimal-vrm1.vrm", "costume/Avatar.vrm")
+        handle.writestr("costume/Avatar.pet.json", '{"motions":{"Wave":"motions/wave.vrma"}}')
+        handle.writestr("costume/motions/wave.vrma", b"motion")
+    assert importer.import_from_zip(archive, "VRM", "") == ("VRM", ["costume"])
+    installed = models / "VRM" / "costume"
+    assert (installed / "motions" / "wave.vrma").read_bytes() == b"motion"
+    assert (installed / "Avatar.vrm").read_bytes() == (FIXTURES / "minimal-vrm1.vrm").read_bytes()
 
 
 def test_vrm_file_picker_and_format_badge():

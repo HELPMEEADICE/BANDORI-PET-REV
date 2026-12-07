@@ -3,7 +3,7 @@
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use pet_i18n::{Key, Lang};
 use tracing::{info, warn};
@@ -257,56 +257,61 @@ pub fn apply_patch(
     Ok(SaveOutcome { written, rejected })
 }
 
-/// Writes `config.json` atomically: temp file → fsync → replace → fsync directory.
+/// Writes `config.json` atomically after flushing the temporary file to disk.
 pub fn save_config(path: &Path, config: &Config) -> Result<(), ConfigError> {
-    let bytes = serde_json::to_vec_pretty(config)?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|source| ConfigError::Io {
-            path: parent.to_path_buf(),
-            source,
-        })?;
-    }
-    let tmp = path.with_extension(format!("json.tmp{}", std::process::id()));
+    let mut bytes = serde_json::to_vec_pretty(config)?;
+    bytes.push(b'\n');
+    write_atomic(path, &bytes, 6, 100)?;
+    let _ = cleanup_stale_temp_files(path);
+    Ok(())
+}
 
-    {
-        let mut file = fs::File::create(&tmp).map_err(|source| ConfigError::Io {
-            path: tmp.clone(),
-            source,
-        })?;
-        file.write_all(&bytes).map_err(|source| ConfigError::Io {
-            path: tmp.clone(),
-            source,
-        })?;
-        file.write_all(b"\n").map_err(|source| ConfigError::Io {
-            path: tmp.clone(),
-            source,
-        })?;
-        file.sync_all().map_err(|source| ConfigError::Io {
-            path: tmp.clone(),
-            source,
-        })?;
-    }
+pub(crate) fn write_atomic(
+    path: &Path,
+    bytes: &[u8],
+    attempts: u32,
+    max_delay_ms: u64,
+) -> Result<(), ConfigError> {
+    let parent = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut prefix = path.file_name().unwrap_or_default().to_os_string();
+    prefix.push(".");
+    let io_error = |source| ConfigError::Io {
+        path: path.to_path_buf(),
+        source,
+    };
+    fs::create_dir_all(parent).map_err(io_error)?;
+    let mut file = tempfile::Builder::new()
+        .prefix(&prefix)
+        .suffix(".tmp")
+        .tempfile_in(parent)
+        .map_err(io_error)?;
+    file.write_all(bytes).map_err(io_error)?;
+    file.as_file().sync_all().map_err(io_error)?;
 
-    // `std::fs::rename` uses MoveFileExW(MOVEFILE_REPLACE_EXISTING) on Windows, so
-    // this is an atomic replace; antivirus/file-indexer locks are retried briefly.
-    let mut last_error = None;
-    for attempt in 0..6 {
-        match fs::rename(&tmp, path) {
-            Ok(()) => {
-                let _ = cleanup_stale_temp_files(path);
-                return Ok(());
-            }
+    // Close the file handle before replacement. TempPath removes the
+    // temporary file if a write or a replacement fails.
+    let mut tmp = file.into_temp_path();
+    for attempt in 1..=attempts {
+        match tmp.persist(path) {
+            Ok(()) => return Ok(()),
             Err(error) => {
-                last_error = Some(error);
-                std::thread::sleep(std::time::Duration::from_millis(20 * (attempt + 1)));
+                if attempt == attempts {
+                    warn!(path = %path.display(), error = %error.error, "atomic replace failed");
+                    break;
+                }
+                tmp = error.path;
+                std::thread::sleep(Duration::from_millis(
+                    (20 * u64::from(attempt)).min(max_delay_ms),
+                ));
             }
         }
     }
-    let _ = fs::remove_file(&tmp);
-    warn!(path = %path.display(), error = ?last_error, "atomic replace failed");
     Err(ConfigError::Replace {
         path: path.to_path_buf(),
-        attempts: 6,
+        attempts,
     })
 }
 
@@ -345,6 +350,24 @@ pub fn cleanup_stale_temp_files(path: &Path) -> std::io::Result<()> {
 mod tests {
     use super::*;
     use crate::{ClickAction, DarkTheme};
+
+    #[test]
+    fn failed_replace_cleans_up_the_temp_file() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("config.json");
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("original"), b"previous contents").unwrap();
+
+        assert!(matches!(
+            write_atomic(&path, b"replacement", 1, 200),
+            Err(ConfigError::Replace { attempts: 1, .. })
+        ));
+        assert_eq!(
+            fs::read(path.join("original")).unwrap(),
+            b"previous contents"
+        );
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+    }
 
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(

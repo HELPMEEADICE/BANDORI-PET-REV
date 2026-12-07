@@ -7,8 +7,10 @@ license.workspace = true
 description = "Configuration schema, defaults, validation, atomic write, migration, extras preservation."
 
 [dependencies]
+fs2.workspace = true
 pet-i18n.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
 tracing.workspace = true

@@ -5,7 +5,7 @@ resolver = "2"
 # from published sources. Cargo includes the root package automatically.
 # Listing `.` in `members` would override the exclusion below.
 exclude = ["vendor/neocari"]
-members = ["crates/pet-config", "crates/pet-i18n", "crates/pet-live2d", "crates/pet-render", "crates/pet-input", "crates/pet-behavior", "crates/pet-window", "crates/pet-util", "crates/pet-assets", "crates/pet-vrm", "crates/pet-ipc", "crates/pet-ipc-python", "crates/pet-db", "crates/pet-db-python", "crates/pet-audio", "crates/pet-audio-python"]
+members = ["crates/pet-config", "crates/pet-config-python", "crates/pet-i18n", "crates/pet-live2d", "crates/pet-render", "crates/pet-input", "crates/pet-behavior", "crates/pet-window", "crates/pet-util", "crates/pet-assets", "crates/pet-vrm", "crates/pet-ipc", "crates/pet-ipc-python", "crates/pet-db", "crates/pet-db-python", "crates/pet-audio", "crates/pet-audio-python"]
 
 [workspace.package]
 version = "0.1.0"

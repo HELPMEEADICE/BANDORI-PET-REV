@@ -41,4 +41,6 @@ config.json.*
 /bandori_core/_pet_db*.so
 /bandori_core/_pet_audio*.pyd
 /bandori_core/_pet_audio*.so
+/bandori_core/_pet_config*.pyd
+/bandori_core/_pet_config*.so
 /.cache/

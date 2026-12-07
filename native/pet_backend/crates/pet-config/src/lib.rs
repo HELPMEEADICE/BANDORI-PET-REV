@@ -1,10 +1,10 @@
 //! Configuration schema, defaults, validation, atomic persistence, and the
 //! patch/apply-level routing used by the settings window.
 //!
-//! `bandori-pet` is the single writer of `config.json`; `bandori-ui` only sends
-//! patches over IPC. Unknown keys that a future version wrote are preserved
-//! verbatim in [`Config::extras`] so downgrading does not destroy user data.
+//! The Python application saves its shared settings document through
+//! [`AppConfigTransaction`]. The native pet uses a read-only role projection.
 
+mod app_store;
 mod click;
 mod config;
 mod patch;
@@ -16,6 +16,7 @@ mod store;
 /// Current `config.json` document version.
 pub const SCHEMA_VERSION: u32 = 1;
 
+pub use app_store::{merge_app_document, AppConfigSnapshots, AppConfigTransaction};
 pub use click::{default_click_actions, ClickAction, ClickProfile, ClickRegion, CLICK_REGIONS};
 pub use config::{
     Config, DarkTheme, Live2dQuality, ModelEntry, ModelFormat, ModelPickerState, PetMode,
