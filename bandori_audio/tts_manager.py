@@ -1,12 +1,10 @@
 import asyncio
 import json
-import io
 import re
 import struct
 import threading
 import urllib.error
 import urllib.request
-from contextlib import suppress
 
 from PySide6.QtCore import QObject, QThread, QTimer, Signal
 
@@ -27,8 +25,6 @@ _DIALOG_GROUPS_KEY = "__groups"
 def is_tts_enabled(tts_available: bool, config_manager) -> bool:
     return bool(tts_available and config_manager and config_manager.get("tts_enabled", False))
 _REQUESTS_MODULE = None
-_SOUNDDEVICE_MODULE = None
-_SOUNDFILE_MODULE = None
 _streaming_unavailable_urls: set[str] = set()
 
 
@@ -42,22 +38,6 @@ def _requests():
         import requests as module
         _REQUESTS_MODULE = module
     return _REQUESTS_MODULE
-
-
-def _sounddevice():
-    global _SOUNDDEVICE_MODULE
-    if _SOUNDDEVICE_MODULE is None:
-        import sounddevice as module
-        _SOUNDDEVICE_MODULE = module
-    return _SOUNDDEVICE_MODULE
-
-
-def _soundfile():
-    global _SOUNDFILE_MODULE
-    if _SOUNDFILE_MODULE is None:
-        import soundfile as module
-        _SOUNDFILE_MODULE = module
-    return _SOUNDFILE_MODULE
 
 
 CHARACTER_TRILINGUAL_NAMES = {
@@ -728,24 +708,16 @@ class TTSPlayer(QObject):
     def __init__(self, parent=None):
         super().__init__(parent)
         try:
-            from bandori_core._pet_audio import NativePlayback
+            from bandori_core._pet_audio import NativeOutput, prepare_playback
         except ImportError as exc:
             raise RuntimeError("Rust TTS playback is required. Run: python tools/build_audio.py") from exc
-        self._playback = NativePlayback()
-        self._stream = None
-        self._stream_format = None
+        self._playback = NativeOutput()
+        self._prepare_playback = prepare_playback
         self._level_timer = QTimer(self)
         self._level_timer.setInterval(33)
         self._level_timer.timeout.connect(self._emit_level)
 
     def stop(self):
-        if self._stream is not None:
-            with suppress(Exception):
-                self._stream.abort()
-            with suppress(Exception):
-                self._stream.close()
-            self._stream = None
-            self._stream_format = None
         self._playback.reset()
         self._level_timer.stop()
         self.level_changed.emit(0.0)
@@ -754,61 +726,36 @@ class TTSPlayer(QObject):
     def enqueue(self, audio: bytes, media_type: str = "wav", lip_sync: tuple[str, str, bool] | None = None):
         if not audio:
             return
-        pcm16 = media_type == QWEN_PCM_MEDIA_TYPE
         try:
-            if pcm16:
-                if len(audio) % 2:
-                    raise ValueError("Incomplete PCM16 sample")
-                data, sample_rate, channels = audio, SAMPLE_RATE, 1
-            else:
-                with _soundfile().SoundFile(io.BytesIO(audio)) as source:
-                    data = bytes(source.buffer_read(dtype="float32"))
-                    sample_rate, channels = source.samplerate, source.channels
+            pcm_rate = SAMPLE_RATE if media_type == QWEN_PCM_MEDIA_TYPE else None
+            packet = self._prepare_playback(audio, pcm_rate)
         except Exception as exc:
             self.error.emit(f"TTS audio decode failed: {exc}")
             return
-        if not data:
+        if packet is None:
             return
 
-        if self._stream is not None and self._stream_format != (sample_rate, channels):
+        layout = self._playback.layout()
+        if layout is not None and layout != packet.layout:
             self.stop()
-        if not self._ensure_stream(sample_rate, channels):
+        try:
+            queued = self._playback.enqueue(packet, lip_sync)
+        except Exception as exc:
+            self.error.emit(f"TTS playback failed: {exc}")
             return
-        if self._playback.enqueue(data, sample_rate, channels, pcm16, lip_sync) and not self._level_timer.isActive():
+        if queued and not self._level_timer.isActive():
             self._level_timer.start()
 
     def is_idle(self) -> bool:
         return self._playback.is_idle()
 
-    def _ensure_stream(self, sample_rate: int, channels: int) -> bool:
-        if self._stream is not None:
-            return True
-
-        def callback(outdata, frames, _time_info, _status):
-            outdata[:] = self._playback.render(frames, channels)
-
-        stream = None
-        try:
-            stream = _sounddevice().RawOutputStream(
-                samplerate=sample_rate,
-                channels=channels,
-                dtype="float32",
-                callback=callback,
-                blocksize=0,
-            )
-            stream.start()
-        except Exception as exc:
-            if stream is not None:
-                with suppress(Exception):
-                    stream.close()
-            self.error.emit(f"TTS playback failed: {exc}")
-            return False
-        self._stream = stream
-        self._stream_format = (sample_rate, channels)
-        return True
-
     def _emit_level(self):
-        level, mouth_open, mouth_form, finished = self._playback.tick()
+        try:
+            level, mouth_open, mouth_form, finished = self._playback.tick()
+        except Exception as exc:
+            self.stop()
+            self.error.emit(f"TTS playback failed: {exc}")
+            return
         if finished:
             self._level_timer.stop()
         self.level_changed.emit(level)

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import io
 import json
 import ssl
 import socket
@@ -418,9 +417,6 @@ class CompanionServer:
 
     @staticmethod
     def _decode_pcm16(audio: bytes) -> tuple[bytes, int, int]:
-        import numpy as np
-        import soundfile as sf
-        data, sample_rate = sf.read(io.BytesIO(audio), dtype="float32", always_2d=True)
-        data = np.clip(data, -1.0, 1.0)
-        pcm = (data * 32767.0).astype("<i2", copy=False).tobytes()
-        return pcm, int(sample_rate), int(data.shape[1])
+        from bandori_core._pet_audio import decode_pcm16
+
+        return decode_pcm16(audio)
