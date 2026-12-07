@@ -11,7 +11,7 @@ import pytest
 
 from bandori_models import custom_model_import as importer
 from bandori_models import model_manager
-from bandori_models.vrm_manifest import read_vrm_manifest
+from bandori_models.vrm_manifest import read_vrm_manifest, read_vrm_settings, vrm_capabilities
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "native/pet_backend/crates/pet-vrm/tests/fixtures"
@@ -20,19 +20,78 @@ FIXTURES = ROOT / "native/pet_backend/crates/pet-vrm/tests/fixtures"
 @pytest.mark.parametrize("version", [0, 1])
 def test_import_vrm_scan_format_motions_and_expressions(tmp_path, version):
     models = tmp_path / "models"
-    source = tmp_path / "Avatar.vrm"
-    source.write_bytes((FIXTURES / f"minimal-vrm{version}.vrm").read_bytes())
+    source = tmp_path / "角色.vrm"
+
+    def add_custom_expression(data):
+        extensions = data["extensions"]
+        if version == 0:
+            extensions["VRM"]["blendShapeMaster"]["blendShapeGroups"].append({
+                "presetName": "unknown", "name": "自定义", "binds": [],
+            })
+        else:
+            extensions["VRMC_vrm"]["expressions"].setdefault("custom", {})["自定义"] = {}
+
+    _rewrite_glb(FIXTURES / f"minimal-vrm{version}.vrm", source, add_custom_expression)
     (tmp_path / "wave.vrma").write_bytes(b"external motion")
-    source.with_suffix(".pet.json").write_text(json.dumps({"motions": {"Wave": "wave.vrma"}}))
+    sidecar = source.with_suffix(".pet.json")
+    assert read_vrm_settings(source) == {}
+    settings = {"motions": {"Wave": "wave.vrma", "招手": "wave.vrma"}, "scale": 1.25}
+    sidecar.write_text(json.dumps(settings, ensure_ascii=False), encoding="utf-8")
+    assert read_vrm_settings(source) == settings
+    abilities = vrm_capabilities(source)
+    assert abilities["motions"] == {
+        "Idle": [], "Wave": "wave.vrma", "LookAround": [], "Thinking": [],
+        "Relax": [], "Blush": [], "招手": "wave.vrma",
+    }
+    assert list(abilities["motions"]) == ["Idle", "Wave", "LookAround", "Thinking", "Relax", "Blush", "招手"]
+    assert abilities["extensions"] == read_vrm_manifest(source)["extensions"]
     with patch.object(importer, "MODELS_DIR", models):
         assert importer.import_from_vrm(str(source), "测试VRM") == ("测试VRM", ["default"])
     assert (models / "测试VRM/default/wave.vrma").read_bytes() == b"external motion"
     with patch.object(model_manager, "MODELS_DIR", models), patch.object(model_manager, "BUNDLED_MODELS_DIR", models):
         manager = model_manager.ModelManager()
         assert manager.get_model_format("测试VRM", "default") == "vrm"
-        assert set(manager.get_motion_names("测试VRM", "default")) == {"Idle", "Wave", "LookAround", "Thinking", "Relax", "Blush"}
-        assert manager.get_expression_names("测试VRM", "default") == ["joy" if version == 0 else "happy"]
         assert model_manager.models_dir_exists()
+        from settings_window.workers import ModelDetailMetadataWorker
+
+        results = []
+        worker = ModelDetailMetadataWorker(manager, {"character": "测试VRM", "costume": "default"})
+        worker.metadata_loaded.connect(results.append)
+        worker.run()
+        assert len(results) == 1
+        assert results[0]["motions"] == sorted(abilities["motions"])
+        assert results[0]["expressions"] == ["joy" if version == 0 else "happy", "自定义"]
+        installed = Path(manager.get_model_json_path("测试VRM", "default"))
+        installed.with_suffix(".pet.json").unlink()
+        assert manager.get_motion_names("测试VRM", "default") == sorted(set(abilities["motions"]) - {"招手"})
+
+
+@pytest.mark.parametrize(("settings", "error"), [
+    ('{"motions": []}', "VRM settings/motions must be objects"),
+    ('{"motions": {"Wave": null}}', "VRM motion paths must be strings"),
+])
+def test_invalid_sidecar_rejected_by_metadata_discovery_and_import(tmp_path, monkeypatch, settings, error):
+    models = tmp_path / "models"
+    source = models / "Broken" / "default" / "Avatar.vrm"
+    source.parent.mkdir(parents=True)
+    source.write_bytes((FIXTURES / "minimal-vrm1.vrm").read_bytes())
+    source.with_suffix(".pet.json").write_text(settings, encoding="utf-8")
+    monkeypatch.setattr(model_manager, "MODELS_DIR", models)
+    monkeypatch.setattr(model_manager, "BUNDLED_MODELS_DIR", models)
+    monkeypatch.setattr(importer, "MODELS_DIR", models)
+
+    with pytest.raises(ValueError, match=error):
+        vrm_capabilities(source)
+    assert not model_manager.models_dir_exists()
+    assert model_manager.ModelManager().get_costumes("Broken") == []
+    with pytest.raises(importer.CustomModelImportError, match="bad_model_json") as failure:
+        importer.import_from_vrm(str(source), "Import")
+    assert failure.value.params["detail"] == error
+
+
+def test_manifest_missing_file_keeps_os_error(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        read_vrm_manifest(tmp_path / "missing.vrm")
 
 
 def test_vrm_import_rejects_truncated_container_and_escaping_motion(tmp_path):

@@ -3,7 +3,9 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::{is_vrm, model_directory, ImportError};
-use crate::manifest::{live2d_resources, read_json, read_vrm_manifest};
+use crate::manifest::{
+    live2d_resources, read_json, read_vrm_manifest, read_vrm_sidecar, vrm_sidecar,
+};
 
 fn bad_model(error: impl std::fmt::Display) -> ImportError {
     ImportError::BadModelJson {
@@ -82,28 +84,17 @@ pub(super) fn vrm_files(path: &Path) -> Result<VrmFiles, ImportError> {
     ensure_inside(path, &base)?;
     read_vrm_manifest(path).map_err(bad_model)?;
 
-    let sidecar = path.with_extension("pet.json");
     let mut motions = Vec::new();
-    if !sidecar.is_file() {
+    let Some(sidecar) = vrm_sidecar(path) else {
         return Ok(VrmFiles {
             sidecar: None,
             motions,
         });
-    }
+    };
     ensure_inside(&sidecar, &base)?;
-    let settings = read_json(&sidecar).map_err(bad_model)?;
-    if !settings.is_object()
-        || settings
-            .get("motions")
-            .is_some_and(|motions| !motions.is_object())
-    {
-        return Err(bad_model("VRM settings/motions must be objects"));
-    }
+    let settings = read_vrm_sidecar(&sidecar).map_err(bad_model)?;
     if let Some(files) = settings["motions"].as_object() {
-        for file in files.values() {
-            let resource = file
-                .as_str()
-                .ok_or_else(|| bad_model("VRM motion paths must be strings"))?;
+        for resource in files.values().filter_map(Value::as_str) {
             motions.push(require_resource(&base, resource)?);
         }
     }

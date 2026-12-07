@@ -5,7 +5,7 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-use serde_json::Value;
+use serde_json::{json, Map, Value};
 
 use crate::catalog::sorted_children;
 
@@ -29,7 +29,7 @@ pub(super) fn find_manifest(dir: &Path) -> Option<(PathBuf, &'static str)> {
             p.extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("vrm"))
                 && p.is_file()
-                && read_vrm_manifest(p).is_ok()
+                && validate_vrm(p).is_ok()
         })
         .map(|p| (p, "vrm"))
 }
@@ -65,7 +65,11 @@ fn live2d_format(manifest: &Path, directory: &Path) -> Option<&'static str> {
 }
 
 pub(super) fn read_json(path: &Path) -> io::Result<Value> {
-    serde_json::from_slice(&fs::read(path)?).map_err(io::Error::other)
+    parse_json(&fs::read(path)?)
+}
+
+fn parse_json(bytes: &[u8]) -> io::Result<Value> {
+    serde_json::from_slice(bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
 pub(super) fn live2d_resources(data: &Value, cubism3: bool) -> (&Value, &Value) {
@@ -99,7 +103,7 @@ pub(super) fn read_vrm_manifest(path: &Path) -> io::Result<Value> {
 
     let mut chunk = vec![0; length as usize];
     file.read_exact(&mut chunk)?;
-    let data: Value = serde_json::from_slice(&chunk).map_err(io::Error::other)?;
+    let data = parse_json(&chunk)?;
     let mut bin = [0; 8];
     file.read_exact(&mut bin)
         .map_err(|_| invalid("Missing VRM binary chunk"))?;
@@ -113,10 +117,7 @@ pub(super) fn read_vrm_manifest(path: &Path) -> io::Result<Value> {
     let extensions = data["extensions"]
         .as_object()
         .ok_or_else(|| invalid("Invalid VRM extensions"))?;
-    let has_vrm = extensions
-        .get("VRM")
-        .and_then(Value::as_object)
-        .is_some_and(|vrm| !vrm.is_empty())
+    let has_vrm = extensions.get("VRM").is_some_and(is_vrm0)
         || extensions.get("VRMC_vrm").is_some_and(Value::is_object);
     if !has_vrm
         || !data["meshes"]
@@ -150,4 +151,84 @@ pub(super) fn read_vrm_manifest(path: &Path) -> io::Result<Value> {
         return Err(invalid("VRM images must be embedded"));
     }
     Ok(data)
+}
+
+fn is_vrm0(extension: &Value) -> bool {
+    extension.as_object().is_some_and(|vrm| !vrm.is_empty())
+}
+
+pub(super) fn vrm_sidecar(path: &Path) -> Option<PathBuf> {
+    let sidecar = path.with_extension("pet.json");
+    sidecar.is_file().then_some(sidecar)
+}
+
+pub(super) fn read_vrm_sidecar(sidecar: &Path) -> io::Result<Value> {
+    let settings = read_json(sidecar)?;
+    let invalid = |message| io::Error::new(io::ErrorKind::InvalidData, message);
+    if !settings.is_object()
+        || settings
+            .get("motions")
+            .is_some_and(|files| !files.is_object())
+    {
+        return Err(invalid("VRM settings/motions must be objects"));
+    }
+    if let Some(files) = settings.get("motions").and_then(Value::as_object) {
+        if files.values().any(|file| !file.is_string()) {
+            return Err(invalid("VRM motion paths must be strings"));
+        }
+    }
+    Ok(settings)
+}
+
+pub(super) fn read_vrm_settings(path: &Path) -> io::Result<Value> {
+    match vrm_sidecar(path) {
+        Some(sidecar) => read_vrm_sidecar(&sidecar),
+        None => Ok(Value::Object(Map::new())),
+    }
+}
+
+pub(super) fn validate_vrm(path: &Path) -> io::Result<()> {
+    read_vrm_manifest(path)?;
+    read_vrm_settings(path)?;
+    Ok(())
+}
+
+pub(super) fn vrm_capabilities(path: &Path) -> io::Result<Value> {
+    let extensions = read_vrm_manifest(path)?["extensions"].take();
+    let settings = read_vrm_settings(path)?;
+    let mut motions: Map<String, Value> =
+        ["Idle", "Wave", "LookAround", "Thinking", "Relax", "Blush"]
+            .into_iter()
+            .map(|name| (name.to_owned(), Value::Array(Vec::new())))
+            .collect();
+    if let Some(files) = settings.get("motions").and_then(Value::as_object) {
+        motions.extend(files.clone());
+    }
+
+    let expressions: Vec<_> = if let Some(vrm) = extensions.get("VRM").filter(|vrm| is_vrm0(vrm)) {
+        vrm["blendShapeMaster"]["blendShapeGroups"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|group| group.is_object())
+            .map(|group| {
+                let preset = &group["presetName"];
+                let name = if preset.is_null() || preset == "unknown" {
+                    &group["name"]
+                } else {
+                    preset
+                };
+                json!({ "name": name })
+            })
+            .collect()
+    } else {
+        let groups = &extensions["VRMC_vrm"]["expressions"];
+        ["preset", "custom"]
+            .into_iter()
+            .filter_map(|kind| groups[kind].as_object())
+            .flat_map(|group| group.keys().map(|name| json!({ "name": name })))
+            .collect()
+    };
+
+    Ok(json!({ "motions": motions, "expressions": expressions, "extensions": extensions }))
 }

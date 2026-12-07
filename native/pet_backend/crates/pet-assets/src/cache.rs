@@ -31,6 +31,12 @@ pub enum CacheError {
     /// Archive operations failed.
     #[error("archive io error: {0}")]
     Io(String),
+    /// Reading or validating loose VRM metadata failed.
+    #[error("{detail}")]
+    VrmMetadata {
+        kind: std::io::ErrorKind,
+        detail: String,
+    },
     /// The requested member does not exist in the archive.
     #[error("member {member} not found in {archive}")]
     MissingMember {
