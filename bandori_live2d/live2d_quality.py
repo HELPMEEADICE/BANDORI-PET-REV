@@ -18,6 +18,11 @@ LIVE2D_QUALITY_PROFILES = {
         "use_mipmap": True,
         "bleed_passes": 1,
     },
+    "ultra": {
+        "texture_scale": 1.0,
+        "use_mipmap": True,
+        "bleed_passes": 1,
+    },
 }
 
 

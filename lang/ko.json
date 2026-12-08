@@ -644,6 +644,8 @@
   "SettingsWindow.quality_profile": "품질 프리셋",
   "SettingsWindow.quality_performance": "절전",
   "SettingsWindow.quality_balanced": "균형",
+  "SettingsWindow.quality_ultra": "최고",
+  "SettingsWindow.quality_detail_ultra": "기본 해상도로 렌더링하고 SMAA로 모델 가장자리를 부드럽게 처리합니다.",
   "SettingsWindow.quality_detail_performance": "통합 GPU, 원격 데스크톱 또는 여러 펫을 동시에 사용할 때 최근접 텍스처 필터링을 사용합니다.",
   "SettingsWindow.quality_detail_balanced": "선명도와 부드러움의 좋은 균형을 위해 선형 텍스처 필터링을 사용합니다.",
   "SettingsWindow.gpu_acceleration": "GPU 가속",

@@ -306,6 +306,10 @@ mod tests {
             SettingsPatch::from_pairs([("live2d_quality", serde_json::json!("performance"))]);
         assert!(patch.apply_to(&mut config).is_empty());
         assert_eq!(config.live2d_quality, Live2dQuality::Performance);
+
+        let patch = SettingsPatch::from_pairs([("live2d_quality", serde_json::json!("ultra"))]);
+        assert!(patch.apply_to(&mut config).is_empty());
+        assert_eq!(config.live2d_quality, Live2dQuality::Ultra);
     }
 
     #[test]

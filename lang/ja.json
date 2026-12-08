@@ -644,6 +644,8 @@
   "SettingsWindow.quality_profile": "画質プリセット",
   "SettingsWindow.quality_performance": "省電力",
   "SettingsWindow.quality_balanced": "バランス",
+  "SettingsWindow.quality_ultra": "最高",
+  "SettingsWindow.quality_detail_ultra": "ネイティブ解像度で描画し、SMAA でモデルの輪郭を滑らかにします。",
   "SettingsWindow.quality_detail_performance": "最近傍テクスチャフィルタを使用。内蔵GPU、リモートデスクトップ、複数キャラ同時実行に適しています。",
   "SettingsWindow.quality_detail_balanced": "リニアテクスチャフィルタを使用。鮮明さと滑らかさのバランスを取ります。",
   "SettingsWindow.gpu_acceleration": "GPU アクセラレーション",

@@ -331,7 +331,7 @@ impl Role {
             }
         }
 
-        let quality = config.live2d_quality.resolution_scale();
+        let quality = config.live2d_quality;
         let renderer = match gpu {
             Some(gpu) => SceneRenderer::with_gpu(
                 gpu,
@@ -352,9 +352,16 @@ impl Role {
         let matrix = layout.matrix(model.flips_y());
         if let Ok(output) = std::env::var("BANDORI_PET_SNAPSHOT") {
             let rgba = if let Some(vrm) = model.vrm() {
-                pet_render::render_vrm_preview(vrm, matrix, width, height)?
+                pet_render::render_vrm_preview_with_quality(vrm, matrix, width, height, quality)?
             } else {
-                pet_render::render_preview(model.meshes(), model.textures(), matrix, width, height)?
+                pet_render::render_preview_with_quality(
+                    model.meshes(),
+                    model.textures(),
+                    matrix,
+                    width,
+                    height,
+                    quality,
+                )?
             };
             image::save_buffer(output, &rgba, width, height, image::ColorType::Rgba8)
                 .map_err(|error| RoleError::Window(format!("snapshot failed: {error}")))?;
@@ -483,10 +490,7 @@ impl Role {
         }
         self.renderer.set_show_fps(config.show_fps);
         self.renderer.set_opacity(config.opacity);
-        let quality = config.live2d_quality.resolution_scale();
-        if (self.renderer.quality() - quality).abs() > f32::EPSILON {
-            self.renderer.set_quality(quality);
-        }
+        self.renderer.set_quality(config.live2d_quality);
         if self.renderer.vsync() != config.vsync {
             self.renderer.set_vsync(config.vsync);
         }

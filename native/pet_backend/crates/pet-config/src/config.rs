@@ -41,7 +41,7 @@ impl DarkTheme {
     }
 }
 
-/// Rendering quality tier. v0 implements it purely as a render-resolution scale.
+/// Model rendering quality tier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum Live2dQuality {
@@ -50,14 +50,17 @@ pub enum Live2dQuality {
     /// 1.0× native resolution.
     #[default]
     Balanced,
+    /// Native resolution with SMAA post-processing.
+    Ultra,
 }
 
 impl Live2dQuality {
-    /// Config token (`performance` / `balanced`).
+    /// Config token (`performance` / `balanced` / `ultra`).
     pub fn key(self) -> &'static str {
         match self {
             Live2dQuality::Performance => "performance",
             Live2dQuality::Balanced => "balanced",
+            Live2dQuality::Ultra => "ultra",
         }
     }
 
@@ -65,6 +68,7 @@ impl Live2dQuality {
     pub fn parse(value: &str) -> Self {
         match value {
             "performance" => Live2dQuality::Performance,
+            "ultra" => Live2dQuality::Ultra,
             _ => Live2dQuality::Balanced,
         }
     }
@@ -73,7 +77,7 @@ impl Live2dQuality {
     pub fn resolution_scale(self) -> f32 {
         match self {
             Live2dQuality::Performance => 0.75,
-            Live2dQuality::Balanced => 1.0,
+            Live2dQuality::Balanced | Live2dQuality::Ultra => 1.0,
         }
     }
 }

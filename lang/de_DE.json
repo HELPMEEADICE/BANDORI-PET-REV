@@ -644,6 +644,8 @@
   "SettingsWindow.quality_profile": "Qualitätsvoreinstellung",
   "SettingsWindow.quality_performance": "Energiesparmodus",
   "SettingsWindow.quality_balanced": "Ausgewogen",
+  "SettingsWindow.quality_ultra": "Ultra",
+  "SettingsWindow.quality_detail_ultra": "Rendert in nativer Auflösung und glättet Modellkanten mit SMAA.",
   "SettingsWindow.quality_detail_performance": "Verwendet die nächstgelegene Texturfilterung für integrierte GPUs, Remote-Desktops oder viele Haustiere gleichzeitig.",
   "SettingsWindow.quality_detail_balanced": "Verwendet lineare Texturfilterung für eine gute Mischung aus Klarheit und Glätte.",
   "SettingsWindow.gpu_acceleration": "GPU-Beschleunigung",

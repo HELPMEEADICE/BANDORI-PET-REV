@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use pet_assets::ModelCache;
 use pet_behavior::{BehaviorContext, WindowMotionKind};
-use pet_config::{Config, ModelEntry, Paths};
+use pet_config::{Config, Live2dQuality, ModelEntry, Paths};
 use serde_json::{json, Value};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, WindowEvent};
@@ -881,6 +881,9 @@ fn main() {
                     .and_then(|index| command.get(index + 1))
             };
             let output = option("--output").ok_or("missing preview output")?;
+            let quality = option("--quality")
+                .map(|value| Live2dQuality::parse(value))
+                .unwrap_or_default();
             let root = PathBuf::from(option("--root").map(String::as_str).unwrap_or("."));
             let cache = ModelCache::new(root.join(".cache/neocari"), root.join("models"));
             let resolved = cache.resolve(path)?;
@@ -903,9 +906,16 @@ fn main() {
             let matrix = pet_window::fit_matrix(bounds, 0.95, model.flips_y());
             let width = (720.0 * bounds.aspect()).clamp(1.0, 2048.0) as u32;
             let rgba = if let Some(vrm) = model.vrm() {
-                pet_render::render_vrm_preview(vrm, matrix, width, 720)?
+                pet_render::render_vrm_preview_with_quality(vrm, matrix, width, 720, quality)?
             } else {
-                pet_render::render_preview(model.meshes(), model.textures(), matrix, width, 720)?
+                pet_render::render_preview_with_quality(
+                    model.meshes(),
+                    model.textures(),
+                    matrix,
+                    width,
+                    720,
+                    quality,
+                )?
             };
             image::save_buffer(output, &rgba, width, 720, image::ColorType::Rgba8)?;
             return Ok(());

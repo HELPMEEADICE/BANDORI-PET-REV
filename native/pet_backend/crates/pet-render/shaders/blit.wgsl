@@ -33,3 +33,17 @@ fn fs_blit(input: VertexOutput) -> @location(0) vec4<f32> {
   let opacity = options.x;
   return vec4<f32>(sampled.rgb * opacity, sampled.a * opacity);
 }
+
+@fragment
+fn fs_smaa_encode(input: VertexOutput) -> @location(0) vec4<f32> {
+  let color = textureSample(source_texture, source_sampler, input.uv);
+  // Add coverage to luminance so the SMAA pass sees even black silhouettes.
+  return vec4<f32>(color.rgb + vec3<f32>(color.a), color.a);
+}
+
+@fragment
+fn fs_smaa_decode(input: VertexOutput) -> @location(0) vec4<f32> {
+  let color = textureSample(source_texture, source_sampler, input.uv);
+  // The encoding is linear and can be reversed after SMAA blends neighbors.
+  return vec4<f32>(max(color.rgb - vec3<f32>(color.a), vec3<f32>(0.0)), color.a);
+}

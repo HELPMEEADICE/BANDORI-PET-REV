@@ -644,6 +644,8 @@
   "SettingsWindow.quality_profile": "画质档位",
   "SettingsWindow.quality_performance": "省电",
   "SettingsWindow.quality_balanced": "均衡",
+  "SettingsWindow.quality_ultra": "极致",
+  "SettingsWindow.quality_detail_ultra": "以原生分辨率渲染，并使用 SMAA 抗锯齿平滑模型边缘。",
   "SettingsWindow.quality_detail_performance": "使用最近邻纹理过滤，适合核显、远程桌面或多角色同时运行。",
   "SettingsWindow.quality_detail_balanced": "使用线性纹理过滤，兼顾清晰度与流畅度。",
   "SettingsWindow.gpu_acceleration": "GPU 加速",

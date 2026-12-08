@@ -99,6 +99,7 @@ class Live2DPreviewRenderWidget(QLabel):
         self._process.finished.connect(self._finished)
         self._process.errorOccurred.connect(self._failed)
         self._model_path = ""
+        self._quality = "balanced"
         self._pixmap = None
         self._serial = 0
         self._active_serial = 0
@@ -120,7 +121,11 @@ class Live2DPreviewRenderWidget(QLabel):
         pass
 
     def set_render_quality(self, profile):
-        pass
+        quality = normalize_live2d_quality(profile)
+        if quality != self._quality:
+            self._quality = quality
+            if self._model_path:
+                self.set_model_path(self._model_path)
 
     def set_static_render(self, enabled):
         pass
@@ -153,7 +158,12 @@ class Live2DPreviewRenderWidget(QLabel):
             self.setText(str(exc))
             return
         self._process.setProgram(program)
-        self._process.setArguments(["--render-preview", self._model_path, "--output", self._output, "--root", str(app_data_dir())])
+        self._process.setArguments([
+            "--render-preview", self._model_path,
+            "--output", self._output,
+            "--root", str(app_data_dir()),
+            "--quality", self._quality,
+        ])
         self._process.start()
         self._timeout.start()
 

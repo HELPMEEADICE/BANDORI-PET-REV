@@ -644,6 +644,8 @@
   "SettingsWindow.quality_profile": "Предустановка качества",
   "SettingsWindow.quality_performance": "Энергосбережение",
   "SettingsWindow.quality_balanced": "Сбалансированный",
+  "SettingsWindow.quality_ultra": "Ультра",
+  "SettingsWindow.quality_detail_ultra": "Выполняет рендеринг в исходном разрешении и сглаживает края модели с помощью SMAA.",
   "SettingsWindow.quality_detail_performance": "Использует фильтрацию ближайших текстур для встроенных графических процессоров, удаленных рабочих столов или множества домашних животных одновременно.",
   "SettingsWindow.quality_detail_balanced": "Использует линейную фильтрацию текстур для хорошего сочетания четкости и плавности.",
   "SettingsWindow.gpu_acceleration": "Ускорение графического процессора",

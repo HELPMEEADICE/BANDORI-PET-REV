@@ -7,12 +7,10 @@
 //! transparent surface.
 //!
 //! The model always renders into an intermediate texture that is then blitted to
-//! the swapchain. That single extra pass buys three things at once:
-//!
-//! * the "省电" quality tier (0.75× render resolution),
-//! * window opacity without `WS_EX_LAYERED` colour-key hacks,
-//! * a place to pre-multiply if a machine only offers `PostMultiplied` surfaces.
+//! the swapchain with window opacity. The performance tier reduces the
+//! intermediate resolution and the ultra tier applies SMAA before the blit.
 
+mod antialias;
 mod fps;
 mod vrm;
 
@@ -26,6 +24,7 @@ use neocari::render::wgpu::{
     preferred_surface_format, WgpuClippingPlan, WgpuClippingResources, WgpuLive2dRenderer,
     WgpuMaskRenderTarget, WgpuMeshBuffers, WgpuTexture, WgpuTransform,
 };
+use pet_config::Live2dQuality;
 use tracing::{info, warn};
 use winit::dpi::PhysicalSize;
 use winit::window::Window;
@@ -503,8 +502,18 @@ impl ModelGpu {
 
     /// Reads the uploaded model into straight-alpha RGBA pixels without a window.
     pub fn capture_rgba(&self, gpu: &Gpu, width: u32, height: u32) -> Result<Vec<u8>, RenderError> {
+        self.capture_rgba_with_smaa(gpu, width, height, false)
+    }
+
+    fn capture_rgba_with_smaa(
+        &self,
+        gpu: &Gpu,
+        width: u32,
+        height: u32,
+        use_smaa: bool,
+    ) -> Result<Vec<u8>, RenderError> {
         let renderer = WgpuLive2dRenderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
-        render_model_offscreen(gpu, &renderer, self, width, height)
+        render_model_offscreen(gpu, &renderer, self, width, height, use_smaa)
     }
 }
 
@@ -536,9 +545,20 @@ pub fn render_vrm_preview(
     width: u32,
     height: u32,
 ) -> Result<Vec<u8>, RenderError> {
+    render_vrm_preview_with_quality(model, matrix, width, height, Live2dQuality::default())
+}
+
+/// Renders an offscreen VRM preview with the selected antialiasing mode.
+pub fn render_vrm_preview_with_quality(
+    model: &pet_vrm::VrmModel,
+    matrix: Matrix44,
+    width: u32,
+    height: u32,
+    quality: Live2dQuality,
+) -> Result<Vec<u8>, RenderError> {
     let gpu = Gpu::new(true, None)?;
     let uploaded = ModelGpu::new_vrm(&gpu, model, matrix, wgpu::TextureFormat::Rgba8Unorm)?;
-    uploaded.capture_rgba(&gpu, width, height)
+    uploaded.capture_rgba_with_smaa(&gpu, width, height, quality == Live2dQuality::Ultra)
 }
 
 fn prepare_clipping_plan(mesh_buffers: &WgpuMeshBuffers) -> Result<WgpuClippingPlan, RenderError> {
@@ -557,11 +577,37 @@ pub fn render_preview(
     width: u32,
     height: u32,
 ) -> Result<Vec<u8>, RenderError> {
+    render_preview_with_quality(
+        meshes,
+        textures,
+        matrix,
+        width,
+        height,
+        Live2dQuality::default(),
+    )
+}
+
+/// Renders a transparent Live2D preview with the selected antialiasing mode.
+pub fn render_preview_with_quality(
+    meshes: &[Moc3DrawableMesh],
+    textures: &[DecodedTexture],
+    matrix: Matrix44,
+    width: u32,
+    height: u32,
+    quality: Live2dQuality,
+) -> Result<Vec<u8>, RenderError> {
     let gpu = Gpu::new(true, None)?;
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let renderer = WgpuLive2dRenderer::new(&gpu.device, format);
     let model = ModelGpu::new(&gpu, &renderer, meshes, textures, matrix)?;
-    render_model_offscreen(&gpu, &renderer, &model, width, height)
+    render_model_offscreen(
+        &gpu,
+        &renderer,
+        &model,
+        width,
+        height,
+        quality == Live2dQuality::Ultra,
+    )
 }
 
 fn render_model_offscreen(
@@ -570,6 +616,7 @@ fn render_model_offscreen(
     model: &ModelGpu,
     width: u32,
     height: u32,
+    use_smaa: bool,
 ) -> Result<Vec<u8>, RenderError> {
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
@@ -583,7 +630,9 @@ fn render_model_offscreen(
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     });
     let view = texture.create_view(&Default::default());
@@ -639,6 +688,13 @@ fn render_model_offscreen(
             .map_err(|error| RenderError::Draw(error.to_string()))?;
         }
     }
+    if use_smaa {
+        let mut smaa = antialias::Smaa::new(gpu, &view);
+        smaa.resolve(gpu, encoder);
+        encoder = gpu.device.create_command_encoder(&Default::default());
+        let mut pass = begin_color_pass(&mut encoder, "bandori-picker.smaa.decode", &view);
+        smaa.draw(&mut pass);
+    }
     encoder.copy_texture_to_buffer(
         texture.as_image_copy(),
         wgpu::TexelCopyBufferInfo {
@@ -692,7 +748,27 @@ fn render_model_offscreen(
     Ok(pixels)
 }
 
-/// Blit pipeline used for the downscale and opacity pass.
+fn begin_color_pass<'a>(
+    encoder: &'a mut wgpu::CommandEncoder,
+    label: &str,
+    view: &wgpu::TextureView,
+) -> wgpu::RenderPass<'a> {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        ..Default::default()
+    })
+}
+
+/// Fullscreen texture pipeline used for the downscale, opacity and SMAA passes.
 struct Blit {
     pipeline: wgpu::RenderPipeline,
     bind_group_layout: wgpu::BindGroupLayout,
@@ -701,7 +777,7 @@ struct Blit {
 }
 
 impl Blit {
-    fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+    fn new(device: &wgpu::Device, format: wgpu::TextureFormat, fragment: &str) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("bandori-pet.blit"),
             source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/blit.wgsl").into()),
@@ -753,7 +829,7 @@ impl Blit {
             },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
-                entry_point: Some("fs_blit"),
+                entry_point: Some(fragment),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format,
@@ -815,6 +891,12 @@ impl Blit {
                 },
             ],
         })
+    }
+
+    fn draw(&self, pass: &mut wgpu::RenderPass<'_>, bind_group: &wgpu::BindGroup) {
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, bind_group, &[]);
+        pass.draw(0..3, 0..1);
     }
 }
 
@@ -923,7 +1005,8 @@ pub struct SceneRenderer {
     surface: Surface,
     blit: Blit,
     intermediate: Intermediate,
-    quality: f32,
+    smaa: Option<antialias::Smaa>,
+    quality: Live2dQuality,
     opacity: f32,
     consecutive_failures: u32,
     fused: bool,
@@ -947,7 +1030,7 @@ impl SceneRenderer {
     pub fn new(
         window: Arc<Window>,
         vsync: bool,
-        quality: f32,
+        quality: Live2dQuality,
         opacity: f32,
         allow_hardware: bool,
     ) -> Result<Self, RenderError> {
@@ -960,33 +1043,7 @@ impl SceneRenderer {
         let gpu = Arc::new(gpu);
         let probe_surface = probe_surface.expect("window supplied for surface creation");
         let surface = Surface::from_existing(&gpu, probe_surface, window, vsync)?;
-        let format = surface.format();
-        let renderer = WgpuLive2dRenderer::new(&gpu.device, format);
-        let blit = Blit::new(&gpu.device, surface.format());
-        blit.set_opacity(&gpu.queue, opacity);
-        let (width, height) = surface.size();
-        let intermediate = Intermediate::new(
-            &gpu.device,
-            scale_dim(width, quality),
-            scale_dim(height, quality),
-            surface.format(),
-            &blit,
-        );
-        Ok(Self {
-            gpu,
-            renderer,
-            format,
-            surface,
-            blit,
-            intermediate,
-            quality,
-            opacity,
-            consecutive_failures: 0,
-            fused: false,
-            frames: 0,
-            fps_meter: None,
-            fps_overlay: None,
-        })
+        Ok(Self::with_surface(gpu, surface, quality, opacity))
     }
 
     /// Reuses an existing device for an additional role window.
@@ -994,30 +1051,38 @@ impl SceneRenderer {
         gpu: Arc<Gpu>,
         window: Arc<Window>,
         vsync: bool,
-        quality: f32,
+        quality: Live2dQuality,
         opacity: f32,
     ) -> Result<Self, RenderError> {
         let surface = Surface::new(&gpu, window, vsync)?;
+        Ok(Self::with_surface(gpu, surface, quality, opacity))
+    }
+
+    fn with_surface(gpu: Arc<Gpu>, surface: Surface, quality: Live2dQuality, opacity: f32) -> Self {
         // Pipelines are format specific; every role builds its own for its surface.
         let format = surface.format();
         let renderer = WgpuLive2dRenderer::new(&gpu.device, format);
-        let blit = Blit::new(&gpu.device, format);
+        let blit = Blit::new(&gpu.device, format, "fs_blit");
         blit.set_opacity(&gpu.queue, opacity);
         let (width, height) = surface.size();
+        let scale = quality.resolution_scale();
         let intermediate = Intermediate::new(
             &gpu.device,
-            scale_dim(width, quality),
-            scale_dim(height, quality),
-            surface.format(),
+            scale_dim(width, scale),
+            scale_dim(height, scale),
+            format,
             &blit,
         );
-        Ok(Self {
+        let smaa = (quality == Live2dQuality::Ultra)
+            .then(|| antialias::Smaa::new(&gpu, &intermediate.view));
+        Self {
             gpu,
             renderer,
             format,
             surface,
             blit,
             intermediate,
+            smaa,
             quality,
             opacity,
             consecutive_failures: 0,
@@ -1025,7 +1090,7 @@ impl SceneRenderer {
             frames: 0,
             fps_meter: None,
             fps_overlay: None,
-        })
+        }
     }
 
     /// The shared device.
@@ -1078,21 +1143,24 @@ impl SceneRenderer {
         self.fused
     }
 
-    /// Current render-resolution scale.
-    pub fn quality(&self) -> f32 {
-        self.quality
-    }
-
-    /// Switches the render-resolution scale.
-    pub fn set_quality(&mut self, quality: f32) {
-        self.quality = quality.clamp(0.25, 1.0);
+    /// Applies the selected resolution scale and antialiasing mode.
+    pub fn set_quality(&mut self, quality: Live2dQuality) {
+        if self.quality == quality {
+            return;
+        }
+        self.quality = quality;
+        self.smaa = None;
         self.resize_intermediate();
+        if quality == Live2dQuality::Ultra {
+            self.smaa = Some(antialias::Smaa::new(&self.gpu, &self.intermediate.view));
+        }
     }
 
     fn resize_intermediate(&mut self) {
         let (width, height) = self.surface.size();
-        let width = scale_dim(width, self.quality);
-        let height = scale_dim(height, self.quality);
+        let scale = self.quality.resolution_scale();
+        let width = scale_dim(width, scale);
+        let height = scale_dim(height, scale);
         if (self.intermediate.width, self.intermediate.height) == (width, height) {
             return;
         }
@@ -1103,6 +1171,9 @@ impl SceneRenderer {
             self.surface.format(),
             &self.blit,
         );
+        if let Some(smaa) = &mut self.smaa {
+            smaa.resize(&self.gpu.device, &self.intermediate.view);
+        }
     }
 
     /// Shows or hides the measured frame rate.
@@ -1274,7 +1345,7 @@ impl SceneRenderer {
                 false,
             );
         }
-        {
+        if model.vrm.is_none() || (self.smaa.is_none() && self.fps_overlay.is_some()) {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("bandori-pet.main_pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1307,44 +1378,47 @@ impl SceneRenderer {
                     )
                     .map_err(|error| RenderError::Draw(error.to_string()))?;
             }
-            if let Some(overlay) = &self.fps_overlay {
-                self.renderer
-                    .draw_with_textures_and_transform(
-                        &mut pass,
-                        &overlay.buffers,
-                        std::slice::from_ref(&overlay.texture),
-                        &overlay.transform,
-                    )
-                    .map_err(|error| RenderError::Draw(error.to_string()))?;
+            if self.smaa.is_none() {
+                self.draw_fps(&mut pass)?;
             }
         }
 
-        // Pass 2: blit to the swapchain (scale + opacity).
+        if let Some(smaa) = &mut self.smaa {
+            smaa.resolve(&self.gpu, encoder);
+            encoder = self.gpu.device.create_command_encoder(&Default::default());
+            let mut pass = begin_color_pass(
+                &mut encoder,
+                "bandori-pet.smaa.decode",
+                &self.intermediate.view,
+            );
+            smaa.draw(&mut pass);
+            self.draw_fps(&mut pass)?;
+        }
+
+        // Present the composited model with the configured window opacity.
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("bandori-pet.blit_pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &frame_view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(&self.blit.pipeline);
-            pass.set_bind_group(0, &self.intermediate.blit_bind_group, &[]);
-            pass.draw(0..3, 0..1);
+            let mut pass = begin_color_pass(&mut encoder, "bandori-pet.blit_pass", &frame_view);
+            self.blit
+                .draw(&mut pass, &self.intermediate.blit_bind_group);
         }
 
         self.gpu.queue.submit([encoder.finish()]);
         self.gpu.queue.present(frame);
         Ok(true)
+    }
+
+    fn draw_fps(&self, pass: &mut wgpu::RenderPass<'_>) -> Result<(), RenderError> {
+        if let Some(overlay) = &self.fps_overlay {
+            self.renderer
+                .draw_with_textures_and_transform(
+                    pass,
+                    &overlay.buffers,
+                    std::slice::from_ref(&overlay.texture),
+                    &overlay.transform,
+                )
+                .map_err(|error| RenderError::Draw(error.to_string()))?;
+        }
+        Ok(())
     }
 
     /// Intermediate target size (for the quality indicator).
@@ -1506,8 +1580,14 @@ mod tests {
                     )
                     .unwrap(),
             );
-            let mut renderer =
-                SceneRenderer::new(Arc::clone(&window), true, 1.0, 1.0, allow_hardware).unwrap();
+            let mut renderer = SceneRenderer::new(
+                Arc::clone(&window),
+                true,
+                Live2dQuality::Ultra,
+                1.0,
+                allow_hardware,
+            )
+            .unwrap();
             assert_eq!(renderer.gpu.adapter_info.backend, wgpu::Backend::Dx12);
             if !allow_hardware {
                 assert_eq!(renderer.gpu.adapter_info.device_type, wgpu::DeviceType::Cpu);
@@ -1521,9 +1601,14 @@ mod tests {
                 .unwrap();
             assert!(renderer.render(&model).unwrap());
             renderer.resize(PhysicalSize::new(96, 80), 1.0);
+            assert!(renderer.render(&model).unwrap());
+            renderer.set_quality(Live2dQuality::Balanced);
+            assert!(renderer.smaa.is_none());
             renderer.set_vsync(false);
             renderer.surface.recreate(&renderer.gpu);
             renderer.set_opacity(0.5);
+            renderer.set_quality(Live2dQuality::Ultra);
+            assert!(renderer.smaa.is_some());
             for hittest in [false, true, false] {
                 window.set_cursor_hittest(hittest).unwrap();
                 assert!(renderer.render(&model).unwrap());
@@ -1550,5 +1635,44 @@ mod tests {
         assert_eq!(scale_dim(800, 0.75), 600);
         assert_eq!(scale_dim(801, 1.0), 801);
         assert_eq!(scale_dim(2, 0.25), 1);
+    }
+
+    #[test]
+    #[ignore = "requires a rendering adapter"]
+    fn smaa_smooths_the_alpha_edge_of_a_black_model() {
+        let gpu = Gpu::new(true, None).unwrap();
+        let renderer = WgpuLive2dRenderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+        let triangle = Moc3DrawableMesh::from_parts(
+            0,
+            0,
+            1.0,
+            0.0,
+            vec![
+                Moc3DrawableVertex::new([-0.8, -0.7], [0.0, 1.0]),
+                Moc3DrawableVertex::new([0.8, -0.7], [1.0, 1.0]),
+                Moc3DrawableVertex::new([-0.4, 0.8], [0.5, 0.0]),
+            ],
+            vec![0, 1, 2],
+            vec![],
+        );
+        let texture = DecodedTexture::new(1, 1, vec![0, 0, 0, 255]);
+        let model = ModelGpu::new(
+            &gpu,
+            &renderer,
+            &[triangle],
+            &[texture],
+            Matrix44::identity(),
+        )
+        .unwrap();
+        let balanced = render_model_offscreen(&gpu, &renderer, &model, 64, 64, false).unwrap();
+        let ultra = render_model_offscreen(&gpu, &renderer, &model, 64, 64, true).unwrap();
+        assert!(balanced
+            .chunks_exact(4)
+            .all(|pixel| matches!(pixel[3], 0 | 255)));
+        assert!(ultra
+            .chunks_exact(4)
+            .any(|pixel| (1..255).contains(&pixel[3])));
+        assert!(ultra.chunks_exact(4).all(|pixel| pixel[..3] == [0, 0, 0]));
+        assert_eq!(&ultra[..4], &[0, 0, 0, 0]);
     }
 }
