@@ -46,6 +46,7 @@ class AppUpdateTests(unittest.TestCase):
         self.assertIn("radial_menu_process", app_update._PROCESS_NAMES)
         self.assertIn("settings_process", app_update._PROCESS_NAMES)
         self.assertIn("chat_process", app_update._PROCESS_NAMES)
+        self.assertIn("bandori-pet-native", app_update._PROCESS_NAMES)
 
     def test_windows_portable_update_does_not_fall_back_to_msi(self):
         assets = [

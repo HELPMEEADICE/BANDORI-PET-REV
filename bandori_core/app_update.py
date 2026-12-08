@@ -31,6 +31,7 @@ _PROCESS_NAMES = (
     "plugin_worker",
     "bandori-ai-event",
     "bandori-codex-runner",
+    "bandori-pet-native",
 )
 _PORTABLE_UPDATE_PROTECTED_FILES = (
     "config.json",
@@ -1034,11 +1035,13 @@ try {{
     }}
     Start-Sleep -Seconds 1
     $targetPrefix = $target.TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
+    # Stop the native renderer before the main app so it cannot restart the app.
     Get-Process -ErrorAction SilentlyContinue |
         Where-Object {{
             $processNames -contains $_.ProcessName -and $_.Path -and
             $_.Path.StartsWith($targetPrefix, [StringComparison]::OrdinalIgnoreCase)
         }} |
+        Sort-Object {{ $_.ProcessName -eq {_ps_quote(APP_NAME)} }} |
         Stop-Process -Force -ErrorAction SilentlyContinue
     $processesStopped = $true
     Start-Sleep -Seconds 2
