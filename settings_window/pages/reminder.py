@@ -249,7 +249,7 @@ class ReminderPageMixin:
         title_col.addWidget(hint)
         header.addLayout(title_col, 1)
         self._care_policy_enabled = SwitchButton(panel)
-        self._care_policy_enabled.checkedChanged.connect(lambda _checked: self._schedule_proactive_save())
+        self._care_policy_enabled.checkedChanged.connect(self._schedule_care_save)
         header.addWidget(self._care_policy_enabled)
         layout.addLayout(header)
 
@@ -258,17 +258,17 @@ class ReminderPageMixin:
         form.setVerticalSpacing(8)
         form.addWidget(BodyLabel(_tr("SettingsWindow.care_policy_quiet_hours", default="勿扰时段"), panel), 0, 0)
         self._care_policy_quiet_enabled = SwitchButton(panel)
-        self._care_policy_quiet_enabled.checkedChanged.connect(lambda _checked: self._schedule_proactive_save())
+        self._care_policy_quiet_enabled.checkedChanged.connect(self._schedule_care_save)
         form.addWidget(self._care_policy_quiet_enabled, 0, 1)
         self._care_policy_quiet_start = TimeEdit(panel)
         self._care_policy_quiet_start.setDisplayFormat("HH:mm")
         self._care_policy_quiet_start.setFixedHeight(34)
-        self._care_policy_quiet_start.timeChanged.connect(lambda _value: self._schedule_proactive_save())
+        self._care_policy_quiet_start.timeChanged.connect(self._schedule_care_save)
         form.addWidget(self._care_policy_quiet_start, 0, 2)
         self._care_policy_quiet_end = TimeEdit(panel)
         self._care_policy_quiet_end.setDisplayFormat("HH:mm")
         self._care_policy_quiet_end.setFixedHeight(34)
-        self._care_policy_quiet_end.timeChanged.connect(lambda _value: self._schedule_proactive_save())
+        self._care_policy_quiet_end.timeChanged.connect(self._schedule_care_save)
         form.addWidget(self._care_policy_quiet_end, 0, 3)
         layout.addLayout(form)
 
@@ -310,7 +310,7 @@ class ReminderPageMixin:
             mode_combo.setMinimumWidth(120)
             for mode in ("normal", "quiet", "silent", "encourage"):
                 mode_combo.addItem(self._care_policy_mode_label(mode), userData=mode)
-            mode_combo.currentIndexChanged.connect(lambda _index: self._schedule_proactive_save())
+            mode_combo.currentIndexChanged.connect(self._schedule_care_save)
             grid.addWidget(mode_combo, row, 1)
 
             multiplier_combo = OpaqueDropDownComboBox(panel)
@@ -318,14 +318,14 @@ class ReminderPageMixin:
             multiplier_combo.setMinimumWidth(96)
             for value in (0.5, 0.7, 1.0, 1.5, 2.0, 3.0, 4.0):
                 multiplier_combo.addItem(f"{value:g}x", userData=value)
-            multiplier_combo.currentIndexChanged.connect(lambda _index: self._schedule_proactive_save())
+            multiplier_combo.currentIndexChanged.connect(self._schedule_care_save)
             grid.addWidget(multiplier_combo, row, 2)
 
             allow_screen = CheckBox("", panel)
-            allow_screen.stateChanged.connect(lambda _state: self._schedule_proactive_save())
+            allow_screen.stateChanged.connect(self._schedule_care_save)
             grid.addWidget(allow_screen, row, 3, Qt.AlignmentFlag.AlignLeft)
             allow_lifestyle = CheckBox("", panel)
-            allow_lifestyle.stateChanged.connect(lambda _state: self._schedule_proactive_save())
+            allow_lifestyle.stateChanged.connect(self._schedule_care_save)
             grid.addWidget(allow_lifestyle, row, 4, Qt.AlignmentFlag.AlignLeft)
             self._care_policy_rule_widgets[state] = {
                 "mode": mode_combo,
@@ -437,6 +437,11 @@ class ReminderPageMixin:
         self._on_alarm_repeat_changed()
         self._refresh_reminder_lists()
 
+    @staticmethod
+    def _editable_policy(value):
+        from bandori_core.proactive_care_policy import editable_care_policy
+        return editable_care_policy(value)
+
     def _apply_reminder_remote_settings(self, data: dict):
         """Reflect reminder changes pushed from other processes (e.g. chat @clock / @pomodoro)."""
         if not isinstance(data, dict) or not self._cfg:
@@ -469,8 +474,9 @@ class ReminderPageMixin:
             finally:
                 self._loading_proactive_controls = False
         if PROACTIVE_CARE_POLICY_CONFIG_KEY in data:
-            policy = normalize_proactive_care_policy(data.get(PROACTIVE_CARE_POLICY_CONFIG_KEY, {}))
-            self._cfg.set(PROACTIVE_CARE_POLICY_CONFIG_KEY, policy)
+            policy = normalize_proactive_care_policy({**self._cfg.get(PROACTIVE_CARE_POLICY_CONFIG_KEY, {}),
+                                                      **self._editable_policy(data[PROACTIVE_CARE_POLICY_CONFIG_KEY])})
+            self._cfg.adopt_committed({PROACTIVE_CARE_POLICY_CONFIG_KEY: policy})
             self._load_care_policy_controls()
             if hasattr(self, "_screen_awareness_interval"):
                 self._load_screen_awareness_controls()
@@ -491,14 +497,12 @@ class ReminderPageMixin:
                 ALARM_CONFIG_KEY: [],
                 POMODORO_CONFIG_KEY: [],
                 PROACTIVE_COMPANION_CONFIG_KEY: normalize_proactive_companion({}),
-                PROACTIVE_CARE_POLICY_CONFIG_KEY: normalize_proactive_care_policy({}),
                 REMINDER_DISPLAY_MODE_KEY: DISPLAY_MODE_FLOATING,
             }
         return {
             ALARM_CONFIG_KEY: normalize_alarms(self._cfg.get(ALARM_CONFIG_KEY, [])),
             POMODORO_CONFIG_KEY: normalize_pomodoros(self._cfg.get(POMODORO_CONFIG_KEY, [])),
             PROACTIVE_COMPANION_CONFIG_KEY: normalize_proactive_companion(self._cfg.get(PROACTIVE_COMPANION_CONFIG_KEY, {})),
-            PROACTIVE_CARE_POLICY_CONFIG_KEY: normalize_proactive_care_policy(self._cfg.get(PROACTIVE_CARE_POLICY_CONFIG_KEY, {})),
             REMINDER_DISPLAY_MODE_KEY: normalize_display_mode(self._cfg.get(REMINDER_DISPLAY_MODE_KEY, DISPLAY_MODE_FLOATING)),
         }
 
@@ -509,13 +513,11 @@ class ReminderPageMixin:
         if save_timer is not None and save_timer.isActive():
             save_timer.stop()
         self._sync_proactive_config_from_ui()
-        self._sync_care_policy_config_from_ui()
         mode = self._reminder_display_mode.itemData(self._reminder_display_mode.currentIndex()) or DISPLAY_MODE_FLOATING
         self._cfg.set(REMINDER_DISPLAY_MODE_KEY, normalize_display_mode(mode))
         self._cfg.set(ALARM_CONFIG_KEY, normalize_alarms(self._cfg.get(ALARM_CONFIG_KEY, [])))
         self._cfg.set(POMODORO_CONFIG_KEY, normalize_pomodoros(self._cfg.get(POMODORO_CONFIG_KEY, [])))
         self._cfg.set(PROACTIVE_COMPANION_CONFIG_KEY, normalize_proactive_companion(self._cfg.get(PROACTIVE_COMPANION_CONFIG_KEY, {})))
-        self._cfg.set(PROACTIVE_CARE_POLICY_CONFIG_KEY, normalize_proactive_care_policy(self._cfg.get(PROACTIVE_CARE_POLICY_CONFIG_KEY, {})))
         try:
             if not self._config_save_deferred():
                 _require_config_saved(self._cfg)
@@ -863,7 +865,6 @@ class ReminderPageMixin:
         if not self._cfg:
             return
         self._sync_proactive_config_from_ui()
-        self._sync_care_policy_config_from_ui()
         try:
             _require_config_saved(self._cfg)
         except Exception as exc:
@@ -916,7 +917,7 @@ class ReminderPageMixin:
         self._cfg.set(PROACTIVE_COMPANION_CONFIG_KEY, normalize_proactive_companion(proactive))
 
     def _load_care_policy_controls(self):
-        if not self._cfg or not hasattr(self, "_care_policy_enabled"):
+        if not self._cfg or not hasattr(self, "_care_policy_enabled") or getattr(self, "_keep_screen_draft", False):
             return
         policy = normalize_proactive_care_policy(self._cfg.get(PROACTIVE_CARE_POLICY_CONFIG_KEY, {}))
         self._loading_proactive_controls = True
@@ -935,9 +936,20 @@ class ReminderPageMixin:
         finally:
             self._loading_proactive_controls = False
 
-    def _sync_care_policy_config_from_ui(self):
-        if not self._cfg or not hasattr(self, "_care_policy_enabled"):
+    def _schedule_care_save(self, *_):
+        if getattr(self, "_loading_proactive_controls", False):
             return
+        timer = getattr(self, "_care_draft_timer", None)
+        if timer is None:
+            timer = self._care_draft_timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.timeout.connect(lambda: self._request_screen_save({
+                PROACTIVE_CARE_POLICY_CONFIG_KEY: self._care_policy_draft(),
+                "screen_awareness_interval_minutes": self._screen_awareness_interval.value(),
+            }))
+        timer.start(350)
+
+    def _care_policy_draft(self):
         current = normalize_proactive_care_policy(self._cfg.get(PROACTIVE_CARE_POLICY_CONFIG_KEY, {}))
         shared_interval = (
             int(self._screen_awareness_interval.value())
@@ -950,12 +962,8 @@ class ReminderPageMixin:
             "quiet_hours_enabled": bool(self._care_policy_quiet_enabled.isChecked()),
             "quiet_start": self._care_policy_quiet_start.time().toString("HH:mm"),
             "quiet_end": self._care_policy_quiet_end.time().toString("HH:mm"),
-            "last_care_at": current.get("last_care_at", ""),
-            "last_screen_awareness_at": current.get("last_screen_awareness_at", ""),
-            "last_skip_reason": current.get("last_skip_reason", ""),
             "state_rules": {},
         }
-        self._cfg.set("screen_awareness_interval_minutes", shared_interval)
         for state, widgets in getattr(self, "_care_policy_rule_widgets", {}).items():
             policy["state_rules"][state] = {
                 "mode": widgets["mode"].itemData(widgets["mode"].currentIndex()) or "normal",
@@ -963,42 +971,7 @@ class ReminderPageMixin:
                 "allow_screen_awareness": bool(widgets["allow_screen_awareness"].isChecked()),
                 "allow_lifestyle_reminders": bool(widgets["allow_lifestyle_reminders"].isChecked()),
             }
-        self._cfg.set(PROACTIVE_CARE_POLICY_CONFIG_KEY, normalize_proactive_care_policy(policy))
-
-    def _save_care_policy_config(self, show_info: bool = True, emit_update: bool = True) -> bool:
-        if not self._cfg or not hasattr(self, "_care_policy_enabled"):
-            return False
-        save_timer = getattr(self, "_proactive_save_timer", None)
-        if save_timer is not None and save_timer.isActive():
-            save_timer.stop()
-        self._sync_care_policy_config_from_ui()
-        try:
-            if not self._config_save_deferred():
-                _require_config_saved(self._cfg)
-            if emit_update:
-                self.settings_changed.emit({
-                    PROACTIVE_CARE_POLICY_CONFIG_KEY: normalize_proactive_care_policy(
-                        self._cfg.get(PROACTIVE_CARE_POLICY_CONFIG_KEY, {})
-                    ),
-                })
-            if show_info:
-                InfoBar.success(
-                    _tr("SettingsWindow.care_policy_saved_title", default="主动关怀策略已保存"),
-                    _tr("SettingsWindow.care_policy_saved_content", default="屏幕搭话和生活提醒规则已更新。"),
-                    duration=2000,
-                    position=InfoBarPosition.TOP,
-                    parent=self,
-                )
-            return True
-        except Exception as exc:
-            InfoBar.error(
-                _tr("SettingsWindow.reminder_failed_title", default="提醒设置保存失败"),
-                str(exc),
-                duration=4000,
-                position=InfoBarPosition.TOP,
-                parent=self,
-            )
-            return False
+        return self._editable_policy(policy)
 
     def _empty_reminder_label(self, text: str, parent: QWidget) -> QLabel:
         label = BodyLabel(text, parent)

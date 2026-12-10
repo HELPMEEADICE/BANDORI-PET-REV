@@ -1,4 +1,5 @@
 from pathlib import Path
+import pytest
 
 
 def test_main_process_exports_its_pid_to_owned_helpers():
@@ -71,11 +72,98 @@ def test_chat_process_uses_immediate_shutdown_path():
     assert "100 if self._immediate_shutdown else 1000" in window_source
 
 
-def test_settings_apply_does_not_block_on_flush_before_close():
-    settings_source = Path("settings_window/settings_window.py").read_text(encoding="utf-8")
-    apply_source = settings_source.split("    def _on_apply(self):", 1)[1].split("    def connect_ipc_output", 1)[0]
-    main_source = Path("main.py").read_text(encoding="utf-8")
+def test_settings_apply_recovers_lost_ack_or_times_out_and_can_retry(tmp_path, monkeypatch):
+    from PySide6.QtCore import QEventLoop, QTimer
+    from PySide6.QtWidgets import QApplication
+    from bandori_core.config_manager import ConfigManager
+    from bandori_core.settings_bus import SettingsRelay, commit_settings_patch, deliver_screen_reply
+    from settings_window.pages.screen_awareness import ScreenAwarenessPageMixin
+    from tests.test_settings_apply_save_semantics import _ApplyHarness
+    app = QApplication.instance() or QApplication([])
+    class Harness(_ApplyHarness):
+        _request_screen_save = ScreenAwarenessPageMixin._request_screen_save
+        accept_screen_receipt = ScreenAwarenessPageMixin.accept_screen_receipt
+    w = Harness()
+    w._cfg = ConfigManager(tmp_path / "settings.json")
+    w._screen_awareness_enabled = True
+    w._screen_draft = lambda: {"screen_awareness_enabled": True}
+    monkeypatch.setattr("settings_window.pages.screen_awareness._RECEIPT_DELAYS_MS", (5, 5))
+    owner = ConfigManager(tmp_path / "settings.json")
+    emitted = []
+    relay = SettingsRelay(lambda line, **kw: emitted.append(line))
+    def pump():
+        loop = QEventLoop()
+        QTimer.singleShot(90, loop.quit)
+        loop.exec()
+    def respond(query):
+        assert query.startswith("SCREEN_SETTINGS_QUERY\t")
+        relay.query(query.partition("\t")[2])
+        deliver_screen_reply(w, emitted[-1])
+    def unexpected():
+        raise AssertionError("Apply must not start a paid test")
+    w._show_launch = True
+    w._on_apply()
+    app.processEvents()
+    pump()  # Neither copy of the first command arrived, no reply possible.
+    assert not w.closed and not w.launches and not w._launched and not w.model_payloads
+    w._ipc_output = respond
+    w._on_apply()
+    assert relay.accept(w.settings_payloads[-1].copy(), lambda patch: commit_settings_patch(owner, patch), unexpected)
+    assert not w.closed and not w.launches and not w._cfg.get("screen_awareness_enabled")
+    pump()  # Lost original ACK: query must finish the first-run wizard exactly once.
+    assert w.closed and w.launches == 1 and w.model_payloads == [("kasumi", "default")]
+    assert w._cfg.get("screen_awareness_enabled") and owner.get("screen_awareness_enabled")
+    respond("SCREEN_SETTINGS_QUERY\t" + w.settings_payloads[-1]["screen_settings_operation"])
+    assert w.launches == 1 and len(w.settings_payloads) == 2
+    clean = Harness()
+    clean._cfg = ConfigManager(tmp_path / "settings.json")
+    clean._screen_awareness_enabled = True
+    clean._screen_awareness_settings_data = clean._screen_draft = lambda: {"screen_awareness_enabled": True}
+    clean._show_launch = True
+    clean._on_apply()
+    assert clean.closed and clean.launches == 1 and "screen_settings_operation" not in clean.settings_payloads[-1]
 
-    assert "flush_save()" not in apply_source
-    assert "cfg.save()" in main_source.split("    def on_settings_changed(data):", 1)[1].split("    def launch_pet", 1)[0]
-    assert "launch_pet(persist_config=False)" in main_source.split('        elif line == "LAUNCH":', 1)[1].split('        elif line == "EXIT":', 1)[0]
+
+@pytest.mark.parametrize("old_first,old_accepted", [(True, True), (True, False), (False, True), (False, False)])
+def test_only_current_visible_apply_can_finish(tmp_path, monkeypatch, old_first, old_accepted):
+    from unittest.mock import Mock
+    from PySide6.QtGui import QCloseEvent
+    from PySide6.QtWidgets import QApplication
+    from bandori_core.config_manager import ConfigManager
+    from settings_window.pages.screen_awareness import ScreenAwarenessPageMixin
+    from settings_window.settings_window import SettingsWindow
+    from tests.test_settings_apply_save_semantics import _ApplyHarness
+    app = QApplication.instance() or QApplication([])
+    class Harness(_ApplyHarness):
+        _request_screen_save = ScreenAwarenessPageMixin._request_screen_save
+        accept_screen_receipt = ScreenAwarenessPageMixin.accept_screen_receipt
+    w = Harness()
+    w._keep_alive_on_close = w._show_launch = w._screen_awareness_enabled = True
+    w._dispose_live2d_preview = lambda: None
+    w._detail_image_pixmap_cache = {}
+    w._cfg = ConfigManager(tmp_path / "settings.json")
+    w._screen_draft = lambda: {"screen_awareness_interval_minutes": 7}
+    error = Mock()
+    monkeypatch.setattr("settings_window.pages.screen_awareness.InfoBar.error", error)
+    w.show()
+    w._on_apply()
+    old = dict(operation=w.settings_payloads[-1]["screen_settings_operation"], accepted=old_accepted, sequence=1)
+    SettingsWindow.closeEvent(w, QCloseEvent())
+    assert not w.isVisible() and not w._launched
+    w.show()
+    w._screen_draft = lambda: {"screen_awareness_interval_minutes": 9}
+    w._on_apply()
+    new = dict(operation=w.settings_payloads[-1]["screen_settings_operation"], accepted=True, sequence=2)
+    if old_first:
+        w.accept_screen_receipt(old)
+        assert w._launched and not w.closed and not w.launches and not w.model_payloads
+        if old_accepted:
+            assert w._cfg.get("screen_awareness_interval_minutes") == 7
+    w.accept_screen_receipt(new)
+    if not old_first:
+        w.accept_screen_receipt(old)
+    assert w._cfg.get("screen_awareness_interval_minutes") == 9
+    assert w.closed and w.launches == 1 and len(w.model_payloads) == 1
+    error.assert_not_called()
+    w.hide()
+    app.processEvents()

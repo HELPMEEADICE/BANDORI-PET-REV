@@ -30,6 +30,37 @@ class MessageBubbleEditTests(unittest.TestCase):
         self.assertFalse(bubble._editing)
         self.assertEqual("edited", bubble._label.text())
 
+    def test_late_screen_history_preserves_editor_then_refreshes_only_same_chat(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        identity = dict(character="a", user_key="u", conv_id=1)
+        for switch in (False, True):
+            bubble = MessageBubble("original", "user", message_id=7)
+            w = SimpleNamespace(_active_edit_bubble=bubble, _chat_user_key="u", _character="a", _conv_id=1,
+                                _is_group_chat=False, _tts_active_workers={}, _tts_playing_sequence=None,
+                                _tts_translation_workers={}, _tts_next_play_sequence=0, _tts_next_sequence=0,
+                                _input=Mock(), _generation_busy=lambda: False, _tts_player=Mock(),
+                                isVisible=lambda: True, isMinimized=lambda: False, isActiveWindow=lambda: True,
+                                _clear_message_widgets=bubble.cancel_edit, _load_messages=Mock())
+            w._input.hasFocus.return_value = False
+            w._tts_player.is_idle.return_value = True
+            w.screen_interaction = lambda: ChatWindow.screen_interaction(w)
+            w.flush_screen_history = lambda: ChatWindow.flush_screen_history(w)
+            bubble.start_edit()
+            bubble._edit_text.setPlainText("in progress")
+            self.assertTrue(w.screen_interaction())
+            ChatWindow.refresh_screen_history(w, identity)
+            ChatWindow.refresh_screen_history(w, dict(identity, user_key="other"))
+            self.assertTrue(bubble._editing)
+            self.assertEqual(bubble._edit_text.toPlainText(), "in progress")
+            w._load_messages.assert_not_called()
+            bubble.finish_edit("in progress")
+            w._active_edit_bubble = None
+            if switch:
+                w._conv_id = 2
+            w.flush_screen_history()
+            self.assertEqual(w._load_messages.call_count, int(not switch))
+
     def test_unsaved_or_streaming_message_has_no_mutation_actions(self):
         bubble = MessageBubble("draft", "assistant")
         self.assertEqual([], bubble._message_context_actions())

@@ -417,7 +417,6 @@ class MCPPageMixin:
         self._cfg.set("computer_use_allow_keyboard", self._computer_use_allow_keyboard.isChecked())
         self._cfg.set("computer_use_allow_clipboard", self._computer_use_allow_clipboard.isChecked())
         self._cfg.set("computer_use_allow_wait", self._computer_use_allow_wait.isChecked())
-        self._sync_care_policy_config_from_ui()
         try:
             if not self._config_save_deferred():
                 _require_config_saved(self._cfg)
@@ -444,12 +443,4 @@ class MCPPageMixin:
     def _save_screen_tools_config(self):
         if not self._save_mcp_computer_config(show_info=False):
             return
-        if not self._save_screen_awareness_config(show_info=False, emit_update=True):
-            return
-        InfoBar.success(
-            _tr("SettingsWindow.mcp_saved_title", default="屏幕感知与工具控制已保存"),
-            _tr("SettingsWindow.mcp_saved_content", default="屏幕感知和工具配置已更新。"),
-            duration=2200,
-            position=InfoBarPosition.TOP,
-            parent=self,
-        )
+        self._save_screen_awareness_config()

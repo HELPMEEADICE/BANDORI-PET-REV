@@ -36,7 +36,7 @@ from bandori_core.i18n_manager import set_language, detect_system_language, tr a
 from bandori_core.app_theme import apply_app_theme
 from bandori_live2d.live2d_quality import clamp_moc3_visible_height
 from bandori_services.onebot_message import onebot_event_mentions_self
-from bandori_ui.tray_utils import keep_tray_icon_visible, load_tray_icon
+from bandori_ui.tray_utils import keep_tray_icon_visible, load_tray_icon, tray_can_notify
 from bandori_platform.gpu_acceleration import configure_qt_gpu_acceleration
 from bandori_core.ipc_bus import (
     AdaptivePollInterval,
@@ -180,7 +180,7 @@ def main():
 
     mgr = ModelManager()
     pet_window_ref = {"processes": [], "closing_processes": []}
-    ipc_ref = {"lock": threading.RLock(), "peers": {}, "latest_settings_line": ""}
+    ipc_ref = {"lock": threading.RLock(), "peers": {}}
     main_peer_id = make_peer_id("main")
     ai_status_ref = {"server": None}
     chat_integration_ref = {"server": None, "db": None, "lock": threading.RLock()}
@@ -430,8 +430,13 @@ def main():
                 queue.close()
 
     native_services_ref = {}
+    settings_process_ref = {}
 
     def broadcast_ipc_line(line: str, exclude_peer_id: str = ""):
+        if line.startswith(("SCREEN_SETTINGS_ACK\t", "SCREEN_STATUS\t")):
+            child = settings_process_ref.get("process")
+            if child is not None and isValid(child) and child.state() == QProcess.ProcessState.Running:
+                child.write((line + "\n").encode("ascii"))
         services = native_services_ref.get("services")
         if services is not None:
             services.handle_line(line)
@@ -448,6 +453,9 @@ def main():
                 reliable=reliable,
             )
         )
+
+    from bandori_core.settings_bus import SettingsRelay
+    settings_relay = SettingsRelay(broadcast_ipc_line)
 
     ai_event_bridge.line_received.connect(broadcast_ipc_line)
 
@@ -474,9 +482,12 @@ def main():
         payload = json.dumps(event, ensure_ascii=False)
         broadcast_ipc_line(f"REMINDER_EVENT\t{payload}")
 
+    def notification_available():
+        return tray_can_notify(tray_icon)
+
     def show_system_notification(app_title: str, title: str, text: str):
-        if tray_icon is None:
-            return
+        if not notification_available():
+            return False
         icon = load_tray_icon()
         if not icon.isNull():
             app.setWindowIcon(icon)
@@ -490,6 +501,20 @@ def main():
             QSystemTrayIcon.MessageIcon.Information,
             15_000,
         )
+        return True
+
+    def chat_busy():
+        prune_ipc_peers()
+        return any(p.get("kind") == "CHAT" and p.get("interaction", [True])[0]
+                   for p in ipc_ref["peers"].values())
+
+    def publish_screen_status(status):
+        settings_relay.round_status(status)
+
+    def screen_conditions_changed():
+        scheduler = reminder_ref.get("scheduler")
+        if scheduler:
+            scheduler.screen_conditions_changed()
 
     def init_reminder_scheduler(generation=None):
         if generation is None:
@@ -512,6 +537,8 @@ def main():
             broadcast_reminder_event,
             show_system_notification,
             app,
+            services=native_services_ref["services"], notification_available=notification_available,
+            chat_busy=chat_busy, publish_status=publish_screen_status,
         )
 
     def stop_reminder_scheduler():
@@ -1009,14 +1036,15 @@ def main():
         character = parts[2].strip() if len(parts) >= 3 else ""
         with ipc_ref["lock"]:
             is_new_peer = peer_id not in ipc_ref.setdefault("peers", {})
-            ipc_ref.setdefault("peers", {})[peer_id] = {
+            ipc_ref["peers"].setdefault(peer_id, {}).update({
                 "kind": kind,
                 "character": character,
                 "last_seen": time.monotonic(),
-            }
-            latest_settings_line = ipc_ref.get("latest_settings_line", "")
-        if is_new_peer and latest_settings_line:
-            broadcast_ipc_line(latest_settings_line)
+            })
+        if is_new_peer:
+            settings_relay.replay()
+        if is_new_peer and kind == "SETTINGS":
+            settings_relay.replay_status()
         return is_new_peer
 
     def remove_ipc_peers(peer_ids) -> list[str]:
@@ -1094,6 +1122,25 @@ def main():
         if line.startswith("UNREGISTER\t"):
             unregister_ipc_peer(source_peer_id)
             return
+        if line.startswith("CHAT_INTERACTION\t"):
+            peer = ipc_ref["peers"].get(source_peer_id)
+            if not peer or peer["kind"] != "CHAT":
+                return
+            try:
+                state = json.loads(line.partition("\t")[2])
+            except ValueError:
+                return
+            if not isinstance(state, list) or len(state) != 4 or type(state[0]) is not bool:
+                return
+            old = peer.get("interaction")
+            if old != state:
+                peer["interaction"] = state
+                if old and old[1:] != state[1:]:
+                    services = native_services_ref.get("services")
+                    if services:
+                        services.conversation_left(*old[1:])
+                screen_conditions_changed()
+            return
         if line.startswith("NATIVE_EVENT\t"):
             if is_registered_pet_peer(source_peer_id):
                 try:
@@ -1101,7 +1148,10 @@ def main():
                 except (ValueError, IndexError):
                     return
                 services = native_services_ref.get("services")
-                if services is not None:
+                if services is not None and isinstance(event, dict):
+                    if not any(p.property("pet_instance") == source_peer_id for p in pet_window_ref["processes"] if isValid(p)):
+                        return
+                    event["instance"] = source_peer_id
                     services.handle_event(event)
         elif line.startswith("EMOTION\t") or line.startswith("NATIVE_CONTROL\t"):
             broadcast_ipc_line(line)
@@ -1162,7 +1212,7 @@ def main():
             broadcast_ipc_line(line, exclude_peer_id=source_peer_id)
         elif line.startswith("OPEN_SETTINGS"):
             handle_open_settings_request(line)
-        elif line.startswith("MODEL\t") or line.startswith("SETTINGS\t") or line == "LAUNCH":
+        elif line.startswith(("MODEL\t", "SETTINGS\t", "SCREEN_SETTINGS_QUERY\t")) or line == "LAUNCH":
             handle_settings_line(line, source_peer_id=source_peer_id)
 
     def notify_child_processes_shutdown():
@@ -1362,9 +1412,6 @@ def main():
             ("screen_awareness_include_window_title", "screen_awareness_include_window_title", False),
         )
         language = data.get("language")
-        if language:
-            set_language(language)
-            pet_window_ref["language"] = language
         selected_char = str(data.get("character", "") or "").strip()
         selected_costume = str(data.get("costume", "") or "").strip()
         selected_model_changed = bool(selected_char and selected_costume) and (
@@ -1386,11 +1433,6 @@ def main():
             or models_runtime_changed
             or vsync_changed
         )
-        if selected_char and selected_costume:
-            char = selected_char
-            costume = selected_costume
-            pet_window_ref["char"] = selected_char
-            pet_window_ref["costume"] = selected_costume
         ai_status_keys = ("ai_status_port_enabled", "ai_status_port", "ai_status_token")
         chat_integration_keys = (
             "chat_integration_enabled", "chat_integration_port", "chat_integration_token"
@@ -1405,6 +1447,7 @@ def main():
         attachment_retention_keys = (
             "chat_attachment_auto_cleanup_enabled", "chat_attachment_retention_days"
         )
+        from bandori_platform.screen_awareness_config import SCREEN_RECEIVER_KEYS
         reminder_keys = (
             "alarms", "pomodoros", "proactive_companion", "proactive_care_policy",
             "reminder_display_mode", "screen_awareness_enabled",
@@ -1412,14 +1455,19 @@ def main():
             "screen_awareness_character", "screen_awareness_max_screenshot_width",
             "screen_awareness_model_mode", "screen_awareness_display_mode",
             "screen_awareness_include_process_name", "screen_awareness_include_window_title",
+            *SCREEN_RECEIVER_KEYS,
         )
         old_ai_status = tuple(cfg.get(key) for key in ai_status_keys)
         old_chat_integration = tuple(cfg.get(key) for key in chat_integration_keys)
         old_napcat = tuple(cfg.get(key) for key in napcat_keys)
         old_attachment_retention = tuple(cfg.get(key) for key in attachment_retention_keys)
         old_reminder = tuple(cfg.get(key) for key in reminder_keys)
+        from bandori_core.proactive_care_policy import editable_care_policy, RUNTIME_FIELDS
+        patch, refs = {}, {}
         for cfg_key, ref_key, default in _SETTINGS_MAP:
-            value = data.get(cfg_key, pet_window_ref.get(ref_key, cfg.get(cfg_key, default)))
+            if cfg_key not in data:
+                continue
+            value = data[cfg_key]
             if cfg_key in ("ai_status_port", "chat_integration_port"):
                 value = clamp_int(value, 1024, 65535, default)
             elif cfg_key == "compact_ai_window_auto_hide_seconds":
@@ -1428,12 +1476,12 @@ def main():
                 value = bool(value)
             elif cfg_key == "moc3_visible_height":
                 value = clamp_moc3_visible_height(value, default)
-            pet_window_ref[ref_key] = value
+            patch[cfg_key] = value
+            refs[ref_key] = value
         if language:
-            cfg.set("language", language)
-        for cfg_key, ref_key, _default in _SETTINGS_MAP:
-            cfg.set(cfg_key, pet_window_ref[ref_key])
+            patch["language"] = refs["language"] = language
         for key in (
+            *SCREEN_RECEIVER_KEYS,
             "user_name",
             "user_avatar_color",
             "user_avatar_path",
@@ -1453,13 +1501,25 @@ def main():
             "proactive_care_policy",
             "reminder_display_mode",
         ):
-            value = data.get(key)
-            if value is not None:
-                cfg.set(key, value)
+            if key in data and (data[key] is not None or key in SCREEN_RECEIVER_KEYS):
+                value = data[key]
+                if key == "proactive_care_policy":
+                    policy = cfg.get(key, {})
+                    value = {**editable_care_policy({**policy, **value}),
+                             **{k: policy.get(k, "") for k in RUNTIME_FIELDS}}
+                patch[key] = value
         if selected_char and selected_costume:
-            cfg.set("character", selected_char)
-            cfg.set("costume", selected_costume)
-        cfg.save()
+            patch.update(character=selected_char, costume=selected_costume)
+            refs.update(char=selected_char, costume=selected_costume)
+        from bandori_core.settings_bus import commit_settings_patch
+        if not commit_settings_patch(cfg, patch):
+            return False
+        data.update(patch)  # Publish the accepted, clamped patch; transient controls remain separate.
+        pet_window_ref.update(refs)
+        if language:
+            set_language(language)
+        if selected_char and selected_costume:
+            char, costume = selected_char, selected_costume
         if pet_relaunch_requested:
             pet_window_ref["suppress_next_model_relaunch"] = (selected_char, selected_costume)
             launch_pet(persist_config=False)
@@ -1480,8 +1540,8 @@ def main():
         if scheduler is not None:
             if old_reminder != new_reminder:
                 scheduler.reload()
-            if data.get("screen_awareness_test_requested"):
-                scheduler.trigger_screen_awareness_now()
+            scheduler.screen_conditions_changed(recovery=old_reminder != new_reminder)
+        return True
 
     def launch_pet(persist_config=True, *, rescan_models=True):
         nonlocal mgr
@@ -1489,40 +1549,12 @@ def main():
             cfg.load()
         if rescan_models:
             mgr = ModelManager()
-        _sentinel = object()
-        language = pet_window_ref.get("language")
+        language = cfg.get("language")
         if language:
             set_language(language)
-            cfg.set("language", language)
-        dark = pet_window_ref.get("dark")
+        dark = cfg.get("dark_theme")
         if dark is not None:
             apply_app_theme(dark, include_fluent=False)
-            cfg.set("dark_theme", dark)
-        _pet_window_keys = (
-            "fps", "show_fps", "opacity", "vsync", "game_topmost", "obs_window_capture_compatible",
-            "chat_window_normal_window", "hide_live2d_model",
-            "music_bounce_enabled",
-            "live2d_idle_actions_enabled", "live2d_random_actions_enabled", "live2d_head_tracking_enabled",
-            "live2d_mutual_gaze_enabled", "move_all_roles_together",
-            "birthday_tray_notifications_enabled",
-            "live2d_quality", "live2d_scale",
-            "moc3_leg_crop_enabled", "moc3_visible_height",
-            "compact_ai_window_enabled", "compact_ai_window_opacity",
-            "compact_ai_window_font_size", "compact_ai_window_background_color",
-            "compact_ai_window_text_color", "compact_ai_window_auto_hide",
-            "compact_ai_window_auto_hide_seconds", "compact_ai_window_show_on_hover",
-            "ai_event_overlay_enabled",
-            "ai_status_port_enabled", "ai_status_port", "ai_status_token",
-            "chat_integration_enabled", "chat_integration_overlay_enabled",
-            "chat_integration_include_context", "chat_integration_port",
-            "chat_integration_token",
-        )
-        for key in _pet_window_keys:
-            value = pet_window_ref.get(key, _sentinel)
-            if value is not _sentinel:
-                cfg.set(key, value)
-        if persist_config:
-            cfg.save()
         models = configured_models()
         selected_char = pet_window_ref.get("char")
         selected_costume = pet_window_ref.get("costume")
@@ -1558,6 +1590,7 @@ def main():
             process.finished.connect(lambda *args, p=process: clear_pet_process(p))
             pet_window_ref["processes"].append(process)
             process.setWorkingDirectory(BASE_DIR)
+            process.started.connect(lambda p=process: p.setProperty("pet_instance", f"native-pet-{p.processId()}"))
             process.start()
         for process in old_processes:
             if process.state() != QProcess.ProcessState.NotRunning:
@@ -1600,9 +1633,14 @@ def main():
         closing_processes = pet_window_ref.get("closing_processes", [])
         if process in closing_processes:
             closing_processes.remove(process)
+        instance = process.property("pet_instance")
+        services = native_services_ref.get("services")
+        if services and instance:
+            for role in list(services.roles.values()):
+                if role.get("instance") == instance:
+                    broadcast_offline_pet_characters([role["character"]])
         process.deleteLater()
 
-    settings_process_ref = {}
     chat_process_ref = {}
 
     def clear_chat_process(process):
@@ -1677,7 +1715,9 @@ def main():
         process.start()
 
     def handle_settings_line(line, source_peer_id=""):
-        if line.startswith("MODEL\t"):
+        if line.startswith("SCREEN_SETTINGS_QUERY\t"):
+            settings_relay.query(line.partition("\t")[2])
+        elif line.startswith("MODEL\t"):
             parts = line.split("\t")
             if len(parts) >= 3:
                 character = parts[1].strip()
@@ -1698,12 +1738,17 @@ def main():
                 payload = json.loads(line.split("\t", 1)[1])
             except json.JSONDecodeError:
                 return
-            with ipc_ref["lock"]:
-                ipc_ref["latest_settings_line"] = line
-            on_settings_changed(payload)
-            broadcast_ipc_line(line, exclude_peer_id=source_peer_id)
+
+            def test():
+                if not reminder_ref.get("scheduler"):
+                    init_reminder_scheduler()
+                reminder_ref["scheduler"].trigger_screen_awareness_now()
+
+            if not settings_relay.accept(payload, on_settings_changed, test, source_peer_id):
+                return False
             if bool(payload.get("companion_enabled", cfg.get("companion_enabled", False))):
                 QTimer.singleShot(0, lambda: launch_chat_process(show=False))
+            return True
         elif line == "LAUNCH":
             settings_process_ref["launched"] = True
             launch_pet(persist_config=False)
@@ -1767,6 +1812,7 @@ def main():
             "--show-launch", "1" if show_launch else "0",
             "--start-on-costumes", "1" if start_on_costumes else "0",
             "--first-run-wizard", "1" if first_run_wizard else "0",
+            "--receipt-stdin",
         ])
         process.setProgram(program)
         process.setArguments(arguments)
@@ -1786,6 +1832,7 @@ def main():
     native_services_ref["services"] = NativePetServices(
         app, cfg, mgr, broadcast_ipc_line, handle_open_settings_request,
     )
+    native_services_ref["services"].screen_conditions_changed.connect(screen_conditions_changed)
 
     model_valid = bool(
         char and costume
@@ -2017,10 +2064,13 @@ def main():
     # Give the pet process first access to CPU and disk caches. These services
     # remain available shortly after launch without competing with first-frame
     # model loading.
+    if sys.platform == "win32":
+        from bandori_platform.capture_safety import install_resume_filter
+        resume_filter = install_resume_filter(app, lambda: reminder_ref.get("scheduler") and reminder_ref["scheduler"].screen_resumed())
     QTimer.singleShot(750, init_ai_status_server)
     QTimer.singleShot(850, init_chat_integration_server)
     QTimer.singleShot(950, init_napcat_adapter)
-    QTimer.singleShot(1050, init_reminder_scheduler)
+    QTimer.singleShot(1050, lambda: reminder_ref.get("scheduler") or init_reminder_scheduler())
     QTimer.singleShot(1150, init_special_event_manager)
     QTimer.singleShot(1300, start_usage_session)
     QTimer.singleShot(1600, repair_windows_startup_command)

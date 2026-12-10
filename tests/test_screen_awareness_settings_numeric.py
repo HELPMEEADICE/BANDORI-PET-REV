@@ -5,8 +5,7 @@ from settings_window.pages.screen_awareness import ScreenAwarenessPageMixin
 
 
 class _Config(dict):
-    def set(self, key, value):
-        self[key] = value
+    adopt_committed = dict.update
 
 
 class _ValueWidget:

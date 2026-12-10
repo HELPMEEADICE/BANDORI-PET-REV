@@ -1163,6 +1163,10 @@ impl Role {
         }
     }
 
+    pub fn presented(&self) -> bool {
+        self.first_frame_done && !self.hidden && !self.hide_live2d_model && !self.renderer.is_fused()
+    }
+
     /// Hides or shows the role window.
     pub fn set_hidden(&mut self, hidden: bool) {
         self.hidden = hidden;

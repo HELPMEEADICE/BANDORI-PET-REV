@@ -2,6 +2,7 @@ import ctypes
 import os
 import sys
 import time
+from typing import NamedTuple
 
 if sys.platform == "win32":
     import ctypes.wintypes
@@ -73,6 +74,14 @@ if sys.platform == "darwin":
     import bandori_platform.macos_patch as macos_patch
 else:
     macos_patch = None
+
+
+class _ScreenAssistant(NamedTuple):
+    request: int
+    identity: tuple[str, str, int]
+    text: str
+    tail: int | None
+    reused_empty: bool
 
 
 def _color_from_config(value: str, alpha: int) -> QColor:
@@ -189,6 +198,7 @@ class CompactSendButton(QPushButton):
 
 class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
     action_triggered = Signal(str)
+    history_changed = Signal(dict)
 
     def __init__(self, character: str, model_manager, config_manager, parent=None):
         super().__init__(parent)
@@ -204,6 +214,11 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
         self._memory_generation = 0
         self._conv_id: int | None = None
         self._chat_user_key = user_key_from_config(self._cfg)
+        self.presentation_mode = "manual"
+        self._display_token = 0
+        self._bubble_token = None
+        self._pending_assistant = None
+        self._parked_drafts = {}
         self._history = []
         self._last_user_text = ""
         self._last_user_message_id: int | None = None
@@ -296,6 +311,7 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
             | Qt.WindowType.WindowStaysOnTopHint
             | Qt.WindowType.NoDropShadowWindowHint
         )
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
         self.setAutoFillBackground(False)
@@ -332,6 +348,8 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
         self._input.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._input.setPlaceholderText(_tr("CompactAIWindow.input_placeholder"))
         self._input.send_requested.connect(self.send_message)
+        self._input.installEventFilter(self)
+        self._input.textChanged.connect(self._draft_activity)
         self._input.textChanged.connect(self._sync_scrollbar_policies)
         row.addWidget(self._input, 1, Qt.AlignmentFlag.AlignVCenter)
 
@@ -526,23 +544,18 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
         if self._dragging:
             # The drag itself owns the position until the button is released.
             return
-        if self._manual_offset is None:
-            self._surface_move(default_pos.x(), default_pos.y())
-            return
         screen = QApplication.screenAt(pet_geo.center()) or QApplication.primaryScreen()
         screen_geo = screen.availableGeometry() if screen else pet_geo
-        x, y = self._clamp_to_screen(
-            pet_geo.left() + self._manual_offset.x(),
-            pet_geo.top() + self._manual_offset.y(),
-            screen_geo,
-            8,
-        )
+        desired = default_pos if self._manual_offset is None else pet_geo.topLeft() + self._manual_offset
+        x, y = self._clamp_to_screen(desired.x(), desired.y(), screen_geo, 8)
         self._surface_move(x, y)
 
     def reset_position_offset(self):
         self._manual_offset = None
 
     def auto_hide_enabled(self) -> bool:
+        if self.presentation_mode != "manual":
+            return self.presentation_mode == "ephemeral_reply"
         return bool(
             self._cfg
             and self._cfg.get("compact_ai_window_enabled", False)
@@ -554,10 +567,16 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
 
     def _auto_hide_delay_seconds(self) -> int:
         value = self._cfg.get("compact_ai_window_auto_hide_seconds", AUTO_HIDE_DEFAULT_SECONDS) if self._cfg else None
-        return _auto_hide_seconds_from_config(value)
+        delay = _auto_hide_seconds_from_config(value)
+        return max(12, delay) if self.presentation_mode == "ephemeral_reply" else delay
 
     def reveal(self):
         """Show the window (fading in) and restart the idle countdown."""
+        if self.presentation_mode == "passive_bubble" and self._cfg.get("compact_ai_window_enabled"):
+            self.presentation_mode = "manual"
+            self._input_shell.show()
+            self.setMinimumHeight(96)
+            self._update_output_height(animated=False)
         if not self.isVisible():
             if self.auto_hide_enabled() and self._fade_supported():
                 self.setWindowOpacity(0.0)
@@ -573,7 +592,11 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
             self._fade_to(0.0, self._finish_conceal)
 
     def _finish_conceal(self):
+        if self.presentation_mode != "manual":
+            self._end_temporary()
+            return
         self._fade_anim = None
+        self._pending_assistant = None
         self.hide()
         self.setWindowOpacity(1.0)
 
@@ -696,9 +719,13 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
     def _target_window_height(self) -> int:
         margins = self.layout().contentsMargins()
         spacing = self.layout().spacing()
-        return self._target_output_height() + self._input_shell.height() + spacing + margins.top() + margins.bottom()
+        composer = 0 if self._input_shell.isHidden() else self._input_shell.height() + spacing
+        return self._target_output_height() + composer + margins.top() + margins.bottom()
 
     def _set_output_text(self, text: str, animated: bool = True):
+        self._clear_timer.stop()
+        self._display_token += 1
+        self._bubble_token = None
         self._output.setPlainText(text)
         self._update_output_height(animated=animated)
 
@@ -798,6 +825,15 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
         return event.globalPosition().toPoint()
 
     def eventFilter(self, obj, event):
+        if self.presentation_mode != "manual" and event.type() == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Escape:
+            self._end_temporary()
+            return True
+        if (self.presentation_mode == "passive_bubble" and event.type() == QEvent.Type.MouseButtonRelease
+                and event.button() == Qt.MouseButton.LeftButton and not self._output.textCursor().hasSelection()):
+            self._open_bubble_reply()
+            return True
+        if self.presentation_mode == "passive_bubble" and obj is self._output.viewport():
+            return False  # Preserve selection rather than dragging the pet's temporary bubble.
         if obj in self._drag_targets():
             if event.type() == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
                 if (
@@ -841,6 +877,8 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
     def leaveEvent(self, event):
         self._pointer_inside = False
         self.note_activity()
+        if self._bubble_token is not None:
+            self._arm_bubble_timer(self._bubble_token)
         super().leaveEvent(event)
 
     def showEvent(self, event):
@@ -878,6 +916,9 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
     def set_character(self, character: str):
         if character == self._character:
             return
+        if self.presentation_mode != "manual":
+            self._end_temporary()
+        self._pending_assistant = None
         self._reset_tts()
         self._memory_generation += 1
         self._character = character
@@ -918,6 +959,170 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
                 self._chat_user_key,
             )
         return self._conv_id
+
+    def screen_busy(self, *, protect_draft=True):
+        return bool(self._worker or self._dragging or self._tts_speaking() or self._external_task_running()
+                    or (protect_draft and self._input.toPlainText().strip())
+                    or (self.isVisible() and self.isActiveWindow() and self._input.hasFocus()))
+
+    def _draft_activity(self):
+        if self._input.toPlainText():
+            self._bubble_token = None
+            self._stop_fade()
+            self.setWindowOpacity(1)
+        self.note_activity()
+
+    def _arm_bubble_timer(self, token):
+        self._bubble_timer_generation = getattr(self, "_bubble_timer_generation", 0) + 1
+        generation = self._bubble_timer_generation
+        QTimer.singleShot(18_000, self, lambda: self._expire_bubble(token, generation))
+
+    def _expire_bubble(self, token, generation):
+        if token != self._bubble_token or generation != self._bubble_timer_generation:
+            return
+        if self.presentation_mode == "manual" and self.screen_busy():
+            self._bubble_token = None
+            return
+        if self._pointer_inside or self._output.textCursor().hasSelection():
+            self._arm_bubble_timer(token)
+        elif self.presentation_mode == "passive_bubble":
+            self._end_temporary()
+        else:
+            self._pending_assistant = None
+            self._set_output_text("")
+            self.note_activity()
+
+    def _end_temporary(self):
+        if self.presentation_mode == "ephemeral_reply":
+            draft = self._input.toPlainText()
+            if draft:
+                key = self._chat_user_key, self._character, self._conv_id
+                entry = self._pending_assistant
+                unfilled = entry is not None and entry.identity == key and entry.tail is None
+                self._parked_drafts[key] = draft, unfilled
+                self._input.clear()
+        self._stop_fade()
+        self.hide()
+        self.setWindowOpacity(1)
+        self._auto_hide_timer.stop()
+        self.presentation_mode = "manual"
+        self._pending_assistant = None
+        self._input_shell.show()
+        self.setMinimumHeight(96)
+        self._set_output_text("", animated=False)
+
+    def _restore_parked_draft(self):
+        draft = self._parked_drafts.pop((self._chat_user_key, self._character, self._conv_id), None)
+        if draft is not None:
+            self._input.setPlainText(draft[0])
+
+    def _open_bubble_reply(self):
+        entry = self._pending_assistant
+        if entry is not None and entry.reused_empty and not self._save_pending_assistant(entry):
+            # Don't release a parked draft before its exact conversation has been claimed.
+            return
+        self._bubble_token = None
+        self.presentation_mode = "manual" if self._cfg.get("compact_ai_window_enabled") else "ephemeral_reply"
+        self._input_shell.show()
+        self._restore_parked_draft()
+        self.setMinimumHeight(96)
+        self._update_output_height(animated=False)
+        self.activateWindow()
+        self._input.setFocus(Qt.FocusReason.MouseFocusReason)
+        self.note_activity()
+
+    def invalidate_screen_history(self):
+        if self.presentation_mode != "manual":
+            self._end_temporary()
+        elif self._bubble_token is not None:
+            self._set_output_text("")
+        self._pending_assistant = None
+
+    def present_screen(self, ctx, text, position):
+        if self.screen_busy() or user_key_from_config(self._cfg) != ctx["user_key"] or self._character != ctx["character"]:
+            return "changed"
+        self._chat_user_key = ctx["user_key"]
+        self._load_last_conversation()
+        if self._conv_id != ctx["conv_id"]:
+            return "changed"
+        # Allocate the conversation before presentation so even a failed message write
+        # has an unambiguous destination for the single repair on reply.
+        reused_empty = False
+        if self._conv_id is None:
+            # Normal history deliberately excludes empty conversations. Only a
+            # parked draft from an unfilled first bubble can claim one again.
+            for (user, char, candidate), (_, unfilled) in reversed(self._parked_drafts.items()):
+                if unfilled and (user, char) == (self._chat_user_key, self._character):
+                    if self._db.is_current_empty_conversation(candidate, char, user):
+                        self._conv_id = candidate
+                        reused_empty = True
+                    else:
+                        del self._parked_drafts[user, char, candidate]
+                    break
+        conv = self._ensure_conversation()
+        last = self._db.get_messages(conv, limit=1) if not reused_empty else None
+        tail = last[-1]["id"] if last else None
+        if time.monotonic() >= ctx["deadline"]:
+            return "timeout"
+        if not self.isVisible() or not self._cfg.get("compact_ai_window_enabled"):
+            self.presentation_mode = "passive_bubble"
+            self._input_shell.hide()
+            self.setMinimumHeight(0)
+        self._set_output_text(text, animated=False)
+        position()
+        self._stop_fade()
+        self.setWindowOpacity(1)
+        self.show()
+        if not self.isVisible():
+            return "presentation_failed"
+        self._auto_hide_timer.stop()
+        self._bubble_token = self._display_token
+        self._arm_bubble_timer(self._bubble_token)
+        entry = _ScreenAssistant(ctx["request"], (self._chat_user_key, self._character, conv), text, tail, reused_empty)
+        self._pending_assistant = entry
+        if self._save_pending_assistant(entry):
+            return "presented"
+        return "changed" if reused_empty and self._pending_assistant is None else "history_failed"
+
+    def _discard_conflicting_assistant(self, entry):
+        self._pending_assistant = None
+        if entry.reused_empty:
+            self.invalidate_screen_history()
+            self._parked_drafts.pop(entry.identity, None)
+        self._load_last_conversation()
+
+    def _save_pending_assistant(self, entry):
+        user, char, conv = entry.identity
+        try:
+            if not self._db.add_screen_assistant(conv, char, user, entry.tail, entry.text,
+                                                 require_current_empty=entry.reused_empty):
+                self._discard_conflicting_assistant(entry)
+                return False
+        except Exception:
+            return False
+        self._pending_assistant = None
+        self._history.append({"role": "assistant", "content": entry.text})
+        self.history_changed.emit(dict(user_key=user, character=char, conv_id=conv))
+        return True
+
+    def _repair_before_reply(self):
+        entry = self._pending_assistant
+        if entry is None:
+            return True
+        _, _, conv = entry.identity
+        try:
+            last = self._db.get_last_conversation(self._character, self._chat_user_key)
+            if (entry.identity != (self._chat_user_key, self._character, self._conv_id)
+                    or (last is not None and last["id"] != conv)):
+                self._discard_conflicting_assistant(entry)
+            elif self._save_pending_assistant(entry):
+                return True
+        except Exception:
+            pass
+        self._input.setPlaceholderText(_tr("ScreenRound.reply_failed", "未发送：前文未能同步，草稿已保留。"))
+        self._input.setToolTip(self._input.placeholderText())
+        self._set_output_text(self._input.placeholderText())
+        return False
 
     def apply_ai_event(self, event: dict):
         if not isinstance(event, dict):
@@ -1012,6 +1217,7 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
             self._interrupt_generation()
             return
         if text.lower() == "@clear":
+            self._pending_assistant = None
             self._input.clear()
             self._clear_timer.stop()
             self._external_stream_text = ""
@@ -1031,8 +1237,13 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
             self._cfg.load()
             next_user_key = user_key_from_config(self._cfg)
             if next_user_key != self._chat_user_key:
+                if self.presentation_mode == "ephemeral_reply":
+                    self._end_temporary()
+                    return  # The draft belongs to the previous identity.
                 self._chat_user_key = next_user_key
                 self._load_last_conversation()
+        if not self._repair_before_reply():
+            return
         if self._handle_local_memory_command(text):
             return
         api_url = self._cfg.get("llm_api_url", "") if self._cfg else ""
@@ -1042,7 +1253,10 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
             self._set_output_text(_tr("CompactAIWindow.llm_not_configured"))
             return
 
+        self._bubble_token = None
         self._input.clear()
+        if self.presentation_mode == "ephemeral_reply":
+            self._input.clearFocus()
         self._reset_tts()
         conv_id = self._ensure_conversation()
         self._last_user_message_id = self._db.add_message(conv_id, "user", text)
@@ -1304,7 +1518,7 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
         self._current_response_actions = []
         self._worker = None
         self._set_busy(False)
-        self._input.setFocus()
+        self._after_reply()
 
     def _display_user_name(self) -> str:
         return str(self._cfg.get("user_name", "") or "").strip() if self._cfg else ""
@@ -1644,7 +1858,13 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
         self._reset_tts(stop_player=False)
         self._worker = None
         self._set_busy(False)
-        self._input.setFocus()
+        self._after_reply()
+
+    def _after_reply(self):
+        if self.presentation_mode == "ephemeral_reply":
+            self.note_activity()
+        else:
+            self._input.setFocus()
 
     def _set_busy(self, busy: bool):
         self._send_button.setEnabled(True)

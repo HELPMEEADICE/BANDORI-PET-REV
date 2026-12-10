@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import logging
-import random
 from datetime import timedelta
 
 from PySide6.QtCore import QObject, QTimer
@@ -48,15 +47,17 @@ from bandori_core.reminder_core import (
     pomodoro_phase_label,
     repeat_days_label,
 )
-from bandori_platform.screen_awareness import ScreenAwarenessVisionWorker, clamp_screen_awareness_interval
+from bandori_core.screen_round import ScreenRoundMixin, user_label
 from bandori_services.network_worker import delete_thread_when_stopped
 from bandori_audio.tts_common import SingleShotTTSCallbacksMixin, strip_tts_action_tags
 from bandori_audio.tts_manager import TTSPlayer, TTSRequestWorker, is_tts_enabled
 _TTS_AVAILABLE = True
 
 
-class ReminderScheduler(SingleShotTTSCallbacksMixin, QObject):
-    def __init__(self, config_manager, model_manager, broadcast_event, system_notify, parent=None):
+class ReminderScheduler(ScreenRoundMixin, SingleShotTTSCallbacksMixin, QObject):
+    def __init__(self, config_manager, model_manager, broadcast_event, system_notify, parent=None, *,
+                 services=None, notification_available=lambda: False, chat_busy=lambda: False,
+                 publish_status=lambda status: None):
         super().__init__(parent)
         self._cfg = config_manager
         self._model_manager = model_manager
@@ -77,8 +78,7 @@ class ReminderScheduler(SingleShotTTSCallbacksMixin, QObject):
         self._pending_contexts: list[dict] = []
         self._active_generations: dict[NonStreamWorker, tuple[dict, QTimer]] = {}
         self._max_concurrent_generations = 4
-        self._screen_awareness_worker: ScreenAwarenessVisionWorker | None = None
-        self._next_screen_awareness_at = None
+        self._init_screen(services, notification_available, chat_busy, publish_status)
         self._persist_failure_reported = False
         self._stopped = False
         self._timer = QTimer(self)
@@ -110,7 +110,7 @@ class ReminderScheduler(SingleShotTTSCallbacksMixin, QObject):
 
     def _persist_config(self, operation: str) -> bool:
         try:
-            saved = self._cfg.save()
+            saved = self._cfg.save(care_runtime=True) if operation == "care policy" else self._cfg.save()
         except Exception as exc:
             _log.error("ReminderScheduler %s: failed to persist config: %s", operation, exc)
             saved = False
@@ -146,15 +146,6 @@ class ReminderScheduler(SingleShotTTSCallbacksMixin, QObject):
                 continue
             item["next_at"] = isoformat(compute_next_proactive_at(item, now))
 
-    def trigger_screen_awareness_now(self) -> bool:
-        if getattr(self, "_stopped", False) or not self._screen_awareness_enabled():
-            return False
-        if self._screen_awareness_worker is not None and self._screen_awareness_worker.isRunning():
-            return False
-        now = local_now()
-        self._schedule_next_screen_awareness(now)
-        self._start_screen_awareness_capture(now, bypass_policy=True)
-        return True
 
     @staticmethod
     def _cancel_worker(worker, wait_ms: int = 250):
@@ -185,11 +176,7 @@ class ReminderScheduler(SingleShotTTSCallbacksMixin, QObject):
             if not worker.isRunning():
                 self._forget_worker(worker)
         self._reset_tts()
-        if self._screen_awareness_worker is not None and self._screen_awareness_worker.isRunning():
-            self._cancel_worker(self._screen_awareness_worker)
-        if self._screen_awareness_worker is not None and not self._screen_awareness_worker.isRunning():
-            delete_thread_when_stopped(self._screen_awareness_worker)
-            self._screen_awareness_worker = None
+        self._cancel_screen("cancelled")
         for worker in list(self._cancelled_tts_workers):
             if worker is not None and worker.isRunning():
                 self._cancel_worker(worker)
@@ -270,124 +257,6 @@ class ReminderScheduler(SingleShotTTSCallbacksMixin, QObject):
             self._cfg.set(PROACTIVE_COMPANION_CONFIG_KEY, proactive)
             self._persist_config("tick")
 
-    def _screen_awareness_enabled(self) -> bool:
-        return bool(self._cfg and self._cfg.get("screen_awareness_enabled", False))
-
-    def _screen_awareness_interval(self) -> int:
-        if not self._cfg:
-            return 30
-        policy = normalize_proactive_care_policy(self._cfg.get(PROACTIVE_CARE_POLICY_CONFIG_KEY, {}))
-        return clamp_screen_awareness_interval(
-            policy.get("global_cooldown_minutes", self._cfg.get("screen_awareness_interval_minutes", 30))
-        )
-
-    def _schedule_next_screen_awareness(self, now=None) -> bool:
-        if not self._screen_awareness_enabled():
-            self._next_screen_awareness_at = None
-            return False
-        base = now or local_now()
-        self._next_screen_awareness_at = base + timedelta(minutes=self._screen_awareness_interval())
-        return True
-
-    def _maybe_trigger_screen_awareness(self, now):
-        if not self._screen_awareness_enabled():
-            self._next_screen_awareness_at = None
-            return
-        if self._screen_awareness_worker is not None and self._screen_awareness_worker.isRunning():
-            return
-        if self._next_screen_awareness_at is None:
-            self._schedule_next_screen_awareness(now)
-            return
-        if now < self._next_screen_awareness_at:
-            return
-        self._schedule_next_screen_awareness(now)
-        self._start_screen_awareness_capture(now)
-
-    def _start_screen_awareness_capture(self, trigger_now, bypass_policy: bool = False):
-        if getattr(self, "_stopped", False):
-            return
-        character = self._screen_awareness_character()
-        worker = ScreenAwarenessVisionWorker(dict(getattr(self._cfg, "_data", {}) or {}), self)
-        worker._bandori_bypass_care_policy = bool(bypass_policy)
-        self._screen_awareness_worker = worker
-        worker.finished.connect(
-            lambda result, worker=worker, character=character, trigger_now=trigger_now:
-                self._on_screen_awareness_finished(worker, character, trigger_now, result)
-        )
-        worker.error.connect(
-            lambda message, worker=worker:
-                self._on_screen_awareness_error(worker, message)
-        )
-        worker.start()
-
-    def _on_screen_awareness_finished(self, worker: ScreenAwarenessVisionWorker, character: str, trigger_now, result: dict):
-        if worker is not self._screen_awareness_worker:
-            return
-        self._screen_awareness_worker = None
-        delete_thread_when_stopped(worker)
-        if getattr(self, "_stopped", False):
-            return
-        result = result if isinstance(result, dict) else {}
-        summary = str(result.get("screen_observation", "") or "").strip()
-        image_data_url = str(result.get("screen_image_data_url", "") or "").strip()
-        if not summary and not image_data_url:
-            return
-        desktop_state = result.get("desktop_state", {}) if isinstance(result.get("desktop_state"), dict) else {}
-        decision = self._care_policy_decision(
-            "screen_awareness",
-            desktop_state=desktop_state,
-            now=trigger_now,
-            bypass=bool(getattr(worker, "_bandori_bypass_care_policy", False)),
-        )
-        if not decision.get("allow", True):
-            self._record_care_policy_skip("screen_awareness", decision, trigger_now)
-            delay = decision.get("next_delay_minutes")
-            if delay:
-                self._next_screen_awareness_at = trigger_now + timedelta(minutes=max(1, int(delay)))
-            return
-        self._start_text_generation({
-            "kind": "screen_awareness",
-            "title": _tr("Reminder.title_screen_awareness", default="屏幕感知"),
-            "notification_title": _tr("Reminder.title_screen_awareness", default="屏幕感知"),
-            "character": character,
-            "description": _tr("Reminder.screen_awareness_description", default="根据当前屏幕内容判断是否主动搭话。"),
-            "screen_observation": summary,
-            "screen_image_data_url": image_data_url,
-            "screen_metrics": result.get("metrics", {}) if isinstance(result.get("metrics"), dict) else {},
-            "desktop_state": desktop_state,
-            "care_policy": decision,
-            "triggered_at": isoformat(trigger_now),
-        })
-
-    def _on_screen_awareness_error(self, worker: ScreenAwarenessVisionWorker, message: str):
-        if worker is not self._screen_awareness_worker:
-            return
-        self._screen_awareness_worker = None
-        delete_thread_when_stopped(worker)
-        if self._stopped:
-            return
-        _log.warning("Screen awareness failed: %s", message)
-
-    def _screen_awareness_character(self) -> str:
-        mode = str(self._cfg.get("screen_awareness_character_mode", "random_visible") or "random_visible").strip()
-        if mode == "fixed":
-            return self._reminder_character(self._cfg.get("screen_awareness_character", ""))
-        if mode == "default":
-            return self._reminder_character("")
-        candidates = []
-        seen = set()
-        models = self._cfg.get("models", []) if self._cfg else []
-        if isinstance(models, list):
-            for item in models:
-                if not isinstance(item, dict):
-                    continue
-                character = str(item.get("character", "") or "").strip()
-                if character and character not in seen:
-                    candidates.append(character)
-                    seen.add(character)
-        if candidates:
-            return random.choice(candidates)
-        return self._reminder_character("")
 
     def _trigger_alarm(self, alarm: dict, scheduled_at):
         character = self._reminder_character(alarm.get("character", ""))
@@ -621,11 +490,9 @@ class ReminderScheduler(SingleShotTTSCallbacksMixin, QObject):
 
     def _start_generation_context(self, context: dict):
         character = context.get("character", "")
-        is_screen_awareness = context.get("kind") == "screen_awareness"
-        api_url, api_key, model_id = self._main_api_config() if is_screen_awareness else self._api_config()
+        api_url, api_key, model_id = self._api_config()
         if not api_url or not api_key or not model_id:
-            if context.get("kind") != "screen_awareness":
-                self._show_reminder(context, self._fallback_text(context), "surprised")
+            self._show_reminder(context, self._fallback_text(context), "surprised")
             return
 
         display_name = self._display_name(character)
@@ -633,7 +500,7 @@ class ReminderScheduler(SingleShotTTSCallbacksMixin, QObject):
             self._db,
             character,
             user_key_from_config(self._cfg),
-            display_name,
+            user_label(self._cfg),
         ) if character else ""
         system_prompt = build_system_prompt(character, self._cfg) if character else ""
         instruction = _tr(
@@ -644,53 +511,23 @@ class ReminderScheduler(SingleShotTTSCallbacksMixin, QObject):
                     "但不要主动复述窗口标题、进程名等隐私细节。"
                     "只输出 1 到 2 句简短中文提醒，不要解释设置过程，不要使用 Markdown。可以在末尾保留一个合适动作标签。",
         )
-        if context.get("kind") == "screen_awareness":
-            instruction += _tr(
-                "Reminder.screen_awareness_llm_instruction",
-                default=(
-                    "\n如果这是 screen_awareness，请根据附带的桌面截图或 screen_observation 判断是否值得主动开口。"
-                    "只有在用户可能卡住、专注太久、切换任务、看起来需要鼓励或有自然搭话点时才说话；"
-                    "如果不需要打扰，只输出 NO_SPEAK。不要说自己在截图或监控屏幕。"
-                ),
-            )
-            instruction += (
-                "\n如果 payload 中包含 process_name、app_name 或 foreground_title，只能把它们用于判断用户场景和语气；"
-                "不要在回复中复述进程名、窗口标题、文件名或聊天对象。"
-            )
-        reminder_payload = {
-            key: value
-            for key, value in context.items()
-            if key != "screen_image_data_url"
-        }
         payload = {
-            "reminder": reminder_payload,
+            "reminder": context,
             "character_display_name": display_name,
             "relationship_context": relationship,
         }
-        if context.get("screen_observation"):
-            payload["screen_observation"] = context.get("screen_observation", "")
-            payload["screen_metrics"] = context.get("screen_metrics", {})
         if isinstance(context.get("care_policy"), dict):
             payload["care_policy"] = {
                 key: value
                 for key, value in context.get("care_policy", {}).items()
                 if key in {"reason", "tone_hint"}
             }
-        desktop_state = context.get("desktop_state", {}) if is_screen_awareness else {}
-        if desktop_state:
-            payload["desktop_state"] = desktop_state
         user_content = json.dumps(payload, ensure_ascii=False)
-        image_data_url = str(context.get("screen_image_data_url", "") or "").strip()
-        if image_data_url:
-            user_content = [
-                {"type": "text", "text": user_content},
-                {"type": "image_url", "image_url": {"url": image_data_url}},
-            ]
         messages = [
             {"role": "system", "content": (system_prompt + "\n\n" + instruction).strip()},
             {"role": "user", "content": user_content},
         ]
-        enable_thinking = None if is_screen_awareness else self._cfg.get("llm_aux_enable_thinking", None)
+        enable_thinking = self._cfg.get("llm_aux_enable_thinking", None)
         worker = NonStreamWorker(api_url, api_key, model_id, messages, enable_thinking, self)
         self._workers.append(worker)
         worker.finished.connect(
@@ -727,8 +564,7 @@ class ReminderScheduler(SingleShotTTSCallbacksMixin, QObject):
         if worker.isRunning():
             self._cancel_worker(worker)
         self._forget_worker(worker)
-        if context.get("kind") != "screen_awareness":
-            self._show_reminder(context, self._fallback_text(context), "surprised")
+        self._show_reminder(context, self._fallback_text(context), "surprised")
         QTimer.singleShot(300, self._drain_pending_contexts)
 
     def _finish_generation(self, worker: NonStreamWorker):
@@ -746,19 +582,9 @@ class ReminderScheduler(SingleShotTTSCallbacksMixin, QObject):
         text, _reasoning = split_thinking_text(text)
         actions = parse_action_tags(text)
         clean = strip_action_tags(text).strip()
-        if context.get("kind") == "screen_awareness" and clean.upper().strip(" 。.!！") == "NO_SPEAK":
-            self._record_care_policy_skip("screen_awareness", {"reason": "model_no_speak"}, local_now())
-            QTimer.singleShot(300, self._drain_pending_contexts)
-            return
         if not clean:
             clean = self._fallback_text(context)
-        if context.get("kind") == "screen_awareness" and clean.upper().strip(" 。.!！") == "NO_SPEAK":
-            self._record_care_policy_skip("screen_awareness", {"reason": "model_no_speak"}, local_now())
-            QTimer.singleShot(300, self._drain_pending_contexts)
-            return
         self._show_reminder(context, clean, actions[0] if actions else "surprised")
-        if context.get("kind") == "screen_awareness":
-            self._record_care_policy_success("screen_awareness", local_now())
         QTimer.singleShot(300, self._drain_pending_contexts)
 
     def _on_text_generation_failed(self, worker: NonStreamWorker, context: dict):
@@ -767,9 +593,6 @@ class ReminderScheduler(SingleShotTTSCallbacksMixin, QObject):
             return
         self._finish_generation(worker)
         self._forget_worker(worker)
-        if context.get("kind") == "screen_awareness":
-            QTimer.singleShot(300, self._drain_pending_contexts)
-            return
         self._show_reminder(context, self._fallback_text(context), "surprised")
         QTimer.singleShot(300, self._drain_pending_contexts)
 
@@ -810,27 +633,20 @@ class ReminderScheduler(SingleShotTTSCallbacksMixin, QObject):
                 "bedtime": "{name}：时间不早了，差不多该把事情放一放准备休息啦。",
             }
             return _tr(fallback_key, default=defaults.get(proactive_kind, "{name}：来照顾一下现在的生活节奏吧。"), name=display_name)
-        if kind == "screen_awareness":
-            return "NO_SPEAK"
         return _tr("Reminder.fallback_default", default="{name}：提醒时间到了。", name=display_name)
 
     def _show_reminder(self, context: dict, text: str, action: str):
         title = str(context.get("title", "") or "提醒")
         character = str(context.get("character", "") or "").strip()
         display_name = self._display_name(character)
-        display_mode_key = (
-            SCREEN_AWARENESS_DISPLAY_MODE_KEY
-            if context.get("kind") == "screen_awareness"
-            else REMINDER_DISPLAY_MODE_KEY
-        )
-        mode = normalize_display_mode(self._cfg.get(display_mode_key, "floating"))
+        mode = normalize_display_mode(self._cfg.get(REMINDER_DISPLAY_MODE_KEY, "floating"))
         if mode == DISPLAY_MODE_SYSTEM:
             notification_title = str(context.get("notification_title", "") or title)
             self._system_notify(notification_title, display_name, text)
             self._speak_tts_text(text, character)
             return
         self._broadcast_event({
-            "source": "screen_awareness" if context.get("kind") == "screen_awareness" else "reminder",
+            "source": "reminder",
             "state": "done",
             "mode": "replace_raw",
             "title": display_name,

@@ -276,6 +276,26 @@ pub fn call(c: &Connection, op: &str, a: &Value) -> Result<Value> {
     match op {
         "create_conversation" => { exec(c,"INSERT INTO conversations(character,user_key,title,created_at) VALUES(?,?,?,?)",&[a["character"].clone(),json!(user(a)),a["title"].clone(),now(c)?])?; Ok(json!(c.last_insert_rowid())) }
         "get_conversations" | "get_last_conversation" => conversations(c,a,op=="get_last_conversation"),
+        "is_current_empty_conversation" => Ok(json!(truth(&scalar(c,
+            "SELECT EXISTS(SELECT 1 FROM conversations c WHERE c.id=? AND c.character=? AND c.user_key=?
+             AND NOT EXISTS(SELECT 1 FROM messages WHERE conversation_id=c.id)
+             AND NOT EXISTS(SELECT 1 FROM conversations WHERE character=c.character AND user_key=c.user_key AND id>c.id))",
+            &[a["conversation_id"].clone(), a["character"].clone(), json!(user(a))])?))),
+        "add_screen_assistant" => {
+            // Identity and tail are checked in the SAME transaction as the insert.
+            // A new, still empty conversation has a valid id and NULL tail.
+            let current_empty = truth(&a["require_current_empty"]);
+            let tail = if current_empty { Value::Null } else { a["tail"].clone() };
+            let inserted = exec(c, "INSERT INTO messages(conversation_id, role, content, created_at)
+                SELECT c.id, 'assistant', ?, ? FROM conversations c
+                WHERE c.id=? AND c.character=? AND c.user_key=?
+                AND (SELECT MAX(id) FROM messages WHERE conversation_id=c.id) IS ?
+                AND (NOT ? OR NOT EXISTS(SELECT 1 FROM conversations
+                     WHERE character=c.character AND user_key=c.user_key AND id>c.id))",
+                &[a["content"].clone(), now(c)?, a["conversation_id"].clone(), a["character"].clone(),
+                  json!(user(a)), tail, json!(current_empty)])?;
+            Ok(json!(inserted == 1))
+        }
         "add_message" | "add_group_message" => {
             let mut p=vec![];
             let (table,cols,marks)=if op=="add_group_message" { p.extend([a["group_key"].clone(),json!(conversation(a)),json!(user(a))]); ("group_messages","group_key,conversation_id,user_key,role,content,reasoning_content,attachments_json,tool_trace_json,created_at","?,?,?,?,?,?,?,?,?") }

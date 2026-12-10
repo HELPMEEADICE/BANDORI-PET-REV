@@ -38,8 +38,11 @@ RECENT_SETTINGS_KEYS = {
     "SettingsWindow.screen_awareness_test",
     "SettingsWindow.screen_awareness_test_disabled_title",
     "SettingsWindow.screen_awareness_test_disabled_content",
-    "SettingsWindow.screen_awareness_test_sent_title",
-    "SettingsWindow.screen_awareness_test_sent_content",
+    "ScreenRound.presented",
+    "ScreenRound.history_failed",
+    "ScreenRound.notification_submitted",
+    "ScreenRound.next",
+    "ScreenRound.consent",
     "SettingsWindow.care_policy_saved_title",
     "SettingsWindow.care_policy_saved_content",
 }

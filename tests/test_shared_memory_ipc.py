@@ -263,6 +263,9 @@ def test_reliable_classifier_covers_control_and_user_visible_events():
         "RADIAL_MENU_OPEN\t{}",
         "RADIAL_MENU_CLOSED\t{}",
         "SETTINGS\t{}",
+        "SCREEN_STATUS\t{}",
+        "SCREEN_HISTORY\t{}",
+        "CHAT_INTERACTION\t[]",
         "MODEL\tkasumi",
         "CHAT_EVENT\t{}",
         "REMINDER_EVENT\t{}",
@@ -273,14 +276,30 @@ def test_reliable_classifier_covers_control_and_user_visible_events():
     assert not is_reliable_ipc_line("PEER_POS\t{}")
 
 
-def test_main_resends_latest_settings_to_new_ipc_peers():
-    from pathlib import Path
+def test_new_ipc_peer_gets_only_accepted_settings_never_paid_command():
+    import json
+    from bandori_core.settings_bus import SettingsRelay
+    from bandori_core.shared_memory_ipc import SharedMemoryLineQueue
 
-    source = Path("main.py").read_text(encoding="utf-8")
-
-    assert 'ipc_ref["latest_settings_line"] = line' in source
-    assert 'latest_settings_line = ipc_ref.get("latest_settings_line", "")' in source
-    assert "if is_new_peer and latest_settings_line:" in source
+    key = _unique_key("settings-snapshot")
+    queue = SharedMemoryLineQueue.create(key, slot_count=4, slot_size=512)
+    receiver = None
+    try:
+        relay = SettingsRelay(lambda line, **_: queue.publish(line))
+        calls = []
+        test = lambda: calls.append(True)
+        assert relay.accept({"language": "ja", "screen_awareness_test_requested": True}, lambda _: True, test)
+        receiver = SharedMemoryLineQueue.attach(key, start_at_tail=True)
+        assert not relay.accept({"fps": 90, "screen_awareness_test_requested": True}, lambda _: False, test)
+        relay.replay()
+        failed, line = receiver.read_available()
+        assert json.loads(failed.partition("\t")[2])["code"] == "save_failed"
+        kind, raw = line.split("\t", 1)
+        assert kind == "SETTINGS" and json.loads(raw) == {"language": "ja"} and calls == [True]
+    finally:
+        if receiver is not None:
+            receiver.close()
+        queue.close()
 
 
 def test_main_registers_new_ipc_peer_before_touching_heartbeat():
@@ -377,24 +396,44 @@ def test_main_retries_ipc_with_fresh_session_name_on_create_failure():
     assert "refresh_ipc_session_name()" in source
 
 
-def test_settings_process_falls_back_to_stdout_for_launch_messages():
-    from pathlib import Path
-
-    source = Path("settings_process.py").read_text(encoding="utf-8")
-
-    assert "def _stdout_fallback_line" in source
-    assert 'line.startswith(("MODEL\\t", "SETTINGS\\t")) or line in {"LAUNCH", "EXIT"}' in source
-    assert "print(line, flush=True)" in source
-
-
-def test_main_reads_settings_process_stdout_fallback():
-    from pathlib import Path
-
-    source = Path("main.py").read_text(encoding="utf-8")
-
-    assert "def _read_settings_process_output(process)" in source
-    assert "process.readyReadStandardOutput.connect" in source
-    assert "handle_settings_line(line)" in source
+def test_stdout_only_replies_queries_and_reconnection_do_not_replay_paid_test(capsys):
+    import json
+    import os
+    from unittest.mock import Mock
+    from bandori_core.settings_bus import SettingsRelay, SettingsSender, deliver_screen_reply, read_settings_replies
+    from bandori_core.shared_memory_ipc import decode_ipc_envelope
+    queue = Mock()
+    sender = SettingsSender({"reliable_inbound": queue}, "settings", attach=lambda _: False)
+    op = uuid.uuid4().hex
+    payload = {"screen_settings_operation": op, "screen_awareness_test_requested": True, "fps": 80}
+    sender.send("REGISTER\tSETTINGS")
+    sender.send("SETTINGS\t" + json.dumps(payload))
+    sender.send("SCREEN_SETTINGS_QUERY\t" + op)
+    lines = capsys.readouterr().out.splitlines()
+    calls, replies = [], []
+    relay = SettingsRelay(lambda line, **kw: replies.append(line))
+    assert relay.accept(json.loads(lines[0].partition("\t")[2]), lambda p: p == {"fps": 80}, lambda: calls.append(1))
+    replies.clear()  # Initial return message was lost.
+    relay.query(lines[1].split("\t")[1])
+    assert len(replies) == 1
+    r, w = os.pipe()
+    page = Mock()
+    try:
+        with os.fdopen(w, "wb") as stream:
+            stream.write((replies[0] + "\n").encode("ascii"))
+        read_settings_replies(r, lambda line: deliver_screen_reply(page, line))
+    finally:
+        os.close(r)
+    receipt, = page.accept_screen_receipt.call_args.args
+    assert receipt["operation"] == op and receipt["accepted"] and calls == [1]
+    for command in ["MODEL\ta\tb", "LAUNCH"]:
+        sender.send(command)
+    assert capsys.readouterr().out.splitlines() == ["MODEL\ta\tb", "LAUNCH"]
+    sender.attach = lambda _: True
+    assert sender.flush()
+    queue.publish.assert_called_once()
+    assert decode_ipc_envelope(queue.publish.call_args.args[0]).line == "REGISTER\tSETTINGS"
+    assert not relay.accept(payload, lambda _: True, lambda: calls.append(2)) and calls == [1]
 
 
 def test_main_relaunches_active_pet_when_model_message_changes_selection():

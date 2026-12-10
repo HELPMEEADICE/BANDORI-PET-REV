@@ -2,6 +2,7 @@ import argparse
 import json
 import os
 import sys
+import threading
 
 # Fluent's image helpers import NumPy/SciPy. Small UI operations do not need
 # their large default BLAS thread pools; configure them before bootstrap imports.
@@ -18,7 +19,7 @@ from bandori_core.process_utils import (
 
 BASE_DIR, _STARTUP_CONFIG = bootstrap_app()
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
@@ -31,14 +32,17 @@ from bandori_live2d.live2d_surface_format import configure_live2d_surface_format
 from bandori_platform.gpu_acceleration import configure_qt_gpu_acceleration
 from bandori_core.ipc_bus import (
     attach_main_ipc_queues,
-    is_reliable_ipc_line,
     start_ipc_heartbeat,
 )
+from bandori_core.settings_bus import deliver_screen_reply, read_settings_replies, SettingsSender
 from bandori_core.shared_memory_ipc import (
     decode_ipc_envelope,
-    encode_ipc_envelope,
     make_peer_id,
 )
+
+
+class _ReplyPipe(QObject):
+    line = Signal(str)
 
 
 def _parse_args():
@@ -51,6 +55,7 @@ def _parse_args():
     parser.add_argument("--show-launch", choices=("0", "1"), default="0")
     parser.add_argument("--start-on-costumes", choices=("0", "1"), default="0")
     parser.add_argument("--first-run-wizard", choices=("0", "1"), default="0")
+    parser.add_argument("--receipt-stdin", action="store_true")
     return parser.parse_args()
 
 
@@ -93,32 +98,8 @@ def main():
 
     ipc_peer_id = make_peer_id("settings")
     ipc = {"inbound": None, "reliable_inbound": None, "broadcast": None, "control": None}
-    ipc_queue = []
-
-    def _stdout_fallback_line(line: str):
-        if line.startswith(("MODEL\t", "SETTINGS\t")) or line in {"LAUNCH", "EXIT"}:
-            print(line, flush=True)
-
-    def flush_ipc_queue() -> bool:
-        if not attach_main_ipc_queues(ipc):
-            return False
-        while ipc_queue:
-            line = ipc_queue.pop(0)
-            queue_key = "reliable_inbound" if is_reliable_ipc_line(line) else "inbound"
-            queue = ipc.get(queue_key)
-            if queue is None or not queue.publish(
-                encode_ipc_envelope(ipc_peer_id, line, reliable=is_reliable_ipc_line(line))
-            ):
-                ipc_queue.insert(0, line)
-                return False
-        return True
-
-    def send_ipc_line(line: str):
-        if line.startswith("MODEL\t") and args.show_launch == "0":
-            line += "\tRELAUNCH"
-        ipc_queue.append(line)
-        if not flush_ipc_queue():
-            _stdout_fallback_line(line)
+    sender = SettingsSender(ipc, ipc_peer_id, relaunch=args.show_launch == "0")
+    send_ipc_line = sender.send
 
     mgr = ModelManager()
     window = SettingsWindow(
@@ -136,6 +117,11 @@ def main():
         keep_alive_on_close=keep_alive,
     )
     window.connect_ipc_output(send_ipc_line)
+    if args.receipt_stdin:
+        pipe = _ReplyPipe(app)
+        pipe.line.connect(lambda line: deliver_screen_reply(window, line), Qt.ConnectionType.QueuedConnection)
+        threading.Thread(target=read_settings_replies, args=(0, pipe.line.emit), daemon=True).start()
+        send_ipc_line("SCREEN_SETTINGS_QUERY\tstatus")
 
     from plugin_system.bridge import PluginComponentBridge
     from plugin_system.native import NativePluginLoader
@@ -172,7 +158,7 @@ def main():
     def poll_ipc_messages():
         if not attach_main_ipc_queues(ipc):
             return False
-        flush_ipc_queue()
+        sender.flush()
         raw_lines = ipc["control"].read_available(max_messages=200)
         raw_lines += ipc["broadcast"].read_available(max_messages=200)
         for raw_line in raw_lines:
@@ -186,6 +172,8 @@ def main():
                 except Exception:
                     continue
                 window.apply_remote_settings(payload)
+            elif deliver_screen_reply(window, line):
+                continue
             elif line.startswith("SHOW_COSTUMES"):
                 parts = line.split("\t", 1)
                 character = parts[1].strip() if len(parts) == 2 else ""

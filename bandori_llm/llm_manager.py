@@ -1701,6 +1701,27 @@ class ResponsesStreamWorker(_CancelableNetworkWorker):
                 self._search_sources.append({"title": title, "url": url})
 
 
+def nonstream_reply(api_url, api_key, model_id, messages, enable_thinking, open_response, release_response):
+    body = {"model": model_id, "messages": messages, "stream": False}
+    _apply_thinking_options(body, enable_thinking)
+    sanitize_chat_body_for_url(body, api_url)
+    req = urllib.request.Request(api_url, data=json.dumps(body).encode("utf-8"),
+                                 headers=openai_compat_headers(api_key), method="POST")
+    resp = open_response(req, timeout=120)
+    if resp is None:
+        return None
+    try:
+        with resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    finally:
+        release_response(resp)
+    choices = data.get("choices", [])
+    if not choices:
+        raise ValueError("API returned empty choices")
+    message = choices[0].get("message", {})
+    return split_thinking_text(message.get("content", ""), _extract_reasoning(message))
+
+
 class NonStreamWorker(_CancelableNetworkWorker):
     finished = Signal(str, str, list)
     error = Signal(str)
@@ -1716,44 +1737,10 @@ class NonStreamWorker(_CancelableNetworkWorker):
 
     def run(self):
         try:
-            body = {
-                "model": self._model_id,
-                "messages": self._messages,
-                "stream": False,
-            }
-            _apply_thinking_options(body, self._enable_thinking)
-            sanitize_chat_body_for_url(body, self._api_url)
-            data = json.dumps(body).encode("utf-8")
-
-            headers = openai_compat_headers(self._api_key)
-
-            req = urllib.request.Request(
-                self._api_url, data=data, headers=headers, method="POST"
-            )
-
-            resp = self._open_response(req, 120)
-            if resp is None:
-                return
-            try:
-                with resp:
-                    resp_data = json.loads(resp.read().decode("utf-8"))
-            finally:
-                self._release_response(resp)
-            if self._cancelled:
-                return
-            choices = resp_data.get("choices", [{}])
-            if not choices:
-                self.error.emit("API returned empty choices")
-                return
-            message = choices[0].get("message", {})
-            content = message.get("content", "")
-            reasoning = _extract_reasoning(message)
-            content, reasoning = split_thinking_text(
-                content,
-                reasoning,
-            )
-            if not self._cancelled:
-                self.finished.emit(content, reasoning, [])
+            reply = nonstream_reply(self._api_url, self._api_key, self._model_id, self._messages,
+                                    self._enable_thinking, self._open_response, self._release_response)
+            if reply is not None and not self._cancelled:
+                self.finished.emit(*reply, [])
         except urllib.error.HTTPError as e:
             if self._cancelled:
                 return

@@ -499,6 +499,9 @@ class SettingsWindow(
             return True
 
     def closeEvent(self, event):
+        if getattr(self, "_pending_apply_op", None) is not None:
+            self._pending_apply_op = None
+            self._launched = False
         if self._keep_alive_on_close:
             self._dispose_live2d_preview()
             self._detail_image_pixmap_cache.clear()
@@ -3169,7 +3172,6 @@ class SettingsWindow(
             save_step("chat integration", lambda: self._save_chat_integration_config(show_info=False, emit_update=False))
             save_step("tools", lambda: self._save_mcp_computer_config(show_info=False))
             save_step("reminders", lambda: self._save_reminder_config(show_info=False, emit_update=False))
-            save_step("screen awareness", lambda: self._save_screen_awareness_config(show_info=False, emit_update=False))
             save_step("model list", lambda: self._save_configured_models(emit_update=False))
         finally:
             self._defer_config_save = False
@@ -3257,7 +3259,9 @@ class SettingsWindow(
             "models": [dict(item) for item in self._configured_models],
             "model_action_settings": self._cfg.get("model_action_settings", {}) if self._cfg else {},
         }
-        settings.update(self._screen_awareness_settings_data())
+        screen_draft = self._screen_draft() if hasattr(self, "_screen_awareness_enabled") else {}
+        if screen_draft and screen_draft == self._screen_awareness_settings_data():
+            screen_draft = {}
         if compact_reset_pending:
             settings["compact_ai_window_reset_position"] = True
         if self._pet_positions_reset_pending:
@@ -3309,7 +3313,13 @@ class SettingsWindow(
                     parent=self,
                 )
                 return
+        if screen_draft:
+            self._request_screen_save({**settings, **screen_draft}, finish_apply=True)
+            return
         self.settings_changed.emit(settings)
+        self._finish_apply()
+
+    def _finish_apply(self):
         if self._should_emit_model_selection_on_apply():
             self.model_selected.emit(self._current_char, self._selected_costume)
         if self._show_launch:
@@ -3327,8 +3337,12 @@ class SettingsWindow(
         self.exit_requested.connect(lambda: send_line("EXIT"))
 
     def apply_remote_settings(self, data: dict):
-        self._apply_reminder_remote_settings(data)
-        self._apply_screen_awareness_remote_settings(data)
+        self._keep_screen_draft = self._screen_awareness_ready() and self._screen_draft() != self._screen_awareness_settings_data()
+        try:
+            self._apply_reminder_remote_settings(data)
+            self._apply_screen_awareness_remote_settings(data)
+        finally:
+            self._keep_screen_draft = False
 
     def _build_side_panel(self):
         panel = self._make_theme_widget(QWidget())

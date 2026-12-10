@@ -96,6 +96,9 @@ def backend(tmp_path):
 def test_real_rust_process_preserves_settings_unicode_and_control_lane(backend):
     process, send, receive, queues, config_path = backend
     original = config_path.read_bytes()
+    assert receive("presentation") == {"visible": False, "pressed": False}
+    # Simulate a consumer which missed the edge: even an idle headless instance reaffirms it.
+    assert receive("presentation", timeout=3) == {"visible": False, "pressed": False}
     # Fill the lossy channel; settings and shutdown have their own queue.
     for index in range(100):
         send('PEER_POS\t' + json.dumps({"character": "kasumi", "x": index, "y": 0}), reliable=False)

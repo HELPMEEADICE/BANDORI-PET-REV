@@ -76,6 +76,10 @@ def is_control_ipc_line(line: str) -> bool:
     normalized = normalize_ipc_line(line)
     return normalized == "SHUTDOWN" or normalized.startswith((
         "SETTINGS\t",
+        "SCREEN_STATUS\t",
+        "SCREEN_HISTORY\t",
+        "SCREEN_SETTINGS_ACK\t",
+        "CHAT_INTERACTION\t",
         "NATIVE_MUSIC_SOURCE\t",
         "FOCUS_CHAT",
         "FOCUS_SETTINGS",
@@ -96,6 +100,7 @@ def is_reliable_ipc_line(line: str) -> bool:
     return is_control_ipc_line(normalized) or normalized.startswith((
         "REGISTER\t",
         "UNREGISTER\t",
+        "SCREEN_SETTINGS_QUERY\t",
         "PEER_OFFLINE\t",
         "PEER_DRAG_END\t",
         "RADIAL_MENU_OPEN\t",

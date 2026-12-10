@@ -21,8 +21,7 @@ from bandori_core.reminder_core import (
 from bandori_platform.screen_awareness_config import (
     SCREEN_AWARENESS_MODEL_MODE_MAIN,
     clamp_screen_awareness_interval,
-    clamp_screen_awareness_screenshot_width,
-    normalize_screen_awareness_model_mode,
+    normalize_screen_patch,
 )
 from bandori_models.outfit_description_config import (
     OUTFIT_DESCRIPTIONS_KEY,
@@ -673,8 +672,6 @@ class ConfigManager:
                     for k in DEFAULTS:
                         if k in loaded:
                             next_data[k] = loaded[k]
-                    if bool(loaded.get("desktop_state_awareness_enabled", False)):
-                        next_data["screen_awareness_enabled"] = True
                     if "screen_awareness_display_mode" not in loaded:
                         next_data["screen_awareness_display_mode"] = normalize_display_mode(
                             loaded.get("reminder_display_mode", DEFAULTS["reminder_display_mode"])
@@ -917,28 +914,7 @@ class ConfigManager:
             self._data[key] = bool(self._data.get(key, DEFAULTS.get(key, False)))
 
     def _normalize_screen_awareness_settings(self):
-        self._data["screen_awareness_enabled"] = bool(self._data.get("screen_awareness_enabled", False))
-        mode = str(self._data.get("screen_awareness_character_mode", "random_visible") or "random_visible").strip()
-        self._data["screen_awareness_character_mode"] = mode if mode in {"random_visible", "default", "fixed"} else "random_visible"
-        self._data["screen_awareness_interval_minutes"] = clamp_screen_awareness_interval(
-            self._data.get("screen_awareness_interval_minutes", 30)
-        )
-        self._data["screen_awareness_character"] = str(self._data.get("screen_awareness_character", "") or "").strip()
-        self._data["screen_awareness_max_screenshot_width"] = clamp_screen_awareness_screenshot_width(
-            self._data.get("screen_awareness_max_screenshot_width", 1920)
-        )
-        self._data["screen_awareness_model_mode"] = normalize_screen_awareness_model_mode(
-            self._data.get("screen_awareness_model_mode", SCREEN_AWARENESS_MODEL_MODE_MAIN)
-        )
-        self._data["screen_awareness_display_mode"] = normalize_display_mode(
-            self._data.get("screen_awareness_display_mode", DEFAULTS["screen_awareness_display_mode"])
-        )
-        self._data["screen_awareness_include_process_name"] = bool(
-            self._data.get("screen_awareness_include_process_name", True)
-        )
-        self._data["screen_awareness_include_window_title"] = bool(
-            self._data.get("screen_awareness_include_window_title", False)
-        )
+        normalize_screen_patch(self._data)
         for legacy_key in (
             "screen_awareness_vision_api_url",
             "screen_awareness_vision_api_key",
@@ -1011,7 +987,7 @@ class ConfigManager:
             self._data["character"] = first["character"]
             self._data["costume"] = first["costume"]
 
-    def save(self) -> bool:
+    def save(self, *, care_runtime=False, patch=None) -> bool:
         try:
             try:
                 from bandori_core._pet_config import save as save_native
@@ -1021,6 +997,7 @@ class ConfigManager:
                 ) from exc
             saved = save_native(
                 self._path, DEFAULTS, self._data, self._loaded_data, self._loaded_from_file,
+                care_runtime, patch,
             )
             self._data = saved
             self._loaded_data = copy.deepcopy(saved)
@@ -1043,6 +1020,11 @@ class ConfigManager:
 
     def update(self, d: dict):
         self._data.update(d)
+
+    def adopt_committed(self, patch: dict):
+        """Accept the main writer's receipt without marking those keys locally dirty."""
+        self._data.update(patch)
+        self._loaded_data.update(copy.deepcopy(patch))
 
     def get_user_profiles(self) -> list[dict]:
         self._normalize_user_profiles()

@@ -262,9 +262,13 @@ def _idle_seconds() -> int:
         get_tick_count64 = ctypes.windll.kernel32.GetTickCount64
         get_tick_count64.restype = ctypes.c_uint64
         now = int(get_tick_count64())
-        return max(0, int((now - int(info.dwTime)) / 1000))
+        return elapsed_idle_seconds(now, info.dwTime)
     except Exception:
         return 0
+
+
+def elapsed_idle_seconds(now: int, last_input: int) -> int:
+    return ((now - last_input) & 0xffffffff) // 1000
 
 
 def _contains_any(text: str, needles: tuple[str, ...]) -> bool:

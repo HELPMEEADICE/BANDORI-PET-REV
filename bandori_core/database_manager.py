@@ -331,6 +331,13 @@ class DatabaseManager:
     def get_last_conversation(self, character: str, user_key: str | None = None) -> dict | None:
         return self._invoke("get_last_conversation", locals())
 
+    def is_current_empty_conversation(self, conversation_id: int, character: str, user_key: str) -> bool:
+        return self._invoke("is_current_empty_conversation", locals())
+
+    def add_screen_assistant(self, conversation_id: int, character: str, user_key: str, tail: int | None,
+                             content: str, *, require_current_empty: bool = False) -> bool:
+        return self._invoke("add_screen_assistant", locals())
+
     def get_conversation_temporary_background(self, conversation_id: int | None) -> str:
         return self._invoke("get_conversation_temporary_background", locals())
 

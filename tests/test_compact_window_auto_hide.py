@@ -1,4 +1,5 @@
 import copy
+import json
 import os
 from unittest.mock import Mock
 
@@ -333,3 +334,279 @@ def test_settings_keep_auto_hidden_overlay_hidden(services):
     service.handle_line('SETTINGS\t{"compact_ai_window_enabled":true}')
     overlay.show.assert_not_called()
     overlay.apply_auto_hide_setting.assert_called_once()
+
+
+@pytest.fixture
+def bubble(window, tmp_path):
+    from bandori_core.database_manager import DatabaseManager
+    win, cfg, clock = window
+    cfg.data.update(compact_ai_window_enabled=False, llm_compact_history_message_limit=2,
+                    llm_api_url="https://main.invalid", llm_api_key="key", llm_model_id="main")
+    win._db = DatabaseManager(tmp_path / "history.db")
+    conv = win._db.create_conversation(win._character, "test", win._chat_user_key)
+    win._db.add_message(conv, "user", "earlier")
+    ctx = dict(character=win._character, user_key=win._chat_user_key, conv_id=conv, request=19,
+               deadline=clock.monotonic() + 50)
+    yield win, cfg, ctx, clock
+    win._db.close()
+
+
+def test_passive_bubble_full_timeout_and_hover(bubble):
+    win, cfg, ctx, _ = bubble
+    assert win.present_screen(ctx, "a thought", lambda: None) == "presented"
+    assert win.isVisible() and win._input_shell.isHidden()
+    win._pointer_inside = True
+    win._expire_bubble(win._bubble_token, win._bubble_timer_generation)
+    assert win.isVisible()
+    win._pointer_inside = False
+    win._expire_bubble(win._bubble_token, win._bubble_timer_generation)
+    assert not win.isVisible() and not win._output.toPlainText()
+    assert not cfg.get("compact_ai_window_enabled")
+
+
+@pytest.mark.parametrize("first", [True, False])
+def test_click_repair_and_reply_with_minimum_history(bubble, monkeypatch, first):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    win, cfg, ctx, clock = bubble
+    if first:
+        win._db.delete_conversation(ctx["conv_id"])
+        ctx["conv_id"] = None
+    add = win._db.add_screen_assistant
+    monkeypatch.setattr(win._db, "add_screen_assistant", Mock(side_effect=OSError()))
+    assert win.present_screen(ctx, "real preceding line", lambda: None) == "history_failed"
+    old = win._bubble_token, win._bubble_timer_generation
+    QTest.mouseClick(win._output.viewport(), Qt.MouseButton.LeftButton)
+    assert win.presentation_mode == "ephemeral_reply" and not win._input_shell.isHidden()
+    win._input.setPlainText("my draft")
+    win.send_message()
+    assert win._input.toPlainText() == "my draft" and win._worker is None and win._pending_assistant
+    monkeypatch.setattr(win._db, "add_screen_assistant", add)
+    monkeypatch.setattr(win, "_handle_local_memory_command", lambda text: False)
+    monkeypatch.setattr(compact_module, "build_system_prompt", lambda *args: "system")
+    monkeypatch.setattr(compact_module, "build_relationship_context", lambda *args: "")
+    monkeypatch.setattr(win, "_use_responses_api", lambda _: False)
+    llm = Mock(); monkeypatch.setattr(compact_module, "LLMStreamWorker", llm)
+    win.send_message()
+    messages = llm.call_args.args[3][1:]
+    assert [m["role"] for m in messages] == ["assistant", "user"]
+    assert messages[0]["content"] == "real preceding line" and messages[1]["content"].startswith("my draft")
+    assert [m["role"] for m in win._db.get_messages(win._conv_id, limit=2)] == ["assistant", "user"]
+    win._set_output_text("new answer")
+    win._expire_bubble(*old)
+    assert win.isVisible() and win._output.toPlainText() == "new answer"
+    win._worker = None
+    win._after_reply()
+    win._input.clearFocus()
+    win._pointer_inside = False
+    _expire(win, clock, 12)
+    assert not win.isVisible() and not cfg.get("compact_ai_window_enabled")
+
+
+@pytest.mark.parametrize("invalidate", ["conversation", "user", "character", "clear", "delete", "expire"])
+def test_failed_history_never_moves_to_other_context(bubble, monkeypatch, invalidate):
+    win, cfg, ctx, _ = bubble
+    add = win._db.add_message
+    with monkeypatch.context() as p:
+        p.setattr(win._db, "add_screen_assistant", Mock(side_effect=OSError()))
+        assert win.present_screen(ctx, "private line", lambda: None) == "history_failed"
+    if invalidate == "conversation":
+        new = win._db.create_conversation(ctx["character"], "other", ctx["user_key"])
+        add(new, "user", "different chat")
+        win._conv_id = new
+    elif invalidate == "user":
+        cfg.set("user_name","other")
+    elif invalidate == "character":
+        win.set_character("other")
+    elif invalidate == "clear":
+        win._db.delete_messages_from(ctx["conv_id"], win._db.get_messages(ctx["conv_id"])[0]["id"])
+    elif invalidate == "delete":
+        win._db.delete_conversation(ctx["conv_id"])
+    else:
+        win._expire_bubble(win._bubble_token, win._bubble_timer_generation)
+    llm = Mock(); monkeypatch.setattr(compact_module, "LLMStreamWorker", llm)
+    if win._pending_assistant:
+        win._input.setPlainText("draft")
+        win.send_message()
+        assert win._input.toPlainText() == "draft"
+    assert win._pending_assistant is None
+    llm.assert_not_called()
+
+def test_leaving_latest_private_chat_discards_its_failed_bubble(bubble, services, monkeypatch):
+    from chat_window.chat_window import ChatWindow
+
+    win, _, ctx, _ = bubble
+    service, _, _ = services
+    user, char, older = ctx["user_key"], ctx["character"], ctx["conv_id"]
+    recent = win._db.create_conversation(char, "recent", user)
+    win._db.add_message(recent, "user", "latest message")
+    service._overlays[char] = win
+    with monkeypatch.context() as p:
+        p.setattr(win._db, "add_screen_assistant", Mock(side_effect=OSError()))
+        assert win.present_screen(dict(ctx, conv_id=recent), "unsaved bubble", lambda: None) == "history_failed"
+
+    for unrelated in [(user, char, older), ("other user", char, recent), (user, "other character", recent)]:
+        service.conversation_left(*unrelated)
+        assert win.isVisible() and win._pending_assistant is not None
+
+    chat = Mock(_conv_id=recent)
+    chat._chat_context_change_blocked.return_value = False
+    departed = user, char, chat._conv_id
+    ChatWindow._switch_conversation(chat, older)
+    assert chat._conv_id == older and win._db.get_last_conversation(char, user)["id"] == recent
+    service.conversation_left(*departed)
+
+    # The DB is writable again and its latest conversation hasn't changed. Only
+    # the departure notification prevents the send-time repair from inserting.
+    win._repair_before_reply()
+    assert not win.isVisible() and win._pending_assistant is None
+    assert [m["content"] for m in win._db.get_messages(recent)] == ["latest message"]
+    assert [m["content"] for m in win._db.get_messages(older)] == ["earlier"]
+
+
+
+def test_manual_no_auto_hide_survives_proactive_ttl(bubble):
+    win, cfg, ctx, clock = bubble
+    cfg.data.update(compact_ai_window_enabled=True, compact_ai_window_auto_hide=False)
+    win.reveal()
+    win._input.clearFocus()
+    assert win.present_screen(ctx, "visible", lambda: None) == "presented"
+    win._expire_bubble(win._bubble_token, win._bubble_timer_generation)
+    assert win.isVisible() and not win._input_shell.isHidden()
+
+
+@pytest.mark.parametrize("exit_path", ["esc", "hide", "disable", "identity"])
+def test_temporary_exit_restores_and_sends_only_same_chat_draft(bubble, monkeypatch, exit_path):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    win, cfg, ctx, _ = bubble
+    assert win.present_screen(ctx, "hello", lambda: None) == "presented"
+    QTest.mouseClick(win._output.viewport(), Qt.MouseButton.LeftButton)
+    win._input.setPlainText("unsent")
+    if exit_path == "esc":
+        QTest.keyClick(win._input, Qt.Key.Key_Escape)
+    elif exit_path == "identity":
+        win.set_character("other")
+        other = dict(ctx, character="other", conv_id=None, request=20)
+        assert win.present_screen(other, "different chat", lambda: None) == "presented"
+        QTest.mouseClick(win._output.viewport(), Qt.MouseButton.LeftButton)
+        assert not win._input.toPlainText()
+        win._input.setPlainText("other user's draft")
+        win.set_character(ctx["character"])
+    else:
+        from types import SimpleNamespace
+        service = SimpleNamespace(roles={ctx["character"]: {"instance": "pet", "visible": True}},
+                                  _overlays={ctx["character"]: win}, screen_conditions_changed=Mock(),
+                                  _sync_music=Mock(), cfg=cfg)
+        if exit_path == "hide":
+            for visible in [False, True]:
+                NativePetServices.handle_event(service, dict(character=ctx["character"], instance="pet",
+                    event="presentation", data={"visible": visible, "pressed": False}))
+        else:
+            for enabled in [False, True]:
+                cfg.set("screen_awareness_enabled", enabled)
+                NativePetServices.handle_line(service, "SETTINGS\t" + json.dumps({"screen_awareness_enabled": enabled}))
+    assert not win.isVisible() and not win.screen_busy()
+    assert win.present_screen(dict(ctx, request=20), "next bubble", lambda: None) == "presented"
+    QTest.mouseClick(win._output.viewport(), Qt.MouseButton.LeftButton)
+    assert win._input.toPlainText() == "unsent"
+    monkeypatch.setattr(win, "_handle_local_memory_command", lambda text: False)
+    monkeypatch.setattr(compact_module, "build_system_prompt", lambda *args: "system")
+    monkeypatch.setattr(compact_module, "build_relationship_context", lambda *args: "")
+    monkeypatch.setattr(win, "_use_responses_api", lambda _: False)
+    worker = Mock()
+    monkeypatch.setattr(compact_module, "LLMStreamWorker", worker)
+    win.send_message()
+    worker.return_value.start.assert_called_once()
+    assert win._db.get_messages(ctx["conv_id"], limit=1)[0]["content"] == "unsent"
+    win._worker = None
+    assert not cfg.get("compact_ai_window_enabled")
+
+
+@pytest.mark.parametrize("change", ["none", "hide", "delete", "replaced", "user", "character", "cleared"])
+def test_first_failed_insert_parks_draft_at_exact_empty_conversation(bubble, monkeypatch, change):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    win, cfg, ctx, _ = bubble
+    if change != "cleared":
+        win._db.delete_conversation(ctx["conv_id"])
+        ctx["conv_id"] = None
+    with monkeypatch.context() as patch:
+        patch.setattr(win._db, "add_screen_assistant", Mock(side_effect=OSError()))
+        assert win.present_screen(ctx, "failed preceding line", lambda: None) == "history_failed"
+        original = win._conv_id
+        QTest.mouseClick(win._output.viewport(), Qt.MouseButton.LeftButton)
+        win._input.setPlainText("exact draft")
+        win.send_message()
+        assert win._worker is None
+        if change == "hide":
+            win.invalidate_screen_history()
+        else:
+            QTest.keyClick(win._input, Qt.Key.Key_Escape)
+    assert not win.isVisible() and win._pending_assistant is None
+    if change == "delete":
+        win._db.delete_conversation(original)
+    elif change == "replaced":
+        win._db.create_conversation(ctx["character"], "replacement", ctx["user_key"])
+    elif change == "cleared":
+        win._db.delete_messages_from(original, win._db.get_messages(original)[0]["id"])
+    elif change == "character":
+        ctx["character"] = "other"
+        win.set_character("other")
+    elif change == "user":
+        cfg.set("user_name", "other")
+        ctx["user_key"] = "other"
+    assert win._db.get_last_conversation(ctx["character"], ctx["user_key"]) is None
+    assert not win._db.get_conversations(ctx["character"], ctx["user_key"])
+    assert win.present_screen(dict(ctx, conv_id=None, request=20), "new preceding line", lambda: None) == "presented"
+    QTest.mouseClick(win._output.viewport(), Qt.MouseButton.LeftButton)
+    same = change in {"none", "hide"}
+    assert (win._conv_id == original) == same
+    assert win._input.toPlainText() == ("exact draft" if same else "")
+    assert [m["content"] for m in win._db.get_messages(win._conv_id)] == ["new preceding line"]
+
+
+@pytest.mark.parametrize("populated", [False, True])
+@pytest.mark.parametrize("on_repair", [False, True])
+def test_newer_conversation_between_empty_claim_check_and_insert(bubble, tmp_path, monkeypatch, populated, on_repair):
+    from contextlib import closing
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from bandori_core.database_manager import DatabaseManager
+    win, _, ctx, _ = bubble
+    win._db.delete_conversation(ctx["conv_id"])
+    ctx["conv_id"] = None
+    with monkeypatch.context() as p:
+        p.setattr(win._db, "add_screen_assistant", Mock(side_effect=OSError()))
+        assert win.present_screen(ctx, "not recorded", lambda: None) == "history_failed"
+    original = win._conv_id
+    QTest.mouseClick(win._output.viewport(), Qt.MouseButton.LeftButton)
+    win._input.setPlainText("private to the original conversation")
+    QTest.keyClick(win._input, Qt.Key.Key_Escape)
+
+    with closing(DatabaseManager(tmp_path / "history.db")) as other:
+        replacements = []
+        def interleave():
+            assert win._conv_id == original  # Precheck selected the parked empty conversation.
+            new = other.create_conversation(ctx["character"], "full chat", ctx["user_key"])
+            replacements.append(new)
+            if populated:
+                other.add_message(new, "user", "different context")
+        if on_repair:
+            with monkeypatch.context() as p:
+                p.setattr(win._db, "add_screen_assistant", Mock(side_effect=OSError()))
+                assert win.present_screen(dict(ctx, request=20), "late bubble", lambda: None) == "history_failed"
+            interleave()
+            QTest.mouseClick(win._output.viewport(), Qt.MouseButton.LeftButton)
+        else:
+            assert win.present_screen(dict(ctx, request=20), "late bubble", interleave) == "changed"
+        new, = replacements
+        assert not win.isVisible() and not win._input.toPlainText()
+        assert not other.get_messages(original)
+        assert [m["content"] for m in other.get_messages(new)] == (["different context"] if populated else [])
+        other.delete_conversation(new)
+
+    # Even if the replacement disappears, the rejected draft cannot resurrect.
+    assert win.present_screen(dict(ctx, request=21), "next bubble", lambda: None) == "presented"
+    QTest.mouseClick(win._output.viewport(), Qt.MouseButton.LeftButton)
+    assert win._conv_id != original and not win._input.toPlainText()

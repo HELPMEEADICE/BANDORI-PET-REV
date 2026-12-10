@@ -1,23 +1,18 @@
+import uuid
+
 from settings_window.constants import *
 from settings_window.widgets import *
 from settings_window.workers import *
-from bandori_platform.screen_awareness import (
+from bandori_core.proactive_care_policy import editable_care_policy
+from bandori_platform.screen_awareness_config import (
+    SCREEN_AWARENESS_CONFIG_KEYS, SCREEN_RECEIVER_KEYS, normalize_screen_patch,
     clamp_screen_awareness_interval,
     clamp_screen_awareness_screenshot_width,
 )
 
 
-SCREEN_AWARENESS_CONFIG_KEYS = (
-    "screen_awareness_enabled",
-    "screen_awareness_interval_minutes",
-    "screen_awareness_character_mode",
-    "screen_awareness_character",
-    "screen_awareness_max_screenshot_width",
-    "screen_awareness_model_mode",
-    SCREEN_AWARENESS_DISPLAY_MODE_KEY,
-    "screen_awareness_include_process_name",
-    "screen_awareness_include_window_title",
-)
+SCREEN_COMMIT_KEYS = frozenset((*SCREEN_AWARENESS_CONFIG_KEYS, *SCREEN_RECEIVER_KEYS, PROACTIVE_CARE_POLICY_CONFIG_KEY))
+_RECEIPT_DELAYS_MS = (1500, 3000, 6000, 6500)
 
 
 class ScreenAwarenessPageMixin:
@@ -158,7 +153,7 @@ class ScreenAwarenessPageMixin:
         test_screen_btn.clicked.connect(self._test_screen_awareness_now)
         save_screen_btn = PushButton(FluentIcon.SAVE, _tr("SettingsWindow.llm_save"), screen_panel)
         save_screen_btn.setFixedHeight(34)
-        save_screen_btn.clicked.connect(lambda: self._save_screen_awareness_config(show_info=True, emit_update=True))
+        save_screen_btn.clicked.connect(self._save_screen_awareness_config)
         action_field = QWidget(screen_panel)
         action_field.setMinimumWidth(0)
         action_field.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
@@ -171,19 +166,44 @@ class ScreenAwarenessPageMixin:
         action_layout.addWidget(save_screen_btn, 1)
         screen_form.addWidget(action_field, 2, 1)
         screen_layout.addLayout(screen_form)
+        self._screen_status_label = _wrap_label(BodyLabel(screen_panel))
+        screen_layout.addWidget(self._screen_status_label)
+        self._render_screen_status()
+        screen_layout.addWidget(_wrap_label(BodyLabel(_tr("ScreenRound.consent", default=(
+            "保存不会立即截图。立即测试会先保存，再按所选路线付费调用模型。直接识别发送原图给主模型；"
+            "辅助路线只给辅助模型原图，主模型收到摘要。关闭标题和进程名不会遮盖截图。临时气泡不需要开启常驻输入窗。"
+        )), screen_panel)))
         screen_layout.addWidget(self._build_care_policy_panel(screen_panel))
 
         self._load_screen_awareness_controls()
         return screen_panel
+
+    def apply_screen_status(self, status):
+        if not isinstance(status, dict):
+            return
+        previous = getattr(self, "_screen_status", {})
+        if (status.get("epoch", 0), status.get("revision", 0)) <= (previous.get("epoch", -1), previous.get("revision", -1)):
+            return
+        self._screen_status = status
+        if hasattr(self, "_screen_status_label"):
+            self._render_screen_status()
+
+    def _render_screen_status(self):
+        status = getattr(self, "_screen_status", {})
+        code = status.get("code", "waiting")
+        message = (_tr("SettingsWindow.screen_awareness_saved_title") if code == "saved"
+                   else _tr("ScreenRound." + code, default="操作失败"))
+        if status.get("next_at"):
+            message += "\n" + _tr("ScreenRound.next", default="下次最早评估（基准间隔、场景冷却与勿扰）：{time}",
+                                   time=status["next_at"].replace("T", " "))
+        self._screen_status_label.setText(message)
 
     def _apply_screen_awareness_remote_settings(self, data: dict):
         if not isinstance(data, dict) or not self._cfg:
             return
         if not any(key in data for key in SCREEN_AWARENESS_CONFIG_KEYS):
             return
-        for key in SCREEN_AWARENESS_CONFIG_KEYS:
-            if key in data:
-                self._cfg.set(key, data.get(key))
+        patch = {key: data[key] for key in SCREEN_AWARENESS_CONFIG_KEYS if key in data}
         if (
             "screen_awareness_interval_minutes" in data
             and PROACTIVE_CARE_POLICY_CONFIG_KEY not in data
@@ -194,7 +214,8 @@ class ScreenAwarenessPageMixin:
             policy["global_cooldown_minutes"] = clamp_screen_awareness_interval(
                 data.get("screen_awareness_interval_minutes", 30) or 30
             )
-            self._cfg.set(PROACTIVE_CARE_POLICY_CONFIG_KEY, policy)
+            patch[PROACTIVE_CARE_POLICY_CONFIG_KEY] = policy
+        self._cfg.adopt_committed(patch)
         self._load_screen_awareness_controls()
 
     def _fill_screen_awareness_character_combo(self, mode: str = "random_visible", selected: str = ""):
@@ -244,7 +265,7 @@ class ScreenAwarenessPageMixin:
         self._screen_awareness_display_mode.setCurrentIndex(0)
 
     def _load_screen_awareness_controls(self):
-        if not self._screen_awareness_ready():
+        if not self._screen_awareness_ready() or getattr(self, "_keep_screen_draft", False):
             return
         self._screen_awareness_enabled.setChecked(bool(self._cfg.get("screen_awareness_enabled", False)))
         policy = normalize_proactive_care_policy(self._cfg.get(PROACTIVE_CARE_POLICY_CONFIG_KEY, {}))
@@ -275,31 +296,83 @@ class ScreenAwarenessPageMixin:
                 bool(self._cfg.get("screen_awareness_include_window_title", False))
             )
 
-    def _sync_screen_awareness_config_from_ui(self):
-        if not self._screen_awareness_ready():
-            return
-        self._cfg.set("screen_awareness_enabled", bool(self._screen_awareness_enabled.isChecked()))
-        shared_interval = int(self._screen_awareness_interval.value())
-        self._cfg.set("screen_awareness_interval_minutes", shared_interval)
+    def _screen_draft(self):
         mode, character = self._selected_screen_awareness_character()
-        self._cfg.set("screen_awareness_character_mode", mode)
-        self._cfg.set("screen_awareness_character", character)
-        self._cfg.set("screen_awareness_max_screenshot_width", int(self._screen_awareness_max_width.value()))
-        self._cfg.set("screen_awareness_model_mode", self._selected_screen_awareness_model_mode())
-        display_mode = self._screen_awareness_display_mode.currentData() or DISPLAY_MODE_FLOATING
-        self._cfg.set(SCREEN_AWARENESS_DISPLAY_MODE_KEY, normalize_display_mode(display_mode))
-        if hasattr(self, "_screen_awareness_include_process_name"):
-            self._cfg.set(
-                "screen_awareness_include_process_name",
-                bool(self._screen_awareness_include_process_name.isChecked()),
-            )
-        if hasattr(self, "_screen_awareness_include_window_title"):
-            self._cfg.set(
-                "screen_awareness_include_window_title",
-                bool(self._screen_awareness_include_window_title.isChecked()),
-            )
-        if hasattr(self, "_care_policy_enabled"):
-            self._sync_care_policy_config_from_ui()
+        return {
+            "screen_awareness_enabled": self._screen_awareness_enabled.isChecked(),
+            "screen_awareness_interval_minutes": self._screen_awareness_interval.value(),
+            "screen_awareness_character_mode": mode,
+            "screen_awareness_character": character,
+            "screen_awareness_max_screenshot_width": self._screen_awareness_max_width.value(),
+            "screen_awareness_model_mode": self._selected_screen_awareness_model_mode(),
+            SCREEN_AWARENESS_DISPLAY_MODE_KEY: normalize_display_mode(self._screen_awareness_display_mode.currentData()),
+            "screen_awareness_include_process_name": self._screen_awareness_include_process_name.isChecked(),
+            "screen_awareness_include_window_title": self._screen_awareness_include_window_title.isChecked(),
+            PROACTIVE_CARE_POLICY_CONFIG_KEY: self._care_policy_draft(),
+        }
+
+    def _request_screen_save(self, data, *, after=None, failed=None, test=False, finish_apply=False):
+        normalize_screen_patch(data)
+        if getattr(self, "_care_draft_timer", None):
+            self._care_draft_timer.stop()
+        op = uuid.uuid4().hex
+        pending = self.__dict__.setdefault("_screen_submissions", {})
+        if getattr(self, "_pending_apply_op", None) is not None and not finish_apply:
+            self._launched = False
+        self._pending_apply_op = op if finish_apply else None
+        pending[op] = ({k: v for k, v in data.items() if k in SCREEN_COMMIT_KEYS}, after, failed, finish_apply)
+
+        def check(index):
+            if op not in pending:
+                return
+            if index == len(_RECEIPT_DELAYS_MS) - 1:
+                self.accept_screen_receipt({"operation": op, "accepted": False, "reason": "timeout"})
+                return
+            send = getattr(self, "_ipc_output", None)
+            if send:
+                send("SCREEN_SETTINGS_QUERY\t" + op)  # Never re-send SETTINGS or the paid command.
+            if op in pending:
+                QTimer.singleShot(_RECEIPT_DELAYS_MS[index + 1], self, lambda: check(index + 1))
+
+        self.settings_changed.emit({**data, "screen_settings_operation": op,
+                                    "screen_awareness_test_requested": test})
+        if op in pending:
+            QTimer.singleShot(_RECEIPT_DELAYS_MS[0], self, lambda: check(0))
+
+    def accept_screen_receipt(self, receipt):
+        entry = getattr(self, "_screen_submissions", {}).pop(receipt.get("operation"), None)
+        if entry is None:
+            return
+        patch, after, failed, finish_apply = entry
+        current_apply = finish_apply and receipt["operation"] == self._pending_apply_op
+        if current_apply:
+            self._pending_apply_op = None
+        if not receipt.get("accepted"):
+            if finish_apply and not current_apply:
+                return
+            reason = receipt.get("reason", "save_failed")
+            if failed:
+                failed(reason)
+            else:
+                if current_apply:
+                    self._launched = False
+                if reason == "timeout" or current_apply:
+                    InfoBar.error(_tr("SettingsWindow.apply_failed_title"), _tr("ScreenRound." + reason),
+                                  duration=4500, position=InfoBarPosition.TOP, parent=self)
+            return
+        # A queried older receipt may arrive after a newer acknowledged edit.
+        version = receipt.get("epoch", 0), receipt.get("sequence", 0)
+        versions = self.__dict__.setdefault("_screen_versions", {})
+        patch = {key: value for key, value in patch.items() if version >= versions.get(key, (0, 0))}
+        versions.update(dict.fromkeys(patch, version))
+        if PROACTIVE_CARE_POLICY_CONFIG_KEY in patch:
+            patch[PROACTIVE_CARE_POLICY_CONFIG_KEY] = {
+                **self._cfg.get(PROACTIVE_CARE_POLICY_CONFIG_KEY, {}), **patch[PROACTIVE_CARE_POLICY_CONFIG_KEY]}
+        self._cfg.adopt_committed(patch)
+        if after:
+            after()
+        elif current_apply:
+            self._finish_apply()
 
     def _screen_awareness_settings_data(self) -> dict:
         if self._cfg:
@@ -319,7 +392,7 @@ class ScreenAwarenessPageMixin:
                 SCREEN_AWARENESS_DISPLAY_MODE_KEY: normalize_display_mode(
                     self._cfg.get(SCREEN_AWARENESS_DISPLAY_MODE_KEY, DISPLAY_MODE_FLOATING)
                 ),
-                PROACTIVE_CARE_POLICY_CONFIG_KEY: normalize_proactive_care_policy(
+                PROACTIVE_CARE_POLICY_CONFIG_KEY: editable_care_policy(
                     self._cfg.get(PROACTIVE_CARE_POLICY_CONFIG_KEY, {})
                 ),
             }
@@ -333,36 +406,11 @@ class ScreenAwarenessPageMixin:
             "screen_awareness_include_process_name": True,
             "screen_awareness_include_window_title": False,
             SCREEN_AWARENESS_DISPLAY_MODE_KEY: DISPLAY_MODE_FLOATING,
-            PROACTIVE_CARE_POLICY_CONFIG_KEY: normalize_proactive_care_policy({}),
+            PROACTIVE_CARE_POLICY_CONFIG_KEY: editable_care_policy({}),
         }
 
-    def _save_screen_awareness_config(self, show_info: bool = True, emit_update: bool = True):
-        if not self._screen_awareness_ready():
-            return True
-        self._sync_screen_awareness_config_from_ui()
-        try:
-            if not self._config_save_deferred():
-                _require_config_saved(self._cfg)
-            if emit_update:
-                self.settings_changed.emit(self._screen_awareness_settings_data())
-            if show_info:
-                InfoBar.success(
-                    _tr("SettingsWindow.screen_awareness_saved_title", default="屏幕感知设置已保存"),
-                    _tr("SettingsWindow.screen_awareness_saved_content", default="屏幕观察和主动搭话设置已更新。"),
-                    duration=2000,
-                    position=InfoBarPosition.TOP,
-                    parent=self,
-                )
-            return True
-        except Exception as exc:
-            InfoBar.error(
-                _tr("SettingsWindow.screen_awareness_failed_title", default="屏幕感知设置保存失败"),
-                str(exc),
-                duration=4000,
-                position=InfoBarPosition.TOP,
-                parent=self,
-            )
-            return False
+    def _save_screen_awareness_config(self):
+        self._request_screen_save(self._screen_draft())
 
     def _test_screen_awareness_now(self):
         if not self._screen_awareness_ready():
@@ -376,24 +424,4 @@ class ScreenAwarenessPageMixin:
                 parent=self,
             )
             return
-        self._sync_screen_awareness_config_from_ui()
-        try:
-            _require_config_saved(self._cfg)
-            data = self._screen_awareness_settings_data()
-            data["screen_awareness_test_requested"] = True
-            self.settings_changed.emit(data)
-            InfoBar.success(
-                _tr("SettingsWindow.screen_awareness_test_sent_title", default="已发送测试请求"),
-                _tr("SettingsWindow.screen_awareness_test_sent_content", default="主程序会立即截屏并按所选方式调用模型；如果主模型判断不必打扰，可能不会弹出消息。"),
-                duration=3500,
-                position=InfoBarPosition.TOP,
-                parent=self,
-            )
-        except Exception as exc:
-            InfoBar.error(
-                _tr("SettingsWindow.screen_awareness_failed_title", default="屏幕感知设置保存失败"),
-                str(exc),
-                duration=4000,
-                position=InfoBarPosition.TOP,
-                parent=self,
-            )
+        self._request_screen_save(self._screen_draft(), test=True)

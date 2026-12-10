@@ -345,9 +345,20 @@ def main():
             return True
         return send_ipc_message(line + "\n")
 
+    last_interaction = None
+
+    def report_interaction():
+        nonlocal last_interaction
+        state = (window.screen_interaction(), window._chat_user_key, window._character,
+                 None if window._is_group_chat else window._conv_id)
+        if state != last_interaction and send_ipc_line("CHAT_INTERACTION\t" + json.dumps(state)):
+            last_interaction = state
+
     def read_shutdown_messages():
         if not attach_main_ipc_queues(ipc):
             return False
+        window.flush_screen_history()
+        report_interaction()
         raw_lines = ipc["control"].read_available(max_messages=200)
         raw_lines += ipc["broadcast"].read_available(max_messages=200)
         for raw_line in raw_lines:
@@ -361,6 +372,13 @@ def main():
             if line == "FOCUS_CHAT" or line.startswith("FOCUS_CHAT\t"):
                 character = line.split("\t", 1)[1].strip() if "\t" in line else ""
                 focus_window(character)
+            if line.startswith("SCREEN_HISTORY\t"):
+                try:
+                    identity = json.loads(line.partition("\t")[2])
+                except ValueError:
+                    continue
+                if isinstance(identity, dict):
+                    window.refresh_screen_history(identity)
             if line.startswith("SETTINGS\t"):
                 _apply_settings_line(window, line, sync_companion_runtime)
             if line.startswith("POKE_USER\t"):
@@ -371,7 +389,10 @@ def main():
         return bool(raw_lines)
 
     def register_chat_window():
+        nonlocal last_interaction
+        last_interaction = None
         send_ipc_line(f"REGISTER\tCHAT\t{args.character}")
+        report_interaction()
 
     start_ipc_heartbeat(app, register_chat_window, read_shutdown_messages)
     app.aboutToQuit.connect(lambda: [q.close() for q in ipc.values() if q is not None])

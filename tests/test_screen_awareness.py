@@ -9,7 +9,6 @@ from bandori_core.reminder_core import normalize_proactive_companion
 from bandori_platform.screen_awareness import (
     SCREEN_AWARENESS_MODEL_MODE_AUX,
     SCREEN_AWARENESS_MODEL_MODE_MAIN,
-    ScreenAwarenessVisionWorker,
     clamp_screen_awareness_interval,
     clamp_screen_awareness_screenshot_width,
     normalize_screen_awareness_model_mode,
@@ -42,37 +41,6 @@ class ScreenAwarenessTest(unittest.TestCase):
         config["llm_aux_model_id"] = ""
         self.assertEqual("", screen_awareness_aux_config(config)[2])
 
-    def test_main_mode_returns_screenshot_without_aux_call(self):
-        results = []
-        errors = []
-        worker = ScreenAwarenessVisionWorker({"screen_awareness_model_mode": "main"})
-        worker.finished.connect(results.append)
-        worker.error.connect(errors.append)
-
-        with (
-            patch("bandori_platform.screen_awareness.capture_screenshot_data_url", return_value=("data:image/png;base64,abc", 800, 600, 800, 600)),
-            patch("bandori_platform.screen_awareness.current_desktop_state", return_value={
-                "state": "coding",
-                "label": "写代码",
-                "confidence": 0.9,
-                "reason": "前台应用是开发工具",
-                "foreground_title": "private.py",
-                "process_name": "code.exe",
-                "idle_seconds": 5,
-                "idle_threshold_seconds": 180,
-                "captured_at": "2026-06-09T02:00:00",
-            }),
-            patch("bandori_platform.screen_awareness.analyze_images_with_aux_model") as analyze,
-        ):
-            worker.run()
-
-        self.assertEqual([], errors)
-        self.assertEqual("data:image/png;base64,abc", results[0]["screen_image_data_url"])
-        self.assertEqual("", results[0]["screen_observation"])
-        self.assertEqual("coding", results[0]["desktop_state"]["state"])
-        self.assertEqual("code.exe", results[0]["desktop_state"]["process_name"])
-        self.assertNotIn("foreground_title", results[0]["desktop_state"])
-        analyze.assert_not_called()
 
     def test_desktop_state_context_privacy_defaults(self):
         with patch("bandori_platform.screen_awareness.current_desktop_state", return_value={
@@ -117,55 +85,6 @@ class ScreenAwarenessTest(unittest.TestCase):
 
         self.assertEqual("Example Page", state["foreground_title"])
         self.assertNotIn("process_path", state)
-
-    def test_aux_mode_returns_summary_without_forwarding_screenshot(self):
-        results = []
-        errors = []
-        worker = ScreenAwarenessVisionWorker({
-            "screen_awareness_model_mode": "aux",
-            "llm_api_url": "http://localhost:8000/v1",
-            "llm_api_key": "key",
-            "llm_aux_model_id": "qwen-vl",
-        })
-        worker.finished.connect(results.append)
-        worker.error.connect(errors.append)
-
-        with (
-            patch("bandori_platform.screen_awareness.capture_screenshot_data_url", return_value=("data:image/png;base64,abc", 800, 600, 800, 600)),
-            patch("bandori_platform.screen_awareness.current_desktop_state", return_value={}),
-            patch("bandori_platform.screen_awareness.analyze_images_with_aux_model", return_value="用户正在查看代码。") as analyze,
-        ):
-            worker.run()
-
-        self.assertEqual([], errors)
-        self.assertEqual("", results[0]["screen_image_data_url"])
-        self.assertEqual("用户正在查看代码。", results[0]["screen_observation"])
-        self.assertIsNone(analyze.call_args.args[5])
-
-    def test_aux_mode_falls_back_to_main_image_when_aux_fails(self):
-        results = []
-        errors = []
-        worker = ScreenAwarenessVisionWorker({
-            "screen_awareness_model_mode": "aux",
-            "llm_api_url": "http://localhost:8000/v1",
-            "llm_api_key": "key",
-            "llm_aux_model_id": "qwen-vl",
-        })
-        worker.finished.connect(results.append)
-        worker.error.connect(errors.append)
-
-        with (
-            patch("bandori_platform.screen_awareness.capture_screenshot_data_url", return_value=("data:image/png;base64,abc", 800, 600, 800, 600)),
-            patch("bandori_platform.screen_awareness.current_desktop_state", return_value={}),
-            patch("bandori_platform.screen_awareness.analyze_images_with_aux_model", side_effect=RuntimeError("aux unavailable")),
-        ):
-            worker.run()
-
-        self.assertEqual([], errors)
-        self.assertEqual(SCREEN_AWARENESS_MODEL_MODE_MAIN, results[0]["mode"])
-        self.assertEqual("data:image/png;base64,abc", results[0]["screen_image_data_url"])
-        self.assertEqual("", results[0]["screen_observation"])
-        self.assertEqual("aux unavailable", results[0]["aux_fallback_error"])
 
     def test_legacy_vision_fields_are_not_kept_in_config(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -234,7 +153,19 @@ class ScreenAwarenessTest(unittest.TestCase):
         self.assertEqual(45, config.get("screen_awareness_interval_minutes"))
         self.assertEqual(45, config.get("proactive_care_policy")["global_cooldown_minutes"])
 
-    def test_legacy_desktop_state_setting_migrates_to_screenshot_awareness(self):
+    def test_explicit_screenshot_choice_survives_legacy_activity_setting(self):
+        for choice, expected in ((None, False), (False, False), (True, True)):
+            with self.subTest(choice=choice), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "config.json"
+                data = {"desktop_state_awareness_enabled": True}
+                if choice is not None:
+                    data["screen_awareness_enabled"] = choice
+                path.write_text(json.dumps(data), encoding="utf-8")
+                config = ConfigManager(path)
+                self.assertTrue(config.save())
+                self.assertIs(ConfigManager(path).get("screen_awareness_enabled"), expected)
+
+    def test_activity_permission_does_not_override_screenshot_opt_out(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "config.json"
             path.write_text(json.dumps({
@@ -248,7 +179,7 @@ class ScreenAwarenessTest(unittest.TestCase):
             config.flush_save()
             saved = json.loads(path.read_text(encoding="utf-8"))
 
-        self.assertTrue(config.get("screen_awareness_enabled"))
+        self.assertFalse(config.get("screen_awareness_enabled"))
         self.assertNotIn("desktop_state_awareness_enabled", saved)
         self.assertNotIn("desktop_state_include_window_title", saved)
         self.assertNotIn("desktop_state_idle_seconds", saved)

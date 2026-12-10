@@ -4,10 +4,11 @@ use pet_config::{merge_app_document, AppConfigSnapshots, AppConfigTransaction};
 use pyo3::{
     exceptions::{PyOSError, PyValueError},
     prelude::*,
-    types::{PyBool, PyDict, PyString},
+    types::{PyDict, PyString},
 };
 
 #[pyfunction]
+#[pyo3(signature = (path, defaults, pending, loaded, loaded_from_file, care_runtime=false, patch=None))]
 fn save<'py>(
     py: Python<'py>,
     path: PathBuf,
@@ -15,10 +16,14 @@ fn save<'py>(
     pending: &Bound<'py, PyDict>,
     loaded: &Bound<'py, PyDict>,
     loaded_from_file: bool,
+    care_runtime: bool,
+    patch: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let json = PyModule::import(py, "json")?;
     let transaction = py.detach(|| AppConfigTransaction::begin(&path))?;
-    let bytes = py.detach(|| transaction.read_current(loaded_from_file))?;
+    // An explicit command must not overwrite unreadable concurrent settings.
+    let allow_snapshot = loaded_from_file && patch.is_none();
+    let bytes = py.detach(|| transaction.read_current(allow_snapshot))?;
 
     // Use the application's original JSON codec and comparison semantics.
     // In particular, existing Python configs may contain large integers or
@@ -42,14 +47,38 @@ fn save<'py>(
             pending,
             loaded,
             current: &current,
+            patch,
         },
         |dict, key| dict.get_item(key),
         |left, right| left.eq(right),
-        |value| value.is_truthy(),
-        |value| PyBool::new(py, value).to_owned().into_any(),
     )?;
     let document = PyDict::new(py);
-    for (key, value) in merged {
+    for (key, mut value) in merged {
+        if key == "proactive_care_policy" {
+            if let Ok(policy) = value.cast::<PyDict>() {
+                let disk = current.get_item(&key)?;
+                let current_policy = disk.as_ref().and_then(|v| v.cast::<PyDict>().ok());
+                let policy = if care_runtime {
+                    current_policy.unwrap_or(policy).copy()?
+                } else {
+                    policy.copy()?
+                };
+                let pending_policy = pending.get_item(&key)?;
+                let source = if care_runtime {
+                    pending_policy.as_ref().and_then(|v| v.cast::<PyDict>().ok())
+                } else {
+                    current_policy
+                };
+                for field in ["last_care_at", "last_screen_awareness_at", "last_skip_reason"] {
+                    if let Some(latest) = source.map(|p| p.get_item(field)).transpose()?.flatten() {
+                        policy.set_item(field, latest)?;
+                    } else if policy.contains(field)? {
+                        policy.del_item(field)?;
+                    }
+                }
+                value = policy.into_any();
+            }
+        }
         document.set_item(key, value)?;
     }
     let options = PyDict::new(py);

@@ -1,6 +1,8 @@
 from settings_window.constants import *
 from settings_window.widgets import *
 from settings_window.workers import *
+from bandori_core.proactive_care_policy import editable_care_policy
+from settings_window.pages.screen_awareness import SCREEN_COMMIT_KEYS, clamp_screen_awareness_interval
 
 
 class DataManagementPageMixin:
@@ -523,8 +525,6 @@ class DataManagementPageMixin:
             self._save_mcp_computer_config(show_info=False)
         if hasattr(self, "_reminder_display_mode"):
             self._save_reminder_config(show_info=False, emit_update=False)
-        if hasattr(self, "_screen_awareness_enabled"):
-            self._save_screen_awareness_config(show_info=False, emit_update=False)
         if hasattr(self, "_opacity_slider"):
             self._cfg.set("fps", self._current_fps_setting())
             self._cfg.set("show_fps", self._current_show_fps_setting())
@@ -649,6 +649,39 @@ class DataManagementPageMixin:
         )
         if reply != QMessageBox.StandardButton.Yes:
             return
+        self._submit_data_import(sections)
+
+    def _submit_data_import(self, sections):
+        patch = {}
+        for section, content in sections.items():
+            values = content.get("config")
+            if isinstance(values, dict):
+                for key in SCREEN_COMMIT_KEYS.intersection(DATA_CONFIG_KEYS.get(section, ()), values):
+                    patch[key] = values[key]
+        if not patch:
+            self._complete_data_import(sections)
+            return
+        policy_key = PROACTIVE_CARE_POLICY_CONFIG_KEY
+        interval_key = "screen_awareness_interval_minutes"
+        if policy_key in patch or interval_key in patch:
+            imported = patch.get(policy_key)
+            policy = editable_care_policy(imported if isinstance(imported, dict) else self._cfg.get(policy_key))
+            if interval_key in patch and not (isinstance(imported, dict) and "global_cooldown_minutes" in imported):
+                policy["global_cooldown_minutes"] = clamp_screen_awareness_interval(patch[interval_key])
+            patch[policy_key], patch[interval_key] = policy, policy["global_cooldown_minutes"]
+
+        def refused(reason):
+            # Keep the confirmed package as a retryable draft without changing cfg/widgets.
+            bar = InfoBar.error(_tr("SettingsWindow.data_import_failed_title"), _tr("ScreenRound." + reason),
+                                duration=-1, position=InfoBarPosition.TOP, parent=self)
+            retry = PushButton(_tr("SettingsWindow.data_import"), bar)
+            retry.clicked.connect(bar.close)
+            retry.clicked.connect(lambda: self._submit_data_import(sections))
+            bar.addWidget(retry)
+
+        self._request_screen_save(patch, after=lambda: self._complete_data_import(sections), failed=refused)
+
+    def _complete_data_import(self, sections):
         try:
             summary = self._apply_data_package_sections(sections)
         except Exception as exc:
@@ -660,7 +693,7 @@ class DataManagementPageMixin:
                 parent=self,
             )
             return
-        self._refresh_after_data_import(sections.keys())
+        self._refresh_after_data_import(sections)
         InfoBar.success(
             _tr("SettingsWindow.data_import_success_title", default="配置已导入"),
             _tr(
@@ -772,6 +805,7 @@ class DataManagementPageMixin:
 
     def _apply_data_package_sections(self, sections: dict) -> dict:
         summary = {}
+        local_changes = False
         for section, content in sections.items():
             if section == DATA_CATEGORY_RELATIONSHIP:
                 relationship_data = content.get("relationship", {})
@@ -782,12 +816,14 @@ class DataManagementPageMixin:
             if not isinstance(config_data, dict):
                 continue
             applied = self._apply_config_data_section(section, config_data)
+            local_changes |= applied > 0
+            applied += len(SCREEN_COMMIT_KEYS.intersection(DATA_CONFIG_KEYS.get(section, ()), config_data))
             if applied:
                 summary[section] = applied
-        _require_config_saved(self._cfg)
+        if local_changes:
+            _require_config_saved(self._cfg)
         if hasattr(self._cfg, "load"):
             self._cfg.load()
-            _require_config_saved(self._cfg)
         return summary
 
 
@@ -811,7 +847,7 @@ class DataManagementPageMixin:
         if section == DATA_CATEGORY_LLM:
             config_data = self._prepare_llm_import_data(config_data)
         for key, value in config_data.items():
-            if key not in allowed or key in SECRET_CONFIG_KEYS:
+            if key not in allowed or key in SECRET_CONFIG_KEYS or key in SCREEN_COMMIT_KEYS:
                 continue
             self._cfg.set(key, value)
             applied += 1
@@ -918,6 +954,7 @@ class DataManagementPageMixin:
         if hasattr(self, "_reminder_display_mode"):
             self._load_reminder_config()
         if hasattr(self, "_screen_awareness_enabled"):
+            self._load_care_policy_controls()
             self._load_screen_awareness_controls()
         if self._memory_page_ready() and DATA_CATEGORY_RELATIONSHIP in imported_sections:
             self._refresh_memory_page()
@@ -926,7 +963,7 @@ class DataManagementPageMixin:
         self._refresh_side_and_quality_widgets()
         if DATA_CATEGORY_MISC in imported_sections and hasattr(self, "_auto_start_switch"):
             self._apply_auto_start_setting()
-        self._emit_imported_settings(imported_sections)
+        self._emit_imported_settings(sections)
         self._update_data_management_hints()
 
 
@@ -1012,13 +1049,18 @@ class DataManagementPageMixin:
             self._theme_combo.blockSignals(False)
 
 
-    def _emit_imported_settings(self, imported_sections: set[str]):
+    def _emit_imported_settings(self, imported_sections):
         if not self._cfg:
             return
         keys = []
-        for section in imported_sections:
-            keys.extend(DATA_CONFIG_KEYS.get(section, ()))
-        settings = {key: self._cfg.get(key) for key in keys if key not in SECRET_CONFIG_KEYS}
+        for section, content in imported_sections.items():
+            values = content.get("config")
+            if isinstance(values, dict):
+                keys.extend(key for key in DATA_CONFIG_KEYS.get(section, ())
+                            if key in values and key not in SECRET_CONFIG_KEYS and key not in SCREEN_COMMIT_KEYS)
+        if not keys:
+            return
+        settings = {key: self._cfg.get(key) for key in keys}
         settings["models"] = [dict(item) for item in self._configured_models]
         settings["model_action_settings"] = self._cfg.get("model_action_settings", {})
         self.settings_changed.emit(settings)

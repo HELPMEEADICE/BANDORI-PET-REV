@@ -133,3 +133,30 @@ def test_menu_relay_preserves_the_native_click_monitor(services):
     service.show_menu("kasumi", position)
     payload = json.loads(state["pending"].split("\t", 1)[1])
     assert {key: payload[key] for key in position} == position
+
+
+def test_screen_target_requires_matching_presented_instance(services):
+    service, cfg, _ = services
+    def event(kind, instance, **data):
+        service.handle_event(dict(event=kind, character="kasumi", costume="live_default", instance=instance, data=data))
+    def position(instance):
+        service.handle_line("PEER_POS\t"+json.dumps(dict(character="kasumi",instance=instance,x=-10,y=0,w=280,h=350)))
+    event("ready","a",headless=True);position("a")
+    assert service.screen_character(False) == ""
+    event("ready","b");event("presentation","a",visible=True);position("a")
+    assert not service.screen_character(False)
+    event("presentation","b",visible=True,pressed=True);position("b")
+    assert service.screen_character(False)=="kasumi" and service.screen_busy("kasumi")
+    changes = Mock()
+    service.screen_conditions_changed.connect(changes)
+    event("presentation","b",visible=True,pressed=True)
+    changes.assert_not_called()
+    event("presentation","b",visible=True,pressed=False)
+    changes.assert_called_once_with()
+    assert not service.screen_busy("kasumi") and service.screen_instance("kasumi")=="b"
+    cfg.data.update(screen_awareness_character_mode="fixed",screen_awareness_character="other")
+    assert service.screen_character(False) == ""
+    event("presentation","b",visible=False)
+    assert not service.screen_instance("kasumi")
+    service.handle_line('PEER_OFFLINE\t{"character":"kasumi"}')
+    assert not service.screen_instance("kasumi")
