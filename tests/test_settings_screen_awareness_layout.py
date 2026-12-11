@@ -1,10 +1,12 @@
 import json
 import os
+import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QApplication, QPushButton, QWidget
+from PySide6.QtCore import QPoint, Qt, Signal
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QPushButton, QVBoxLayout, QWidget
 from bandori_core.config_manager import ConfigManager
 from bandori_core.i18n_manager import tr
 from settings_window.pages.reminder import ReminderPageMixin
@@ -159,3 +161,51 @@ def test_confirmed_import_waits_for_owner_and_retries_preserved_package(tmp_path
     assert all(c["screen_settings_operation"] and not c["screen_awareness_test_requested"] for c in commands)
     assert len(commands) == 2 and "last_care_at" not in commands[1]["proactive_care_policy"]
     page.close()
+
+
+@pytest.mark.parametrize("width", [600, 800])
+def test_common_controls_fit_and_advanced_options_are_keyboard_accessible(tmp_path, width):
+    app = QApplication.instance() or QApplication([])
+    window = Card()
+    window._cfg = ConfigManager(tmp_path / "settings.json")
+    window._cfg.set("screen_awareness_model_mode", "aux")
+    card = window._build_screen_awareness_section(window)
+    QVBoxLayout(window).addWidget(card)
+    window.resize(width, 1000)
+    window.show()
+    app.processEvents()
+    try:
+        assert window.width() == width
+        assert window._screen_vision_warning.isVisible()
+        assert window._screen_privacy_label.text() == tr("SettingsWindow.screen_privacy_aux")
+        for control in (
+            window._screen_awareness_character, window._screen_awareness_interval,
+            window._screen_awareness_model_mode, window._screen_awareness_display_mode,
+        ):
+            position = control.mapTo(card, QPoint())
+            assert position.x() >= 0
+            assert position.x() + control.width() <= card.width()
+            assert control.isVisible()
+        assert not window._screen_awareness_max_width.isVisible()
+        assert not window._care_rules_drawer.body.isVisible()
+        window._screen_options.toggle.setFocus()
+        QTest.keyClick(window._screen_options.toggle, Qt.Key.Key_Return)
+        assert window._screen_awareness_max_width.isVisible()
+        window._screen_awareness_include_window_title.setChecked(True)
+        assert window._screen_options.summary.property("privacySensitive") is True
+        QTest.keyClick(window._screen_options.toggle, Qt.Key.Key_Space)
+        assert not window._screen_awareness_include_window_title.isVisible()
+        window._care_rules_drawer.toggle.setFocus()
+        QTest.keyClick(window._care_rules_drawer.toggle, Qt.Key.Key_Return)
+        assert window._care_rules_drawer.body.isVisible()
+
+        # Configuring the auxiliary connection must clear the warning even
+        # when no screen control changes its value during the refresh.
+        window._cfg.set("llm_aux_model_id", "configured-vision-model")
+        window._load_screen_awareness_controls()
+        assert not window._screen_vision_warning.isVisible()
+        window.apply_screen_status({"code": "vision_unavailable"})
+        assert window._screen_status_label.text() == tr("ScreenRound.vision_unavailable")
+        assert window._screen_status_banner.property("statusTone") == "error"
+    finally:
+        window.close()

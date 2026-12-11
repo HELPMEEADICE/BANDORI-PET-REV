@@ -238,12 +238,10 @@ class ReminderPageMixin:
         title_col = QVBoxLayout()
         title_col.setContentsMargins(0, 0, 0, 0)
         title_col.setSpacing(2)
-        title_col.addWidget(StrongBodyLabel(_tr("SettingsWindow.care_policy_title", default="主动关怀策略"), panel))
+        title_col.addWidget(_wrap_label(StrongBodyLabel(_tr("SettingsWindow.care_policy_title", default="主动关怀策略"), panel)))
         hint = _wrap_label(BodyLabel(_tr(
             "SettingsWindow.care_policy_hint",
-            default="这里是桌宠「主动开口」的总闸门：根据你此刻在做什么（打游戏、写代码、看视频……）来决定要不要打扰你。"
-                    "它与上方屏幕感知设置共同决定是否主动搭话，也统一管理「主动陪伴」的生活提醒。"
-                    "判断依据是你当前在做的事，而不是固定时间表。",
+            default="按当前活动和勿扰时段减少打扰，同时管理生活提醒。",
         ), panel))
         hint.setObjectName("carePolicyHint")
         title_col.addWidget(hint)
@@ -256,21 +254,29 @@ class ReminderPageMixin:
         form = QGridLayout()
         form.setHorizontalSpacing(10)
         form.setVerticalSpacing(8)
+        form.setColumnStretch(0, 1)
+        form.setColumnStretch(2, 1)
         form.addWidget(BodyLabel(_tr("SettingsWindow.care_policy_quiet_hours", default="勿扰时段"), panel), 0, 0)
         self._care_policy_quiet_enabled = SwitchButton(panel)
         self._care_policy_quiet_enabled.checkedChanged.connect(self._schedule_care_save)
-        form.addWidget(self._care_policy_quiet_enabled, 0, 1)
+        form.addWidget(self._care_policy_quiet_enabled, 0, 2, alignment=Qt.AlignmentFlag.AlignRight)
         self._care_policy_quiet_start = TimeEdit(panel)
         self._care_policy_quiet_start.setDisplayFormat("HH:mm")
         self._care_policy_quiet_start.setFixedHeight(34)
         self._care_policy_quiet_start.timeChanged.connect(self._schedule_care_save)
-        form.addWidget(self._care_policy_quiet_start, 0, 2)
+        form.addWidget(self._care_policy_quiet_start, 1, 0)
         self._care_policy_quiet_end = TimeEdit(panel)
         self._care_policy_quiet_end.setDisplayFormat("HH:mm")
         self._care_policy_quiet_end.setFixedHeight(34)
         self._care_policy_quiet_end.timeChanged.connect(self._schedule_care_save)
-        form.addWidget(self._care_policy_quiet_end, 0, 3)
+        form.addWidget(self._care_policy_quiet_end, 1, 2)
+        form.addWidget(BodyLabel("—", panel), 1, 1, alignment=Qt.AlignmentFlag.AlignCenter)
         layout.addLayout(form)
+
+        self._care_rules_drawer = DisclosureSection(
+            _tr("SettingsWindow.care_rules_details", default="按桌面场景微调"), panel)
+        self._care_rules_drawer.setObjectName("carePolicyRulesDrawer")
+        layout.addWidget(self._care_rules_drawer)
 
         columns_hint = _wrap_label(BodyLabel(_tr(
             "SettingsWindow.care_policy_columns_hint",
@@ -280,7 +286,7 @@ class ReminderPageMixin:
                     "· 屏幕搭话 / 生活提醒 = 两个开关，分别控制这两类主动消息在该状态下是否允许出现。",
         ), panel))
         columns_hint.setObjectName("carePolicyHint")
-        layout.addWidget(columns_hint)
+        self._care_rules_drawer.body_layout.addWidget(columns_hint)
 
         grid = QGridLayout()
         grid.setHorizontalSpacing(10)
@@ -298,7 +304,7 @@ class ReminderPageMixin:
             _tr("SettingsWindow.care_policy_allow_lifestyle", default="生活提醒"),
         )
         for column, text in enumerate(headers):
-            label = BodyLabel(text, panel)
+            label = _wrap_label(BodyLabel(text, panel))
             label.setObjectName("carePolicyHint")
             grid.addWidget(label, 0, column)
 
@@ -333,7 +339,7 @@ class ReminderPageMixin:
                 "allow_screen_awareness": allow_screen,
                 "allow_lifestyle_reminders": allow_lifestyle,
             }
-        layout.addLayout(grid)
+        self._care_rules_drawer.body_layout.addLayout(grid)
         self._load_care_policy_controls()
         return panel
 

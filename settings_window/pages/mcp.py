@@ -13,134 +13,129 @@ class MCPPageMixin:
         page.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(16)
-
-        title = _wrap_label(TitleLabel(
-            _tr("SettingsWindow.mcp_computer_title", default="屏幕感知与工具控制"),
-            page,
-        ))
-        layout.addWidget(title)
-        subtitle = _wrap_label(SubtitleLabel(_tr(
-            "SettingsWindow.mcp_computer_subtitle",
-            default="集中配置截屏识别、模型工具和 Computer Use。",
-        ), page))
+        layout.setSpacing(20)
+        layout.addWidget(_wrap_label(TitleLabel(_tr("SettingsWindow.mcp_computer_title"), page)))
+        subtitle = _wrap_label(BodyLabel(_tr("SettingsWindow.mcp_computer_subtitle"), page))
+        subtitle.setObjectName("screenAwarenessHint")
         layout.addWidget(subtitle)
         layout.addWidget(self._build_screen_awareness_section(page))
 
-        capability_hint = _wrap_label(BodyLabel(_tr(
-            "SettingsWindow.mcp_capability_hint",
-            default="提示：启用 MCP 或 Computer Use 只是把工具提供给模型；必须使用支持 tool_calls/function calling 的模型才会调用工具，截图理解还需要模型支持多模态输入。",
-        ), page))
-        layout.addWidget(capability_hint)
+        def section(name, title_key, switch):
+            card = QWidget(page)
+            card.setObjectName(name)
+            card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+            content = QVBoxLayout(card)
+            content.setContentsMargins(18, 16, 18, 16)
+            content.setSpacing(12)
+            header = QHBoxLayout()
+            label = _wrap_label(StrongBodyLabel(_tr(title_key), card))
+            label.setObjectName("settingsCardTitle")
+            header.addWidget(label, 1)
+            switch.setAccessibleName(_tr(title_key))
+            header.addWidget(switch)
+            content.addLayout(header)
+            layout.addWidget(card)
+            return card, content
 
-        risk_panel = QWidget(page)
-        risk_panel.setObjectName("mcpRiskPanel")
-        risk_panel.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        risk_layout = QVBoxLayout(risk_panel)
-        risk_layout.setContentsMargins(12, 10, 12, 10)
-        risk_layout.setSpacing(4)
-        risk_layout.addWidget(StrongBodyLabel(_tr("SettingsWindow.computer_use_risk_title", default="风险提示"), risk_panel))
-        risk_layout.addWidget(_wrap_label(BodyLabel(_tr(
-            "SettingsWindow.computer_use_risk_text",
-            default=(
-                "Computer Use 会把屏幕截图发送给模型，并可按你的授权移动鼠标、点击、输入文本或按快捷键。"
-                "只在可信任务中开启；不要让模型接触密码、支付、删除、购买、发帖等不可逆操作。"
-            ),
-        ), risk_panel)))
-        layout.addWidget(risk_panel)
-
-        self._llm_hide_tool_call_details = SwitchButton(page)
-        self._add_switch_row(
-            layout,
-            page,
-            _tr("SettingsWindow.llm_hide_tool_call_details", default="沉浸模式隐藏工具细节"),
-            self._llm_hide_tool_call_details,
-        )
-        layout.addWidget(_wrap_label(BodyLabel(_tr(
-            "SettingsWindow.llm_hide_tool_call_details_hint",
-            default="开启后会提示模型不要在角色回复里说出 MCP、工具调用、function calling、Computer Use 等实现细节。",
-        ), page)))
-
-        layout.addWidget(SubtitleLabel(_tr("SettingsWindow.mcp_title", default="MCP 接口"), page))
         self._llm_mcp_enabled = SwitchButton(page)
-        self._llm_mcp_use_native = SwitchButton(page)
-        self._add_switch_row(layout, page, _tr("SettingsWindow.llm_mcp_enabled", default="启用 MCP 工具"), self._llm_mcp_enabled)
-        self._add_switch_row(layout, page, _tr("SettingsWindow.llm_mcp_use_native", default="OpenAI Responses 优先使用原生 MCP"), self._llm_mcp_use_native)
-        layout.addWidget(_wrap_label(BodyLabel(_tr(
-            "SettingsWindow.llm_mcp_use_native_hint",
-            default="原生 MCP 只对支持该工具的服务商生效；DeepSeek、OpenRouter 等兼容接口会走本地 MCP 代理工具。",
-        ), page)))
+        mcp, mcp_layout = section("mcpToolsPanel", "SettingsWindow.mcp_title", self._llm_mcp_enabled)
+        mcp_layout.addWidget(_wrap_label(BodyLabel(_tr("SettingsWindow.mcp_capability_hint"), mcp)))
+        self._llm_hide_tool_call_details = SwitchButton(mcp)
+        self._llm_mcp_use_native = SwitchButton(mcp)
+        for key, switch in (
+            ("llm_hide_tool_call_details", self._llm_hide_tool_call_details),
+            ("llm_mcp_use_native", self._llm_mcp_use_native),
+        ):
+            self._add_switch_row(mcp_layout, mcp, _tr("SettingsWindow." + key), switch)
+            switch.setToolTip(_tr("SettingsWindow." + key + "_hint"))
 
-        layout.addWidget(BodyLabel(_tr("SettingsWindow.llm_mcp_servers", default="MCP 服务器 JSON（纯文本）"), page))
-        self._llm_mcp_servers_text = JsonCodeEdit(page)
+        self._mcp_servers_drawer = DisclosureSection(
+            _tr("SettingsWindow.llm_mcp_servers"), mcp,
+            expanded=bool(self._cfg and (self._cfg.get("llm_mcp_enabled") or self._cfg.get("llm_mcp_servers"))))
+        self._mcp_servers_drawer.setObjectName("mcpServersDrawer")
+        mcp_layout.addWidget(self._mcp_servers_drawer)
+        servers_layout = self._mcp_servers_drawer.body_layout
+        self._llm_mcp_servers_text = JsonCodeEdit(self._mcp_servers_drawer.body)
         self._llm_mcp_servers_text.setPlaceholderText(self._default_mcp_servers_json())
-        self._llm_mcp_servers_text.setFixedHeight(260)
-        layout.addWidget(self._llm_mcp_servers_text)
-        layout.addWidget(_wrap_label(BodyLabel(_tr(
-            "SettingsWindow.llm_mcp_servers_hint",
-            default="这里是纯文本 JSON，只读取字符内容；支持 stdio、本地/远程 HTTP 代理，以及 OpenAI Responses 原生 native/server_url 配置。",
-        ), page)))
-
+        self._llm_mcp_servers_text.setFixedHeight(240)
+        servers_layout.addWidget(self._llm_mcp_servers_text)
         mcp_btn_grid = QGridLayout()
         mcp_btn_grid.setHorizontalSpacing(8)
         mcp_btn_grid.setVerticalSpacing(8)
         mcp_btn_grid.setColumnStretch(0, 1)
         mcp_btn_grid.setColumnStretch(1, 1)
-        guide_btn = PushButton(FluentIcon.INFO, _tr("SettingsWindow.mcp_open_guide", default="打开教程"), page)
-        guide_btn.clicked.connect(self._open_mcp_guide)
-        format_btn = PushButton(FluentIcon.SYNC, _tr("SettingsWindow.mcp_format_json", default="格式化 JSON"), page)
-        format_btn.clicked.connect(self._format_mcp_servers_json)
-        copy_btn = PushButton(FluentIcon.COPY, _tr("SettingsWindow.mcp_copy_json", default="复制 JSON"), page)
-        copy_btn.clicked.connect(self._copy_mcp_servers_json)
-        test_mcp_btn = PushButton(FluentIcon.WIFI, _tr("SettingsWindow.mcp_test_connection", default="测试 MCP 连接"), page)
-        test_mcp_btn.clicked.connect(self._test_mcp_connection)
-        for index, button in enumerate((guide_btn, format_btn, copy_btn, test_mcp_btn)):
+        for index, (icon, key, action) in enumerate((
+            (FluentIcon.INFO, "mcp_open_guide", self._open_mcp_guide),
+            (FluentIcon.SYNC, "mcp_format_json", self._format_mcp_servers_json),
+            (FluentIcon.COPY, "mcp_copy_json", self._copy_mcp_servers_json),
+            (FluentIcon.WIFI, "mcp_test_connection", self._test_mcp_connection),
+        )):
+            button = PushButton(icon, _tr("SettingsWindow." + key), self._mcp_servers_drawer.body)
             button.setMinimumWidth(0)
             button.setSizePolicy(QSizePolicy.Policy.Expanding, button.sizePolicy().verticalPolicy())
+            button.clicked.connect(action)
             mcp_btn_grid.addWidget(button, index // 2, index % 2)
-        layout.addLayout(mcp_btn_grid)
+        servers_layout.addLayout(mcp_btn_grid)
+        servers_layout.addWidget(_wrap_label(BodyLabel(
+            _tr("SettingsWindow.llm_mcp_servers_hint"), self._mcp_servers_drawer.body)))
+        self._llm_mcp_enabled.checkedChanged.connect(
+            lambda enabled: self._mcp_servers_drawer.setExpanded(True) if enabled else None)
 
-        layout.addWidget(SubtitleLabel(_tr("SettingsWindow.computer_use_title", default="Computer Use 权限"), page))
         self._computer_use_enabled = SwitchButton(page)
-        self._computer_use_auto_detect = SwitchButton(page)
-        self._computer_use_send_screenshots = SwitchButton(page)
-        self._computer_use_allow_screenshot = SwitchButton(page)
-        self._computer_use_allow_mouse = SwitchButton(page)
-        self._computer_use_allow_keyboard = SwitchButton(page)
-        self._computer_use_allow_clipboard = SwitchButton(page)
-        self._computer_use_allow_wait = SwitchButton(page)
-        for label, widget in (
-            (_tr("SettingsWindow.computer_use_enabled", default="启用 Computer Use"), self._computer_use_enabled),
-            (_tr("SettingsWindow.computer_use_auto_detect", default="让模型按自然语义自行判断是否使用"), self._computer_use_auto_detect),
-            (_tr("SettingsWindow.computer_use_send_screenshots", default="向模型发送操作后的截图"), self._computer_use_send_screenshots),
-            (_tr("SettingsWindow.computer_use_allow_screenshot", default="允许截屏"), self._computer_use_allow_screenshot),
-            (_tr("SettingsWindow.computer_use_allow_mouse", default="允许鼠标移动、点击、滚动"), self._computer_use_allow_mouse),
-            (_tr("SettingsWindow.computer_use_allow_keyboard", default="允许键盘输入和快捷键"), self._computer_use_allow_keyboard),
-            (_tr("SettingsWindow.computer_use_allow_clipboard", default="允许剪贴板写入"), self._computer_use_allow_clipboard),
-            (_tr("SettingsWindow.computer_use_allow_wait", default="允许等待/暂停"), self._computer_use_allow_wait),
-        ):
-            self._add_switch_row(layout, page, label, widget)
-
+        computer, computer_layout = section(
+            "computerUsePanel", "SettingsWindow.computer_use_title", self._computer_use_enabled)
+        risk_panel = QWidget(computer)
+        risk_panel.setObjectName("mcpRiskPanel")
+        risk_panel.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        risk_layout = QVBoxLayout(risk_panel)
+        risk_layout.setContentsMargins(12, 10, 12, 10)
+        risk_layout.setSpacing(4)
+        risk_layout.addWidget(StrongBodyLabel(_tr("SettingsWindow.computer_use_risk_title"), risk_panel))
+        risk_layout.addWidget(_wrap_label(BodyLabel(_tr("SettingsWindow.computer_use_risk_text"), risk_panel)))
+        computer_layout.addWidget(risk_panel)
+        self._computer_permissions = DisclosureSection(
+            _tr("SettingsWindow.computer_permissions", default="操作权限"), computer,
+            expanded=bool(self._cfg and self._cfg.get("computer_use_enabled")))
+        self._computer_permissions.setObjectName("computerUsePermsDrawer")
+        computer_layout.addWidget(self._computer_permissions)
+        permissions = self._computer_permissions.body_layout
+        permission_grid = QGridLayout()
+        permission_grid.setColumnStretch(0, 1)
+        permission_grid.setColumnStretch(1, 1)
+        permission_grid.setHorizontalSpacing(18)
+        permission_grid.setVerticalSpacing(12)
+        for index, key in enumerate((
+            "computer_use_auto_detect", "computer_use_send_screenshots", "computer_use_allow_screenshot",
+            "computer_use_allow_mouse", "computer_use_allow_keyboard", "computer_use_allow_clipboard",
+            "computer_use_allow_wait",
+        )):
+            cell = QWidget(self._computer_permissions.body)
+            cell_layout = QVBoxLayout(cell)
+            cell_layout.setContentsMargins(0, 0, 0, 0)
+            switch = SwitchButton(cell)
+            setattr(self, "_" + key, switch)
+            self._add_switch_row(cell_layout, cell, _tr("SettingsWindow." + key), switch)
+            permission_grid.addWidget(cell, index // 2, index % 2)
+        permissions.addLayout(permission_grid)
         screenshot_row = QHBoxLayout()
         screenshot_row.setSpacing(8)
-        screenshot_row.addWidget(BodyLabel(_tr("SettingsWindow.computer_use_max_screenshot_width", default="截图最长边像素"), page))
-        self._computer_use_max_screenshot_width = FluentContextLineEdit(page)
+        screenshot_row.addWidget(_wrap_label(BodyLabel(
+            _tr("SettingsWindow.computer_use_max_screenshot_width"), self._computer_permissions.body)), 1)
+        self._computer_use_max_screenshot_width = FluentContextLineEdit(self._computer_permissions.body)
         self._computer_use_max_screenshot_width.setValidator(QIntValidator(640, 1920, self._computer_use_max_screenshot_width))
-        self._computer_use_max_screenshot_width.setFixedHeight(34)
+        self._computer_use_max_screenshot_width.setFixedHeight(36)
         self._computer_use_max_screenshot_width.setMaximumWidth(120)
         screenshot_row.addWidget(self._computer_use_max_screenshot_width)
-        screenshot_row.addStretch()
-        layout.addLayout(screenshot_row)
-        layout.addWidget(_wrap_label(BodyLabel(_tr(
-            "SettingsWindow.computer_use_hint",
-            default="DeepSeek/OpenRouter 等兼容接口会通过 tool_calls/function calling 使用这些能力。模型需要支持图片输入，才能稳定理解屏幕截图；鼠标工具会把截图坐标映射到真实桌面坐标。",
-        ), page)))
+        permissions.addLayout(screenshot_row)
+        permissions.addWidget(_wrap_label(BodyLabel(
+            _tr("SettingsWindow.computer_use_hint"), self._computer_permissions.body)))
+        self._computer_use_enabled.checkedChanged.connect(
+            lambda enabled: self._computer_permissions.setExpanded(True) if enabled else None)
 
         save_btn = PrimaryPushButton(FluentIcon.SAVE, _tr("SettingsWindow.llm_save"), page)
         save_btn.clicked.connect(self._save_screen_tools_config)
         layout.addWidget(save_btn, 0, Qt.AlignmentFlag.AlignRight)
         layout.addStretch()
-
         self._load_mcp_computer_config()
         self._load_screen_awareness_controls()
         self._style_mcp_computer_page(page)
@@ -165,20 +160,62 @@ class MCPPageMixin:
         screen_panel_bg = "#252525" if dark else "#ffffff"
         screen_panel_border = "#3b3b3b" if dark else "#d8e3ef"
         muted = "#a7b0bf" if dark else "#687385"
+        neutral_bg = "#2c2d30" if dark else "#f6f8fa"
+        running_bg = "#1d2b3a" if dark else "#eef5ff"
+        error_bg = "#3a2024" if dark else "#fdecec"
+        warning_text = "#f0b44c" if dark else "#8a4d00"
         page.setStyleSheet(f"""
             QWidget#mcpComputerPage {{
                 background: {page_bg};
             }}
-            QWidget#screenAwarenessPanel {{
+            QWidget#screenAwarenessPanel, QWidget#mcpToolsPanel, QWidget#computerUsePanel {{
                 background: {screen_panel_bg};
                 border: 1px solid {screen_panel_border};
                 border-radius: 12px;
             }}
-            QWidget#screenAwarenessPanel BodyLabel,
-            QWidget#screenAwarenessPanel StrongBodyLabel,
-            QWidget#carePolicySection BodyLabel,
-            QWidget#carePolicySection StrongBodyLabel {{
+            BodyLabel, StrongBodyLabel {{
                 color: {text};
+            }}
+            StrongBodyLabel#settingsCardTitle {{
+                font-size: 16px;
+                font-weight: 600;
+            }}
+            BodyLabel#screenPrivacySummary, BodyLabel#disclosureSummary {{
+                color: {muted};
+                font-size: 13px;
+            }}
+            BodyLabel#screenVisionWarning, BodyLabel#disclosureSummary[privacySensitive="true"] {{
+                color: {warning_text};
+                font-size: 14px;
+            }}
+            QToolButton#disclosureToggle {{
+                color: {text};
+                background: transparent;
+                border: 1px solid transparent;
+                border-radius: 6px;
+                font-size: 14px;
+                font-weight: 600;
+                padding: 6px;
+            }}
+            QToolButton#disclosureToggle:focus {{
+                border-color: {BANDORI_PRIMARY};
+            }}
+            QWidget#screenStatusBanner {{
+                background: {neutral_bg};
+                border-left: 3px solid #8c95a6;
+                border-radius: 6px;
+            }}
+            QWidget#screenStatusBanner[statusTone="running"] {{
+                background: {running_bg};
+                border-left-color: #4ea1ff;
+            }}
+            QWidget#screenStatusBanner[statusTone="warning"] {{
+                background: {risk_bg};
+                border-left-color: {risk_border};
+            }}
+            QWidget#screenStatusBanner[statusTone="error"] {{
+                background: {error_bg};
+                border-left-color: #d13438;
             }}
             BodyLabel#screenAwarenessHint,
             BodyLabel#carePolicyHint {{
@@ -206,7 +243,7 @@ class MCPPageMixin:
             }}
             QSpinBox {{
                 color: {text};
-                font-size: 13px;
+                font-size: 14px;
             }}
             {_fluent_scrollbar_qss(dark=dark)}
         """)
@@ -282,6 +319,7 @@ class MCPPageMixin:
         try:
             data = json.loads(text)
         except json.JSONDecodeError as exc:
+            self._reveal_mcp_servers_error()
             line = max(1, int(getattr(exc, "lineno", 1) or 1))
             column = max(1, int(getattr(exc, "colno", 1) or 1))
             InfoBar.error(
@@ -299,6 +337,7 @@ class MCPPageMixin:
             )
             return None
         if not isinstance(data, list):
+            self._reveal_mcp_servers_error()
             InfoBar.error(
                 _tr("SettingsWindow.mcp_json_invalid_title", default="MCP JSON 有误"),
                 _tr("SettingsWindow.mcp_json_must_be_list", default="MCP 服务器配置必须是数组。"),
@@ -308,6 +347,12 @@ class MCPPageMixin:
             )
             return None
         return data
+
+    def _reveal_mcp_servers_error(self):
+        drawer = getattr(self, "_mcp_servers_drawer", None)
+        if drawer is not None:
+            drawer.setExpanded(True)
+            self._llm_mcp_servers_text.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def _format_mcp_servers_json(self):
         if not self._mcp_computer_widgets_ready():

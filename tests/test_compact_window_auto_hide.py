@@ -610,3 +610,24 @@ def test_newer_conversation_between_empty_claim_check_and_insert(bubble, tmp_pat
     assert win.present_screen(dict(ctx, request=21), "next bubble", lambda: None) == "presented"
     QTest.mouseClick(win._output.viewport(), Qt.MouseButton.LeftButton)
     assert win._conv_id != original and not win._input.toPlainText()
+
+
+@pytest.mark.parametrize("width", [260, 440])
+def test_speech_bubble_keeps_long_text_and_composer_clear_of_tail(bubble, width):
+    win, cfg, ctx, _ = bubble
+    text = "这段说明还挺长的，不过慢慢整理就能看清思路。" * 6
+    win.fit_to_width(width)
+    assert win.present_screen(ctx, text, lambda: None) == "presented"
+    QApplication.processEvents()
+    assert win._output.toPlainText() == text
+    assert win._output.geometry().bottom() < win.height() - 23
+    assert win._speech_path().boundingRect().bottom() > win._output.geometry().bottom()
+    win._open_bubble_reply()
+    QApplication.processEvents()
+    assert not win._input_shell.isHidden()
+    assert win._input_shell.geometry().bottom() < win.height() - 23
+    win._input.setPlainText("待发送的草稿")
+    win._end_temporary()
+    cfg.set("compact_ai_window_enabled", True)
+    win.reveal()
+    assert win.presentation_mode == "manual" and not win._input_shell.isHidden()

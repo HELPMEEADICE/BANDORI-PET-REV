@@ -24,159 +24,143 @@ class ScreenAwarenessPageMixin:
         screen_panel.setObjectName("screenAwarenessPanel")
         screen_panel.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         screen_layout = QVBoxLayout(screen_panel)
-        screen_layout.setContentsMargins(16, 14, 16, 14)
-        screen_layout.setSpacing(10)
+        screen_layout.setContentsMargins(18, 16, 18, 16)
+        screen_layout.setSpacing(12)
 
-        screen_header = QHBoxLayout()
-        screen_header.setContentsMargins(0, 0, 0, 0)
-        screen_title_col = QVBoxLayout()
-        screen_title_col.setContentsMargins(0, 0, 0, 0)
-        screen_title_col.setSpacing(2)
-        screen_title = _wrap_label(StrongBodyLabel(
-            _tr("SettingsWindow.screen_awareness_title", default="屏幕感知主动搭话"),
-            screen_panel,
-        ))
-        screen_title_col.addWidget(screen_title)
-        screen_hint = _wrap_label(BodyLabel(_tr(
-            "SettingsWindow.screen_awareness_hint",
-            default="主模型可以直接看屏幕，也可以先由辅助模型读取内容，再交给主模型自然搭话。",
-        ), screen_panel))
-        screen_hint.setObjectName("screenAwarenessHint")
-        screen_title_col.addWidget(screen_hint)
-        screen_header.addLayout(screen_title_col, 1)
+        header = QHBoxLayout()
+        titles = QVBoxLayout()
+        titles.setSpacing(2)
+        title = _wrap_label(StrongBodyLabel(_tr("SettingsWindow.screen_awareness_title"), screen_panel))
+        title.setObjectName("settingsCardTitle")
+        titles.addWidget(title)
+        hint = _wrap_label(BodyLabel(_tr("SettingsWindow.screen_awareness_hint"), screen_panel))
+        hint.setObjectName("screenAwarenessHint")
+        titles.addWidget(hint)
+        header.addLayout(titles, 1)
         self._screen_awareness_enabled = SwitchButton(screen_panel)
-        screen_header.addWidget(self._screen_awareness_enabled)
-        screen_layout.addLayout(screen_header)
+        header.addWidget(self._screen_awareness_enabled)
+        screen_layout.addLayout(header)
 
-        screen_form = QGridLayout()
-        screen_form.setHorizontalSpacing(12)
-        screen_form.setVerticalSpacing(10)
-        screen_form.setColumnStretch(0, 1)
-        screen_form.setColumnStretch(1, 1)
+        self._screen_status_banner = QWidget(screen_panel)
+        self._screen_status_banner.setObjectName("screenStatusBanner")
+        self._screen_status_banner.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        status_layout = QVBoxLayout(self._screen_status_banner)
+        status_layout.setContentsMargins(12, 8, 12, 8)
+        self._screen_status_label = _wrap_label(BodyLabel(self._screen_status_banner))
+        status_layout.addWidget(self._screen_status_label)
+        screen_layout.addWidget(self._screen_status_banner)
 
-        def add_field(row: int, column: int, label_text: str, control: QWidget):
+        form = QGridLayout()
+        form.setHorizontalSpacing(16)
+        form.setVerticalSpacing(12)
+        form.setColumnStretch(0, 1)
+        form.setColumnStretch(1, 1)
+
+        def add_field(row, column, label, control):
             field = QWidget(screen_panel)
             field.setMinimumWidth(0)
             field.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
             field_layout = QVBoxLayout(field)
             field_layout.setContentsMargins(0, 0, 0, 0)
             field_layout.setSpacing(5)
-            field_layout.addWidget(_wrap_label(BodyLabel(label_text, field)))
+            field_layout.addWidget(_wrap_label(BodyLabel(_tr(label), field)))
             control.setMinimumWidth(0)
-            control.setSizePolicy(QSizePolicy.Policy.Expanding, control.sizePolicy().verticalPolicy())
+            control.setFixedHeight(36)
+            control.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             field_layout.addWidget(control)
-            screen_form.addWidget(field, row, column)
-
-        self._screen_awareness_interval = SpinBox(screen_panel)
-        self._screen_awareness_interval.setRange(5, 120)
-        self._screen_awareness_interval.setValue(30)
-        self._screen_awareness_interval.setSuffix(_tr("SettingsWindow.proactive_minutes_suffix", default=" 分钟"))
-        self._screen_awareness_interval.setFixedHeight(34)
-        add_field(
-            0,
-            0,
-            _tr("SettingsWindow.screen_awareness_interval", default="主动开口间隔"),
-            self._screen_awareness_interval,
-        )
+            form.addWidget(field, row, column)
 
         self._screen_awareness_character = OpaqueDropDownComboBox(screen_panel)
-        self._screen_awareness_character.setFixedHeight(34)
-        add_field(
-            0,
-            1,
-            _tr("SettingsWindow.screen_awareness_speaker", default="说话角色"),
-            self._screen_awareness_character,
-        )
-
-        self._screen_awareness_max_width = SpinBox(screen_panel)
-        self._screen_awareness_max_width.setRange(640, 1920)
-        self._screen_awareness_max_width.setSingleStep(160)
-        self._screen_awareness_max_width.setValue(1920)
-        self._screen_awareness_max_width.setFixedHeight(34)
-        add_field(
-            1,
-            0,
-            _tr("SettingsWindow.screen_awareness_max_width", default="截图最长边"),
-            self._screen_awareness_max_width,
-        )
-
+        add_field(0, 0, "SettingsWindow.screen_awareness_speaker", self._screen_awareness_character)
+        self._screen_awareness_interval = SpinBox(screen_panel)
+        self._screen_awareness_interval.setRange(5, 120)
+        self._screen_awareness_interval.setSuffix(_tr("SettingsWindow.proactive_minutes_suffix"))
+        add_field(0, 1, "SettingsWindow.screen_awareness_interval", self._screen_awareness_interval)
         self._screen_awareness_model_mode = OpaqueDropDownComboBox(screen_panel)
-        self._screen_awareness_model_mode.addItem(
-            _tr("SettingsWindow.screen_awareness_model_mode_main", default="主模型直接识别"),
-            userData="main",
-        )
-        self._screen_awareness_model_mode.addItem(
-            _tr("SettingsWindow.screen_awareness_model_mode_aux", default="辅助模型读取后交给主模型"),
-            userData="aux",
-        )
-        self._screen_awareness_model_mode.setFixedHeight(34)
-        add_field(
-            1,
-            1,
-            _tr("SettingsWindow.screen_awareness_model_mode", default="屏幕读取方式"),
-            self._screen_awareness_model_mode,
-        )
-
+        for mode in ("main", "aux"):
+            self._screen_awareness_model_mode.addItem(
+                _tr("SettingsWindow.screen_awareness_model_mode_" + mode), userData=mode)
+        add_field(1, 0, "SettingsWindow.screen_awareness_model_mode", self._screen_awareness_model_mode)
         self._screen_awareness_display_mode = OpaqueDropDownComboBox(screen_panel)
         self._screen_awareness_display_mode.addItem(
-            _tr("SettingsWindow.reminder_display_floating", default="悬浮窗显示"),
-            userData=DISPLAY_MODE_FLOATING,
-        )
+            _tr("SettingsWindow.screen_display_bubble", default="桌宠气泡"), userData=DISPLAY_MODE_FLOATING)
         self._screen_awareness_display_mode.addItem(
-            _tr("SettingsWindow.reminder_display_system", default="系统通知提醒"),
-            userData=DISPLAY_MODE_SYSTEM,
-        )
-        self._screen_awareness_display_mode.setFixedHeight(34)
-        add_field(
-            2,
-            0,
-            _tr("SettingsWindow.screen_awareness_display_mode", default="提醒展示方式"),
-            self._screen_awareness_display_mode,
-        )
+            _tr("SettingsWindow.reminder_display_system"), userData=DISPLAY_MODE_SYSTEM)
+        add_field(1, 1, "SettingsWindow.screen_awareness_display_mode", self._screen_awareness_display_mode)
+        screen_layout.addLayout(form)
 
-        screen_form.addWidget(BodyLabel(_tr(
-            "SettingsWindow.screen_awareness_include_process_name",
-            default="???????",
-        ), screen_panel), 3, 0)
-        self._screen_awareness_include_process_name = SwitchButton(screen_panel)
-        screen_form.addWidget(self._screen_awareness_include_process_name, 3, 1)
+        self._screen_vision_warning = _wrap_label(BodyLabel(
+            _tr("SettingsWindow.screen_aux_missing", default="辅助视觉模型未配置，请到大模型设置中填写连接。"),
+            screen_panel))
+        self._screen_vision_warning.setObjectName("screenVisionWarning")
+        screen_layout.addWidget(self._screen_vision_warning)
+        actions = QHBoxLayout()
+        actions.setSpacing(10)
+        self._screen_privacy_label = _wrap_label(BodyLabel(screen_panel))
+        self._screen_privacy_label.setObjectName("screenPrivacySummary")
+        actions.addWidget(self._screen_privacy_label, 1)
+        test_button = PushButton(FluentIcon.PLAY, _tr("SettingsWindow.screen_awareness_test"), screen_panel)
+        save_button = PrimaryPushButton(FluentIcon.SAVE, _tr("SettingsWindow.llm_save"), screen_panel)
+        test_button.clicked.connect(self._test_screen_awareness_now)
+        save_button.clicked.connect(self._save_screen_awareness_config)
+        for button in (test_button, save_button):
+            button.setFixedHeight(36)
+            actions.addWidget(button)
+        screen_layout.addLayout(actions)
 
-        screen_form.addWidget(BodyLabel(_tr(
-            "SettingsWindow.screen_awareness_include_window_title",
-            default="??????",
-        ), screen_panel), 3, 2)
-        self._screen_awareness_include_window_title = SwitchButton(screen_panel)
-        screen_form.addWidget(self._screen_awareness_include_window_title, 3, 3)
-
-        test_screen_btn = PushButton(FluentIcon.PLAY, _tr("SettingsWindow.screen_awareness_test", default="立即测试"), screen_panel)
-        test_screen_btn.setFixedHeight(34)
-        test_screen_btn.clicked.connect(self._test_screen_awareness_now)
-        save_screen_btn = PushButton(FluentIcon.SAVE, _tr("SettingsWindow.llm_save"), screen_panel)
-        save_screen_btn.setFixedHeight(34)
-        save_screen_btn.clicked.connect(self._save_screen_awareness_config)
-        action_field = QWidget(screen_panel)
-        action_field.setMinimumWidth(0)
-        action_field.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        action_layout = QHBoxLayout(action_field)
-        action_layout.setContentsMargins(0, 24, 0, 0)
-        action_layout.setSpacing(8)
-        test_screen_btn.setMinimumWidth(0)
-        save_screen_btn.setMinimumWidth(0)
-        action_layout.addWidget(test_screen_btn, 1)
-        action_layout.addWidget(save_screen_btn, 1)
-        screen_form.addWidget(action_field, 2, 1)
-        screen_layout.addLayout(screen_form)
-        self._screen_status_label = _wrap_label(BodyLabel(screen_panel))
-        screen_layout.addWidget(self._screen_status_label)
-        self._render_screen_status()
-        screen_layout.addWidget(_wrap_label(BodyLabel(_tr("ScreenRound.consent", default=(
-            "保存不会立即截图。立即测试会先保存，再按所选路线付费调用模型。直接识别发送原图给主模型；"
-            "辅助路线只给辅助模型原图，主模型收到摘要。关闭标题和进程名不会遮盖截图。临时气泡不需要开启常驻输入窗。"
-        )), screen_panel)))
+        self._screen_options = DisclosureSection(
+            _tr("SettingsWindow.screen_advanced_options", default="截图与隐私选项"), screen_panel)
+        self._screen_options.setObjectName("screenAdvancedDrawer")
+        options = QGridLayout()
+        options.setColumnStretch(0, 1)
+        options.setHorizontalSpacing(12)
+        options.setVerticalSpacing(12)
+        self._screen_awareness_max_width = SpinBox(self._screen_options.body)
+        self._screen_awareness_max_width.setRange(640, 1920)
+        self._screen_awareness_max_width.setSingleStep(160)
+        self._screen_awareness_max_width.setFixedHeight(36)
+        self._screen_awareness_max_width.setMaximumWidth(180)
+        self._screen_awareness_include_process_name = SwitchButton(self._screen_options.body)
+        self._screen_awareness_include_window_title = SwitchButton(self._screen_options.body)
+        for row, (key, control) in enumerate((
+            ("SettingsWindow.screen_awareness_max_width", self._screen_awareness_max_width),
+            ("SettingsWindow.screen_awareness_include_process_name", self._screen_awareness_include_process_name),
+            ("SettingsWindow.screen_awareness_include_window_title", self._screen_awareness_include_window_title),
+        )):
+            options.addWidget(_wrap_label(BodyLabel(_tr(key), self._screen_options.body)), row, 0)
+            options.addWidget(control, row, 1)
+        self._screen_options.body_layout.addLayout(options)
+        self._screen_options.body_layout.addWidget(_wrap_label(BodyLabel(
+            _tr("ScreenRound.consent"), self._screen_options.body)))
+        screen_layout.addWidget(self._screen_options)
         screen_layout.addWidget(self._build_care_policy_panel(screen_panel))
 
+        self._screen_awareness_model_mode.currentIndexChanged.connect(self._update_screen_summary)
+        self._screen_awareness_max_width.valueChanged.connect(self._update_screen_summary)
+        self._screen_awareness_include_process_name.checkedChanged.connect(self._update_screen_summary)
+        self._screen_awareness_include_window_title.checkedChanged.connect(self._update_screen_summary)
         self._load_screen_awareness_controls()
+        self._update_screen_summary()
+        self._render_screen_status()
         return screen_panel
+
+    def _update_screen_summary(self, *_args):
+        mode = self._selected_screen_awareness_model_mode()
+        self._screen_privacy_label.setText(_tr("SettingsWindow.screen_privacy_" + mode))
+        self._screen_vision_warning.setVisible(
+            mode == "aux" and not str(self._cfg.get("llm_aux_model_id", "") if self._cfg else "").strip())
+        included = []
+        if self._screen_awareness_include_process_name.isChecked():
+            included.append(_tr("SettingsWindow.screen_awareness_include_process_name"))
+        if self._screen_awareness_include_window_title.isChecked():
+            included.append(_tr("SettingsWindow.screen_awareness_include_window_title"))
+        self._screen_options.setSummary(
+            f"{self._screen_awareness_max_width.value()}px · "
+            + " / ".join(included or [_tr("SettingsWindow.screen_metadata_off", default="不附带窗口元信息")]))
+        summary = self._screen_options.summary
+        summary.setProperty("privacySensitive", self._screen_awareness_include_window_title.isChecked())
+        summary.style().unpolish(summary)
+        summary.style().polish(summary)
 
     def apply_screen_status(self, status):
         if not isinstance(status, dict):
@@ -197,6 +181,21 @@ class ScreenAwarenessPageMixin:
             message += "\n" + _tr("ScreenRound.next", default="下次最早评估（基准间隔、场景冷却与勿扰）：{time}",
                                    time=status["next_at"].replace("T", " "))
         self._screen_status_label.setText(message)
+        if hasattr(self, "_screen_status_banner"):
+            if code in ("checking", "capture", "aux", "main", "presenting"):
+                tone = "running"
+            elif code.endswith("_failed") or code.startswith("safety_") or code in (
+                "timeout", "config", "vision_unavailable", "empty_output", "invalid_format",
+                "notification_unavailable",
+            ):
+                tone = "error"
+            elif code in ("busy", "quiet_hours", "scene", "cooldown", "target", "processing", "cancelling"):
+                tone = "warning"
+            else:
+                tone = "neutral"
+            self._screen_status_banner.setProperty("statusTone", tone)
+            self._screen_status_banner.style().unpolish(self._screen_status_banner)
+            self._screen_status_banner.style().polish(self._screen_status_banner)
 
     def _apply_screen_awareness_remote_settings(self, data: dict):
         if not isinstance(data, dict) or not self._cfg:
@@ -295,6 +294,8 @@ class ScreenAwarenessPageMixin:
             self._screen_awareness_include_window_title.setChecked(
                 bool(self._cfg.get("screen_awareness_include_window_title", False))
             )
+        if hasattr(self, "_screen_options"):
+            self._update_screen_summary()
 
     def _screen_draft(self):
         mode, character = self._selected_screen_awareness_character()

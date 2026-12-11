@@ -62,17 +62,15 @@ class ScreenAwarenessTest(unittest.TestCase):
         self.assertEqual("Code", state["app_name"])
         self.assertNotIn("foreground_title", state)
         self.assertNotIn("process_path", state)
+        for key in ("state", "label", "confidence", "reason", "idle_seconds", "captured_at"):
+            self.assertNotIn(key, state)
 
     def test_desktop_state_can_hide_process_name(self):
-        with patch("bandori_platform.screen_awareness.current_desktop_state", return_value={
-            "state": "web",
-            "process_name": "chrome.exe",
-            "app_name": "Chrome",
-        }):
+        with patch("bandori_platform.screen_awareness.current_desktop_state") as probe:
             state = screen_awareness_desktop_state({"screen_awareness_include_process_name": False})
 
-        self.assertNotIn("process_name", state)
-        self.assertNotIn("app_name", state)
+        self.assertEqual({}, state)
+        probe.assert_not_called()
 
     def test_desktop_state_can_include_window_title(self):
         with patch("bandori_platform.screen_awareness.current_desktop_state", return_value={

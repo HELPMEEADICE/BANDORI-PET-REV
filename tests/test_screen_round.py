@@ -40,6 +40,8 @@ from bandori_llm.vision_fallback import analyze_images_with_aux_model
         ("a\n\n" * 5 + "b", "generated", "a\n" * 5 + "b"),
         ("a\n" * 7, "invalid_format", ""),
         ("[smile]NO_SPEAK", "no_speak", ""),
+        ("NO_VISION", "vision_unavailable", ""),
+        ("```text\nNO_VISION\n```", "vision_unavailable", ""),
         ("<think>h</think>", "empty_output", ""),
     ],
 )
@@ -169,7 +171,8 @@ def pipeline(monkeypatch, tmp_path):
     net = []
     grabs = []
     control = SimpleNamespace(
-        safety="safe", answer="[smile]A thought... perhaps later", after=None, fail="", capture_ok=True
+        safety="safe", answer="[smile]A thought... perhaps later", aux_answer="summary",
+        after=None, fail="", capture_ok=True
     )
 
     def probe():
@@ -200,7 +203,7 @@ def pipeline(monkeypatch, tmp_path):
             raise OSError()
         return io.BytesIO(
             json.dumps(
-                {"choices": [{"message": {"content": "summary" if model == "aux" else control.answer}}]}
+                {"choices": [{"message": {"content": control.aux_answer if model == "aux" else control.answer}}]}
             ).encode()
         )
 
@@ -286,6 +289,8 @@ def test_preflight_never_captures(pipeline, reason, expected):
     "mode,fail,answer,expected",
     [
         ("main", "", "NO_SPEAK", "no_speak"),
+        ("main", "", "NO_VISION", "vision_unavailable"),
+        ("aux", "", "NO_VISION", "vision_unavailable"),
         ("aux", "aux", "text", "aux_failed"),
         ("main", "main", "text", "main_failed"),
         ("main", "", "x" * 401, "invalid_format"),
@@ -896,3 +901,30 @@ def test_owner_accepts_normalized_import_before_first_due_round(pipeline, tmp_pa
     ]
     assert relay.accept({"screen_awareness_enabled": "true"}, lambda p: commit_settings_patch(cfg, p), None)
     assert cfg.get("screen_awareness_enabled") is False
+
+
+@pytest.mark.parametrize("answer", ["NO_VISION", "```text\nNO_VISION\n```"])
+def test_unreadable_aux_image_never_becomes_a_roleplay_guess(pipeline, answer):
+    scheduler, cfg, control, services, _, _, net, _, complete = pipeline
+    cfg.set("screen_awareness_model_mode", "aux")
+    control.aux_answer = answer
+    assert scheduler.trigger_screen_awareness_now()
+    assert complete() == "vision_unavailable"
+    assert [request[0] for request in net] == ["aux"]
+    services.present_screen.assert_not_called()
+    scheduler._speak_tts_text.assert_not_called()
+
+
+def test_visual_request_does_not_turn_local_game_guess_into_screen_evidence(pipeline, monkeypatch):
+    scheduler, _, _, _, _, _, net, _, complete = pipeline
+    monkeypatch.setattr(vision, "current_desktop_state", lambda: {
+        "state": "gaming", "label": "打游戏", "confidence": 0.88,
+        "reason": "title guess", "process_name": "code.exe", "app_name": "Code",
+    })
+    assert scheduler.trigger_screen_awareness_now()
+    assert complete() == "presented"
+    content = net[0][2]["messages"][1]["content"]
+    assert content[1]["type"] == "image_url"
+    assert json.loads(content[0]["text"]) == {
+        "application_context": {"process_name": "code.exe", "app_name": "Code"}
+    }

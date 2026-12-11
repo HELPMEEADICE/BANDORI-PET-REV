@@ -3,9 +3,60 @@ import weakref
 import warnings
 
 from PySide6.QtGui import QAction
+from PySide6.QtWidgets import QToolButton
 
 from settings_window.constants import *
 from settings_window.images import read_scaled_image
+
+
+class DisclosureSection(QWidget):
+    """Keep infrequent controls constructed, but out of the everyday reading path."""
+
+    def __init__(self, title, parent=None, *, expanded=False):
+        super().__init__(parent)
+        self.setMinimumWidth(0)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(10)
+        self.toggle = QToolButton(self)
+        self.toggle.setObjectName("disclosureToggle")
+        self.toggle.setText(title)
+        self.toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.toggle.setCheckable(True)
+        self.toggle.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.toggle.installEventFilter(self)
+        layout.addWidget(self.toggle, 0, Qt.AlignmentFlag.AlignLeft)
+        self.summary = _wrap_label(BodyLabel(self))
+        self.summary.setObjectName("disclosureSummary")
+        self.summary.setMinimumWidth(0)
+        self.summary.hide()
+        layout.addWidget(self.summary)
+        self.body = QWidget(self)
+        self.body_layout = QVBoxLayout(self.body)
+        self.body_layout.setContentsMargins(4, 0, 4, 4)
+        self.body_layout.setSpacing(12)
+        layout.addWidget(self.body)
+        self.toggle.toggled.connect(self.setExpanded)
+        self.setExpanded(expanded)
+
+    def setExpanded(self, expanded):
+        if self.toggle.isChecked() != bool(expanded):
+            self.toggle.setChecked(bool(expanded))
+            return
+        self.toggle.setArrowType(Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow)
+        self.body.setVisible(bool(expanded))
+
+    def setSummary(self, text):
+        self.summary.setText(text)
+        self.summary.setVisible(bool(text))
+        self.toggle.setAccessibleDescription(text)
+
+    def eventFilter(self, watched, event):
+        if (watched is self.toggle and event.type() == QEvent.Type.KeyPress
+                and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)):
+            self.toggle.click()
+            return True
+        return super().eventFilter(watched, event)
 
 
 class PageRefreshTimer(QTimer):

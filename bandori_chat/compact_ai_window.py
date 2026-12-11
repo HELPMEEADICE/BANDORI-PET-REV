@@ -303,6 +303,8 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
             self._surface_controller.move(self, int(x), int(y))
         else:
             self.move(int(x), int(y))
+        if self.presentation_mode != "manual":
+            self.update()
 
     def _init_ui(self):
         self.setWindowFlags(
@@ -404,6 +406,23 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
         send_pressed = QColor(solid_accent.darker(116))
         send_pressed.setAlpha(255)
         send_text = _contrast_text(solid_accent)
+        speech = self.presentation_mode != "manual"
+        if speech:
+            text_color = "#24242a"
+            self._panel_color = QColor("#ffffff")
+            self._panel_border_color = QColor("#24242a")
+            self._shadow_color = QColor(0, 0, 0, 24)
+            output_bg = QColor(0, 0, 0, 0)
+            input_bg = QColor("#f4f5f7")
+            subtle_border = QColor("#d9dde3")
+            send_bg, send_hover, send_pressed = QColor("#30343b"), QColor("#505660"), QColor("#202329")
+            send_text = "#ffffff"
+        self.layout().setContentsMargins(*(22, 18, 22, 36) if speech else (10, 10, 10, 10))
+        self._output.document().setDocumentMargin(0 if speech else 4)
+        output_border = "none" if speech else f"1px solid {_rgba(subtle_border)}"
+        focus_border = "none" if speech else f"1px solid {_rgba(border)}"
+        selection = "#cce4ff" if speech else "rgba(255, 255, 255, 96)"
+        scroll_handle = "rgba(36, 36, 42, 100)" if speech else "rgba(255, 255, 255, 96)"
         if self._send_button is not None:
             self._send_button.set_colors(send_bg, send_hover, send_pressed, QColor(send_text))
 
@@ -414,12 +433,12 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
             }}
             QTextEdit#compactOutput {{
                 background: {_rgba(output_bg)};
-                border: 1px solid {_rgba(subtle_border)};
+                border: {output_border};
                 border-radius: {radius}px;
                 color: {text_color};
-                padding: 8px 10px;
+                padding: {"0px" if speech else "8px 10px"};
                 font-size: {self._font_size()}px;
-                selection-background-color: rgba(255, 255, 255, 96);
+                selection-background-color: {selection};
             }}
             QFrame#compactComposer {{
                 background: {_rgba(input_bg)};
@@ -433,10 +452,10 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
                 color: {text_color};
                 padding: 4px 2px;
                 font-size: {self._font_size()}px;
-                selection-background-color: rgba(255, 255, 255, 96);
+                selection-background-color: {selection};
             }}
             QTextEdit#compactOutput:focus {{
-                border: 1px solid {_rgba(border)};
+                border: {focus_border};
             }}
             QTextEdit#compactInput:focus {{
                 border: none;
@@ -463,7 +482,7 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
                 background: transparent;
             }}
             QScrollBar::handle:vertical {{
-                background: rgba(255, 255, 255, 96);
+                background: {scroll_handle};
                 border-radius: 2px;
             }}
             QScrollBar::add-line:vertical,
@@ -471,14 +490,14 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
                 height: 0px;
             }}
         """)
+        self.layout().activate()
         if self._input is not None:
             self._sync_scaled_controls()
         self.update()
 
     def _font_size(self) -> int:
-        if self._cfg:
-            return _font_size_from_config(self._cfg.get("compact_ai_window_font_size", 12))
-        return 12
+        size = _font_size_from_config(self._cfg.get("compact_ai_window_font_size", 12)) if self._cfg else 12
+        return max(16, size) if self.presentation_mode != "manual" else size
 
     def _control_radius(self) -> int:
         return max(10, min(13, self.width() // 28))
@@ -576,7 +595,7 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
             self.presentation_mode = "manual"
             self._input_shell.show()
             self.setMinimumHeight(96)
-            self._update_output_height(animated=False)
+            self.refresh_theme()
         if not self.isVisible():
             if self.auto_hide_enabled() and self._fade_supported():
                 self.setWindowOpacity(0.0)
@@ -854,20 +873,40 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
                 return True
         return super().eventFilter(obj, event)
 
+    def _speech_path(self):
+        left, top, right, bottom = 6.0, 5.0, self.width() - 6.0, self.height() - 23.0
+        radius = min(28.0, (bottom - top) / 2)
+        tail = (self._pet_geo.center().x() - self._surface_position().x()
+                if not self._pet_geo.isNull() else self.width() * 0.62)
+        tail = max(left + radius + 18, min(right - radius - 18, tail))
+        path = QPainterPath()
+        path.moveTo(left + radius, top + 2)
+        path.cubicTo(left + self.width() * 0.35, top - 2, right - radius, top, right - 8, top + radius * 0.7)
+        path.cubicTo(right + 1, top + radius, right + 1, bottom - radius * 0.6, right - 9, bottom - 8)
+        path.cubicTo(right - 18, bottom + 1, tail + 26, bottom + 1, tail + 14, bottom)
+        path.lineTo(tail, self.height() - 6)
+        path.lineTo(tail - 11, bottom - 1)
+        path.cubicTo(left + radius, bottom + 3, left - 1, bottom - 3, left, top + radius)
+        path.cubicTo(left, top + 8, left + 8, top + 3, left + radius, top + 2)
+        path.closeSubpath()
+        return path
+
     def paintEvent(self, event):
         del event
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
-        rect = QRectF(self.rect()).adjusted(4, 4, -4, -4)
-        path = QPainterPath()
-        path.addRoundedRect(rect, 16, 16)
-
-        shadow = QPainterPath(path)
-        shadow.translate(0, 3)
-        painter.fillPath(shadow, QBrush(self._shadow_color))
+        speech = self.presentation_mode != "manual"
+        if speech:
+            path = self._speech_path()
+        else:
+            path = QPainterPath()
+            path.addRoundedRect(QRectF(self.rect()).adjusted(4, 4, -4, -4), 16, 16)
+        painter.translate(0, 3)
+        painter.fillPath(path, QBrush(self._shadow_color))
+        painter.translate(0, -3)
         painter.fillPath(path, QBrush(self._panel_color))
-        painter.setPen(QPen(self._panel_border_color, 1))
+        painter.setPen(QPen(self._panel_border_color, 1.8 if speech else 1))
         painter.drawPath(path)
 
     def enterEvent(self, event):
@@ -1009,6 +1048,7 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
         self._pending_assistant = None
         self._input_shell.show()
         self.setMinimumHeight(96)
+        self.refresh_theme()
         self._set_output_text("", animated=False)
 
     def _restore_parked_draft(self):
@@ -1026,7 +1066,7 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
         self._input_shell.show()
         self._restore_parked_draft()
         self.setMinimumHeight(96)
-        self._update_output_height(animated=False)
+        self.refresh_theme()
         self.activateWindow()
         self._input.setFocus(Qt.FocusReason.MouseFocusReason)
         self.note_activity()
@@ -1068,6 +1108,7 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
             self.presentation_mode = "passive_bubble"
             self._input_shell.hide()
             self.setMinimumHeight(0)
+            self.refresh_theme()
         self._set_output_text(text, animated=False)
         position()
         self._stop_fade()

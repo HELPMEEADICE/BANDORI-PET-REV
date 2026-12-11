@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+import re
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -143,6 +144,9 @@ GAME_TITLE_HINTS = (
     "bang dream",
     "bandori",
 )
+_GAME_TITLE_PATTERN = re.compile(
+    r"(?<![a-z0-9_-])(?:" + "|".join(re.escape(hint) for hint in GAME_TITLE_HINTS) + r")(?![a-z0-9_-])"
+)
 MEDIA_TITLE_HINTS = ("youtube", "bilibili", "哔哩哔哩", "netflix", "spotify", "music")
 
 
@@ -170,24 +174,29 @@ def _classify_state(process_name: str, title: str, idle_seconds: int, idle_thres
     lowered_title = title.lower()
     if idle_seconds >= max(30, idle_threshold_seconds):
         return "idle", 0.95, f"键鼠已空闲 {idle_seconds} 秒"
-    if process_name in GAME_PROCESSES or _contains_any(lowered_title, GAME_TITLE_HINTS):
-        return "gaming", 0.88, "前台应用或标题像游戏"
+    if process_name in GAME_PROCESSES:
+        return "gaming", 0.88, "前台应用是游戏或游戏平台"
+    # A document/project title is content, not the identity of the application.
     if process_name in CODING_PROCESSES:
         return "coding", 0.92, "前台应用是开发工具"
-    if process_name in TERMINAL_PROCESSES and _contains_any(lowered_title, CODING_TITLE_HINTS):
-        return "coding", 0.78, "前台终端标题像开发任务"
+    if process_name in TERMINAL_PROCESSES:
+        return "coding", 0.78, "前台应用是终端"
+    if process_name in CHAT_PROCESSES:
+        return "chatting", 0.82, "前台应用是聊天工具"
+    if process_name in MEDIA_PROCESSES:
+        return "media", 0.80, "前台应用是媒体工具"
+    if process_name in WRITING_PROCESSES:
+        return "writing", 0.82, "前台应用是文档或笔记工具"
     if _contains_any(lowered_title, CODING_TITLE_HINTS):
         return "coding", 0.72, "窗口标题包含开发相关线索"
     if process_name in BROWSER_PROCESSES:
         if _contains_any(lowered_title, MEDIA_TITLE_HINTS):
             return "media", 0.72, "浏览器正在打开视频或音乐页面"
         return "web", 0.86, "前台应用是浏览器"
-    if process_name in CHAT_PROCESSES:
-        return "chatting", 0.82, "前台应用是聊天工具"
-    if process_name in MEDIA_PROCESSES or _contains_any(lowered_title, MEDIA_TITLE_HINTS):
-        return "media", 0.80, "前台应用或标题像媒体内容"
-    if process_name in WRITING_PROCESSES:
-        return "writing", 0.82, "前台应用是文档或笔记工具"
+    if _GAME_TITLE_PATTERN.search(lowered_title):
+        return "gaming", 0.65, "窗口标题可能与游戏有关"
+    if _contains_any(lowered_title, MEDIA_TITLE_HINTS):
+        return "media", 0.70, "窗口标题可能与媒体有关"
     if process_name or title:
         return "desktop", 0.45, "只能确认用户正在使用电脑"
     return "unknown", 0.20, "无法读取前台窗口"
