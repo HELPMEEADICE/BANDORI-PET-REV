@@ -1255,16 +1255,17 @@ class LLMPageMixin:
             return "responses"
         return "chat_completions"
 
-    def _save_llm_config(self, source: str = "llm", show_info: bool = True) -> bool:
+    def _save_llm_config(self, source: str = "llm", show_info: bool = True, *, include_receiver=True) -> bool:
         if not self._cfg or not self._llm_config_widgets_ready():
             return True
         try:
-            self._cfg.set("llm_api_url", self._llm_api_url.text().strip())
-            self._cfg.set("llm_api_key", self._llm_api_key.text().strip())
-            self._cfg.set("llm_model_id", self._llm_model_id.text().strip())
-            self._cfg.set("llm_aux_api_url", self._llm_aux_api_url.text().strip())
-            self._cfg.set("llm_aux_api_key", self._llm_aux_api_key.text().strip())
-            self._cfg.set("llm_aux_model_id", self._llm_aux_model_id.text().strip())
+            if include_receiver:
+                self._cfg.set("llm_api_url", self._llm_api_url.text().strip())
+                self._cfg.set("llm_api_key", self._llm_api_key.text().strip())
+                self._cfg.set("llm_model_id", self._llm_model_id.text().strip())
+                self._cfg.set("llm_aux_api_url", self._llm_aux_api_url.text().strip())
+                self._cfg.set("llm_aux_api_key", self._llm_aux_api_key.text().strip())
+                self._cfg.set("llm_aux_model_id", self._llm_aux_model_id.text().strip())
             aux_thinking_idx = self._llm_aux_enable_thinking.currentIndex()
             if aux_thinking_idx == 1:
                 self._cfg.set("llm_aux_enable_thinking", True)
@@ -1321,8 +1322,10 @@ class LLMPageMixin:
             else:
                 self._cfg.set("llm_enable_thinking", None)
             self._cfg.set("llm_show_reasoning", self._llm_show_reasoning.isChecked())
-            active_profile = self._matching_llm_api_profile_name()
-            self._cfg.set("llm_active_api_profile", active_profile)
+            active_profile = self._cfg.get("llm_active_api_profile", "")
+            if include_receiver:
+                active_profile = self._matching_llm_api_profile_name()
+                self._cfg.set("llm_active_api_profile", active_profile)
             if not self._config_save_deferred():
                 _require_config_saved(self._cfg)
                 self._reload_user_profile_combo(self._cfg.get("active_user_profile", ""))
@@ -1343,13 +1346,12 @@ class LLMPageMixin:
                 )
             return True
         except Exception as exc:
-            InfoBar.error(
-                _tr("SettingsWindow.llm_save_failed_title", default="保存失败"),
-                str(exc),
-                duration=4000,
-                position=InfoBarPosition.TOP,
-                parent=self,
-            )
+            if show_info:
+                bar = InfoBar.error(
+                    _tr("SettingsWindow.llm_save_failed_title", default="保存失败"),
+                    str(exc), duration=-1, position=InfoBarPosition.TOP, parent=self,
+                )
+                QTimer.singleShot(4000, bar, bar.close)
             return False
 
     def _test_connection(self):

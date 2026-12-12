@@ -1,5 +1,6 @@
 import threading
 import json
+import time
 
 from bandori_core.process_utils import ipc_server_name
 from bandori_core.shared_memory_ipc import (
@@ -76,6 +77,10 @@ def is_control_ipc_line(line: str) -> bool:
     normalized = normalize_ipc_line(line)
     return normalized == "SHUTDOWN" or normalized.startswith((
         "SETTINGS\t",
+        "SCREEN_STATUS\t",
+        "SCREEN_HISTORY\t",
+        "SCREEN_SETTINGS_ACK\t",
+        "CHAT_INTERACTION\t",
         "NATIVE_MUSIC_SOURCE\t",
         "FOCUS_CHAT",
         "FOCUS_SETTINGS",
@@ -96,6 +101,7 @@ def is_reliable_ipc_line(line: str) -> bool:
     return is_control_ipc_line(normalized) or normalized.startswith((
         "REGISTER\t",
         "UNREGISTER\t",
+        "SCREEN_SETTINGS_QUERY\t",
         "PEER_OFFLINE\t",
         "PEER_DRAG_END\t",
         "RADIAL_MENU_OPEN\t",
@@ -111,6 +117,35 @@ def is_reliable_ipc_line(line: str) -> bool:
         "NATIVE_CONTROL\t",
         "OUTFIT_DESCRIPTION\t",
     ))
+
+
+def register_main_ipc_peer(ipc, line, peer_id, *, shutting_down, broadcast, settings):
+    if not peer_id:
+        return
+    parts = line.split("\t")
+    kind = parts[1].strip().upper() if len(parts) >= 2 else "UNKNOWN"
+    character = parts[2].strip() if len(parts) >= 3 else ""
+    with ipc["lock"]:
+        peers = ipc["peers"]
+        peer = peers.get(peer_id)
+        new = peer is None
+        if new:
+            peer = peers[peer_id] = {}
+        peer.update(kind=kind, character=character, last_seen=time.monotonic())
+        if shutting_down:
+            # REGISTER is sent after attaching at the tail. Answer the first such
+            # handshake during drain, even for a peer known before shutdown.
+            if kind not in {"CHAT", "SETTINGS", "PET"} or peer.get("shutdown_announced"):
+                return
+
+    if shutting_down:
+        if broadcast("SHUTDOWN"):
+            with ipc["lock"]:
+                peer["shutdown_announced"] = True
+    elif new:
+        settings.replay()
+        if kind == "SETTINGS":
+            settings.replay_status()
 
 
 def pet_characters_without_active_peers(removed_peers, active_peers) -> list[str]:
@@ -198,6 +233,25 @@ def attach_main_ipc_queues(ipc: dict) -> bool:
                 queue.close()
             ipc[key] = None
         return False
+
+
+class ChatSubscription:
+    """Announce the actual control cursor, never an unattached oneshot sender."""
+
+    def __init__(self, peer, character):
+        self.queues = {}
+        self._control = None
+        self._register = encode_ipc_envelope(peer, f"REGISTER\tCHAT\t{character}", reliable=True)
+
+    def attach(self, *, heartbeat=False):
+        if not attach_main_ipc_queues(self.queues):
+            return False
+        control = self.queues["control"]
+        if heartbeat or control is not self._control:
+            if not self.queues["reliable_inbound"].publish(self._register):
+                return False
+            self._control = control
+        return True
 
 
 def start_ipc_heartbeat(app, send_heartbeat_fn, poll_fn):

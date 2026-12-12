@@ -513,6 +513,7 @@ class ChatWindow(ChatWindowMixin, QWidget):
         self._pending_attachments: list[dict] = []
         self._temporary_background = ""
         self._active_edit_bubble: MessageBubble | None = None
+        self._pending_screen_history = None
         self._attachment_cards: list[ComposerAttachmentCard] = []
         self._attachment_import_worker: AttachmentImportWorker | None = None
         self._attachment_import_queue: list[list[dict]] = []
@@ -4269,6 +4270,32 @@ class ChatWindow(ChatWindowMixin, QWidget):
         ):
             self._start_response_for_character(character, [])
 
+    def screen_interaction(self):
+        foreground = self.isVisible() and not self.isMinimized() and self.isActiveWindow()
+        editing = foreground and (self._input.hasFocus() or self._active_edit_bubble is not None)
+        # A sequence is registered before translation, and retired after ordered playback.
+        return bool(editing or self._generation_busy() or self._tts_translation_workers or self._tts_active_workers
+                    or self._tts_next_play_sequence < self._tts_next_sequence
+                    or self._tts_playing_sequence is not None or not self._tts_player.is_idle())
+
+    def refresh_screen_history(self, identity):
+        target = (identity.get("user_key"), identity.get("character"), identity.get("conv_id"))
+        if self._is_group_chat or self._conv_id is None or target != (self._chat_user_key, self._character, self._conv_id):
+            return
+        self._pending_screen_history = target
+        self.flush_screen_history()
+
+    def flush_screen_history(self):
+        pending = self._pending_screen_history
+        if pending is None:
+            return
+        if self._is_group_chat or self._conv_id is None or pending != (self._chat_user_key, self._character, self._conv_id):
+            self._pending_screen_history = None
+        elif self._active_edit_bubble is None and not self.screen_interaction():
+            self._pending_screen_history = None
+            self._clear_message_widgets()
+            self._load_messages()
+
     def _generation_busy(self) -> bool:
         return bool(
             (self._worker is not None and self._worker.isRunning())
@@ -7083,10 +7110,10 @@ class ChatWindow(ChatWindowMixin, QWidget):
                 self._tts_bubbles.pop(seq, None)
 
     def _queue_tts_request(self, sequence: int, text: str, character: str):
-        if not self._tts_request_allowed:
-            return
-        text = self._clean_tts_payload(text)
+        text = self._clean_tts_payload(text) if self._tts_request_allowed else ""
         if not text:
+            self._tts_completed_sequences.add(sequence)
+            self._release_tts_audio_in_order()
             return
         destination = str(self._tts_destinations.get(sequence, "desktop") or "desktop")
         bridge = None if destination.startswith("android:") else getattr(self, "_plugin_bridge", None)
@@ -7148,6 +7175,7 @@ class ChatWindow(ChatWindowMixin, QWidget):
     def _on_tts_translation_ready(self, sequence: int, generation: int, text: str, character: str):
         if generation != self._tts_generation or sequence not in self._tts_translation_workers:
             return
+        self._tts_translation_workers[sequence].enqueued = True
         self._tts_queue.append((sequence, text, character))
         self._start_next_tts_request()
 
@@ -7157,6 +7185,10 @@ class ChatWindow(ChatWindowMixin, QWidget):
         if sequence is None or self._tts_translation_workers.get(sequence) is not worker:
             return
         self._tts_translation_workers.pop(sequence, None)
+        if not getattr(worker, "enqueued", False):
+            self._tts_completed_sequences.add(sequence)
+            self._release_tts_audio_in_order()
+            self._start_next_tts_request()
 
     def _on_tts_audio_ready(self, sequence: int, generation: int, audio: bytes, media_type: str, lip_sync):
         if generation != self._tts_generation or sequence not in self._tts_active_workers:

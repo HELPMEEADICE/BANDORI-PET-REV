@@ -119,6 +119,7 @@ class _ApplyHarness(QWidget):
     from settings_window.settings_window import SettingsWindow
 
     _on_apply = SettingsWindow._on_apply
+    _finish_apply = SettingsWindow._finish_apply
     _current_fps_setting = SettingsWindow._current_fps_setting
     _current_show_fps_setting = SettingsWindow._current_show_fps_setting
     _current_opacity_setting = SettingsWindow._current_opacity_setting
@@ -208,9 +209,6 @@ class _ApplyHarness(QWidget):
         return True
 
     def _save_reminder_config(self, show_info=True, emit_update=True):
-        return True
-
-    def _save_screen_awareness_config(self, show_info=True, emit_update=True):
         return True
 
     def _save_configured_models(self, emit_update=True):

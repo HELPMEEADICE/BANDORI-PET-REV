@@ -21,8 +21,7 @@ from bandori_core.reminder_core import (
 from bandori_platform.screen_awareness_config import (
     SCREEN_AWARENESS_MODEL_MODE_MAIN,
     clamp_screen_awareness_interval,
-    clamp_screen_awareness_screenshot_width,
-    normalize_screen_awareness_model_mode,
+    normalize_screen_patch,
 )
 from bandori_models.outfit_description_config import (
     OUTFIT_DESCRIPTIONS_KEY,
@@ -594,6 +593,14 @@ def make_user_profile_key(name: str = "", existing_keys=None) -> str:
     return key
 
 
+def normalized_llm_profiles(profiles):
+    by_name = {}
+    for profile in profiles if isinstance(profiles, list) else ():
+        if item := _normalize_llm_api_profile(profile):
+            by_name.setdefault(item["name"], item)
+    return _merge_builtin_llm_api_profiles(list(by_name.values()))
+
+
 def _normalize_user_profile(profile, fallback_key: str = "") -> dict | None:
     if not isinstance(profile, dict):
         return None
@@ -653,15 +660,19 @@ class ConfigManager:
         self._data = dict(DEFAULTS)
         self._loaded_data = copy.deepcopy(self._data)
         self._loaded_from_file = False
+        self._observed_saved_file = False
         cleanup_stale_config_temp_files(self._path)
         self.load()
 
     def load(self):
+        self._load(recover=True)
+
+    def _load(self, *, recover, allow_missing=False):
         loaded = None
         has_action_settings = False
         next_data = dict(DEFAULTS)
         loaded_from_file = False
-        if self._path.exists():
+        if not (recover or allow_missing) or self._path.exists():
             with _config_file_lock(self._path):
                 try:
                     with open(self._path, "r", encoding="utf-8") as f:
@@ -673,14 +684,14 @@ class ConfigManager:
                     for k in DEFAULTS:
                         if k in loaded:
                             next_data[k] = loaded[k]
-                    if bool(loaded.get("desktop_state_awareness_enabled", False)):
-                        next_data["screen_awareness_enabled"] = True
                     if "screen_awareness_display_mode" not in loaded:
                         next_data["screen_awareness_display_mode"] = normalize_display_mode(
                             loaded.get("reminder_display_mode", DEFAULTS["reminder_display_mode"])
                         )
                     loaded_from_file = True
                 except (json.JSONDecodeError, ValueError):
+                    if not recover:
+                        raise
                     self._backup_corrupt_config()
                     loaded = None
                     has_action_settings = False
@@ -741,6 +752,8 @@ class ConfigManager:
             self._data["user_avatar_color"] = BANDORI_PRIMARY
         self._loaded_data = copy.deepcopy(self._data)
         self._loaded_from_file = loaded_from_file
+        if loaded_from_file:
+            self._observed_saved_file = True
 
     def _backup_corrupt_config(self):
         if not self._path.exists():
@@ -820,21 +833,7 @@ class ConfigManager:
         self._data["user_avatar_path"] = profile.get("avatar_path", "")
 
     def _normalize_llm_api_profiles(self):
-        profiles = self._data.get("llm_api_profiles", [])
-        if not isinstance(profiles, list):
-            profiles = []
-        normalized = []
-        seen = set()
-        for profile in profiles:
-            item = _normalize_llm_api_profile(profile)
-            if not item:
-                continue
-            name = item["name"]
-            if not name or name in seen:
-                continue
-            seen.add(name)
-            normalized.append(item)
-        normalized = _merge_builtin_llm_api_profiles(normalized)
+        normalized = normalized_llm_profiles(self._data.get("llm_api_profiles"))
         self._data["llm_api_profiles"] = normalized
         active = str(self._data.get("llm_active_api_profile", "")).strip()
         names = {profile["name"] for profile in normalized}
@@ -917,28 +916,7 @@ class ConfigManager:
             self._data[key] = bool(self._data.get(key, DEFAULTS.get(key, False)))
 
     def _normalize_screen_awareness_settings(self):
-        self._data["screen_awareness_enabled"] = bool(self._data.get("screen_awareness_enabled", False))
-        mode = str(self._data.get("screen_awareness_character_mode", "random_visible") or "random_visible").strip()
-        self._data["screen_awareness_character_mode"] = mode if mode in {"random_visible", "default", "fixed"} else "random_visible"
-        self._data["screen_awareness_interval_minutes"] = clamp_screen_awareness_interval(
-            self._data.get("screen_awareness_interval_minutes", 30)
-        )
-        self._data["screen_awareness_character"] = str(self._data.get("screen_awareness_character", "") or "").strip()
-        self._data["screen_awareness_max_screenshot_width"] = clamp_screen_awareness_screenshot_width(
-            self._data.get("screen_awareness_max_screenshot_width", 1920)
-        )
-        self._data["screen_awareness_model_mode"] = normalize_screen_awareness_model_mode(
-            self._data.get("screen_awareness_model_mode", SCREEN_AWARENESS_MODEL_MODE_MAIN)
-        )
-        self._data["screen_awareness_display_mode"] = normalize_display_mode(
-            self._data.get("screen_awareness_display_mode", DEFAULTS["screen_awareness_display_mode"])
-        )
-        self._data["screen_awareness_include_process_name"] = bool(
-            self._data.get("screen_awareness_include_process_name", True)
-        )
-        self._data["screen_awareness_include_window_title"] = bool(
-            self._data.get("screen_awareness_include_window_title", False)
-        )
+        normalize_screen_patch(self._data)
         for legacy_key in (
             "screen_awareness_vision_api_url",
             "screen_awareness_vision_api_key",
@@ -1011,7 +989,7 @@ class ConfigManager:
             self._data["character"] = first["character"]
             self._data["costume"] = first["costume"]
 
-    def save(self) -> bool:
+    def save(self, *, care_runtime=False, patch=None, merge_profiles=None) -> bool:
         try:
             try:
                 from bandori_core._pet_config import save as save_native
@@ -1020,11 +998,13 @@ class ConfigManager:
                     "The native config backend could not be imported. Run: python tools/build_config.py"
                 ) from exc
             saved = save_native(
-                self._path, DEFAULTS, self._data, self._loaded_data, self._loaded_from_file,
+                self._path, DEFAULTS, (self._data, self._loaded_data, self._loaded_from_file),
+                care_runtime, patch, merge_profiles,
             )
             self._data = saved
             self._loaded_data = copy.deepcopy(saved)
             self._loaded_from_file = True
+            self._observed_saved_file = True
             return True
         except (OSError, ValueError) as exc:
             logging.warning("Config save could not be completed: %s", exc)
@@ -1043,6 +1023,19 @@ class ConfigManager:
 
     def update(self, d: dict):
         self._data.update(d)
+
+    def saved_values(self, keys, *, first_run_defaults=False):
+        """Read committed, normalized values without replacing unrelated local edits."""
+        saved = copy.copy(self)
+        saved._load(recover=False, allow_missing=first_run_defaults and not self._observed_saved_file)
+        if saved._loaded_from_file:
+            self._observed_saved_file = True
+        return {key: saved.get(key) for key in keys}
+
+    def adopt_committed(self, patch: dict):
+        """Accept the main writer's receipt without marking those keys locally dirty."""
+        self._data.update(patch)
+        self._loaded_data.update(copy.deepcopy(patch))
 
     def get_user_profiles(self) -> list[dict]:
         self._normalize_user_profiles()

@@ -3,9 +3,15 @@ import sys
 
 from PySide6.QtCore import QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
 from bandori_core.process_utils import app_base_dir
+
+
+def tray_can_notify(tray) -> bool:
+    # The native macOS status item provides a menu, not a notification transport.
+    return (isinstance(tray, QSystemTrayIcon) and tray.isVisible()
+            and tray.isSystemTrayAvailable() and tray.supportsMessages())
 
 
 def load_tray_icon() -> QIcon:

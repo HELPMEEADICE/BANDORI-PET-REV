@@ -23,7 +23,7 @@ from settings_window.pages.pov import POVPageMixin
 from settings_window.pages.memory import MemoryPageMixin
 from settings_window.pages.memory_album import MemoryAlbumPageMixin
 from settings_window.pages.reminder import ReminderPageMixin
-from settings_window.pages.screen_awareness import ScreenAwarenessPageMixin
+from settings_window.pages.screen_awareness import SCREEN_COMMIT_KEYS, ScreenAwarenessPageMixin
 from settings_window.pages.compact import CompactPageMixin
 from settings_window.pages.chat_integration import ChatIntegrationPageMixin
 from settings_window.pages.companion import CompanionPageMixin
@@ -65,7 +65,7 @@ class SettingsWindow(
 ):
 
     model_selected = Signal(str, str)
-    settings_changed = Signal(dict)
+    settings_changed = Signal(object)  # Keep Python JSON integers intact; QVariantMap narrows to signed i64.
     launch_requested = Signal()
     exit_requested = Signal()
 
@@ -499,6 +499,9 @@ class SettingsWindow(
             return True
 
     def closeEvent(self, event):
+        if getattr(self, "_pending_apply_op", None) is not None:
+            self._pending_apply_op = None
+            self._launched = False
         if self._keep_alive_on_close:
             self._dispose_live2d_preview()
             self._detail_image_pixmap_cache.clear()
@@ -623,11 +626,11 @@ class SettingsWindow(
                 self._show_model_detail()
         # Wait until the first Show has settled before loading/applying a
         # portrait, so it uses the visible window's layout and screen DPR.
-        QTimer.singleShot(0, self._refresh_visible_model_detail_image)
+        QTimer.singleShot(0, self, self._refresh_visible_model_detail_image)
         if not hasattr(self, '_entrance_done'):
             self._entrance_done = True
-            QTimer.singleShot(80, self._play_entrance)
-            QTimer.singleShot(120, lambda: self._animate_indicator(self._current_page))
+            QTimer.singleShot(80, self, self._play_entrance)
+            QTimer.singleShot(120, self, lambda: self._animate_indicator(self._current_page))
 
     def hideEvent(self, event):
         self._model_detail_suspended = True
@@ -3169,7 +3172,6 @@ class SettingsWindow(
             save_step("chat integration", lambda: self._save_chat_integration_config(show_info=False, emit_update=False))
             save_step("tools", lambda: self._save_mcp_computer_config(show_info=False))
             save_step("reminders", lambda: self._save_reminder_config(show_info=False, emit_update=False))
-            save_step("screen awareness", lambda: self._save_screen_awareness_config(show_info=False, emit_update=False))
             save_step("model list", lambda: self._save_configured_models(emit_update=False))
         finally:
             self._defer_config_save = False
@@ -3257,7 +3259,9 @@ class SettingsWindow(
             "models": [dict(item) for item in self._configured_models],
             "model_action_settings": self._cfg.get("model_action_settings", {}) if self._cfg else {},
         }
-        settings.update(self._screen_awareness_settings_data())
+        screen_draft = self._screen_draft() if hasattr(self, "_screen_awareness_enabled") else {}
+        if screen_draft and screen_draft == self._screen_awareness_settings_data():
+            screen_draft = {}
         if compact_reset_pending:
             settings["compact_ai_window_reset_position"] = True
         if self._pet_positions_reset_pending:
@@ -3309,7 +3313,13 @@ class SettingsWindow(
                     parent=self,
                 )
                 return
+        if screen_draft:
+            self._request_screen_save({**settings, **screen_draft}, finish_apply=True)
+            return
         self.settings_changed.emit(settings)
+        self._finish_apply()
+
+    def _finish_apply(self):
         if self._should_emit_model_selection_on_apply():
             self.model_selected.emit(self._current_char, self._selected_costume)
         if self._show_launch:
@@ -3326,9 +3336,28 @@ class SettingsWindow(
         self.launch_requested.connect(lambda: send_line("LAUNCH"))
         self.exit_requested.connect(lambda: send_line("EXIT"))
 
-    def apply_remote_settings(self, data: dict):
-        self._apply_reminder_remote_settings(data)
-        self._apply_screen_awareness_remote_settings(data)
+    def apply_remote_settings(self, data):
+        # A registration replay may arrive *after* a newer ACK through the pipe.
+        # Use the message only as a list of invalidated fields, never as their values.
+        if not self._cfg or not isinstance(data, (dict, list)):
+            return
+        watched = SCREEN_COMMIT_KEYS | {ALARM_CONFIG_KEY, POMODORO_CONFIG_KEY,
+                                        PROACTIVE_COMPANION_CONFIG_KEY, REMINDER_DISPLAY_MODE_KEY}
+        keys = [key for key in data if isinstance(key, str) and key in watched]
+        if not keys:
+            return
+        try:
+            data = self._cfg.saved_values(keys)
+        except (OSError, ValueError) as exc:
+            from bandori_core.process_utils import log_swallowed
+            log_swallowed("settings.read_committed_update", exc)
+            return
+        self._keep_screen_draft = self._screen_awareness_ready() and self._screen_draft() != self._screen_awareness_settings_data()
+        try:
+            self._apply_reminder_remote_settings(data)
+            self._apply_screen_awareness_remote_settings(data)
+        finally:
+            self._keep_screen_draft = False
 
     def _build_side_panel(self):
         panel = self._make_theme_widget(QWidget())
@@ -3483,7 +3512,7 @@ class SettingsWindow(
             }
         """)
 
-    def _save_configured_models(self, emit_update: bool = True) -> bool:
+    def _save_configured_models(self, emit_update: bool = True, *, show_error: bool = True) -> bool:
         if not self._cfg:
             return True
         for item in self._configured_models:
@@ -3503,13 +3532,12 @@ class SettingsWindow(
             try:
                 _require_config_saved(self._cfg)
             except Exception as exc:
-                InfoBar.error(
-                    _tr("SettingsWindow.models_save_failed_title", default="保存失败"),
-                    str(exc),
-                    duration=4000,
-                    position=InfoBarPosition.TOP,
-                    parent=self,
-                )
+                if show_error:
+                    bar = InfoBar.error(
+                        _tr("SettingsWindow.models_save_failed_title", default="保存失败"),
+                        str(exc), duration=-1, position=InfoBarPosition.TOP, parent=self,
+                    )
+                    QTimer.singleShot(4000, bar, bar.close)
                 return False
         if emit_update:
             self.settings_changed.emit({
