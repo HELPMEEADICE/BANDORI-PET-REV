@@ -9,6 +9,15 @@ from settings_window.constants import *
 from settings_window.images import read_scaled_image
 
 
+class _DisclosureButton(QToolButton):
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            event.accept()
+            self.click()
+        else:
+            super().keyPressEvent(event)
+
+
 class DisclosureSection(QWidget):
     """Keep infrequent controls constructed, but out of the everyday reading path."""
 
@@ -18,13 +27,12 @@ class DisclosureSection(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
-        self.toggle = QToolButton(self)
+        self.toggle = _DisclosureButton(self)
         self.toggle.setObjectName("disclosureToggle")
         self.toggle.setText(title)
         self.toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.toggle.setCheckable(True)
         self.toggle.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.toggle.installEventFilter(self)
         layout.addWidget(self.toggle, 0, Qt.AlignmentFlag.AlignLeft)
         self.summary = _wrap_label(BodyLabel(self))
         self.summary.setObjectName("disclosureSummary")
@@ -50,13 +58,6 @@ class DisclosureSection(QWidget):
         self.summary.setText(text)
         self.summary.setVisible(bool(text))
         self.toggle.setAccessibleDescription(text)
-
-    def eventFilter(self, watched, event):
-        if (watched is self.toggle and event.type() == QEvent.Type.KeyPress
-                and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)):
-            self.toggle.click()
-            return True
-        return super().eventFilter(watched, event)
 
 
 class PageRefreshTimer(QTimer):

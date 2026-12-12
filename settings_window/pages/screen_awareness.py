@@ -200,9 +200,9 @@ class ScreenAwarenessPageMixin:
     def _apply_screen_awareness_remote_settings(self, data: dict):
         if not isinstance(data, dict) or not self._cfg:
             return
-        if not any(key in data for key in SCREEN_AWARENESS_CONFIG_KEYS):
+        patch = {key: data[key] for key in (*SCREEN_AWARENESS_CONFIG_KEYS, *SCREEN_RECEIVER_KEYS) if key in data}
+        if not patch:
             return
-        patch = {key: data[key] for key in SCREEN_AWARENESS_CONFIG_KEYS if key in data}
         if (
             "screen_awareness_interval_minutes" in data
             and PROACTIVE_CARE_POLICY_CONFIG_KEY not in data
@@ -216,6 +216,8 @@ class ScreenAwarenessPageMixin:
             patch[PROACTIVE_CARE_POLICY_CONFIG_KEY] = policy
         self._cfg.adopt_committed(patch)
         self._load_screen_awareness_controls()
+        if getattr(self, "_keep_screen_draft", False):
+            self._update_screen_summary()
 
     def _fill_screen_awareness_character_combo(self, mode: str = "random_visible", selected: str = ""):
         combo = self._screen_awareness_character
@@ -312,21 +314,26 @@ class ScreenAwarenessPageMixin:
             PROACTIVE_CARE_POLICY_CONFIG_KEY: self._care_policy_draft(),
         }
 
-    def _request_screen_save(self, data, *, after=None, failed=None, test=False, finish_apply=False):
+    def _request_screen_save(self, data, *, after=None, failed=None, test=False, finish_apply=False,
+                             import_op=None, unknown=None):
         normalize_screen_patch(data)
-        if getattr(self, "_care_draft_timer", None):
+        if (not import_op or PROACTIVE_CARE_POLICY_CONFIG_KEY in data) and getattr(self, "_care_draft_timer", None):
             self._care_draft_timer.stop()
-        op = uuid.uuid4().hex
+        op = import_op or uuid.uuid4().hex
         pending = self.__dict__.setdefault("_screen_submissions", {})
         if getattr(self, "_pending_apply_op", None) is not None and not finish_apply:
             self._launched = False
         self._pending_apply_op = op if finish_apply else None
-        pending[op] = ({k: v for k, v in data.items() if k in SCREEN_COMMIT_KEYS}, after, failed, finish_apply)
+        keys = data.keys() if import_op else SCREEN_COMMIT_KEYS.intersection(data)
+        pending[op] = ({k: data[k] for k in keys}, after, failed, finish_apply)
 
         def check(index):
             if op not in pending:
                 return
             if index == len(_RECEIPT_DELAYS_MS) - 1:
+                if unknown:
+                    unknown()  # Keep this receipt live. A timeout does not prove rejection.
+                    return
                 self.accept_screen_receipt({"operation": op, "accepted": False, "reason": "timeout"})
                 return
             send = getattr(self, "_ipc_output", None)
@@ -341,6 +348,8 @@ class ScreenAwarenessPageMixin:
             QTimer.singleShot(_RECEIPT_DELAYS_MS[0], self, lambda: check(0))
 
     def accept_screen_receipt(self, receipt):
+        if not isinstance(receipt.get("accepted"), bool):
+            return
         entry = getattr(self, "_screen_submissions", {}).pop(receipt.get("operation"), None)
         if entry is None:
             return
@@ -351,7 +360,7 @@ class ScreenAwarenessPageMixin:
         if not receipt.get("accepted"):
             if finish_apply and not current_apply:
                 return
-            reason = receipt.get("reason", "save_failed")
+            reason = receipt.get("reason", "rejected" if receipt["operation"].startswith("import:") else "save_failed")
             if failed:
                 failed(reason)
             else:
@@ -366,6 +375,9 @@ class ScreenAwarenessPageMixin:
         versions = self.__dict__.setdefault("_screen_versions", {})
         patch = {key: value for key, value in patch.items() if version >= versions.get(key, (0, 0))}
         versions.update(dict.fromkeys(patch, version))
+        if receipt["operation"].startswith("import:"):
+            after(patch.keys())  # Import reads accepted values, including writer-private profile fields.
+            return
         if PROACTIVE_CARE_POLICY_CONFIG_KEY in patch:
             patch[PROACTIVE_CARE_POLICY_CONFIG_KEY] = {
                 **self._cfg.get(PROACTIVE_CARE_POLICY_CONFIG_KEY, {}), **patch[PROACTIVE_CARE_POLICY_CONFIG_KEY]}

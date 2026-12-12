@@ -1,13 +1,15 @@
 import ctypes
 import os
+import sqlite3
 import sys
 import time
+from dataclasses import dataclass, field
 from typing import NamedTuple
 
 if sys.platform == "win32":
     import ctypes.wintypes
 
-from PySide6.QtCore import QEvent, QEasingCurve, QObject, QPoint, QPropertyAnimation, Qt, QTimer, Signal, QRect, QRectF
+from PySide6.QtCore import QEvent, QEasingCurve, QObject, QPoint, QPropertyAnimation, Qt, QThread, QTimer, Signal, Slot, SIGNAL, SLOT, QRect, QRectF
 from PySide6.QtGui import QColor, QKeyEvent, QPainter, QPainterPath, QPen, QBrush
 from PySide6.QtWidgets import (
     QApplication,
@@ -35,6 +37,9 @@ from bandori_core.emotion_behavior import emotion_tts_rate, infer_emotion_behavi
 from bandori_llm.llm_api_compat import chat_completions_api_url, use_responses_api
 from bandori_llm.llm_error_hints import format_llm_error_message
 from bandori_chat.chat_config_snapshots import (
+    CHAT_TOOL_CONFIG_KEYS,
+    COMMON_TOOL_CONFIG_KEYS,
+    TTS_CONFIG_KEYS,
     memory_extraction_api_config,
     tool_config_snapshot,
     tts_config_snapshot,
@@ -53,6 +58,8 @@ from bandori_audio.tts_realtime import TTSInput
 from chat_window.chat_window_base import ChatWindowMixin
 _TTS_AVAILABLE = True
 
+from bandori_core.character_persona_manager import CHARACTER_PERSONA_ACTIVE_KEY, CHARACTER_PERSONA_PRESETS_KEY
+from bandori_models.outfit_description_config import OUTFIT_DESCRIPTIONS_KEY, OUTFIT_RECOGNITION_ENABLED_KEY
 from bandori_core.database_manager import DatabaseManager
 from bandori_core.i18n_manager import tr as _tr
 from bandori_core.relationship_memory import (
@@ -76,12 +83,38 @@ else:
     macos_patch = None
 
 
+# Content and receivers belong to the same commit. Workers still receive only their own fields.
+_TURN_CONFIG_KEYS = frozenset((
+    *CHAT_TOOL_CONFIG_KEYS, *COMMON_TOOL_CONFIG_KEYS, *TTS_CONFIG_KEYS,
+    "llm_api_mode", "llm_enable_thinking", "llm_web_search_show_sources", "tts_enabled",
+    "emotion_behavior_enabled",
+    "llm_compact_history_message_limit", "chat_integration_enabled", "chat_integration_include_context",
+    "llm_custom_system_prompt_enabled", "llm_custom_system_prompt", "pov_custom_prompt",
+    CHARACTER_PERSONA_ACTIVE_KEY, CHARACTER_PERSONA_PRESETS_KEY,
+    "models", "character", "costume", OUTFIT_DESCRIPTIONS_KEY, OUTFIT_RECOGNITION_ENABLED_KEY,
+))
+
+
 class _ScreenAssistant(NamedTuple):
     request: int
     identity: tuple[str, str, int]
     text: str
     tail: int | None
     reused_empty: bool
+
+
+@dataclass(eq=False, slots=True)
+class _ReplyTurn:
+    # Keyed by the originating worker (one worker per generation). Only stream buffers change.
+    target: tuple[str, str, int]
+    config: dict
+    user_text: str
+    message_id: int
+    text: str = ""
+    reasoning: str = ""
+    action_tail: str = ""
+    actions: list[str] = field(default_factory=list)
+    speech_filter: TTSStreamText | None = None
 
 
 def _color_from_config(value: str, alpha: int) -> QColor:
@@ -207,34 +240,32 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
         self._cfg = config_manager
         self._db = DatabaseManager()
         self._assign_legacy_chat_history()
-        self._worker = None
+        self._worker = None  # The request attached to this view, not necessarily the only pending result.
+        self._turns = {}
+        self._reply_output_target = None
         self._cancelled_workers = []
         self._close_waiting_for_workers = False
-        self._memory_workers: list[NonStreamWorker] = []
-        self._memory_generation = 0
+        self._delete_after_close = False
+        self._memory_workers = {}  # Worker lives until QThread.finished(); None means its business receipt was consumed.
         self._conv_id: int | None = None
         self._chat_user_key = user_key_from_config(self._cfg)
         self.presentation_mode = "manual"
         self._display_token = 0
+        self._display_origin = None  # Belongs to the output, not its TTL or a particular composer mode.
         self._bubble_token = None
         self._pending_assistant = None
         self._parked_drafts = {}
+        self._draft_origin = None  # Proactive reply's (user, character, conversation), independent of mode.
         self._history = []
         self._last_user_text = ""
-        self._last_user_message_id: int | None = None
-        self._stream_text = ""
-        self._thinking_text = ""
-        self._stream_output_dirty = False
         self._stream_output_timer = QTimer(self)
         self._stream_output_timer.setSingleShot(True)
         self._stream_output_timer.setInterval(40)
         self._stream_output_timer.timeout.connect(self._flush_stream_output)
-        self._current_response_actions: list[str] = []
-        self._action_tag_stream_buffer = ""
         self._tts_worker = None
         self._tts_input: TTSInput | None = None
-        self._tts_text_filter = TTSStreamText()
         self._tts_generation = 0
+        self._tts_target = None
         self._tts_playing_character = ""
         self._tts_player = TTSPlayer(self)
         self._tts_player.mouth_pose_changed.connect(self._on_tts_mouth_pose_changed)
@@ -589,13 +620,41 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
         delay = _auto_hide_seconds_from_config(value)
         return max(12, delay) if self.presentation_mode == "ephemeral_reply" else delay
 
+    def _show_composer(self, mode):
+        if self.presentation_mode == "passive_bubble":
+            key = self._display_origin
+            if key is None or key != self._current_draft_context():
+                self._end_temporary()
+                return
+            entry = self._pending_assistant
+            if self.isVisible() and (entry is None or not entry.reused_empty):
+                self._restore_parked_draft(key, allow_unfilled=True)
+        elif self._draft_origin is not None:
+            self._keep_owned_draft(self._current_draft_context())
+        self._bubble_token = None
+        self._stop_fade()
+        self.setWindowOpacity(1)
+        self.presentation_mode = mode
+        self._input_shell.show()
+        self.setMinimumHeight(96)
+        self.refresh_theme()
+
+    def apply_compact_setting(self, enabled):
+        if enabled:
+            if self.presentation_mode != "manual":
+                self._show_composer("manual")
+            if not self.auto_hide_enabled():
+                self.show()
+        elif self.presentation_mode == "manual":
+            if self.isVisible() and (self._input.toPlainText() or self._worker or self._pending_assistant):
+                self._show_composer("ephemeral_reply")
+            else:
+                self.hide()
+
     def reveal(self):
         """Show the window (fading in) and restart the idle countdown."""
         if self.presentation_mode == "passive_bubble" and self._cfg.get("compact_ai_window_enabled"):
-            self.presentation_mode = "manual"
-            self._input_shell.show()
-            self.setMinimumHeight(96)
-            self.refresh_theme()
+            self._show_composer("manual")
         if not self.isVisible():
             if self.auto_hide_enabled() and self._fade_supported():
                 self.setWindowOpacity(0.0)
@@ -741,10 +800,14 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
         composer = 0 if self._input_shell.isHidden() else self._input_shell.height() + spacing
         return self._target_output_height() + composer + margins.top() + margins.bottom()
 
-    def _set_output_text(self, text: str, animated: bool = True):
+    def _set_output_text(self, text: str, animated: bool = True, *, origin=None, reply_target=None):
         self._clear_timer.stop()
         self._display_token += 1
         self._bubble_token = None
+        self._display_origin = origin
+        self._reply_output_target = reply_target
+        if not self._input.toPlainText():
+            self._draft_origin = None
         self._output.setPlainText(text)
         self._update_output_height(animated=animated)
 
@@ -922,6 +985,10 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
+        if self.presentation_mode == "manual":
+            self._sync_manual_draft()
+        elif self._draft_origin is not None:
+            self._keep_owned_draft(self._current_draft_context())
         self._apply_windows_frameless_fix()
         if macos_patch is not None:
             QTimer.singleShot(0, lambda: macos_patch.apply_floating_tool_window_polish(self, join_all_spaces=True))
@@ -957,38 +1024,63 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
             return
         if self.presentation_mode != "manual":
             self._end_temporary()
+        elif self._draft_origin is not None:
+            self._park_composer_draft(self._draft_origin)
         self._pending_assistant = None
         self._reset_tts()
-        self._memory_generation += 1
         self._character = character
         self._conv_id = None
-        self._last_user_message_id = None
         self._history.clear()
         self._stream_output_timer.stop()
-        self._stream_output_dirty = False
         self._external_stream_text = ""
         self._set_output_text("", animated=False)
         self._load_last_conversation()
+        if self.isVisible() and self.presentation_mode == "manual":
+            self._sync_manual_draft()
 
     def _load_last_conversation(self):
-        self._history = []
-        self._conv_id = None
         last = self._db.get_last_conversation(self._character, self._chat_user_key)
-        if not last:
+        self._load_conversation(last["id"] if last else None)
+
+    def _load_conversation(self, conversation):
+        self._conv_id = conversation
+        self._history = []
+        self._bind_reply_view((self._chat_user_key, self._character, conversation))
+        if conversation is None:
             return
-        self._conv_id = last["id"]
         history_limit = normalize_history_message_limit(
             self._cfg.get("llm_compact_history_message_limit", 12),
             12,
         )
         query_limit = history_message_query_limit(history_limit, 12)
-        for message in self._db.get_messages(self._conv_id, limit=query_limit):
+        messages = self._db.get_messages(conversation, limit=query_limit)
+        for message in messages:
             role = message.get("role", "")
             if role not in {"user", "assistant"}:
                 continue
             content = str(message.get("content", "") or "").strip()
             if content:
                 self._history.append({"role": role, "content": content})
+
+    def _pending_worker_for(self, target):
+        return next((w for w, turn in self._turns.items() if turn.target == target), None)
+
+    def _bind_reply_view(self, target):
+        # Detach presentation, not persistence. A returning view may reattach its own generation.
+        active = self._pending_worker_for(target)
+        if active is not self._worker:
+            previous = self._turns.get(self._worker)
+            if previous is not None:
+                previous.speech_filter = None
+            self._stream_output_timer.stop()
+            self._worker = active
+            self._set_busy(active is not None)
+        if self._tts_target is not None and self._tts_target != target:
+            self._reset_tts()
+        if self._reply_output_target is not None and self._reply_output_target != target:
+            self._set_output_text("")
+            self._last_user_text = ""
+
 
     def _ensure_conversation(self) -> int:
         if self._conv_id is None:
@@ -1006,6 +1098,10 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
 
     def _draft_activity(self):
         if self._input.toPlainText():
+            if self._draft_origin is None and self.presentation_mode != "passive_bubble":
+                self._draft_origin = self._display_origin
+                if self._draft_origin is None and self.presentation_mode == "ephemeral_reply":
+                    self._draft_origin = self._chat_user_key, self._character, self._conv_id
             self._bubble_token = None
             self._stop_fade()
             self.setWindowOpacity(1)
@@ -1033,13 +1129,7 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
 
     def _end_temporary(self):
         if self.presentation_mode == "ephemeral_reply":
-            draft = self._input.toPlainText()
-            if draft:
-                key = self._chat_user_key, self._character, self._conv_id
-                entry = self._pending_assistant
-                unfilled = entry is not None and entry.identity == key and entry.tail is None
-                self._parked_drafts[key] = draft, unfilled
-                self._input.clear()
+            self._park_composer_draft(self._draft_origin or (self._chat_user_key, self._character, self._conv_id))
         self._stop_fade()
         self.hide()
         self.setWindowOpacity(1)
@@ -1051,32 +1141,98 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
         self.refresh_theme()
         self._set_output_text("", animated=False)
 
-    def _restore_parked_draft(self):
-        draft = self._parked_drafts.pop((self._chat_user_key, self._character, self._conv_id), None)
-        if draft is not None:
+    def _park_composer_draft(self, key):
+        text = self._input.toPlainText()
+        if text:
+            entry = self._pending_assistant
+            unfilled = entry is not None and entry.identity == key and entry.tail is None
+            self._parked_drafts[key] = text, unfilled
+        self._clear_composer()
+
+    def _clear_composer(self):
+        self._draft_origin = None
+        self._input.clear()
+
+    def _current_draft_context(self):
+        return self._draft_authority(CHAT_TOOL_CONFIG_KEYS)[0]
+
+    def _draft_authority(self, keys):
+        # Settings can commit a different user or receiver before the owner sees IPC.
+        try:
+            saved = self._cfg.saved_values(keys)
+            user = user_key_from_config(saved)
+            last = self._db.get_last_conversation(self._character, user)
+            if last:
+                return (user, self._character, last["id"]), saved
+            entry = self._pending_assistant
+            if (entry is not None and entry.tail is None and entry.identity[:2] == (user, self._character)
+                    and self._db.is_current_empty_conversation(entry.identity[2], self._character, user)):
+                return entry.identity, saved  # Send must still pass the atomic history repair.
+            return (user, self._character, None), saved
+        except (OSError, ValueError, TypeError, OverflowError, RecursionError, sqlite3.Error):
+            return None, None
+
+    def _keep_owned_draft(self, current):
+        origin = self._draft_origin
+        valid = origin is None or origin == current == (self._chat_user_key, self._character, self._conv_id)
+        if not valid:
+            self._park_composer_draft(origin)
+            self._pending_assistant = None
+        if self._display_origin is not None and self._display_origin != current:
+            self._set_output_text("")
+            self._pending_assistant = None
+        return valid
+
+    def _restore_parked_draft(self, key, *, allow_unfilled):
+        draft = self._parked_drafts.get(key)
+        if draft is not None and (allow_unfilled or not draft[1]):
+            del self._parked_drafts[key]
+            self._draft_origin = key
             self._input.setPlainText(draft[0])
+
+    def _sync_manual_draft(self):
+        if (self._display_origin is None and self._draft_origin is None and not self._parked_drafts
+                and not self._turns and self._tts_target is None and self._reply_output_target is None):
+            return
+        current = self._current_draft_context()
+        self._keep_owned_draft(current)
+        if current is None:
+            self._bind_reply_view(None)
+            return
+        user, _, conversation = current
+        if current != (self._chat_user_key, self._character, self._conv_id):
+            self._chat_user_key = user
+            try:
+                self._load_conversation(conversation)
+            except sqlite3.Error:
+                return
+        else:
+            self._bind_reply_view(current)
+        if not self._input.toPlainText():
+            self._restore_parked_draft(current, allow_unfilled=False)
 
     def _open_bubble_reply(self):
         entry = self._pending_assistant
         if entry is not None and entry.reused_empty and not self._save_pending_assistant(entry):
             # Don't release a parked draft before its exact conversation has been claimed.
             return
-        self._bubble_token = None
-        self.presentation_mode = "manual" if self._cfg.get("compact_ai_window_enabled") else "ephemeral_reply"
-        self._input_shell.show()
-        self._restore_parked_draft()
-        self.setMinimumHeight(96)
-        self.refresh_theme()
+        self._show_composer("manual" if self._cfg.get("compact_ai_window_enabled") else "ephemeral_reply")
         self.activateWindow()
         self._input.setFocus(Qt.FocusReason.MouseFocusReason)
         self.note_activity()
 
     def invalidate_screen_history(self):
+        if self._chat_user_key != user_key_from_config(self._cfg):
+            self._bind_reply_view(None)
         if self.presentation_mode != "manual":
             self._end_temporary()
-        elif self._bubble_token is not None:
+        elif self._display_origin is not None:
             self._set_output_text("")
+        if self._pending_assistant is not None and self._draft_origin == self._pending_assistant.identity:
+            self._park_composer_draft(self._draft_origin)
         self._pending_assistant = None
+        if self.isVisible() and self.presentation_mode == "manual":
+            self._sync_manual_draft()
 
     def present_screen(self, ctx, text, position):
         if self.screen_busy() or user_key_from_config(self._cfg) != ctx["user_key"] or self._character != ctx["character"]:
@@ -1109,7 +1265,8 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
             self._input_shell.hide()
             self.setMinimumHeight(0)
             self.refresh_theme()
-        self._set_output_text(text, animated=False)
+        entry = _ScreenAssistant(ctx["request"], (ctx["user_key"], ctx["character"], conv), text, tail, reused_empty)
+        self._set_output_text(text, animated=False, origin=entry.identity)
         position()
         self._stop_fade()
         self.setWindowOpacity(1)
@@ -1119,16 +1276,17 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
         self._auto_hide_timer.stop()
         self._bubble_token = self._display_token
         self._arm_bubble_timer(self._bubble_token)
-        entry = _ScreenAssistant(ctx["request"], (self._chat_user_key, self._character, conv), text, tail, reused_empty)
         self._pending_assistant = entry
         if self._save_pending_assistant(entry):
             return "presented"
-        return "changed" if reused_empty and self._pending_assistant is None else "history_failed"
+        # Only a still-pending, repairable line counts as a visible presentation.
+        return "history_failed" if self._pending_assistant is entry else "changed"
 
     def _discard_conflicting_assistant(self, entry):
         self._pending_assistant = None
-        if entry.reused_empty:
+        if self._display_origin == entry.identity:
             self.invalidate_screen_history()
+        if entry.reused_empty:
             self._parked_drafts.pop(entry.identity, None)
         self._load_last_conversation()
 
@@ -1254,27 +1412,29 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
         text = self._input.toPlainText().strip()
         if not text:
             return
+        config = self._cfg
+        if self._draft_origin is not None:
+            current, config = self._draft_authority(_TURN_CONFIG_KEYS)
+            if not self._keep_owned_draft(current):
+                return
+            if user_key_from_config(self._cfg) != self._draft_origin[0]:
+                return  # Local commands act on the live user's settings and memory.
         if is_interrupt_command(text):
             self._interrupt_generation()
             return
         if text.lower() == "@clear":
             self._pending_assistant = None
-            self._input.clear()
+            self._clear_composer()
             self._clear_timer.stop()
             self._external_stream_text = ""
-            self._stream_text = ""
-            self._thinking_text = ""
+            turn = self._turns.get(self._worker)
+            if turn is not None:
+                turn.text = turn.reasoning = turn.action_tail = ""
+                turn.actions.clear()
             self._stream_output_timer.stop()
-            self._stream_output_dirty = False
-            self._current_response_actions = []
-            self._action_tag_stream_buffer = ""
             self._set_output_text("")
             return
-        if self._worker is not None:
-            self._input.setPlaceholderText(_tr("CompactAIWindow.input_busy_stop", default="正在回复，输入 @stop 或 @停止 中断"))
-            return
-
-        if self._cfg:
+        if self._cfg and self._draft_origin is None and self._worker is None:
             self._cfg.load()
             next_user_key = user_key_from_config(self._cfg)
             if next_user_key != self._chat_user_key:
@@ -1283,51 +1443,53 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
                     return  # The draft belongs to the previous identity.
                 self._chat_user_key = next_user_key
                 self._load_last_conversation()
-        if not self._repair_before_reply():
+        target = (self._chat_user_key, self._character, self._conv_id)
+        if self._worker is not None or self._pending_worker_for(target) is not None:
+            self._input.setPlaceholderText(_tr("CompactAIWindow.input_busy_stop", default="正在回复，输入 @stop 或 @停止 中断"))
             return
         if self._handle_local_memory_command(text):
             return
-        api_url = self._cfg.get("llm_api_url", "") if self._cfg else ""
-        api_key = self._cfg.get("llm_api_key", "") if self._cfg else ""
-        model_id = self._cfg.get("llm_model_id", "") if self._cfg else ""
+        api_url = config.get("llm_api_url", "") if config else ""
+        api_key = config.get("llm_api_key", "") if config else ""
+        model_id = config.get("llm_model_id", "") if config else ""
         if not api_url or not api_key or not model_id:
             self._set_output_text(_tr("CompactAIWindow.llm_not_configured"))
             return
+        if not self._repair_before_reply():
+            return
 
         self._bubble_token = None
-        self._input.clear()
+        self._clear_composer()
         if self.presentation_mode == "ephemeral_reply":
             self._input.clearFocus()
         self._reset_tts()
+        if config is self._cfg:
+            config = {key: config.get(key) for key in _TURN_CONFIG_KEYS}
         conv_id = self._ensure_conversation()
-        self._last_user_message_id = self._db.add_message(conv_id, "user", text)
+        message_id = self._db.add_message(conv_id, "user", text)
+        turn = _ReplyTurn((self._chat_user_key, self._character, conv_id), config, text, message_id)
         self._history.append({"role": "user", "content": text})
         history_limit = normalize_history_message_limit(
-            self._cfg.get("llm_compact_history_message_limit", 12),
+            config.get("llm_compact_history_message_limit", 12),
             12,
         )
         if history_limit:
             self._history = self._history[-history_limit:]
         self._last_user_text = text
-        self._stream_text = ""
-        self._thinking_text = ""
         self._stream_output_timer.stop()
-        self._stream_output_dirty = False
-        self._current_response_actions = []
-        self._action_tag_stream_buffer = ""
-        self._set_output_text("...")
+        self._set_output_text("...", reply_target=turn.target)
         self._set_busy(True)
 
-        messages = self._build_messages()
-        enable_thinking = self._cfg.get("llm_enable_thinking", None) if self._cfg else None
+        messages = self._build_messages(config)
+        enable_thinking = config.get("llm_enable_thinking")
         tool_config = tool_config_snapshot(
-            self._cfg,
+            config,
             include_chat_keys=True,
             latest_user_text=text,
         )
-        web_search = bool(self._cfg.get("llm_web_search_enabled", False)) if self._cfg else False
-        show_sources = bool(self._cfg.get("llm_web_search_show_sources", True)) if self._cfg else True
-        if self._use_responses_api(api_url):
+        web_search = bool(config.get("llm_web_search_enabled", False))
+        show_sources = bool(config.get("llm_web_search_show_sources", True))
+        if use_responses_api(config, api_url):
             self._worker = ResponsesStreamWorker(
                 api_url,
                 api_key,
@@ -1351,26 +1513,29 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
                 show_search_sources=show_sources,
                 tool_config=tool_config,
             )
-        self._worker.chunk_received.connect(self._on_chunk_received)
-        self._worker.finished.connect(self._on_response_finished)
-        self._worker.error.connect(self._on_response_error)
+        self._turns[self._worker] = turn
+        self._worker.chunk_received.connect(self._on_chunk_received, Qt.ConnectionType.QueuedConnection)
+        self._worker.finished.connect(self._on_response_finished, Qt.ConnectionType.QueuedConnection)
+        self._worker.error.connect(self._on_response_error, Qt.ConnectionType.QueuedConnection)
         self._worker.start()
 
-    def _build_messages(self) -> list[dict]:
-        system_prompt = build_system_prompt(self._character, self._cfg)
+    def _build_messages(self, config=None) -> list[dict]:
+        if config is None:
+            config = self._cfg  # Standalone estimates use the current window settings.
+        system_prompt = build_system_prompt(self._character, config)
         dynamic_context = build_relationship_context(
             self._db,
             self._character,
-            self._user_memory_key(),
-            self._display_user_name(),
+            user_key_from_config(config),
+            str(config.get("user_name", "") or "").strip(),
         )
-        if self._cfg and self._cfg.get("chat_integration_enabled", False) and self._cfg.get("chat_integration_include_context", True):
+        if config.get("chat_integration_enabled", False) and config.get("chat_integration_include_context", True):
             external_context = self._db.external_chat_context_text()
             if external_context:
                 dynamic_context += "\n\n" + external_context
         messages = [{"role": "system", "content": system_prompt}]
         history_limit = normalize_history_message_limit(
-            self._cfg.get("llm_compact_history_message_limit", 12),
+            config.get("llm_compact_history_message_limit", 12),
             12,
         )
         query_limit = history_message_query_limit(history_limit, 12)
@@ -1477,92 +1642,102 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
     def _use_responses_api(self, api_url: str = "") -> bool:
         return use_responses_api(self._cfg, api_url)
 
-    def _chat_completions_api_url(self, api_url: str) -> str:
-        return chat_completions_api_url(api_url)
-
+    @Slot(str, str)
     def _on_chunk_received(self, text: str, reasoning: str):
-        if self.sender() is not self._worker:
+        worker = self.sender()
+        turn = self._turns.get(worker)
+        if turn is None:
             return
-        if reasoning:
-            self._thinking_text += reasoning
-        chunk_actions, self._action_tag_stream_buffer = consume_stream_action_tags(
-            self._action_tag_stream_buffer,
-            text,
-        )
-        if chunk_actions:
-            self._current_response_actions.extend(
-                action for action in chunk_actions
-                if action not in self._current_response_actions
-            )
-        self._stream_tts_text(text)
+        turn.reasoning += reasoning
+        actions, turn.action_tail = consume_stream_action_tags(turn.action_tail, text)
+        turn.actions.extend(action for action in actions if action not in turn.actions)
         clean = strip_action_tags(text)
-        if not clean:
-            return
-        self._stream_text += clean
-        self._stream_output_dirty = True
-        if not self._stream_output_timer.isActive():
-            self._stream_output_timer.start()
+        turn.text += clean
+        if worker is self._worker:
+            self._stream_tts_text(text, turn)
+            if clean and not self._stream_output_timer.isActive():
+                self._stream_output_timer.start()
 
     def _flush_stream_output(self):
-        if not self._stream_output_dirty:
-            return
-        self._stream_output_dirty = False
-        self._set_output_text(self._stream_text)
-        self._scroll_output_to_bottom()
+        turn = self._turns.get(self._worker)
+        if turn is not None and turn.text:
+            self._set_output_text(turn.text, reply_target=turn.target)
+            self._scroll_output_to_bottom()
 
+    def _terminal_target_exists(self, conversation) -> bool | None:
+        try:
+            return self._db.conversation_exists(conversation)
+        except sqlite3.DatabaseError:
+            # A failed read is not proof of deletion. Keep the view bound, but don't publish this result.
+            return None
+
+    def _commit_reply(self, worker, turn, clean, reasoning):
+        conversation = turn.target[2]
+        if not clean:
+            # No assistant insert to enforce its FK. An empty live conversation is still valid.
+            return self._terminal_target_exists(conversation)
+        usage = getattr(worker, "token_usage", None)
+        try:
+            self._db.add_message(conversation, "assistant", clean, strip_action_tags(reasoning or turn.reasoning),
+                                 tool_trace={"llm_usage": usage} if usage else None)
+        except sqlite3.IntegrityError as exc:
+            if exc.sqlite_errorname != "SQLITE_CONSTRAINT_FOREIGNKEY":
+                raise
+            return False
+        return True
+
+    @Slot(str, str, list)
     def _on_response_finished(self, full_text: str, reasoning_text: str, actions: list):
-        if self.sender() is not self._worker:
+        worker = self.sender()
+        turn = self._turns.pop(worker, None)
+        if turn is None:
             return
-        acts = merged_action_tags(
-            self._current_response_actions,
-            parse_action_tags(self._action_tag_stream_buffer + full_text),
-        )
-        self._action_tag_stream_buffer = ""
-        clean = strip_action_tags(full_text)
-        self._stream_output_timer.stop()
-        self._stream_output_dirty = False
-        reasoning_clean = strip_action_tags(reasoning_text or self._thinking_text)
-        behavior = infer_emotion_behavior(full_text, acts)
-        if behavior and (not self._cfg or self._cfg.get("emotion_behavior_enabled", True)):
-            publish_emotion_behavior(self._character, behavior)
-        self._current_tts_rate = emotion_tts_rate(full_text, acts)
-        text_input = self._tts_input
-        self._tts_input = None
-        if text_input is not None:
-            text_input.finish(self._current_tts_rate, final_text=self._clean_tts_payload(clean))
-        if clean:
-            self._stream_text = clean
-            self._set_output_text(clean)
-            self._history.append({"role": "assistant", "content": clean})
-            history_limit = normalize_history_message_limit(
-                self._cfg.get("llm_compact_history_message_limit", 12),
-                12,
-            )
-            if history_limit:
-                self._history = self._history[-history_limit:]
-            usage = getattr(self._worker, "token_usage", None)
-            tool_trace = {"llm_usage": usage} if usage else None
-            self._db.add_message(
-                self._ensure_conversation(),
-                "assistant",
-                clean,
-                reasoning_clean,
-                tool_trace=tool_trace,
-            )
-            if text_input is None:
-                self._speak_tts_text(clean, self._character)
-        self._apply_relationship_update(clean, acts)
-        for action in acts:
-            self.action_triggered.emit(action)
-        self._stream_text = ""
-        self._thinking_text = ""
-        self._current_response_actions = []
+        target_exists = None
+        try:
+            acts = merged_action_tags(turn.actions, parse_action_tags(turn.action_tail + full_text))
+            clean = strip_action_tags(full_text)
+            target_exists = self._commit_reply(worker, turn, clean, reasoning_text)
+            if not target_exists:
+                return
+            self._apply_relationship_update(turn, clean, acts)
+            if worker is not self._worker:
+                return
+            character = turn.target[1]
+            rate = emotion_tts_rate(full_text, acts)
+            text_input = self._tts_input
+            self._tts_input = None
+            if text_input is not None:
+                text_input.finish(rate, final_text=self._clean_tts_payload(clean))
+            if clean:
+                self._set_output_text(clean, reply_target=turn.target)
+                self._history.append({"role": "assistant", "content": clean})
+                limit = normalize_history_message_limit(turn.config.get("llm_compact_history_message_limit", 12), 12)
+                if limit:
+                    self._history = self._history[-limit:]
+                if text_input is None:
+                    self._speak_tts_text(clean, turn, rate)
+            behavior = infer_emotion_behavior(full_text, acts)
+            if behavior and turn.config.get("emotion_behavior_enabled", True):
+                publish_emotion_behavior(character, behavior)
+            for action in acts:
+                if worker is self._worker:
+                    self.action_triggered.emit(action)
+        finally:
+            self._finish_reply_view(worker, target_exists)
+
+    def _finish_reply_view(self, worker, target_exists: bool | None, *, model_error=False):
+        if worker is not self._worker:
+            return
+        if target_exists is False:
+            self._load_conversation(None)
+            return
+        if model_error or target_exists is None:
+            # Only verified model errors may drain already queued playback.
+            self._reset_tts(stop_player=target_exists is None)
         self._worker = None
+        self._stream_output_timer.stop()
         self._set_busy(False)
         self._after_reply()
-
-    def _display_user_name(self) -> str:
-        return str(self._cfg.get("user_name", "") or "").strip() if self._cfg else ""
 
     def _set_relationship_value_text(self, field: str, text: str):
         text = text.strip()
@@ -1606,11 +1781,11 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
             token_usage_resolver=self._current_token_usage_stats,
         ) if self._cfg else None
         if command_result is not None:
-            self._input.clear()
+            self._clear_composer()
             self._set_output_text(command_result["message"])
             return True
         if lowered in {"@memory", "/memory", "@记忆", "/记忆"}:
-            self._input.clear()
+            self._clear_composer()
             self._set_output_text(format_character_status(
                 self._db,
                 self._character,
@@ -1620,7 +1795,7 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
             ))
             return True
         if lowered in {"@status", "/status", "@状态", "/状态"}:
-            self._input.clear()
+            self._clear_composer()
             self._set_output_text(format_character_status(
                 self._db,
                 self._character,
@@ -1631,7 +1806,7 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
             return True
         for prefix in ("@remember ", "/remember ", "@记住 ", "/记住 "):
             if stripped.startswith(prefix):
-                self._input.clear()
+                self._clear_composer()
                 content = stripped[len(prefix):].strip()
                 if not content:
                     self._set_output_text(_tr("ChatWindow.memory_remember_hint", "要记住什么？可以输入 @记住 你的内容。"))
@@ -1657,7 +1832,7 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
                 return True
         for prefix in ("@forget ", "/forget ", "@忘记 ", "/忘记 "):
             if stripped.startswith(prefix):
-                self._input.clear()
+                self._clear_composer()
                 query = stripped[len(prefix):].strip()
                 if not query:
                     self._set_output_text(_tr("ChatWindow.memory_forget_hint", "要忘记哪条记忆？可以输入 @忘记 关键词。"))
@@ -1671,40 +1846,30 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
                 return True
         for prefix in ("@好感度 ", "/好感度 ", "@affection ", "/affection "):
             if stripped.startswith(prefix):
-                self._input.clear()
+                self._clear_composer()
                 self._set_relationship_value_text("affection", stripped[len(prefix):])
                 return True
         for prefix in ("@信任 ", "/信任 ", "@trust ", "/trust "):
             if stripped.startswith(prefix):
-                self._input.clear()
+                self._clear_composer()
                 self._set_relationship_value_text("trust", stripped[len(prefix):])
                 return True
         for prefix in ("@熟悉度 ", "/熟悉度 ", "@familiarity ", "/familiarity "):
             if stripped.startswith(prefix):
-                self._input.clear()
+                self._clear_composer()
                 self._set_relationship_value_text("familiarity", stripped[len(prefix):])
                 return True
         for prefix in ("@当前心情 ", "/当前心情 ", "@setmood ", "/setmood "):
             if stripped.startswith(prefix):
-                self._input.clear()
+                self._clear_composer()
                 self._set_relationship_value_text("mood", stripped[len(prefix):])
                 return True
         return False
 
-    def _apply_relationship_update(self, assistant_text: str, actions: list[str]):
-        character = self._character
-        if not self._last_user_text.strip() or not character:
-            return
-        user_key = self._user_memory_key()
-        fallback_analysis = analyze_interaction(self._last_user_text, actions=actions)
-        if self._start_memory_extraction(
-            character,
-            user_key,
-            self._last_user_text,
-            assistant_text,
-            self._last_user_message_id,
-            fallback_analysis,
-        ):
+    def _apply_relationship_update(self, turn, assistant_text: str, actions: list[str]):
+        user_key, character, _ = turn.target
+        fallback_analysis = analyze_interaction(turn.user_text, actions=actions)
+        if self._start_memory_extraction(turn, assistant_text, fallback_analysis):
             return
         self._apply_relationship_analysis(
             character,
@@ -1732,75 +1897,51 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
             reason=analysis["reason"],
         )
 
-    def _start_memory_extraction(
-        self,
-        character: str,
-        user_key: str,
-        user_text: str,
-        assistant_text: str,
-        source_message_id: int | None,
-        fallback_analysis: dict,
-    ) -> bool:
+    def _start_memory_extraction(self, turn, assistant_text, fallback_analysis) -> bool:
+        user_key, character, _ = turn.target
         api_url, api_key, model_id = memory_extraction_api_config(
-            self._cfg,
-            self._use_responses_api,
-            self._chat_completions_api_url,
+            turn.config,
+            lambda url: use_responses_api(turn.config, url),
+            chat_completions_api_url,
         )
         if not api_url or not api_key or not model_id:
             return False
         existing = self._db.get_character_memories(character, user_key, limit=12)
         global_existing = self._db.get_character_memories(GLOBAL_MEMORY_CHARACTER, user_key, limit=12)
         messages = build_memory_extraction_messages(
-            user_text,
+            turn.user_text,
             assistant_text,
             existing,
             global_memories=global_existing,
             character_name=self._model_manager.get_display_name(character),
         )
         worker = NonStreamWorker(api_url, api_key, model_id, messages, None)
-        generation = self._memory_generation
-        self._memory_workers.append(worker)
-        worker.finished.connect(
-            lambda content, _reasoning, _actions, worker=worker, character=character,
-            user_key=user_key, source_message_id=source_message_id,
-            fallback_analysis=fallback_analysis, generation=generation:
-                self._on_memory_extraction_finished(
-                    worker,
-                    character,
-                    user_key,
-                    content,
-                    source_message_id,
-                    fallback_analysis,
-                    generation,
-                )
-        )
-        worker.error.connect(
-            lambda _error, worker=worker, character=character, user_key=user_key,
-            fallback_analysis=fallback_analysis, generation=generation:
-                self._on_memory_extraction_error(
-                    worker,
-                    character,
-                    user_key,
-                    fallback_analysis,
-                    generation,
-                )
-        )
+        self._memory_workers[worker] = (character, user_key, turn.message_id, fallback_analysis)
+        worker.finished.connect(self._on_memory_extraction_finished, Qt.ConnectionType.QueuedConnection)
+        worker.error.connect(self._on_memory_extraction_error, Qt.ConnectionType.QueuedConnection)
+        # The subclass shadows finished() with finished(str,str,list) emitted *inside* run().
+        QObject.connect(worker, SIGNAL("finished()"), self, SLOT("_on_memory_thread_finished()"),
+                        Qt.ConnectionType.QueuedConnection)
         worker.start()
         return True
 
-    def _on_memory_extraction_finished(
-        self,
-        worker: NonStreamWorker,
-        character: str,
-        user_key: str,
-        content: str,
-        source_message_id: int | None,
-        fallback_analysis: dict,
-        generation: int,
-    ):
-        self._forget_memory_worker(worker)
-        if generation != self._memory_generation:
+    @Slot()
+    def _on_memory_thread_finished(self):
+        self._memory_workers.pop(self.sender(), None)
+
+    def _take_memory_receipt(self):
+        worker = self.sender()
+        receipt = self._memory_workers.get(worker)
+        if receipt is not None:
+            self._memory_workers[worker] = None
+        return receipt
+
+    @Slot(str, str, list)
+    def _on_memory_extraction_finished(self, content, _reasoning, _actions):
+        source = self._take_memory_receipt()
+        if source is None:
             return
+        character, user_key, source_message_id, fallback_analysis = source
         relationship_analysis = parse_relationship_analysis_response(content) or fallback_analysis
         self._apply_relationship_analysis(
             character,
@@ -1816,20 +1957,12 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
             source_message_id=source_message_id,
         )
 
-    def _forget_memory_worker(self, worker: NonStreamWorker):
-        self._memory_workers = [item for item in self._memory_workers if item is not worker]
-
-    def _on_memory_extraction_error(
-        self,
-        worker: NonStreamWorker,
-        character: str,
-        user_key: str,
-        fallback_analysis: dict,
-        generation: int,
-    ):
-        self._forget_memory_worker(worker)
-        if generation != self._memory_generation:
+    @Slot(str)
+    def _on_memory_extraction_error(self, _error):
+        source = self._take_memory_receipt()
+        if source is None:
             return
+        character, user_key, _, fallback_analysis = source
         self._apply_relationship_analysis(
             character,
             user_key,
@@ -1837,16 +1970,14 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
             "compact_chat",
         )
 
-    def _tts_enabled(self) -> bool:
-        return is_tts_enabled(_TTS_AVAILABLE, self._cfg)
-
     def _clean_tts_payload(self, text: str) -> str:
         return clean_tts_payload(text, strip_search_sources=True)
 
     def _reset_tts(self, stop_player: bool = True):
         self._tts_generation += 1
+        if stop_player:
+            self._tts_target = None
         self._tts_input = None
-        self._tts_text_filter = TTSStreamText()
         worker = self._tts_worker
         self._tts_worker = None
         if worker is not None and worker.isRunning():
@@ -1858,48 +1989,55 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
                 publish_lip_sync(self._tts_playing_character, 0.0)
         self._tts_playing_character = ""
 
-    def _stream_tts_text(self, text: str):
-        delta = self._tts_text_filter.append(text)
+    def _stream_tts_text(self, text: str, turn):
+        if turn.speech_filter is None:
+            if not is_tts_enabled(_TTS_AVAILABLE, turn.config) or not should_stream_tts_input(turn.config):
+                return
+            turn.speech_filter = TTSStreamText()
+        delta = turn.speech_filter.append(text)
         if self._tts_input is not None:
             self._tts_input.append(delta)
-        elif delta.strip() and self._tts_enabled() and should_stream_tts_input(self._cfg):
+        elif delta.strip():
             self._tts_input = TTSInput()
             self._tts_input.append(delta)
-            self._start_tts_worker(self._tts_input, self._character, 1.0)
+            self._start_tts_worker(self._tts_input, turn, 1.0)
 
-    def _speak_tts_text(self, text: str, character: str):
-        if not self._tts_enabled():
+    def _speak_tts_text(self, text: str, turn, rate: float):
+        if not is_tts_enabled(_TTS_AVAILABLE, turn.config):
             return
         payload = self._clean_tts_payload(text)
         if not payload:
             return
         self._reset_tts(stop_player=True)
-        self._start_tts_worker(payload, character, getattr(self, "_current_tts_rate", emotion_tts_rate(text, [])))
+        self._start_tts_worker(payload, turn, rate)
 
-    def _start_tts_worker(self, text: str | TTSInput, character: str, speed_rate: float):
+    def _start_tts_worker(self, text: str | TTSInput, turn, speed_rate: float):
+        self._tts_target = turn.target
+        character = turn.target[1]
         generation = self._tts_generation
         self._tts_playing_character = character
-        config = tts_config_snapshot(self._cfg)
+        config = tts_config_snapshot(turn.config)
         config["tts_speed_rate"] = speed_rate
         worker = TTSRequestWorker(0, generation, text, character, config, self)
         self._tts_worker = worker
-        worker.audio_ready.connect(self._on_tts_audio_ready)
-        worker.error.connect(self._on_tts_error)
-        worker.finished.connect(self._on_tts_worker_finished)
+        worker.audio_ready.connect(self._on_tts_audio_ready, Qt.ConnectionType.QueuedConnection)
+        worker.error.connect(self._on_tts_error, Qt.ConnectionType.QueuedConnection)
+        worker.finished.connect(self._on_tts_worker_finished, Qt.ConnectionType.QueuedConnection)
         worker.start()
 
+    @Slot(str)
     def _on_response_error(self, error_msg: str):
-        if self.sender() is not self._worker:
+        worker = self.sender()
+        turn = self._turns.pop(worker, None)
+        if turn is None or worker is not self._worker:
             return
-        self._stream_output_timer.stop()
-        self._stream_output_dirty = False
-        self._set_output_text(format_llm_error_message(error_msg))
-        self._current_response_actions = []
-        self._action_tag_stream_buffer = ""
-        self._reset_tts(stop_player=False)
-        self._worker = None
-        self._set_busy(False)
-        self._after_reply()
+        target_exists = None
+        try:
+            target_exists = self._terminal_target_exists(turn.target[2])
+            if target_exists:
+                self._set_output_text(format_llm_error_message(error_msg), reply_target=turn.target)
+        finally:
+            self._finish_reply_view(worker, target_exists, model_error=True)
 
     def _after_reply(self):
         if self.presentation_mode == "ephemeral_reply":
@@ -1917,25 +2055,32 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
 
     def _interrupt_generation(self):
         worker = self._worker
+        turn = self._turns.pop(worker, None)
         if worker is not None:
             worker.cancel()
             self._park_cancelled_worker(worker)
         self._worker = None
         self._stream_output_timer.stop()
-        self._stream_output_dirty = False
-        self._thinking_text = ""
-        self._current_response_actions = []
-        self._action_tag_stream_buffer = ""
         self._reset_tts()
-        if not self._stream_text.strip():
+        if turn is None or not turn.text.strip():
             self._set_output_text(_tr("CompactAIWindow.response_interrupted", default="已中断当前回复。"))
         self._set_busy(False)
-        self._input.clear()
+        self._clear_composer()
         self._input.setFocus()
 
     def _scroll_output_to_bottom(self):
         bar = self._output.verticalScrollBar()
         bar.setValue(bar.maximum())
+
+    def event(self, event):
+        if event.type() == QEvent.Type.DeferredDelete and (
+            self._turns or self._memory_workers or self._tts_worker is not None or self._cancelled_workers
+            or self._close_waiting_for_workers or any(w.isRunning() for w in self.findChildren(QThread))
+        ):
+            if not self.close():
+                self._delete_after_close = True
+                return True
+        return super().event(event)
 
     def closeEvent(self, event):
         if self._close_waiting_for_workers:
@@ -1945,20 +2090,20 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
         self._auto_hide_timer.stop()
         self._hover_reveal_timer.stop()
         self._stop_fade()
-        if self._worker is not None:
-            self._worker.cancel()
-            self._park_cancelled_worker(self._worker)
-            self._worker = None
+        self._stream_output_timer.stop()
+        for worker in (*self._turns, *self._memory_workers):
+            if worker.isRunning():
+                worker.cancel()
+                self._cancelled_workers.append(worker)
+        self._turns.clear()
+        self._memory_workers.clear()
+        self._worker = None
         self._reset_tts()
-        self._memory_generation += 1
         workers_to_wait = []
         for worker in list(self._cancelled_workers):
             if worker is not None and worker.isRunning():
                 workers_to_wait.append(worker)
-        for worker in list(self._memory_workers):
-            if worker.isRunning():
-                worker.cancel()
-                workers_to_wait.append(worker)
+        workers_to_wait.extend(w for w in self.findChildren(QThread) if w.isRunning() and w not in workers_to_wait)
         for worker in workers_to_wait:
             worker.wait(250)
         if any(worker is not None and worker.isRunning() for worker in workers_to_wait):
@@ -1967,11 +2112,11 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
             self.setEnabled(False)
             def retry_close():
                 self._close_waiting_for_workers = False
-                self.close()
-            QTimer.singleShot(1000, retry_close)
+                if self.close() and self._delete_after_close:
+                    self.deleteLater()
+            QTimer.singleShot(1000, self, retry_close)
             return
         self._cancelled_workers.clear()
-        self._memory_workers.clear()
         self._db.close()
         if self._surface_controller is not None:
             self._surface_controller.unregister_surface(self)

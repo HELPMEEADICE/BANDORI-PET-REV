@@ -12,21 +12,121 @@ def test_tray_exit_defers_quit_until_context_menu_unwinds():
     assert "exit_action.triggered.connect(lambda: QTimer.singleShot(0, quit_all))" in source
 
 
-def test_main_shutdown_uses_cooperative_nonblocking_process_close():
-    source = Path("main.py").read_text(encoding="utf-8")
-    assert "notify_child_processes_shutdown()" in source
-    assert "QTimer.singleShot(50, _quit_when_reminders_stop)" in source
-    assert "app.aboutToQuit.connect(notify_child_processes_shutdown)" in source
-    assert "app.aboutToQuit.connect(lambda: close_settings_process(force=False, wait=False))" in source
-    assert "app.aboutToQuit.connect(lambda: close_pet_processes(force=False, wait=False))" in source
+def _run_owned_shutdown(mode):
+    """Fresh QCoreApplication, not main: exercise actual OS children and Qt exit ordering."""
+    import json
+    import sys
+    import threading
+    from PySide6.QtCore import QCoreApplication, QProcess, QTimer
+    from bandori_core.owned_processes import OwnedProcesses
+
+    app = QCoreApplication([])
+    if mode == "external-stalled":
+        def shutdown():
+            owner.shutdown(lambda: None, lambda: None, lambda: False, app.quit)
+        owner = OwnedProcesses.for_application(app, shutdown)
+        owner.WATCHDOG_SECONDS = 0.25
+        app.aboutToQuit.connect(lambda: threading.Event().wait(5))
+        QTimer.singleShot(0, app.quit)
+        return owner.exit_code(app.exec())
+    owner = OwnedProcesses(app)
+    if mode == "stalled":
+        owner.WATCHDOG_SECONDS = 0.15
+        owner.shutdown(lambda: threading.Event().wait(5), lambda: None, lambda: False, app.quit)
+        raise AssertionError("blocked owner returned without watchdog failure")
+
+    out, err, completed = bytearray(), bytearray(), []
+    workers = [mode == "external"]
+    process = QProcess(app)
+    process.setProgram(sys.executable)
+    process.setArguments(["-I", "-u", "-c",
+        "import sys; print('READY'); assert input() == 'shutdown'; "
+        "print('ack', file=sys.stderr); assert input() == 'release'; "
+        "print('terminal output'); print('terminal log', file=sys.stderr)"])
+    if mode == "forced":
+        owner.KILL_AFTER_MS = 80
+
+    def shutdown():
+        owner.shutdown(lambda: process.write(b"shutdown\n"), lambda: None, lambda: workers[0], app.quit)
+
+    def before_quit():
+        shutdown()
+        owner.wait_for_shutdown()
+        completed.append(("drained", len(completed), workers[0]))
+    app.aboutToQuit.connect(before_quit)
+
+    def read_out(p):
+        data = bytes(p.readAllStandardOutput())
+        out.extend(data)
+        if b"READY" in data:
+            QTimer.singleShot(0, app.quit if mode == "external" else shutdown)
+
+    def read_err(p):
+        data = bytes(p.readAllStandardError())
+        err.extend(data)
+        if b"ack" in data and mode != "forced":
+            # Remain alive across a shutdown poll even with no reminder worker.
+            QTimer.singleShot(75, p, lambda: p.write(b"release\n"))
+
+    def finished(p):
+        completed.append((p.state().name, out.decode().splitlines(), err.decode().splitlines()))
+        if workers[0]:
+            QTimer.singleShot(75, lambda: workers.__setitem__(0, False))
+    owner.start(process, finished, read_err, read_out)
+    rc = owner.exit_code(app.exec())
+    print(json.dumps(completed))
+    return rc
 
 
-def test_main_force_exit_watchdog_does_not_depend_on_qt_event_loop():
-    source = Path("main.py").read_text(encoding="utf-8")
-    quit_source = source.split("    def quit_all():", 1)[1].split("    def init_ipc_server", 1)[0]
-    assert "threading.Timer" in quit_source
-    assert "QTimer.singleShot(1500, _force_exit)" not in quit_source
-    assert "scheduler.has_running_workers()" in quit_source
+@pytest.mark.parametrize("mode", ["tray", "external", "forced", "stalled", "external-stalled"])
+def test_exit_drains_children_and_reports_escalation(mode):
+    import json
+    import subprocess
+    import sys
+    proc = subprocess.run([sys.executable, "-c",
+        "import sys; from tests.test_main_shutdown_policy import _run_owned_shutdown as run; "
+        "sys.exit(run(sys.argv[1]))", mode], capture_output=True, text=True, timeout=8)
+    assert proc.returncode == int(mode in {"forced", "stalled", "external-stalled"}), (proc.stderr, proc.stdout)
+    if mode in {"stalled", "external-stalled"}:
+        assert proc.stderr.splitlines() == ["Main shutdown did not drain before its deadline; forcing exit."]
+        return
+    end, drained = json.loads(proc.stdout)
+    assert drained == ["drained", 1, False] and end[0] == "NotRunning"
+    if mode == "forced":
+        assert len(proc.stderr.splitlines()) == 1 and proc.stderr.startswith("Forcing owned child to exit:")
+        assert end[1:] == [["READY"], ["ack"]]
+    else:
+        assert proc.stderr == ""
+        assert end[1:] == [["READY", "terminal output"], ["ack", "terminal log"]]
+
+
+def test_failed_start_and_already_finished_are_reaped_once(tmp_path, capsys):
+    import sys
+    from PySide6.QtCore import QCoreApplication, QEvent, QProcess
+    from PySide6.QtWidgets import QApplication
+    from shiboken6 import isValid
+    from bandori_core.owned_processes import OwnedProcesses
+    app = QApplication.instance() or QApplication([])
+    owner = OwnedProcesses()
+    seen = []
+    def done(p):
+        seen.append((p.program(), p.state()))
+        owner.retire(p)  # Reentrant terminal cleanup must not deliver another receipt.
+    absent = str(tmp_path / "nonexistent-program")
+    for program in (absent, sys.executable):
+        p = QProcess()
+        p.setProgram(program)
+        p.setArguments(["-I", "-c", "pass"])
+        owner.start(p, done, lambda _: None)
+        if program == absent:
+            assert not p.waitForStarted(2000)
+        else:
+            assert p.waitForFinished(2000)
+        owner.retire(p)
+        QCoreApplication.sendPostedEvents(p, QEvent.Type.DeferredDelete)
+        assert not isValid(p)
+    assert seen == [(program, QProcess.ProcessState.NotRunning) for program in (absent, sys.executable)]
+    assert f"Cannot start {absent}" in capsys.readouterr().err
 
 
 def test_napcat_reply_overlay_requires_successful_send():

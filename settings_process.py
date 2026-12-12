@@ -55,6 +55,7 @@ def _parse_args():
     parser.add_argument("--show-launch", choices=("0", "1"), default="0")
     parser.add_argument("--start-on-costumes", choices=("0", "1"), default="0")
     parser.add_argument("--first-run-wizard", choices=("0", "1"), default="0")
+    parser.add_argument("--peer-id", help="IPC sender assigned by the owning main process")
     parser.add_argument("--receipt-stdin", action="store_true")
     return parser.parse_args()
 
@@ -96,7 +97,7 @@ def main():
 
     apply_app_theme(cfg.get("dark_theme", False))
 
-    ipc_peer_id = make_peer_id("settings")
+    ipc_peer_id = args.peer_id or make_peer_id("settings")
     ipc = {"inbound": None, "reliable_inbound": None, "broadcast": None, "control": None}
     sender = SettingsSender(ipc, ipc_peer_id, relaunch=args.show_launch == "0")
     send_ipc_line = sender.send
@@ -182,6 +183,8 @@ def main():
             elif line == "FOCUS_SETTINGS":
                 bring_window_to_front()
             elif line == "SHUTDOWN":
+                for timer in ipc_timers:
+                    timer.stop()
                 def close_for_shutdown():
                     window._keep_alive_on_close = False
                     window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
@@ -189,12 +192,13 @@ def main():
                     window.close()
 
                 QTimer.singleShot(0, close_for_shutdown)
+                return True
         return bool(raw_lines)
 
     def send_ipc_heartbeat():
         send_ipc_line("REGISTER\tSETTINGS")
 
-    start_ipc_heartbeat(app, send_ipc_heartbeat, poll_ipc_messages)
+    ipc_timers = start_ipc_heartbeat(app, send_ipc_heartbeat, poll_ipc_messages)
     app.aboutToQuit.connect(lambda: [q.close() for q in ipc.values() if q is not None])
     app.aboutToQuit.connect(native_plugin_loader.close)
     app.aboutToQuit.connect(plugin_bridge.close)

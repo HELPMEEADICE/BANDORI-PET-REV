@@ -6,6 +6,7 @@ import pytest
 from PySide6.QtCore import QCoreApplication
 
 from bandori_ui.native_pet_services import NativePetServices
+from bandori_core.owned_processes import OwnedProcesses
 
 
 class Config:
@@ -32,7 +33,7 @@ def services(monkeypatch):
     monkeypatch.setattr(NativePetServices, "_connect_plugins", lambda *args: None)
     cfg = Config({"models": [{"character": "kasumi", "costume": "live_default", "default_motion": "idle", "pet_mode": "live2d"}], "secret_key": "preserve"})
     broadcast = Mock()
-    service = NativePetServices(app, cfg, Mock(), broadcast, Mock())
+    service = NativePetServices(app, cfg, Mock(), broadcast, Mock(), OwnedProcesses())
     service.configure_models(copy.deepcopy(cfg.get("models")))
     yield service, cfg, broadcast
     service.close()
@@ -80,7 +81,16 @@ def test_native_overlay_can_be_enabled_without_an_external_chat_event(services, 
     overlay = Mock()
     monkeypatch.setattr(service, "_ensure_overlay", lambda char: overlay)
     service.handle_line('SETTINGS\t{"compact_ai_window_enabled":true}')
-    overlay.show.assert_called_once()
+    overlay.apply_compact_setting.assert_called_once_with(True)
+
+
+def test_import_notification_reconfigures_existing_native_overlay(services, monkeypatch):
+    service, cfg, _ = services
+    cfg.set("compact_ai_window_enabled", True)
+    overlay = Mock()
+    monkeypatch.setattr(service, "_ensure_overlay", lambda char: overlay)
+    service.handle_line('SETTINGS\t["llm_custom_system_prompt","compact_ai_window_enabled"]')
+    overlay.apply_compact_setting.assert_called_once_with(True)
 
 
 def test_music_settings_only_manage_service_and_never_send_scales(services, monkeypatch):
@@ -160,3 +170,173 @@ def test_screen_target_requires_matching_presented_instance(services):
     assert not service.screen_instance("kasumi")
     service.handle_line('PEER_OFFLINE\t{"character":"kasumi"}')
     assert not service.screen_instance("kasumi")
+
+
+def test_failed_service_launch_releases_menu_channels_and_chat(services, monkeypatch, tmp_path, capsys):
+    from bandori_core.ipc_bus import radial_command_queue_key
+    from bandori_core.shared_memory_ipc import SharedMemoryLineQueue
+    service, _, _ = services
+    names = []
+    def missing(_base, script, args):
+        if script == "radial_menu_process.py":
+            names.append(args[1])
+        return str(tmp_path / script), []
+    monkeypatch.setattr("bandori_ui.native_pet_services.app_base_dir", lambda: tmp_path)
+    monkeypatch.setattr("bandori_ui.native_pet_services.process_program_and_args", missing)
+    service.handle_line("OPEN_CHAT\tkasumi")
+    service.handle_event(dict(character="kasumi", costume="live_default", event="context_menu", data={}))
+    for p in (*service._chats.values(), *(s["process"] for s in service._menus.values())):
+        assert not p.waitForStarted(2000)
+    assert not service._chats and not service._menus and not service._timer.isActive()
+    with pytest.raises(RuntimeError):
+        SharedMemoryLineQueue.attach(radial_command_queue_key(names[0]))
+    assert capsys.readouterr().err.count("Cannot start ") == 2
+
+
+def _external_service_quit(directory, late_chat):
+    """Exercise the real OPEN_CHAT and native context-menu routes in an isolated Qt app."""
+    import sys
+    import os
+    import threading
+    import uuid
+    from pathlib import Path
+    from unittest.mock import patch
+    from PySide6.QtCore import QProcess, QTimer
+    from bandori_core import ipc_bus
+    from bandori_core.settings_bus import SettingsRelay
+    from bandori_core.shared_memory_ipc import SharedMemoryLineQueue, decode_ipc_envelope, encode_ipc_envelope
+
+    chat = """import sys
+sys.path.insert(0, sys.argv[1])
+from PySide6.QtCore import QCoreApplication, QTimer
+from bandori_core.ipc_bus import ChatSubscription
+from bandori_core.shared_memory_ipc import decode_ipc_envelope, make_peer_id
+app = QCoreApplication([])
+sub = ChatSubscription(make_peer_id('chat'), 'kasumi')
+late = sys.argv[2] == 'late'
+if late:
+    print('STAGED', flush=True)
+    assert input() == 'attach'
+assert sub.attach()
+if not late:
+    print('READY', flush=True)
+seen = []
+def poll():
+    seen.extend(decode_ipc_envelope(raw).line for raw in sub.queues['control'].read_available())
+    if 'SHUTDOWN' in seen:
+        app.quit()
+timer = QTimer()
+timer.timeout.connect(poll)
+timer.start(15)
+app.exec()
+for q in sub.queues.values():
+    q.close()
+assert seen == (['SHUTDOWN'] if late else ['SETTINGS\\t{\"fps\": 81}', 'SHUTDOWN']), seen
+print('received SHUTDOWN', file=sys.stderr)
+"""
+    # Observe READY on stdout only after the real menu has published it.
+    # The production command reader, close path, and Qt event loop are unchanged.
+    menu = """import sys
+sys.path.insert(0, sys.argv.pop(1))
+import radial_menu_process as radial
+publish = radial._emit
+def emit(line):
+    publish(line)
+    if line == 'READY':
+        print(line, flush=True)
+radial._emit = emit
+sys.exit(radial.main())
+"""
+    def program(_base, script, args):
+        root = str(Path(__file__).resolve().parents[1])
+        if script == "radial_menu_process.py":
+            return sys.executable, ["-I", "-u", "-c", menu, root, *args]
+        return sys.executable, ["-I", "-u", "-c", chat, root, "late" if late_chat else "ready"]
+    app = QCoreApplication([])
+    os.environ["BANDORI_PET_IPC_SERVER_NAME"] = "test-service-" + uuid.uuid4().hex
+    queues = [SharedMemoryLineQueue.create(key()) for key in (
+        ipc_bus.ipc_inbound_queue_key, ipc_bus.ipc_reliable_inbound_queue_key,
+        ipc_bus.ipc_broadcast_queue_key, ipc_bus.ipc_control_queue_key)]
+    _, reliable, _, control = queues
+    def broadcast(line, **kwargs):
+        return control.publish(encode_ipc_envelope("main", line, reliable=True, **kwargs))
+    relay = SettingsRelay(broadcast)
+    assert relay.accept({"fps": 81}, lambda _: True, pytest.fail)
+    registry = {"peers": {}, "lock": threading.Lock()}
+    def read_joins():
+        for raw in reliable.read_available():
+            frame = decode_ipc_envelope(raw)
+            ipc_bus.register_main_ipc_peer(registry, frame.line, frame.sender_id, shutting_down=owner.shutting_down,
+                                           broadcast=broadcast, settings=relay)
+    poll = QTimer(app)
+    poll.timeout.connect(read_joins)
+    poll.start(15)
+    def notify():
+        broadcast("SHUTDOWN")
+        if late_chat:
+            # Only now can chat attach at the production tail and publish its real REGISTER.
+            service._chats["kasumi"].write(b"attach\n")
+    owner = OwnedProcesses.for_application(
+        app, lambda: owner.shutdown(notify, lambda: None, lambda: False, app.quit))
+    processes, exits, at_close = [], [], []
+    with patch.object(NativePetServices, "_connect_plugins", lambda *_: None), \
+         patch("bandori_ui.native_pet_services.app_base_dir", return_value=Path(directory)), \
+         patch("bandori_ui.native_pet_services.process_program_and_args", program):
+        service = NativePetServices(app, Config({}), Mock(), Mock(), Mock(), owner)
+        service.handle_line("OPEN_CHAT\tkasumi")
+        service.handle_event(dict(character="kasumi", event="context_menu", data={"x": 4, "y": 5}))
+        state = service._menus["kasumi"]
+        processes.extend([service._chats["kasumi"], state["process"]])
+        observed_menu = None
+        try:
+            for p in processes:
+                assert p.canReadLine() or p.waitForReadyRead(3000)
+                expected = b"STAGED" if p is processes[0] and late_chat else b"READY"
+                assert bytes(p.readLine()).strip() == expected
+                p.finished.connect(lambda code, status: exits.append((code, status)))
+                for error in (QProcess.ProcessError.ReadError, QProcess.ProcessError.WriteError):
+                    p.errorOccurred.emit(error)
+            # External quit after READY, before the first SHOW: no desktop window is needed.
+            assert state["events"].read_available() == ["READY"]
+            observed_menu = SharedMemoryLineQueue.attach(state["commands"].key)
+            read_joins()
+            assert bool(registry["peers"]) == (not late_chat)
+            app.processEvents()
+            assert service._chats["kasumi"] is processes[0] and service._menus["kasumi"] is state
+            def close():
+                at_close.append((bool(service._menus), bool(service._chats), state["commands"].is_attached(),
+                                 state["events"].is_attached(), len(exits)))
+                service.close()
+            app.aboutToQuit.connect(close)
+            QTimer.singleShot(0, app.quit)
+            rc = owner.exit_code(app.exec())
+            assert at_close == [(False, False, False, False, 2)], at_close
+            assert exits == [(0, QProcess.ExitStatus.NormalExit)] * 2, exits
+            assert observed_menu.read_available() == ["EXIT"]
+            return rc
+        finally:
+            if observed_menu is not None:
+                observed_menu.close()
+            from shiboken6 import isValid
+            for p in processes:
+                if isValid(p) and p.state() != QProcess.ProcessState.NotRunning:
+                    p.kill()
+                    assert p.waitForFinished(2000)
+            for queue in queues:
+                queue.close()
+
+
+@pytest.mark.parametrize("late", [False, True], ids=["ready-before-shutdown", "attach-after-shutdown"])
+def test_external_quit_waits_for_service_chat_and_menu(tmp_path, late):
+    import subprocess
+    import os
+    import sys
+    result = subprocess.run([sys.executable, "-c",
+        "import sys; from tests.test_native_pet_services import _external_service_quit as run; "
+        "sys.exit(run(sys.argv[1], sys.argv[2] == 'late'))", str(tmp_path), "late" if late else "ready"],
+        capture_output=True, text=True, timeout=10,
+        env={**os.environ, "QT_QPA_PLATFORM": "offscreen", "BANDORI_PET_PLUGIN_HOME": str(tmp_path / "plugins"),
+             "BANDORI_PLUGIN_SAFE_MODE": "1", "BANDORI_PLUGIN_RPC_NAME": "", "BANDORI_PLUGIN_COMPONENT_TOKEN": ""})
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert not result.stderr, result.stderr
+    assert result.stdout.splitlines() == ["received SHUTDOWN"]

@@ -377,6 +377,51 @@ def test_cancel_blocks_until_thread_finished(pipeline):
     assert complete() == "disabled" and not net
     svc.present_screen.assert_not_called()
 
+@pytest.mark.parametrize("receipt", ["changed", "history_failed"])
+def test_real_bubble_receipt_controls_success_dedupe_and_speech(pipeline, tmp_path, monkeypatch, receipt):
+    from contextlib import closing
+    from bandori_chat import compact_ai_window as compact
+    from bandori_core.database_manager import DatabaseManager
+    from bandori_ui.native_pet_services import NativePetServices
+
+    scheduler, cfg, control, services, _, _, _, _, complete = pipeline
+    path = tmp_path / "receipt.db"
+    db = DatabaseManager(path)
+    monkeypatch.setattr(compact, "DatabaseManager", lambda: db)
+    win = compact.CompactAIWindow("a", Mock(), cfg)
+    try:
+        conv = db.create_conversation("a", "fixture", win._chat_user_key)
+        db.add_message(conv, "user", "existing tail")
+        scheduler._db.get_last_conversation.side_effect = db.get_last_conversation
+        services._ensure_overlay.return_value = win
+        services.present_screen.side_effect = lambda ctx, text: NativePetServices.present_screen(services, ctx, text)
+        control.answer = "fixture sentence"
+        with closing(DatabaseManager(path)) as writer, monkeypatch.context() as p:
+            if receipt == "changed":
+                # A second handle commits after the window read its nonempty tail, before native compare-and-insert.
+                services._position_overlay.side_effect = lambda *_: writer.add_message(conv, "user", "new tail")
+            else:
+                p.setattr(db, "add_screen_assistant", Mock(side_effect=OSError("fixture unavailable")))
+            assert scheduler.trigger_screen_awareness_now() and complete() == receipt
+        visible = receipt == "history_failed"
+        assert win.isVisible() == visible
+        assert win._output.toPlainText() == (control.answer if visible else "")
+        assert [m["content"] for m in db.get_messages(conv)] == (["existing tail"] if visible else ["existing tail", "new tail"])
+        policy = cfg.get("proactive_care_policy")
+        assert bool(policy["last_care_at"]) == bool(policy["last_screen_awareness_at"]) == visible
+        assert scheduler._speak_tts_text.call_count == int(visible)
+
+        # Same generated sentence: suppress a real presentation, not a withdrawn one.
+        services._position_overlay.side_effect = None
+        assert scheduler.trigger_screen_awareness_now() and complete() == ("duplicate" if visible else "presented")
+        scheduler._speak_tts_text.assert_called_once_with(control.answer, "a")
+        if not visible:
+            assert db.get_messages(conv, limit=1)[0]["content"] == control.answer
+    finally:
+        win.close()
+        win.deleteLater()
+
+
 
 def test_duplicate_and_notification_receipts(pipeline):
     s, cfg, c, svc, notify, _, _, _, complete = pipeline
@@ -384,12 +429,28 @@ def test_duplicate_and_notification_receipts(pipeline):
     c.answer = "A thought, perhaps later!"
     assert s.trigger_screen_awareness_now() and complete() == "duplicate"
     cfg.set("screen_awareness_display_mode", "system")
+    assert s.trigger_screen_awareness_now() and complete() == "duplicate"
     c.answer = "Different"
     notify.return_value = False
     assert s.trigger_screen_awareness_now() and complete() == "notification_unavailable"
     notify.return_value = True
     assert s.trigger_screen_awareness_now() and complete() == "notification_submitted"
     assert svc.present_screen.call_count == 1 and s._speak_tts_text.call_count == 2
+    for answer in ("Different", "different!"):
+        c.answer = answer
+        assert s.trigger_screen_awareness_now() and complete() == "duplicate"
+    assert notify.call_count == 2
+    cfg.set("screen_awareness_display_mode", "floating")
+    assert s.trigger_screen_awareness_now() and complete() == "duplicate"
+    assert svc.present_screen.call_count == 1 and s._speak_tts_text.call_count == 2
+    cfg.set("screen_awareness_display_mode", "system")
+    cfg.set("pov_mode", "role")
+    cfg.set("pov_role_character", "another-user")
+    assert s.trigger_screen_awareness_now() and complete() == "notification_submitted"
+    svc.screen_character.return_value = "another-character"
+    cfg.set("screen_awareness_character", "another-character")
+    assert s.trigger_screen_awareness_now() and complete() == "notification_submitted"
+    assert notify.call_count == 4
 
 
 def test_budget_checked_at_dispatch_and_after_slow_aux(pipeline, monkeypatch):

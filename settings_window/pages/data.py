@@ -1,8 +1,23 @@
+import sqlite3
+import uuid
+from dataclasses import dataclass
+
+from bandori_core.data_package import import_fields, public_profiles, validate_relationship_numbers
 from settings_window.constants import *
 from settings_window.widgets import *
 from settings_window.workers import *
 from bandori_core.proactive_care_policy import editable_care_policy
+from bandori_platform.screen_awareness_config import SCREEN_RECEIVER_KEYS
 from settings_window.pages.screen_awareness import SCREEN_COMMIT_KEYS, clamp_screen_awareness_interval
+
+
+@dataclass
+class _DataImport:
+    patch: dict
+    sections: set
+    relationship: dict | None
+    operation: str = ""
+    notice: QWidget | None = None
 
 
 class DataManagementPageMixin:
@@ -471,6 +486,8 @@ class DataManagementPageMixin:
 
 
     def _data_category_label(self, category: str) -> str:
+        if category == DATA_CATEGORY_SCREEN_AWARENESS:
+            return _tr("SettingsWindow.nav_screen_awareness", default="屏幕感知")
         for key, label, _desc in self._data_management_categories():
             if key == category:
                 return label
@@ -489,7 +506,7 @@ class DataManagementPageMixin:
         section_names = " / ".join(self._data_category_label(section) for section in sections)
         self._data_section_hint.setText(_tr(
             "SettingsWindow.data_sections_hint",
-            default="将处理：{sections}",
+            default="将处理：{sections}。屏幕感知和模型接收方只导出已保存值。",
             sections=section_names,
         ))
 
@@ -509,10 +526,13 @@ class DataManagementPageMixin:
     def _sync_loaded_config_pages_for_data_export(self):
         if not self._cfg:
             return
-        if self._configured_models:
-            self._save_configured_models()
+        protected = SCREEN_COMMIT_KEYS | {"llm_api_key", "llm_aux_api_key", "llm_active_api_profile"}
+        self._cfg.adopt_committed(self._cfg.saved_values(protected, first_run_defaults=True))
+        if self._configured_models and not self._save_configured_models(show_error=False):
+            _raise_config_save_failed()
         if self._llm_config_widgets_ready():
-            self._save_llm_config(show_info=False)
+            if not self._save_llm_config(show_info=False, include_receiver=False):
+                _raise_config_save_failed()
         if self._tts_config_widgets_ready():
             self._save_tts_config(show_info=False)
         if self._asr_config_widgets_ready():
@@ -549,6 +569,12 @@ class DataManagementPageMixin:
             _require_config_saved(self._cfg)
 
 
+    def _package_result(self, show, title, content, duration):
+        # The Fluent timeout uses a contextless Python slot in showEvent. Bind
+        # dismissal to this bar so closing the page also cancels the callback.
+        bar = show(title, content, duration=-1, position=InfoBarPosition.TOP, parent=self)
+        QTimer.singleShot(duration, bar, bar.close)
+
     def _export_data_package(self):
         if not self._cfg:
             return
@@ -557,13 +583,7 @@ class DataManagementPageMixin:
             self._sync_loaded_config_pages_for_data_export()
             payload = self._build_data_package(category)
         except Exception as exc:
-            InfoBar.error(
-                _tr("SettingsWindow.data_export_failed_title", default="导出失败"),
-                str(exc),
-                duration=4000,
-                position=InfoBarPosition.TOP,
-                parent=self,
-            )
+            self._package_result(InfoBar.error, _tr("SettingsWindow.data_export_failed_title"), str(exc), 4000)
             return
         path, _selected_filter = self._get_data_save_file_name(
             _tr("SettingsWindow.data_export_dialog", default="导出设置配置"),
@@ -580,26 +600,11 @@ class DataManagementPageMixin:
                 os.makedirs(parent_dir, exist_ok=True)
             with open(path, "w", encoding="utf-8") as f:
                 json.dump(payload, f, indent=2, ensure_ascii=False)
-        except Exception as exc:
-            InfoBar.error(
-                _tr("SettingsWindow.data_export_failed_title", default="导出失败"),
-                str(exc),
-                duration=4000,
-                position=InfoBarPosition.TOP,
-                parent=self,
-            )
+        except (OSError, TypeError, ValueError) as exc:
+            self._package_result(InfoBar.error, _tr("SettingsWindow.data_export_failed_title"), str(exc), 4000)
             return
-        InfoBar.success(
-            _tr("SettingsWindow.data_export_success_title", default="配置已导出"),
-            _tr(
-                "SettingsWindow.data_export_success_content",
-                default="已导出 {count} 个配置分组。",
-                count=len(payload.get("sections", {})),
-            ),
-            duration=2600,
-            position=InfoBarPosition.TOP,
-            parent=self,
-        )
+        self._package_result(InfoBar.success, _tr("SettingsWindow.data_export_success_title"),
+                             _tr("SettingsWindow.data_export_success_content", count=len(payload["sections"])), 2600)
 
 
     def _import_data_package(self):
@@ -617,23 +622,13 @@ class DataManagementPageMixin:
             with open(path, "r", encoding="utf-8") as f:
                 payload = json.load(f)
             sections = self._extract_data_package_sections(payload, category)
-        except Exception as exc:
-            InfoBar.error(
-                _tr("SettingsWindow.data_import_failed_title", default="导入失败"),
-                str(exc),
-                duration=4500,
-                position=InfoBarPosition.TOP,
-                parent=self,
-            )
+            job = self._prepare_data_import(sections)
+        except (OSError, ValueError) as exc:
+            self._package_result(InfoBar.error, _tr("SettingsWindow.data_import_failed_title"), str(exc), 4500)
             return
-        if not sections:
-            InfoBar.warning(
-                _tr("SettingsWindow.data_import_empty_title", default="没有可导入内容"),
-                _tr("SettingsWindow.data_import_empty_content", default="所选文件里没有当前类别的配置。"),
-                duration=2800,
-                position=InfoBarPosition.TOP,
-                parent=self,
-            )
+        if not job.sections:
+            self._package_result(InfoBar.warning, _tr("SettingsWindow.data_import_empty_title"),
+                                 _tr("SettingsWindow.data_import_empty_content"), 2800)
             return
         reply = QMessageBox.warning(
             self,
@@ -642,25 +637,38 @@ class DataManagementPageMixin:
                 "SettingsWindow.data_import_confirm_content",
                 default="将导入“{category}”中的 {count} 个配置分组，并覆盖对应本地设置。是否继续？",
                 category=self._data_category_label(category),
-                count=len(sections),
+                count=len(job.sections),
             ),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
         if reply != QMessageBox.StandardButton.Yes:
             return
-        self._submit_data_import(sections)
+        self._start_data_import(job)
 
-    def _submit_data_import(self, sections):
-        patch = {}
+    def _prepare_data_import(self, sections):
+        patch, selected, relationship = {}, set(), None
         for section, content in sections.items():
+            if section == DATA_CATEGORY_RELATIONSHIP:
+                relationship = content.get("relationship")
+                if not isinstance(relationship, dict) or any(
+                    not isinstance(relationship.get(key, []), list)
+                    for key in ("relationship_states", "character_memories")
+                ):
+                    raise ValueError(_tr("SettingsWindow.data_import_invalid"))
+                validate_relationship_numbers(relationship)
+                selected.add(section)
+                continue
             values = content.get("config")
-            if isinstance(values, dict):
-                for key in SCREEN_COMMIT_KEYS.intersection(DATA_CONFIG_KEYS.get(section, ()), values):
-                    patch[key] = values[key]
-        if not patch:
-            self._complete_data_import(sections)
-            return
+            if not isinstance(values, dict):
+                raise ValueError(_tr("SettingsWindow.data_import_invalid"))
+            try:
+                fields = import_fields(values, DATA_CONFIG_KEYS.get(section, ()))
+            except ValueError as exc:
+                raise ValueError(f"{_tr('SettingsWindow.data_import_invalid')} ({exc})") from exc
+            if fields:
+                patch.update(fields)
+                selected.add(section)
         policy_key = PROACTIVE_CARE_POLICY_CONFIG_KEY
         interval_key = "screen_awareness_interval_minutes"
         if policy_key in patch or interval_key in patch:
@@ -670,41 +678,84 @@ class DataManagementPageMixin:
                 policy["global_cooldown_minutes"] = clamp_screen_awareness_interval(patch[interval_key])
             patch[policy_key], patch[interval_key] = policy, policy["global_cooldown_minutes"]
 
-        def refused(reason):
-            # Keep the confirmed package as a retryable draft without changing cfg/widgets.
-            bar = InfoBar.error(_tr("SettingsWindow.data_import_failed_title"), _tr("ScreenRound." + reason),
-                                duration=-1, position=InfoBarPosition.TOP, parent=self)
-            retry = PushButton(_tr("SettingsWindow.data_import"), bar)
-            retry.clicked.connect(bar.close)
-            retry.clicked.connect(lambda: self._submit_data_import(sections))
-            bar.addWidget(retry)
+        return _DataImport(patch, selected, relationship)
 
-        self._request_screen_save(patch, after=lambda: self._complete_data_import(sections), failed=refused)
-
-    def _complete_data_import(self, sections):
-        try:
-            summary = self._apply_data_package_sections(sections)
-        except Exception as exc:
-            InfoBar.error(
-                _tr("SettingsWindow.data_import_failed_title", default="导入失败"),
-                str(exc),
-                duration=4500,
-                position=InfoBarPosition.TOP,
-                parent=self,
-            )
+    def _start_data_import(self, job):
+        active = getattr(self, "_data_import", None)
+        if active and active.operation:
+            # A superseded confirmation has no authority over this page or its DB.
+            self._screen_submissions.pop(active.operation, None)
+        if active and active.notice and isValid(active.notice):
+            active.notice.close()
+        self._data_import = job
+        if not job.patch:
+            self._import_relationship(job)
             return
-        self._refresh_after_data_import(sections)
-        InfoBar.success(
-            _tr("SettingsWindow.data_import_success_title", default="配置已导入"),
-            _tr(
-                "SettingsWindow.data_import_success_content",
-                default="已导入 {count} 个配置分组。",
-                count=len(summary),
-            ),
-            duration=3000,
-            position=InfoBarPosition.TOP,
-            parent=self,
-        )
+        job.operation = f"import:{time.perf_counter_ns()}:{uuid.uuid4().hex}"
+
+        def close_notice():
+            job.operation = ""
+            if job.notice and isValid(job.notice):
+                job.notice.close()
+                job.notice = None
+
+        def refused(reason):
+            close_notice()
+            message = "ScreenRound.save_failed" if reason == "save_failed" else "SettingsWindow.data_import_rejected"
+            self._import_notice(job, _tr(message), lambda: self._start_data_import(job))
+
+        def accepted(keys):
+            close_notice()
+            try:
+                saved = self._cfg.saved_values(keys)
+            except (OSError, ValueError) as exc:
+                self._import_notice(job, _tr("SettingsWindow.data_import_reload") + "\n" + str(exc),
+                                    lambda: accepted(keys))
+                return
+            self._cfg.adopt_committed(saved)
+            self._refresh_after_data_import(job)
+            self._import_relationship(job)
+
+        def query():
+            send = getattr(self, "_ipc_output", None)
+            if send:
+                send("SCREEN_SETTINGS_QUERY\t" + job.operation)
+
+        self._request_screen_save(job.patch, import_op=job.operation, after=accepted, failed=refused,
+                                  unknown=lambda: self._import_notice(
+                                      job, _tr("SettingsWindow.data_import_unknown"), query, query_only=True))
+
+    def _import_notice(self, job, message, retry, *, query_only=False):
+        bar = InfoBar.error(_tr("SettingsWindow.data_import_failed_title") if not query_only else
+                            _tr("SettingsWindow.data_import"), message,
+                            duration=-1, position=InfoBarPosition.TOP, parent=self)
+        job.notice = bar
+        button = PushButton(_tr("SettingsWindow.data_import_query" if query_only else "SettingsWindow.data_import_retry"), bar)
+        def clicked():
+            if self._data_import is not job or job.notice is not bar:
+                return
+            if not query_only:
+                job.notice = None
+                bar.close()
+            retry()
+        button.clicked.connect(clicked)
+        bar.addWidget(button)
+
+    def _import_relationship(self, job):
+        if job.relationship is not None:
+            from bandori_core.database_manager import import_relationship_data
+            try:
+                import_relationship_data(job.relationship)
+            except (sqlite3.Error, OSError, ValueError, RuntimeError) as exc:
+                message = _tr("SettingsWindow.data_import_partial") + "\n" if job.patch else ""
+                self._import_notice(job, message + str(exc), lambda: self._import_relationship(job))
+                return
+            self._reset_cached_database_managers()
+            if self._memory_page_ready():
+                self._refresh_memory_page()
+        self._data_import = None
+        self._package_result(InfoBar.success, _tr("SettingsWindow.data_import_success_title"),
+                             _tr("SettingsWindow.data_import_success_content", count=len(job.sections)), 3000)
 
 
     def _build_data_package(self, category: str) -> dict:
@@ -736,7 +787,7 @@ class DataManagementPageMixin:
             if key in SECRET_CONFIG_KEYS:
                 continue
             if section == DATA_CATEGORY_LLM and key == "llm_api_profiles":
-                data[key] = self._sanitized_llm_profiles(value)
+                data[key] = public_profiles(value)
                 continue
             if section == DATA_CATEGORY_LLM and key == "llm_active_api_profile":
                 active = str(value or "").strip()
@@ -747,26 +798,6 @@ class DataManagementPageMixin:
                 continue
             data[key] = value
         return data
-
-
-    def _sanitized_llm_profiles(self, profiles) -> list[dict]:
-        if not isinstance(profiles, list):
-            return []
-        result = []
-        for profile in profiles:
-            if not isinstance(profile, dict):
-                continue
-            name = str(profile.get("name", "")).strip()
-            if not name or name in BUILTIN_LLM_API_PROFILE_NAMES:
-                continue
-            cleaned = {
-                key: value
-                for key, value in profile.items()
-                if key not in SECRET_CONFIG_KEYS
-            }
-            cleaned["name"] = name
-            result.append(cleaned)
-        return result
 
 
     def _sanitized_click_motion_profiles(self, profiles) -> list[dict]:
@@ -803,30 +834,6 @@ class DataManagementPageMixin:
         return {selected_category: section} if isinstance(section, dict) else {}
 
 
-    def _apply_data_package_sections(self, sections: dict) -> dict:
-        summary = {}
-        local_changes = False
-        for section, content in sections.items():
-            if section == DATA_CATEGORY_RELATIONSHIP:
-                relationship_data = content.get("relationship", {})
-                from bandori_core.database_manager import import_relationship_data
-                summary[section] = import_relationship_data(relationship_data)
-                continue
-            config_data = content.get("config", {})
-            if not isinstance(config_data, dict):
-                continue
-            applied = self._apply_config_data_section(section, config_data)
-            local_changes |= applied > 0
-            applied += len(SCREEN_COMMIT_KEYS.intersection(DATA_CONFIG_KEYS.get(section, ()), config_data))
-            if applied:
-                summary[section] = applied
-        if local_changes:
-            _require_config_saved(self._cfg)
-        if hasattr(self._cfg, "load"):
-            self._cfg.load()
-        return summary
-
-
     def _reset_cached_database_managers(self):
         for attr in ("_memory_db", "_stats_db", "_history_db"):
             db = getattr(self, attr, None)
@@ -839,66 +846,7 @@ class DataManagementPageMixin:
             setattr(self, attr, None)
 
 
-    def _apply_config_data_section(self, section: str, config_data: dict) -> int:
-        allowed = set(DATA_CONFIG_KEYS.get(section, ()))
-        if not allowed:
-            return 0
-        applied = 0
-        if section == DATA_CATEGORY_LLM:
-            config_data = self._prepare_llm_import_data(config_data)
-        for key, value in config_data.items():
-            if key not in allowed or key in SECRET_CONFIG_KEYS or key in SCREEN_COMMIT_KEYS:
-                continue
-            self._cfg.set(key, value)
-            applied += 1
-        return applied
-
-
-    def _prepare_llm_import_data(self, config_data: dict) -> dict:
-        data = {
-            key: value
-            for key, value in config_data.items()
-            if key not in SECRET_CONFIG_KEYS
-        }
-        imported_profiles = self._sanitized_llm_profiles(data.get("llm_api_profiles", []))
-        if imported_profiles:
-            existing = self._cfg.get("llm_api_profiles", [])
-            if not isinstance(existing, list):
-                existing = []
-            imported_names = {profile["name"] for profile in imported_profiles}
-            merged = []
-            old_by_name = {
-                str(profile.get("name", "")).strip(): profile
-                for profile in existing
-                if isinstance(profile, dict)
-            }
-            for profile in existing:
-                if not isinstance(profile, dict):
-                    continue
-                name = str(profile.get("name", "")).strip()
-                if name and name not in imported_names:
-                    merged.append(profile)
-            for profile in imported_profiles:
-                name = profile["name"]
-                previous = old_by_name.get(name, {})
-                restored = dict(profile)
-                for secret_key in SECRET_CONFIG_KEYS:
-                    if previous.get(secret_key):
-                        restored[secret_key] = previous.get(secret_key)
-                merged.append(restored)
-            data["llm_api_profiles"] = merged
-        else:
-            data.pop("llm_api_profiles", None)
-        active = str(data.get("llm_active_api_profile", "") or "").strip()
-        if active in BUILTIN_LLM_API_PROFILE_NAMES:
-            data["llm_active_api_profile"] = ""
-        return data
-
-
-    def _refresh_after_data_import(self, sections):
-        imported_sections = set(sections)
-        if DATA_CATEGORY_RELATIONSHIP in imported_sections:
-            self._reset_cached_database_managers()
+    def _refresh_imported_display(self):
         self._configured_models = self._load_configured_models()
         self._current_char = self._cfg.get("character", self._current_char) if self._cfg else self._current_char
         self._current_costume = self._cfg.get("costume", self._current_costume) if self._cfg else self._current_costume
@@ -941,29 +889,36 @@ class DataManagementPageMixin:
         self._refresh_model_list()
         if self._selected_list_character:
             self._show_model_detail()
-        if self._llm_config_widgets_ready():
+        self._refresh_side_and_quality_widgets()
+
+    def _refresh_after_data_import(self, job):
+        sections = job.sections
+        if sections & {DATA_CATEGORY_MISC, DATA_CATEGORY_LIVE2D, DATA_CATEGORY_CLICK_PROFILES}:
+            self._refresh_imported_display()
+        if sections & {DATA_CATEGORY_LLM, DATA_CATEGORY_POV} and self._llm_config_widgets_ready():
             self._load_llm_config()
-        if self._tts_config_widgets_ready():
+        if DATA_CATEGORY_ASR in sections and self._asr_config_widgets_ready():
+            self._load_asr_config()
+        if DATA_CATEGORY_TTS in sections and self._tts_config_widgets_ready():
             self._load_tts_config()
-        if self._compact_config_widgets_ready():
+        if DATA_CATEGORY_COMPACT in sections and self._compact_config_widgets_ready():
             self._load_compact_window_config()
-        if self._chat_integration_widgets_ready():
+        if DATA_CATEGORY_CHAT in sections and self._chat_integration_widgets_ready():
             self._load_chat_integration_config()
-        if self._mcp_computer_widgets_ready():
+        if DATA_CATEGORY_MCP in sections and self._mcp_computer_widgets_ready():
             self._load_mcp_computer_config()
-        if hasattr(self, "_reminder_display_mode"):
+        if DATA_CATEGORY_REMINDERS in sections and hasattr(self, "_reminder_display_mode"):
             self._load_reminder_config()
         if hasattr(self, "_screen_awareness_enabled"):
-            self._load_care_policy_controls()
-            self._load_screen_awareness_controls()
-        if self._memory_page_ready() and DATA_CATEGORY_RELATIONSHIP in imported_sections:
-            self._refresh_memory_page()
-        if DATA_CATEGORY_CHARACTER_PERSONA in imported_sections and hasattr(self, "_character_persona_character"):
+            if (SCREEN_COMMIT_KEYS - set(SCREEN_RECEIVER_KEYS)).intersection(job.patch):
+                self._load_care_policy_controls()
+                self._load_screen_awareness_controls()
+            elif set(SCREEN_RECEIVER_KEYS).intersection(job.patch):
+                self._update_screen_summary()
+        if DATA_CATEGORY_CHARACTER_PERSONA in sections and hasattr(self, "_character_persona_character"):
             self._reload_character_persona_page()
-        self._refresh_side_and_quality_widgets()
-        if DATA_CATEGORY_MISC in imported_sections and hasattr(self, "_auto_start_switch"):
+        if "auto_start" in job.patch and hasattr(self, "_auto_start_switch"):
             self._apply_auto_start_setting()
-        self._emit_imported_settings(sections)
         self._update_data_management_hints()
 
 
@@ -1047,25 +1002,6 @@ class DataManagementPageMixin:
             if idx >= 0:
                 self._theme_combo.setCurrentIndex(idx)
             self._theme_combo.blockSignals(False)
-
-
-    def _emit_imported_settings(self, imported_sections):
-        if not self._cfg:
-            return
-        keys = []
-        for section, content in imported_sections.items():
-            values = content.get("config")
-            if isinstance(values, dict):
-                keys.extend(key for key in DATA_CONFIG_KEYS.get(section, ())
-                            if key in values and key not in SECRET_CONFIG_KEYS and key not in SCREEN_COMMIT_KEYS)
-        if not keys:
-            return
-        settings = {key: self._cfg.get(key) for key in keys}
-        settings["models"] = [dict(item) for item in self._configured_models]
-        settings["model_action_settings"] = self._cfg.get("model_action_settings", {})
-        self.settings_changed.emit(settings)
-        if DATA_CATEGORY_LIVE2D in imported_sections and self._current_char and self._current_costume:
-            self.model_selected.emit(self._current_char, self._current_costume)
 
 
     def _default_chat_backup_path(self) -> str:

@@ -350,9 +350,9 @@ class ScreenRoundMixin:
                 code = self._screen_services.present_screen(ctx, text)
                 if code not in ("presented", "history_failed"):
                     return code
-                recent.append(text)
         except Exception:
             return "presentation_failed"
+        recent.append(text)
         self._record_care_policy_success("screen_awareness", local_now())
         try:
             self._speak_tts_text(text, ctx["character"])

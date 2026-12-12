@@ -33,8 +33,7 @@ from bandori_chat.chat_runtime import chat_lock_path
 from chat_window import ChatWindow
 from bandori_core.config_manager import ConfigManager
 from bandori_core.ipc_bus import (
-    attach_main_ipc_queues,
-    is_reliable_ipc_line,
+    ChatSubscription,
     send_ipc_message,
     start_ipc_heartbeat,
 )
@@ -98,6 +97,17 @@ def _apply_settings_line(window, line: str, on_applied=None) -> bool:
         payload = json.loads(line.split("\t", 1)[1])
     except (IndexError, json.JSONDecodeError, TypeError):
         return False
+    if isinstance(payload, list):
+        from bandori_core.data_package import IMPORT_CONFIG_KEYS, public_profiles
+        keys = [key for key in payload if isinstance(key, str) and key in IMPORT_CONFIG_KEYS]
+        try:
+            payload = window._cfg.saved_values(keys)
+        except (OSError, ValueError) as exc:
+            from bandori_core.process_utils import log_swallowed
+            log_swallowed("chat.read_committed_settings", exc)
+            return False
+        if "llm_api_profiles" in payload:
+            payload["llm_api_profiles"] = public_profiles(payload["llm_api_profiles"])
     if not isinstance(payload, dict):
         return False
     apply_settings = getattr(window, "apply_runtime_settings", None)
@@ -328,22 +338,11 @@ def main():
     native_plugin_loader.load_all()
 
     ipc_peer_id = make_peer_id("chat")
-    ipc = {"inbound": None, "reliable_inbound": None, "broadcast": None, "control": None}
+    subscription = ChatSubscription(ipc_peer_id, args.character)
+    ipc = subscription.queues
 
     def focus_window(character: str = ""):
         focus_chat_window(window, character)
-
-    def send_ipc_line(line: str):
-        queue_key = "reliable_inbound" if is_reliable_ipc_line(line) else "inbound"
-        if attach_main_ipc_queues(ipc):
-            queue = ipc.get(queue_key)
-        else:
-            queue = None
-        if queue is not None and queue.publish(
-            encode_ipc_envelope(ipc_peer_id, line, reliable=is_reliable_ipc_line(line))
-        ):
-            return True
-        return send_ipc_message(line + "\n")
 
     last_interaction = None
 
@@ -351,11 +350,13 @@ def main():
         nonlocal last_interaction
         state = (window.screen_interaction(), window._chat_user_key, window._character,
                  None if window._is_group_chat else window._conv_id)
-        if state != last_interaction and send_ipc_line("CHAT_INTERACTION\t" + json.dumps(state)):
+        if state != last_interaction and ipc["reliable_inbound"].publish(
+            encode_ipc_envelope(ipc_peer_id, "CHAT_INTERACTION\t" + json.dumps(state), reliable=True)
+        ):
             last_interaction = state
 
     def read_shutdown_messages():
-        if not attach_main_ipc_queues(ipc):
+        if not subscription.attach():
             return False
         window.flush_screen_history()
         report_interaction()
@@ -367,6 +368,8 @@ def main():
                 continue
             line = envelope.line
             if line == "SHUTDOWN":
+                for timer in ipc_timers:
+                    timer.stop()
                 window.request_immediate_shutdown()
                 break
             if line == "FOCUS_CHAT" or line.startswith("FOCUS_CHAT\t"):
@@ -390,11 +393,11 @@ def main():
 
     def register_chat_window():
         nonlocal last_interaction
-        last_interaction = None
-        send_ipc_line(f"REGISTER\tCHAT\t{args.character}")
-        report_interaction()
+        if subscription.attach(heartbeat=True):
+            last_interaction = None
+            report_interaction()
 
-    start_ipc_heartbeat(app, register_chat_window, read_shutdown_messages)
+    ipc_timers = start_ipc_heartbeat(app, register_chat_window, read_shutdown_messages)
     app.aboutToQuit.connect(lambda: [q.close() for q in ipc.values() if q is not None])
     app.aboutToQuit.connect(close_mcp_clients)
     app.aboutToQuit.connect(native_plugin_loader.close)

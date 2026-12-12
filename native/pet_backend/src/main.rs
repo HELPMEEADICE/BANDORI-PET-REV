@@ -129,12 +129,21 @@ enum Release {
     None,
 }
 
-fn finish_press(pressed: &mut bool, start: &mut Option<(String, i32, i32)>,
-                moved: bool, total: (f32, f32), lost_focus: bool) -> Release {
+fn finish_press(
+    pressed: &mut bool,
+    start: &mut Option<(String, i32, i32)>,
+    moved: bool,
+    total: (f32, f32),
+    lost_focus: bool,
+) -> Release {
     let was_pressed = std::mem::take(pressed);
     let drag = start.take();
     if moved {
-        Release::Drag(drag.map(|s| s.0), total.0.round() as i32, total.1.round() as i32)
+        Release::Drag(
+            drag.map(|s| s.0),
+            total.0.round() as i32,
+            total.1.round() as i32,
+        )
     } else if was_pressed && !lost_focus {
         Release::Click
     } else {
@@ -205,7 +214,8 @@ impl App {
         let visible = self.role.as_ref().is_some_and(role::Role::presented);
         let state = (visible, visible && self.pressed);
         if self.reported_state != Some(state)
-            && self.send_event("presentation", json!({"visible":state.0,"pressed":state.1})) {
+            && self.send_event("presentation", json!({"visible":state.0,"pressed":state.1}))
+        {
             self.reported_state = Some(state);
         }
     }
@@ -281,9 +291,17 @@ impl App {
     }
 
     fn release_left(&mut self, lost_focus: bool) {
-        let Some(role) = self.role.as_mut() else { return };
+        let Some(role) = self.role.as_mut() else {
+            return;
+        };
         let (moved, total) = role.on_left_release();
-        match finish_press(&mut self.pressed, &mut self.drag_start, moved, total, lost_focus) {
+        match finish_press(
+            &mut self.pressed,
+            &mut self.drag_start,
+            moved,
+            total,
+            lost_focus,
+        ) {
             Release::Drag(id, dx, dy) => {
                 if let Some(id) = id {
                     let payload = json!({"character":self.args.character,"drag_id":id,"total_dx":dx,"total_dy":dy});
@@ -321,10 +339,29 @@ impl App {
             }
             "SHUTDOWN" => self.shutdown = true,
             "SETTINGS" => {
-                let Value::Object(changes) = payload else {
-                    return;
-                };
-                self.raw_config.extend(changes);
+                match payload {
+                    Value::Object(changes) => self.raw_config.extend(changes),
+                    Value::Array(keys) => {
+                        let saved = std::fs::read(&self.args.config).and_then(|bytes| {
+                            serde_json::from_slice::<serde_json::Map<String, Value>>(&bytes)
+                                .map_err(std::io::Error::from)
+                        });
+                        match saved {
+                            Ok(mut saved) => {
+                                for key in keys.iter().filter_map(Value::as_str) {
+                                    if let Some(value) = saved.remove(key) {
+                                        self.raw_config.insert(key.into(), value);
+                                    }
+                                }
+                            }
+                            Err(error) => {
+                                eprintln!("native settings reload failed: {error}");
+                                return;
+                            }
+                        }
+                    }
+                    _ => return,
+                }
                 let (config, entry) = pet_config::project_role(
                     &self.raw_config,
                     &self.args.character,
@@ -1014,10 +1051,69 @@ mod release_tests {
         for lost_focus in [true, false] {
             let mut start = Some(("session".into(), 10, 20));
             let mut pressed = true;
-            assert_eq!(finish_press(&mut pressed, &mut start, true, (4.8, -1.8), lost_focus),
-                       Release::Drag(Some("session".into()), 5, -2));
-            assert_eq!(finish_press(&mut pressed, &mut start, false, (0., 0.), false), Release::None);
+            assert_eq!(
+                finish_press(&mut pressed, &mut start, true, (4.8, -1.8), lost_focus),
+                Release::Drag(Some("session".into()), 5, -2)
+            );
+            assert_eq!(
+                finish_press(&mut pressed, &mut start, false, (0., 0.), false),
+                Release::None
+            );
         }
-        assert_eq!(finish_press(&mut true, &mut None, false, (0., 0.), true), Release::None);
+        assert_eq!(
+            finish_press(&mut true, &mut None, false, (0., 0.), true),
+            Release::None
+        );
+    }
+
+    #[test]
+    fn committed_import_updates_running_role_from_bounded_control_slot() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let config = root.join("config.json");
+        std::fs::write(&config, "{}").unwrap();
+        let paths = ["in", "reliable", "broadcast", "control"].map(|s| root.join(s));
+        let mut queues = paths
+            .each_ref()
+            .map(|p| pet_ipc::Queue::create(p, 4, 65536).unwrap());
+        let mut app = App::new(Args {
+            character: "test".into(),
+            costume: "one".into(),
+            path: "test.moc3".into(),
+            config: config.clone(),
+            root: root.into(),
+            assets_root: root.into(),
+            parent: 0,
+            headless: true,
+            exit_after: None,
+            index: 0,
+            restart: None,
+            queues: paths.iter().map(|p| p.to_str().unwrap().into()).collect(),
+        })
+        .unwrap();
+        assert!(!app.config.show_fps);
+        let saved = json!({"llm_custom_system_prompt": "测试".repeat(20000), "show_fps": true,
+            "chat_display_names": {"range": [i64::MIN, u64::MAX]},
+            "model_action_settings": {"test\tone": {"default_expression": "微笑"}}});
+        std::fs::write(&config, serde_json::to_vec(&saved).unwrap()).unwrap();
+        let keys: Vec<_> = saved.as_object().unwrap().keys().collect();
+        let line = format!("SETTINGS\t{}", json!(keys));
+        let envelope = pet_ipc::Envelope {
+            sender: "main".into(),
+            line,
+            reliable: true,
+            ..Default::default()
+        };
+        queues[3]
+            .publish(&serde_json::to_string(&envelope).unwrap())
+            .unwrap();
+        for line in app.bus.read().unwrap() {
+            app.handle(&line);
+        }
+        assert!(app.config.show_fps);
+        assert_eq!(app.entry.default_expression, "微笑");
+        let range = &app.raw_config["chat_display_names"]["range"];
+        assert_eq!(range[0].as_i64(), Some(i64::MIN));
+        assert_eq!(range[1].as_u64(), Some(u64::MAX));
     }
 }

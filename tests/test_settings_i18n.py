@@ -54,6 +54,14 @@ RECENT_SETTINGS_KEYS = {
     "SettingsWindow.computer_permissions",
     "SettingsWindow.care_policy_saved_title",
     "SettingsWindow.care_policy_saved_content",
+    "SettingsWindow.data_sections_hint",
+    "SettingsWindow.data_import_invalid",
+    "SettingsWindow.data_import_rejected",
+    "SettingsWindow.data_import_unknown",
+    "SettingsWindow.data_import_query",
+    "SettingsWindow.data_import_retry",
+    "SettingsWindow.data_import_partial",
+    "SettingsWindow.data_import_reload",
 }
 
 DATE_PICKER_MONTH_KEYS = [

@@ -18,8 +18,9 @@ from bandori_core.shared_memory_ipc import SharedMemoryLineQueue
 class NativePetServices(QObject):
     screen_conditions_changed = Signal()
 
-    def __init__(self, app, config, manager, broadcast, open_settings):
+    def __init__(self, app, config, manager, broadcast, open_settings, children):
         super().__init__(app)
+        self._children = children
         self.cfg = config
         self.manager = manager
         self.broadcast = broadcast
@@ -38,7 +39,6 @@ class NativePetServices(QObject):
         self._timer = QTimer(self)
         self._timer.setInterval(30)
         self._timer.timeout.connect(self._poll)
-        app.aboutToQuit.connect(self.close)
         self._connect_plugins(app)
 
     def _connect_plugins(self, app):
@@ -72,7 +72,7 @@ class NativePetServices(QObject):
                 overlay.close()
             state = self._menus.get(char)
             if state:
-                state["commands"].publish("QUIT")
+                self._children.retire(state["process"])
         for char, model in active.items():
             role = self.roles.setdefault(char, {"character": char})
             role.update(visible=False, pressed=False, instance="", position={})
@@ -200,6 +200,8 @@ class NativePetServices(QObject):
             data = json.loads(raw)
         except (ValueError, TypeError):
             return
+        if command == "SETTINGS" and isinstance(data, list):
+            data = {key: self.cfg.get(key) for key in data if isinstance(key, str)}
         if not isinstance(data, dict):
             return
         if command == "SETTINGS":
@@ -211,11 +213,11 @@ class NativePetServices(QObject):
             if "compact_ai_window_enabled" in data:
                 auto_hide = self.cfg.get("compact_ai_window_auto_hide", False)
                 for char in self.roles:
-                    if not data["compact_ai_window_enabled"]:
-                        if char in self._overlays and self._overlays[char].presentation_mode == "manual":
-                            self._overlays[char].hide()
-                    elif not auto_hide:
-                        self._ensure_overlay(char).show()
+                    overlay = self._overlays.get(char)
+                    if data["compact_ai_window_enabled"] and not auto_hide:
+                        overlay = self._ensure_overlay(char)
+                    if overlay is not None:
+                        overlay.apply_compact_setting(data["compact_ai_window_enabled"])
             reset_position = bool(data.get("compact_ai_window_reset_position", False))
             for char, overlay in self._overlays.items():
                 overlay.refresh_theme()
@@ -375,6 +377,8 @@ class NativePetServices(QObject):
                 return
 
     def open_chat(self, char):
+        if self._closed or self._children.shutting_down:
+            return
         existing = self._chats.get(char)
         if existing and existing.state() != QProcess.ProcessState.NotRunning:
             self.broadcast(f"FOCUS_CHAT\t{char}")
@@ -386,21 +390,20 @@ class NativePetServices(QObject):
             "--pet-h", str(int(pos.get("h", 500))), "--group-characters", json.dumps(list(self.roles)),
             "--start-private-chat",
         ])
-        process = QProcess(self)
+        process = QProcess(self._children)
         process.setProgram(program)
         process.setArguments(args)
         process.setWorkingDirectory(str(app_base_dir()))
-        process.finished.connect(lambda *_: self._chat_finished(char, process))
-        process.errorOccurred.connect(lambda *_: self._chat_finished(char, process))
         self._chats[char] = process
-        process.start()
+        self._children.start(process, lambda child: self._chat_finished(char, child))
 
     def _chat_finished(self, char, process):
         if self._chats.get(char) is process:
             self._chats.pop(char, None)
-        process.deleteLater()
 
     def show_menu(self, char, position):
+        if self._closed or self._children.shutting_down:
+            return
         from bandori_core.i18n_manager import tr
         state = self._menus.get(char)
         if state is None:
@@ -408,15 +411,15 @@ class NativePetServices(QObject):
             commands = SharedMemoryLineQueue.create(radial_command_queue_key(name), slot_count=8, slot_size=8192)
             events = SharedMemoryLineQueue.create(radial_event_queue_key(name), slot_count=8, slot_size=4096)
             program, args = process_program_and_args(str(app_base_dir()), "radial_menu_process.py", ["--channel-name", name])
-            process = QProcess(self)
+            process = QProcess(self._children)
             process.setProgram(program)
             process.setArguments(args)
             process.setWorkingDirectory(str(app_base_dir()))
             state = {"commands": commands, "events": events, "process": process, "ready": False, "pending": None}
             self._menus[char] = state
             self._timer.start()
-            process.finished.connect(lambda *_: self._menu_finished(char, state))
-            process.start()
+            self._children.start(process, lambda _: self._menu_finished(char, state),
+                                 request_stop=lambda: commands.publish("EXIT"))
         items = []
         for action, glyph, color in (("chat", "💬", [138,43,226]), ("costume", "👗", [220,50,120]), ("motion", "🎬", [30,144,255]), ("pixel", "2D", [124,92,210])):
             if action == "pixel" and not (app_base_dir() / "pixels" / (char + ".webp")).is_file():
@@ -435,9 +438,10 @@ class NativePetServices(QObject):
             self._timer.stop()
         state["commands"].close()
         state["events"].close()
-        state["process"].deleteLater()
 
     def _poll(self):
+        if self._children.shutting_down:
+            return
         for char, state in list(self._menus.items()):
             for line in state["events"].read_available():
                 if line == "READY":
@@ -500,14 +504,9 @@ class NativePetServices(QObject):
         self._overlays.clear()
         if self._surface_controller is not None:
             self._surface_controller.close()
-        for state in list(self._menus.values()):
-            state["commands"].publish("QUIT")
-            process = state["process"]
-            if not process.waitForFinished(500):
-                process.kill()
-                process.waitForFinished(500)
-        for process in list(self._chats.values()):
-            process.terminate()
-            if not process.waitForFinished(500): process.kill()
+        for state in tuple(self._menus.values()):
+            self._children.retire(state["process"])
+        for process in tuple(self._chats.values()):
+            self._children.retire(process)
         if self._plugin_bridge:
             self._plugin_bridge.close()

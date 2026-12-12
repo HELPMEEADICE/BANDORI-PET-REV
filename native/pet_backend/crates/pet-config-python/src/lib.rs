@@ -8,17 +8,17 @@ use pyo3::{
 };
 
 #[pyfunction]
-#[pyo3(signature = (path, defaults, pending, loaded, loaded_from_file, care_runtime=false, patch=None))]
+#[pyo3(signature = (path, defaults, snapshot, care_runtime=false, patch=None, merge_profiles=None))]
 fn save<'py>(
     py: Python<'py>,
     path: PathBuf,
     defaults: &Bound<'py, PyDict>,
-    pending: &Bound<'py, PyDict>,
-    loaded: &Bound<'py, PyDict>,
-    loaded_from_file: bool,
+    snapshot: (Bound<'py, PyDict>, Bound<'py, PyDict>, bool),
     care_runtime: bool,
     patch: Option<&Bound<'py, PyDict>>,
+    merge_profiles: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
+    let (pending, loaded, loaded_from_file) = snapshot;
     let json = PyModule::import(py, "json")?;
     let transaction = py.detach(|| AppConfigTransaction::begin(&path))?;
     // An explicit command must not overwrite unreadable concurrent settings.
@@ -44,8 +44,8 @@ fn save<'py>(
     let merged = merge_app_document(
         defaults,
         AppConfigSnapshots {
-            pending,
-            loaded,
+            pending: &pending,
+            loaded: &loaded,
             current: &current,
             patch,
         },
@@ -54,6 +54,12 @@ fn save<'py>(
     )?;
     let document = PyDict::new(py);
     for (key, mut value) in merged {
+        if key == "llm_api_profiles" {
+            if let Some(merge) = merge_profiles {
+                // Resolve public imports against the actual locked document, never a pre-lock read.
+                value = merge.call1((current.get_item(&key)?, value))?;
+            }
+        }
         if key == "proactive_care_policy" {
             if let Ok(policy) = value.cast::<PyDict>() {
                 let disk = current.get_item(&key)?;
@@ -65,11 +71,17 @@ fn save<'py>(
                 };
                 let pending_policy = pending.get_item(&key)?;
                 let source = if care_runtime {
-                    pending_policy.as_ref().and_then(|v| v.cast::<PyDict>().ok())
+                    pending_policy
+                        .as_ref()
+                        .and_then(|v| v.cast::<PyDict>().ok())
                 } else {
                     current_policy
                 };
-                for field in ["last_care_at", "last_screen_awareness_at", "last_skip_reason"] {
+                for field in [
+                    "last_care_at",
+                    "last_screen_awareness_at",
+                    "last_skip_reason",
+                ] {
                     if let Some(latest) = source.map(|p| p.get_item(field)).transpose()?.flatten() {
                         policy.set_item(field, latest)?;
                     } else if policy.contains(field)? {

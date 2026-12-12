@@ -151,6 +151,8 @@ def export_relationship_data(db_path=DB_PATH) -> dict:
 def import_relationship_data(data, db_path=DB_PATH) -> dict:
     if not isinstance(data, dict):
         raise ValueError("relationship data must be a JSON object")
+    from bandori_core.data_package import validate_relationship_numbers
+    validate_relationship_numbers(data)
     with closing(DatabaseManager(db_path)) as db:
         return db._native.call("import_relationship_data", {"data": data})
 
@@ -330,6 +332,9 @@ class DatabaseManager:
 
     def get_last_conversation(self, character: str, user_key: str | None = None) -> dict | None:
         return self._invoke("get_last_conversation", locals())
+
+    def conversation_exists(self, conversation_id: int) -> bool:
+        return self._invoke("conversation_exists", locals())
 
     def is_current_empty_conversation(self, conversation_id: int, character: str, user_key: str) -> bool:
         return self._invoke("is_current_empty_conversation", locals())

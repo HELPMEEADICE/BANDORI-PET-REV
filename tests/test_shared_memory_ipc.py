@@ -1,5 +1,7 @@
 import uuid
 
+import pytest
+
 
 def _unique_key(prefix: str) -> str:
     return f"test-{prefix}-{uuid.uuid4().hex}"
@@ -300,6 +302,57 @@ def test_new_ipc_peer_gets_only_accepted_settings_never_paid_command():
         if receiver is not None:
             receiver.close()
         queue.close()
+
+
+@pytest.mark.parametrize("kind", ["CHAT", "SETTINGS"])
+def test_pending_registration_after_control_becomes_available(monkeypatch, kind):
+    from contextlib import ExitStack, closing
+    from threading import Lock
+    from bandori_core import ipc_bus as bus
+    from bandori_core.settings_bus import SettingsRelay, SettingsSender
+    from bandori_core.shared_memory_ipc import SharedMemoryLineQueue, decode_ipc_envelope, encode_ipc_envelope
+
+    monkeypatch.setenv("BANDORI_PET_IPC_SERVER_NAME", _unique_key("late-control"))
+    peer = _unique_key(kind.lower())
+    with ExitStack() as stack:
+        def create(key):
+            return stack.enter_context(closing(SharedMemoryLineQueue.create(key())))
+        create(bus.ipc_inbound_queue_key)
+        inbound = create(bus.ipc_reliable_inbound_queue_key)
+        create(bus.ipc_broadcast_queue_key)
+        if kind == "CHAT":
+            chat = bus.ChatSubscription(peer, "test")
+            queues = chat.queues
+            def heartbeat():
+                chat.attach(heartbeat=True)
+            attach = chat.attach
+        else:
+            queues = {}
+            sender = SettingsSender(queues, peer)
+            def heartbeat():
+                sender.send("REGISTER\tSETTINGS")
+            attach = sender.flush
+        heartbeat()
+        assert inbound.read_available() == []  # No usable control subscription yet.
+        control = create(bus.ipc_control_queue_key)
+        def broadcast(line, **kwargs):
+            return control.publish(encode_ipc_envelope("main", line, reliable=True, **kwargs))
+        relay = SettingsRelay(broadcast)
+        assert relay.accept({"fps": 75}, lambda _: True, pytest.fail)
+        assert broadcast("SHUTDOWN")
+        assert attach()  # Ordinary poll; do not wait for the next periodic heartbeat.
+        for q in queues.values():
+            stack.callback(q.close)
+        assert queues["control"].read_available() == []
+        heartbeat()
+        frames = [decode_ipc_envelope(raw) for raw in inbound.read_available()]
+        assert len(frames) == 2
+        registry = {"lock": Lock(), "peers": {}}
+        for frame in frames:
+            bus.register_main_ipc_peer(registry, frame.line, frame.sender_id, shutting_down=True,
+                                       broadcast=broadcast, settings=relay)
+        received = [decode_ipc_envelope(raw).line for raw in queues["control"].read_available()]
+        assert received == ["SHUTDOWN"] and registry["peers"][peer]["kind"] == kind
 
 
 def test_main_registers_new_ipc_peer_before_touching_heartbeat():

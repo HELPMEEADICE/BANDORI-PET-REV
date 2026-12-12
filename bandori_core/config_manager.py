@@ -593,6 +593,14 @@ def make_user_profile_key(name: str = "", existing_keys=None) -> str:
     return key
 
 
+def normalized_llm_profiles(profiles):
+    by_name = {}
+    for profile in profiles if isinstance(profiles, list) else ():
+        if item := _normalize_llm_api_profile(profile):
+            by_name.setdefault(item["name"], item)
+    return _merge_builtin_llm_api_profiles(list(by_name.values()))
+
+
 def _normalize_user_profile(profile, fallback_key: str = "") -> dict | None:
     if not isinstance(profile, dict):
         return None
@@ -652,15 +660,19 @@ class ConfigManager:
         self._data = dict(DEFAULTS)
         self._loaded_data = copy.deepcopy(self._data)
         self._loaded_from_file = False
+        self._observed_saved_file = False
         cleanup_stale_config_temp_files(self._path)
         self.load()
 
     def load(self):
+        self._load(recover=True)
+
+    def _load(self, *, recover, allow_missing=False):
         loaded = None
         has_action_settings = False
         next_data = dict(DEFAULTS)
         loaded_from_file = False
-        if self._path.exists():
+        if not (recover or allow_missing) or self._path.exists():
             with _config_file_lock(self._path):
                 try:
                     with open(self._path, "r", encoding="utf-8") as f:
@@ -678,6 +690,8 @@ class ConfigManager:
                         )
                     loaded_from_file = True
                 except (json.JSONDecodeError, ValueError):
+                    if not recover:
+                        raise
                     self._backup_corrupt_config()
                     loaded = None
                     has_action_settings = False
@@ -738,6 +752,8 @@ class ConfigManager:
             self._data["user_avatar_color"] = BANDORI_PRIMARY
         self._loaded_data = copy.deepcopy(self._data)
         self._loaded_from_file = loaded_from_file
+        if loaded_from_file:
+            self._observed_saved_file = True
 
     def _backup_corrupt_config(self):
         if not self._path.exists():
@@ -817,21 +833,7 @@ class ConfigManager:
         self._data["user_avatar_path"] = profile.get("avatar_path", "")
 
     def _normalize_llm_api_profiles(self):
-        profiles = self._data.get("llm_api_profiles", [])
-        if not isinstance(profiles, list):
-            profiles = []
-        normalized = []
-        seen = set()
-        for profile in profiles:
-            item = _normalize_llm_api_profile(profile)
-            if not item:
-                continue
-            name = item["name"]
-            if not name or name in seen:
-                continue
-            seen.add(name)
-            normalized.append(item)
-        normalized = _merge_builtin_llm_api_profiles(normalized)
+        normalized = normalized_llm_profiles(self._data.get("llm_api_profiles"))
         self._data["llm_api_profiles"] = normalized
         active = str(self._data.get("llm_active_api_profile", "")).strip()
         names = {profile["name"] for profile in normalized}
@@ -987,7 +989,7 @@ class ConfigManager:
             self._data["character"] = first["character"]
             self._data["costume"] = first["costume"]
 
-    def save(self, *, care_runtime=False, patch=None) -> bool:
+    def save(self, *, care_runtime=False, patch=None, merge_profiles=None) -> bool:
         try:
             try:
                 from bandori_core._pet_config import save as save_native
@@ -996,12 +998,13 @@ class ConfigManager:
                     "The native config backend could not be imported. Run: python tools/build_config.py"
                 ) from exc
             saved = save_native(
-                self._path, DEFAULTS, self._data, self._loaded_data, self._loaded_from_file,
-                care_runtime, patch,
+                self._path, DEFAULTS, (self._data, self._loaded_data, self._loaded_from_file),
+                care_runtime, patch, merge_profiles,
             )
             self._data = saved
             self._loaded_data = copy.deepcopy(saved)
             self._loaded_from_file = True
+            self._observed_saved_file = True
             return True
         except (OSError, ValueError) as exc:
             logging.warning("Config save could not be completed: %s", exc)
@@ -1020,6 +1023,14 @@ class ConfigManager:
 
     def update(self, d: dict):
         self._data.update(d)
+
+    def saved_values(self, keys, *, first_run_defaults=False):
+        """Read committed, normalized values without replacing unrelated local edits."""
+        saved = copy.copy(self)
+        saved._load(recover=False, allow_missing=first_run_defaults and not self._observed_saved_file)
+        if saved._loaded_from_file:
+            self._observed_saved_file = True
+        return {key: saved.get(key) for key in keys}
 
     def adopt_committed(self, patch: dict):
         """Accept the main writer's receipt without marking those keys locally dirty."""

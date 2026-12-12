@@ -23,7 +23,7 @@ from settings_window.pages.pov import POVPageMixin
 from settings_window.pages.memory import MemoryPageMixin
 from settings_window.pages.memory_album import MemoryAlbumPageMixin
 from settings_window.pages.reminder import ReminderPageMixin
-from settings_window.pages.screen_awareness import ScreenAwarenessPageMixin
+from settings_window.pages.screen_awareness import SCREEN_COMMIT_KEYS, ScreenAwarenessPageMixin
 from settings_window.pages.compact import CompactPageMixin
 from settings_window.pages.chat_integration import ChatIntegrationPageMixin
 from settings_window.pages.companion import CompanionPageMixin
@@ -65,7 +65,7 @@ class SettingsWindow(
 ):
 
     model_selected = Signal(str, str)
-    settings_changed = Signal(dict)
+    settings_changed = Signal(object)  # Keep Python JSON integers intact; QVariantMap narrows to signed i64.
     launch_requested = Signal()
     exit_requested = Signal()
 
@@ -626,11 +626,11 @@ class SettingsWindow(
                 self._show_model_detail()
         # Wait until the first Show has settled before loading/applying a
         # portrait, so it uses the visible window's layout and screen DPR.
-        QTimer.singleShot(0, self._refresh_visible_model_detail_image)
+        QTimer.singleShot(0, self, self._refresh_visible_model_detail_image)
         if not hasattr(self, '_entrance_done'):
             self._entrance_done = True
-            QTimer.singleShot(80, self._play_entrance)
-            QTimer.singleShot(120, lambda: self._animate_indicator(self._current_page))
+            QTimer.singleShot(80, self, self._play_entrance)
+            QTimer.singleShot(120, self, lambda: self._animate_indicator(self._current_page))
 
     def hideEvent(self, event):
         self._model_detail_suspended = True
@@ -3336,7 +3336,22 @@ class SettingsWindow(
         self.launch_requested.connect(lambda: send_line("LAUNCH"))
         self.exit_requested.connect(lambda: send_line("EXIT"))
 
-    def apply_remote_settings(self, data: dict):
+    def apply_remote_settings(self, data):
+        # A registration replay may arrive *after* a newer ACK through the pipe.
+        # Use the message only as a list of invalidated fields, never as their values.
+        if not self._cfg or not isinstance(data, (dict, list)):
+            return
+        watched = SCREEN_COMMIT_KEYS | {ALARM_CONFIG_KEY, POMODORO_CONFIG_KEY,
+                                        PROACTIVE_COMPANION_CONFIG_KEY, REMINDER_DISPLAY_MODE_KEY}
+        keys = [key for key in data if isinstance(key, str) and key in watched]
+        if not keys:
+            return
+        try:
+            data = self._cfg.saved_values(keys)
+        except (OSError, ValueError) as exc:
+            from bandori_core.process_utils import log_swallowed
+            log_swallowed("settings.read_committed_update", exc)
+            return
         self._keep_screen_draft = self._screen_awareness_ready() and self._screen_draft() != self._screen_awareness_settings_data()
         try:
             self._apply_reminder_remote_settings(data)
@@ -3497,7 +3512,7 @@ class SettingsWindow(
             }
         """)
 
-    def _save_configured_models(self, emit_update: bool = True) -> bool:
+    def _save_configured_models(self, emit_update: bool = True, *, show_error: bool = True) -> bool:
         if not self._cfg:
             return True
         for item in self._configured_models:
@@ -3517,13 +3532,12 @@ class SettingsWindow(
             try:
                 _require_config_saved(self._cfg)
             except Exception as exc:
-                InfoBar.error(
-                    _tr("SettingsWindow.models_save_failed_title", default="保存失败"),
-                    str(exc),
-                    duration=4000,
-                    position=InfoBarPosition.TOP,
-                    parent=self,
-                )
+                if show_error:
+                    bar = InfoBar.error(
+                        _tr("SettingsWindow.models_save_failed_title", default="保存失败"),
+                        str(exc), duration=-1, position=InfoBarPosition.TOP, parent=self,
+                    )
+                    QTimer.singleShot(4000, bar, bar.close)
                 return False
         if emit_update:
             self.settings_changed.emit({

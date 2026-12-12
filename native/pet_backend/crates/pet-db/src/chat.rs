@@ -276,6 +276,8 @@ pub fn call(c: &Connection, op: &str, a: &Value) -> Result<Value> {
     match op {
         "create_conversation" => { exec(c,"INSERT INTO conversations(character,user_key,title,created_at) VALUES(?,?,?,?)",&[a["character"].clone(),json!(user(a)),a["title"].clone(),now(c)?])?; Ok(json!(c.last_insert_rowid())) }
         "get_conversations" | "get_last_conversation" => conversations(c,a,op=="get_last_conversation"),
+        "conversation_exists" => Ok(json!(truth(&scalar(c,
+            "SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?)", &[a["conversation_id"].clone()])?))),
         "is_current_empty_conversation" => Ok(json!(truth(&scalar(c,
             "SELECT EXISTS(SELECT 1 FROM conversations c WHERE c.id=? AND c.character=? AND c.user_key=?
              AND NOT EXISTS(SELECT 1 FROM messages WHERE conversation_id=c.id)

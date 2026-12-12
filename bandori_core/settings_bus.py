@@ -1,9 +1,10 @@
 import json
 import os
+import sys
 import time
 
 from bandori_core.ipc_bus import attach_main_ipc_queues, is_reliable_ipc_line, send_ipc_message
-from bandori_core.shared_memory_ipc import encode_ipc_envelope
+from bandori_core.shared_memory_ipc import encode_ipc_envelope, make_peer_id
 from bandori_core.process_utils import log_swallowed
 from bandori_core.proactive_care_policy import PROACTIVE_CARE_POLICY_CONFIG_KEY, editable_care_policy
 from bandori_platform.screen_awareness_config import normalize_screen_patch
@@ -22,6 +23,89 @@ def publish_settings(data: dict) -> bool:
 
 def settings_stdout_command(line):
     return line.startswith(("MODEL\t", "SETTINGS\t", "SCREEN_SETTINGS_QUERY\t")) or line in {"LAUNCH", "EXIT"}
+
+
+def settings_stdout_lines(buffer, chunk):
+    """Frame bytes per child before decoding, including UTF-8 split across reads."""
+    start = 0
+    while (end := chunk.find(b"\n", start)) >= 0:
+        buffer.extend(chunk[start:end])
+        try:
+            line = buffer.decode("utf-8").rstrip("\r")
+        except UnicodeDecodeError as exc:
+            log_swallowed("invalid settings stdout line", exc)
+            line = ""
+        buffer.clear()
+        start = end + 1
+        if line:
+            yield line
+    buffer.extend(chunk[start:])
+
+
+class SettingsIngress:
+    """One owner-issued generation for both the child's pipe and its queue envelopes."""
+
+    _prefix = "owned-settings"
+
+    def __init__(self, dispatch, read_batch, quit_wizard):
+        self._dispatch = dispatch
+        self._read_batch = read_batch
+        self._quit_wizard = quit_wizard
+        self.process = self._ended = None
+        self._peer = None
+        self._polling = False
+
+    def bind(self, process, *, first_run):
+        self.process = process
+        self._ended = None
+        self.first_run = first_run
+        self._launched = False
+        self._buffer = bytearray()
+        self._peer = make_peer_id(self._prefix)
+        return self._peer
+
+    def receive(self, line, peer):
+        if peer != self._peer:
+            if peer.startswith(self._prefix + "-") or not line.startswith("SETTINGS\t"):
+                return
+        if line == "LAUNCH":
+            self._launched = True
+        self._dispatch(line, peer)
+
+    def read_stdout(self, process):
+        chunk = bytes(process.readAllStandardOutput())
+        if process is self.process:
+            peer = self._peer
+            for line in settings_stdout_lines(self._buffer, chunk):
+                if settings_stdout_command(line):
+                    self.receive(line, peer)
+
+    def finished(self, process):
+        if self.process is process:
+            self._ended = process
+            self.poll()
+
+    def poll(self):
+        # A nested Qt event loop may deliver finished halfway through dispatching a
+        # batch already removed from the ring. Finish that batch first, then take
+        # one post-exit snapshot (settings commands all fit in the reliable ring).
+        if self._polling:
+            return False
+        self._polling = True
+        activity = False
+        try:
+            while True:
+                ended = self._ended
+                activity |= bool(self._read_batch())
+                if ended is not None and ended is self.process:
+                    quit_wizard = self.first_run and not self._launched
+                    self.process = self._peer = self._ended = None
+                    if quit_wizard:
+                        self._quit_wizard()
+                if self._ended is None:
+                    return activity
+        finally:
+            self._polling = False
 
 
 class SettingsSender:
@@ -49,7 +133,12 @@ class SettingsSender:
             self.pending.append(line)
         if not self.flush() and settings_stdout_command(line):
             self.pending.remove(line)  # The command has exactly one outbound path.
-            print(line, file=self.stdout, flush=True)
+            if self.stdout is None:
+                stream = sys.stdout.buffer
+                stream.write((line + "\n").encode("utf-8"))
+                stream.flush()
+            else:
+                print(line, file=self.stdout, flush=True)
 
 
 def read_settings_replies(fd, emit):
@@ -76,10 +165,10 @@ def deliver_screen_reply(window, line):
     return True
 
 
-def commit_settings_patch(cfg, patch):
+def commit_settings_patch(cfg, patch, **save_options):
     # Stage nothing in the live config. The native writer merges and commits
     # under one lock; only its returned document becomes the runtime snapshot.
-    if not cfg.save(patch=patch):
+    if not cfg.save(patch=patch, **save_options):
         return False
     if PROACTIVE_CARE_POLICY_CONFIG_KEY in patch:
         patch[PROACTIVE_CARE_POLICY_CONFIG_KEY] = editable_care_policy(cfg.get(PROACTIVE_CARE_POLICY_CONFIG_KEY))
@@ -96,6 +185,7 @@ class SettingsRelay:
         self._epoch = time.monotonic_ns()
         self._operation = self._revision = 0
         self._receipt_seq = 0
+        self._last_import = (0, "")
         self._round = None
         self._round_revision = -1
         self._superseded = False
@@ -145,7 +235,7 @@ class SettingsRelay:
         elif operation in self._receipts:
             self._broadcast(self._receipts[operation])
 
-    def accept(self, payload, apply, test, source_peer_id=""):
+    def accept(self, payload, apply, test, source_peer_id="", *, apply_import=None):
         if not isinstance(payload, dict):
             return False
         run_test = payload.pop("screen_awareness_test_requested", False)
@@ -156,24 +246,47 @@ class SettingsRelay:
             self.query(operation)
             return False  # Already handled. Never dispatch this command twice.
 
-        def acknowledge(ok):
+        def acknowledge(ok, reason=None):
             if len(self._receipts) >= 128:
                 del self._receipts[next(iter(self._receipts))]
             self._receipts[operation] = "SCREEN_SETTINGS_ACK\t" + json.dumps({
                 "operation": operation, "accepted": ok, "epoch": self._epoch, "sequence": self._receipt_seq,
+                **({"reason": reason} if reason else {}),
             })
             self.query(operation)
 
         if operation:
             self._receipt_seq += 1
+        if operation.startswith("import:"):
+            # Both IPC and the stdout fallback can deliver commands. A delayed
+            # older import must not overwrite a newer confirmed package.
+            from bandori_core.data_package import IMPORT_CONFIG_KEYS, import_fields
+            try:
+                fields = import_fields(payload, IMPORT_CONFIG_KEYS)
+            except ValueError:
+                acknowledge(False, "rejected")
+                return False
+            payload.clear()
+            payload.update(fields)
+            stamp, _, nonce = operation[7:].partition(":")
+            order = (int(stamp), nonce) if stamp.isascii() and stamp.isdigit() and len(stamp) <= 20 else (0, "")
+            if run_test or not payload or not nonce or order <= self._last_import or order[0] > time.perf_counter_ns():
+                acknowledge(False, "rejected")
+                return False
+            self._last_import = order
+            if apply_import is not None:
+                apply = apply_import
         normalize_screen_patch(payload)
         if not apply(payload):
             if operation or run_test:
                 self._operation_status(operation, "save_failed")
             if operation:
-                acknowledge(False)
+                acknowledge(False, "save_failed")
             return False
-        self.latest_settings_line = "SETTINGS\t" + json.dumps(payload, ensure_ascii=False)
+        # Imports contain only known persisted keys. Notify once, independent of
+        # value size; each process already has access to the committed document.
+        update = list(payload) if operation.startswith("import:") else payload
+        self.latest_settings_line = "SETTINGS\t" + json.dumps(update, ensure_ascii=False)
         self._broadcast(self.latest_settings_line, exclude_peer_id=source_peer_id)
         if operation:
             acknowledge(True)

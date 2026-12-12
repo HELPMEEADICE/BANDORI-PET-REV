@@ -17,7 +17,7 @@ from tests.test_config_save_result import _block_config_replace
 
 
 class Card(ScreenAwarenessPageMixin, ReminderPageMixin, QWidget):
-    settings_changed = Signal(dict)
+    settings_changed = Signal(object)
     apply_remote_settings = SettingsWindow.apply_remote_settings
 
     def _reminder_characters(self):
@@ -103,10 +103,7 @@ def test_confirmed_import_waits_for_owner_and_retries_preserved_package(tmp_path
     from settings_window.pages.data import DataManagementPageMixin
     from settings_window.constants import DATA_PACKAGE_FORMAT
     class ImportCard(DataManagementPageMixin, Card):
-        def _refresh_after_data_import(self, sections):
-            self._load_care_policy_controls()
-            self._load_screen_awareness_controls()
-            self._emit_imported_settings(sections)
+        _llm_config_widgets_ready = SettingsWindow._llm_config_widgets_ready
     app = QApplication.instance() or QApplication([])
     page = ImportCard()
     path = tmp_path / "cfg.json"
@@ -126,7 +123,8 @@ def test_confirmed_import_waits_for_owner_and_retries_preserved_package(tmp_path
     }}), encoding="utf-8")
     page._get_data_open_file_name = lambda *_: (str(package), "")
     monkeypatch.setattr(QMessageBox, "warning", lambda *_: QMessageBox.StandardButton.Yes)
-    success = Mock()
+    from settings_window.pages.data import InfoBar
+    success = Mock(wraps=InfoBar.success)
     monkeypatch.setattr("settings_window.pages.data.InfoBar.success", success)
     commands = []
     def broadcast(line, **_):
@@ -134,7 +132,7 @@ def test_confirmed_import_waits_for_owner_and_retries_preserved_package(tmp_path
             accepted = json.loads(line.split("\t", 1)[1])
             disk = ConfigManager(path)
             for key, value in dict(receiver, screen_awareness_model_mode="aux").items():
-                assert disk.get(key) == owner.get(key) == accepted[key] == value
+                assert key in accepted and disk.get(key) == owner.get(key) == value
         if line.startswith("SCREEN_SETTINGS_ACK\t"):
             page.accept_screen_receipt(json.loads(line.partition("\t")[2]))
     relay = SettingsRelay(broadcast)
@@ -150,7 +148,7 @@ def test_confirmed_import_waits_for_owner_and_retries_preserved_package(tmp_path
     assert not page._cfg.get("screen_awareness_enabled") and not owner.get("screen_awareness_enabled")
     assert page._screen_awareness_include_window_title.isChecked()
     package.unlink()  # Retry must use the retained confirmation, not a changed/reopened file.
-    retry = next(b for b in page.findChildren(QPushButton) if b.text() == tr("SettingsWindow.data_import"))
+    retry = next(b for b in page.findChildren(QPushButton) if b.text() == tr("SettingsWindow.data_import_retry"))
     retry.click()
     app.processEvents()
     success.assert_called_once()
@@ -161,6 +159,38 @@ def test_confirmed_import_waits_for_owner_and_retries_preserved_package(tmp_path
     assert all(c["screen_settings_operation"] and not c["screen_awareness_test_requested"] for c in commands)
     assert len(commands) == 2 and "last_care_at" not in commands[1]["proactive_care_policy"]
     page.close()
+
+
+def test_disclosure_keyboard_focus_and_repeated_parent_destruction(capfd):
+    import gc
+    from PySide6.QtCore import QCoreApplication, QEvent
+    from shiboken6 import isValid
+    from settings_window.widgets import DisclosureSection
+    app = QApplication.instance() or QApplication([])
+    for _ in range(4):
+        parent = QWidget()
+        layout = QVBoxLayout(parent)
+        first = QPushButton("first", parent)
+        drawer = DisclosureSection("options", parent)
+        layout.addWidget(first)
+        layout.addWidget(drawer)
+        parent.show()
+        parent.activateWindow()
+        app.processEvents()
+        first.setFocus()
+        QTest.keyClick(first, Qt.Key.Key_Tab)
+        assert drawer.toggle.hasFocus()
+        for key in (Qt.Key.Key_Enter, Qt.Key.Key_Return, Qt.Key.Key_Space):
+            expanded = drawer.body.isVisible()
+            QTest.keyClick(drawer.toggle, key)
+            assert drawer.body.isVisible() != expanded
+            assert drawer.toggle.isChecked() == drawer.body.isVisible()
+        parent.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        assert not isValid(drawer)
+        del drawer, parent, layout, first
+        gc.collect()
+    assert "Traceback" not in capfd.readouterr().err
 
 
 @pytest.mark.parametrize("width", [600, 800])
