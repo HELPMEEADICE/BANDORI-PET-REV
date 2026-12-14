@@ -1,5 +1,5 @@
 from pathlib import Path
-from bandori_models.collections_data import catalog as read_catalog, resource_dir
+from bandori_models.collections_data import CROSSOVER, REVUE_PACKS, catalog as read_catalog, is_revue, model_key
 
 from settings_window.constants import *
 from settings_window.workers import ModelPackageDownloadWorker
@@ -33,6 +33,7 @@ def discover_download_model_sources(
                 character = entry.name
             else:
                 continue
+            character = model_key(entry.parent, character)
             if not character:
                 continue
             source = sources.setdefault(character, {'archives': [], 'folders': []})
@@ -438,12 +439,20 @@ class DownloadManagementPageMixin:
                 'SettingsWindow.download_management_record_detail',
                 default='尚未下载，已有模型记录',
             ))
-        return f"{entry['character']} · {' · '.join(descriptions)}"
+        name = REVUE_PACKS.get(entry['character'], entry['character'])
+        return f"{name} · {' · '.join(descriptions)}"
 
-    @staticmethod
-    def _download_manager_action(entry: dict) -> str:
+    def _download_manager_action(self, entry: dict) -> str:
+        if is_revue(entry.get("character")):
+            return ""
         if entry['archives']:
-            return 'update'
+            # Updating from the base server would discard local crossover outfits.
+            key = entry.get("character")
+            if key in CROSSOVER and any(
+                item["id"].startswith("relive_") for item in self._model_manager.get_costumes(key)
+            ):
+                return ""
+            return "update"
         if entry['catalogued'] and not entry['folders']:
             return 'download'
         return ''
@@ -619,7 +628,7 @@ class DownloadManagementPageMixin:
         if not row:
             return
         entry = row['entry']
-        archive = resource_dir(MODELS_DIR.parent, character, "models") / f'{character}.zst'
+        archive = MODELS_DIR / f'{character}.zst'
         entry['archives'] = [archive] if archive.exists() else entry['archives']
         if archive.exists():
             try:

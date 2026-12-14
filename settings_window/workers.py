@@ -152,18 +152,12 @@ class ModelPackageDownloadWorker(QThread):
         self.finished.emit({"downloaded": downloaded, "failed": failed})
 
     def _download_one(self, package_key: str):
-        from bandori_models.collections_data import CROSSOVER, PACK_URL, REVUE_MODELS, is_revue
-        folder = self._models_dir
-        base = MODEL_PACKAGE_BASE_URL
+        from bandori_models.collections_data import is_revue
         if is_revue(package_key):
-            folder = folder.with_name(REVUE_MODELS)
-            folder.mkdir(parents=True, exist_ok=True)
-            base = f"{PACK_URL}/{REVUE_MODELS}"
-        elif package_key in CROSSOVER:
-            base = f"{PACK_URL}/models"
-        url = f"{base}/{urllib.parse.quote(package_key, safe='')}.zst"
-        target = folder / f"{package_key}.zst"
-        part = folder / f"{package_key}.zst.part"
+            raise ValueError("Revue Starlight packages are installed locally")
+        url = f"{MODEL_PACKAGE_BASE_URL}/{urllib.parse.quote(package_key, safe='')}.zst"
+        target = self._models_dir / f"{package_key}.zst"
+        part = self._models_dir / f"{package_key}.zst.part"
         if self._cancelled():
             self._remove_partial_file(part)
             return "cancelled"

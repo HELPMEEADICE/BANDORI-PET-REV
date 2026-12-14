@@ -9,9 +9,11 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QApplication
 
 from bandori_audio.tts_manager import TTSRequestWorker
-from bandori_models.collections_data import CROSSOVER, is_revue
+from bandori_models.collections_data import CROSSOVER, REVUE_PACKS, is_revue
 from bandori_models.model_manager import ModelManager
 from settings_window.settings_window import SettingsWindow
+from settings_window.pages.download_manager import discover_download_model_sources
+from tests.test_native_assets import write_archive
 from settings_window.workers import ModelPackageDownloadWorker
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,7 +24,9 @@ def test_school_cast_and_local_resources():
     schools = json.loads((ROOT / "revue_starlight_band.json").read_bytes())["bands"]
     cast = [key for school in schools for key in school["characters"]]
     assert len(cast) == len(set(cast)) == 32
-    assert set(cast) == outfits.keys()
+    assert set(cast) == outfits.keys() == REVUE_PACKS.keys()
+    assert len(set(REVUE_PACKS.values())) == 32
+    assert all(name.isalpha() and name.isascii() and name.islower() for name in REVUE_PACKS.values())
     assert sum(len(item["costumes"]) for item in outfits.values()) == 1019
     mgr = ModelManager(discover_models=False)
     for key in cast:
@@ -49,7 +53,7 @@ def test_wizard_keeps_crossover_costumes_in_base_packages():
 def test_package_routes(tmp_path):
     root = tmp_path / "models"
     root.mkdir()
-    for key, folder in [("rs_101", "revue_starlight_models"), ("kasumi", "models"), ("ran", "models")]:
+    for key, folder in [("kasumi", "models"), ("ran", "models")]:
         worker = ModelPackageDownloadWorker([key], root)
         response = io.BytesIO(b"zst")
         response.headers = {"Content-Length": "3"}
@@ -57,8 +61,27 @@ def test_package_routes(tmp_path):
             assert worker._download_one(key) == "downloaded"
         url = request.call_args.args[0].full_url
         assert url.endswith(f"/{folder}/{key}.zst")
-        assert ("revue_starlight_assets" in url) == (key != "ran")
+        assert "modelscope.cn" in url
         assert (tmp_path / folder / f"{key}.zst").read_bytes() == b"zst"
+
+
+def test_same_given_names_are_isolated_by_collection(tmp_path):
+    base, dlc = tmp_path / "models", tmp_path / "revue_starlight_models"
+    base.mkdir()
+    dlc.mkdir()
+    for name in ("maya", "rui"):
+        write_archive(base / f"{name}.zst", {"casual/model.json": b"{}"})
+        write_archive(dlc / f"{name}.zst", {"stage/model.model3.json": b"{}"})
+    sources = discover_download_model_sources([base, dlc])
+    with patch("bandori_models.model_manager.model_search_dirs", return_value=[base, dlc]):
+        manager = ModelManager()
+    for name, key in (("maya", "rs_105"), ("rui", "rs_204")):
+        assert sources[key]["archives"] == [dlc / f"{name}.zst"]
+        assert sources[name]["archives"] == [base / f"{name}.zst"]
+        assert manager.get_model_json_path(key, "stage")
+        assert not manager.get_model_json_path(key, "casual")
+        assert manager.get_model_json_path(name, "casual")
+        assert not manager.get_model_json_path(name, "stage")
 
 
 def test_picker_switch_keeps_mixed_desktop_and_blocks_stale_costumes():
@@ -74,11 +97,13 @@ def test_picker_switch_keeps_mixed_desktop_and_blocks_stale_costumes():
         window._add_model_from_list()
         assert [card._band_id for card in window._selection_cards] == ["poppin_party"]
         window._on_char_selected("kasumi")
+        assert window._brand.width() == 24
+        assert not window._brand.text()
         window._brand.click()
         assert [card._band_id for card in window._selection_cards] == ["rs_school_0"]
         window._on_costume_clicked(None, "live_default")
         assert len(window._configured_models) == 1
-        window._character_search.setText("rs_101")
+        window._character_search.setText("karen")
         assert [card._char_key for card in window._selection_cards] == ["rs_101"]
         window._on_char_selected("rs_101")
         window._on_costume_clicked(window._costume_buttons[0], "1010001")

@@ -8,6 +8,39 @@ from settings_window.constants import *
 from settings_window.images import read_scaled_image
 
 
+class PortraitLabel(QLabel):
+    """Paint the decoded portrait directly, without QLabel's icon-size cache."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self._portrait = QPixmap()
+
+    def setPixmap(self, portrait):
+        self._portrait = QPixmap(portrait)
+        super().setPixmap(portrait)
+        self.update()
+
+    def clear(self):
+        self._portrait = QPixmap()
+        super().clear()
+
+    def setText(self, text):
+        self._portrait = QPixmap()
+        super().setText(text)
+
+    def paintEvent(self, event):
+        portrait = self._portrait
+        if portrait.isNull():
+            super().paintEvent(event)
+            return
+        size = portrait.deviceIndependentSize()
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            target = QRectF(0, 0, size.width(), size.height())
+            target.moveCenter(QRectF(self.rect()).center())
+            painter.drawPixmap(target, portrait, QRectF(portrait.rect()))
+
+
 class PageRefreshTimer(QTimer):
     """Refresh a page only while its window is visible and not minimized."""
 

@@ -152,6 +152,24 @@ def test_successful_detail_decode_is_cached_without_rereading_archive(portrait_a
     app.processEvents()
 
 
+def test_late_portrait_decode_failure_retries_without_switching_pages(portrait_archive):
+    app = QApplication.instance() or QApplication([])
+    archive, expected = portrait_archive
+    with patch.object(model_manager, "model_search_dirs", return_value=[archive.parent]):
+        manager = ModelManager()
+    window = SettingsWindow(manager, "tomorin", "casual", show_launch=False)
+    try:
+        with patch.object(manager, "get_character_image_data", side_effect=[b"broken", expected]) as read:
+            window.show()
+            QTest.qWait(900)
+            assert not window._detail_image.pixmap().isNull()
+            assert read.call_count == 2
+    finally:
+        window.close()
+        window.deleteLater()
+        app.processEvents()
+
+
 @pytest.mark.parametrize("load_during_entrance", [False, True])
 @pytest.mark.parametrize("selected_index", [0, 1])
 def test_first_tray_open_paints_portrait_without_changing_pages(portrait_archive, load_during_entrance, selected_index):

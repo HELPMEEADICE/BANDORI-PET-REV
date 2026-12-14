@@ -78,6 +78,7 @@ def main(source, profiles):
     for name in ("README.md", "LICENSE"):
         shutil.copy2(profiles / name, dest)
     site = source / "web_karthuria/dist"
+    characters = json.loads((site / "characters.json").read_bytes())
     models = {m["id"]: m for m in json.loads((site / "models.json").read_bytes())}
     for i in range(1, 6):
         shutil.copy2(site / f"icons/icon_school_badge_{i}.png", Path("band_logo") / f"revue_school_{i}.png")
@@ -108,7 +109,10 @@ def main(source, profiles):
             bg["characters"][key]["costumes"][costume] = "Re LIVE! · " + crossover_label(cid, mid)
         else:
             key = "rs_" + cid
-            target = root / f"{key}.zst"
+            stem = characters[cid]["first_name"]["en"].lower().replace(" ", "")
+            if not stem.isascii() or not stem.isalpha() or (key not in outfits and root / f"{stem}.zst" in packs):
+                raise ValueError(f"Invalid or duplicate character name: {stem}")
+            target = root / f"{stem}.zst"
             costume = mid
             school = SCHOOL_IDS[cid]
             if key not in outfits:

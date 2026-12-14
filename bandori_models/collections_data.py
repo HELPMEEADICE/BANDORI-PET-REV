@@ -4,11 +4,52 @@ from pathlib import Path
 
 REVUE_MODELS = "revue_starlight_models"
 CROSSOVER = frozenset("kasumi tae rimi saaya arisa pareo chu2 lock rei masuki".split())
-PACK_URL = "https://raw.githubusercontent.com/HELPMEEADICE/BANDORI-PET-REV/revue_starlight_assets"
+# Keep saved character IDs stable. Maya and Rui also have Bandori packages.
+REVUE_PACKS = {
+    "rs_101": "karen",
+    "rs_102": "hikari",
+    "rs_103": "mahiru",
+    "rs_104": "claudine",
+    "rs_105": "maya",
+    "rs_106": "junna",
+    "rs_107": "nana",
+    "rs_108": "futaba",
+    "rs_109": "kaoruko",
+    "rs_201": "tamao",
+    "rs_202": "ichie",
+    "rs_203": "fumi",
+    "rs_204": "rui",
+    "rs_205": "yuyuko",
+    "rs_301": "aruru",
+    "rs_302": "misora",
+    "rs_303": "lalafin",
+    "rs_304": "tsukasa",
+    "rs_305": "shizuha",
+    "rs_401": "akira",
+    "rs_402": "michiru",
+    "rs_403": "meifan",
+    "rs_404": "shiori",
+    "rs_405": "yachiyo",
+    "rs_406": "stella",
+    "rs_407": "shiro",
+    "rs_408": "ryoko",
+    "rs_409": "minku",
+    "rs_410": "kuina",
+    "rs_501": "koharu",
+    "rs_502": "suzu",
+    "rs_503": "hisame"
+}
+_REVUE_KEYS = {name: key for key, name in REVUE_PACKS.items()}
+
+
+def model_key(root: Path, stem: str) -> str:
+    if root.name == REVUE_MODELS:
+        return _REVUE_KEYS.get(stem, stem if stem in REVUE_PACKS else "")
+    return stem
 
 
 def is_revue(key: str) -> bool:
-    return bool(key and key.startswith("rs_") and len(key) == 6 and key[3:].isdigit())
+    return key in REVUE_PACKS
 
 
 def resource_dir(base: Path, key: str, name: str) -> Path:

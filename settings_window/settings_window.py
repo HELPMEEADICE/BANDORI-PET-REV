@@ -1,5 +1,5 @@
 import time
-from bandori_models.collections_data import is_revue
+from bandori_models.collections_data import REVUE_MODELS, REVUE_PACKS, is_revue
 from settings_window.collection_reveal import CollectionReveal
 
 
@@ -1171,6 +1171,11 @@ class SettingsWindow(
         installed = self._installed_model_package_keys()
         return [key for key in self._expected_model_package_keys() if key not in installed]
 
+    def _open_revue_folder(self):
+        folder = MODELS_DIR.with_name(REVUE_MODELS)
+        folder.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder.resolve())))
+
     def _open_models_dir(self):
         MODELS_DIR.mkdir(parents=True, exist_ok=True)
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(MODELS_DIR.resolve())))
@@ -1580,15 +1585,16 @@ class SettingsWindow(
         brand_row = QHBoxLayout()
         brand_row.setContentsMargins(10, 4, 4, 10)
         brand_row.setSpacing(8)
-        self._brand = QPushButton(sidebar)
+        self._brand = QToolButton(sidebar)
+        self._brand.setFixedSize(24, 24)
         self._brand.setIconSize(QSize(24, 24))
-        self._brand.setFixedHeight(34)
-        self._brand_switch = QLabel(self._brand)
-        self._brand_switch.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self._brand_switch.setGeometry(157, 10, 14, 14)
+        self._brand.setIcon(QIcon(_app_icon_path() or ""))
+        self._brand.setAutoRaise(True)
+        self._brand.setStyleSheet("QToolButton { background: transparent; border: none; padding: 0; }")
         self._brand.setCursor(Qt.CursorShape.PointingHandCursor)
         self._brand.clicked.connect(lambda: self._toggle_collection())
         brand_row.addWidget(self._brand)
+        brand_row.addWidget(StrongBodyLabel(_tr("SettingsWindow.nav_title"), sidebar), 1)
         layout.addLayout(brand_row)
 
         nav_scroll = ScrollArea(sidebar)
@@ -1826,23 +1832,14 @@ class SettingsWindow(
         dark = isDarkTheme()
         color = ("#ffbd57" if dark else "#b52739") if self._revue else accent_color(dark)
         setThemeColor(color, save=False)
-        self._brand.setIcon(QIcon() if self._revue else QIcon(_app_icon_path() or ""))
-        self._brand.setText("★  Revue Starlight" if self._revue else " BanG Dream!")
-        self._brand_switch.setPixmap(FluentIcon.SYNC.icon(color=QColor(color)).pixmap(14, 14))
         other = "BanG Dream!" if self._revue else "Revue Starlight"
         self._brand.setToolTip(other)
-        self._brand.setAccessibleName(self._brand.text() + " " + other)
-        self._brand.setStyleSheet(f"""
-            QPushButton {{ border: 0; border-radius: 8px; color: {color};
-                text-align: left; padding-left: 3px; font-size: 14px; font-weight: 700; }}
-            QPushButton:hover {{ background: rgba(128,128,160,38); }}
-            QPushButton:focus {{ border: 1px solid {color}; }}
-        """)
+        self._brand.setAccessibleName(other)
         self._nav_buttons["characters"]._accent = QColor(color)
         self._nav_buttons["characters"].update()
         self._nav_indicator.setStyleSheet(f"background: {color}; border-radius: 2px;")
         self._import_custom_btn.setVisible(not self._revue)
-        self._revue_download.setVisible(self._revue)
+        self._revue_folder.setVisible(self._revue)
         self._selection_back_btn.setText(_tr(
             "SettingsWindow.revue_back" if self._revue else "SettingsWindow.band_back"
         ))
@@ -1860,7 +1857,7 @@ class SettingsWindow(
             return
         self._hide_costume_preview()
         snapshot = self.grab()
-        origin = self._brand.mapTo(self, QPoint(15, self._brand.height() // 2))
+        origin = self._brand.mapTo(self, self._brand.rect().center())
         self._revue = not self._revue
         self._style_collection()
         self._download_manager_loaded = False
@@ -2033,10 +2030,10 @@ class SettingsWindow(
         self._import_custom_btn.setFixedHeight(36)
         self._import_custom_btn.clicked.connect(self._import_custom_model)
         character_tools.addWidget(self._import_custom_btn)
-        self._revue_download = PushButton(FluentIcon.DOWNLOAD, _tr("SettingsWindow.nav_download_management"), page)
-        self._revue_download.clicked.connect(lambda: self._on_nav_selected("download_management"))
-        self._revue_download.hide()
-        character_tools.addWidget(self._revue_download)
+        self._revue_folder = PushButton(FluentIcon.FOLDER, _tr("SettingsWindow.revue_folder"), page)
+        self._revue_folder.clicked.connect(self._open_revue_folder)
+        self._revue_folder.hide()
+        character_tools.addWidget(self._revue_folder)
         layout.addWidget(self._character_tools_widget)
 
         scroll = ScrollArea()
@@ -2083,7 +2080,7 @@ class SettingsWindow(
         card_layout.setContentsMargins(card_h_margin, 22, card_h_margin, 22)
         card_layout.setSpacing(12)
 
-        self._detail_image = QLabel(self._detail_card)
+        self._detail_image = PortraitLabel(self._detail_card)
         self._detail_image.setFixedSize(self._detail_card.width() - card_h_margin * 2, 260)
         self._detail_image.setAlignment(Qt.AlignmentFlag.AlignCenter)
         card_layout.addWidget(self._detail_image, 0, Qt.AlignmentFlag.AlignHCenter)
@@ -2386,6 +2383,7 @@ class SettingsWindow(
 
         self._detail_image.clear()
         self._detail_image.setText(display)
+        self._portrait_retry_available = True
         self._queue_model_detail_image_load(character)
 
     def _load_detail_character_pixmap(self, character: str):
@@ -2479,6 +2477,10 @@ class SettingsWindow(
 
         pixmap = QPixmap.fromImage(result["image"])
         pixmap = pixmap if not pixmap.isNull() else None
+        if pixmap is None and self._portrait_retry_available:
+            self._portrait_retry_available = False
+            QTimer.singleShot(180, self, lambda: self._refresh_visible_model_detail_image()
+                              if request_id == self._model_detail_image_request_id else None)
         self._cache_detail_character_pixmap(character, pixmap)
         self._show_model_detail_pixmap(character, pixmap)
 
@@ -2658,7 +2660,7 @@ class SettingsWindow(
         display = self._model_manager.get_display_name(character)
         band_id = self._model_manager.get_character_band(character)
         band = self._model_manager.get_band_display_name(band_id) if band_id else ""
-        haystack = " ".join([character, display, band]).lower()
+        haystack = " ".join([character, display, band, REVUE_PACKS.get(character, "")]).lower()
         return text in haystack
 
     def _filtered_characters(self, characters: list[str]) -> list[str]:

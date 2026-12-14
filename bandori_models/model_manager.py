@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QMessageBox
 
 from bandori_core.i18n_manager import tr as _tr
 from bandori_core.process_utils import app_base_dir, app_data_dir
-from bandori_models.collections_data import REVUE_MODELS, catalog, is_revue
+from bandori_models.collections_data import REVUE_MODELS, REVUE_PACKS, catalog, is_revue, model_key
 from bandori_models.native_assets import request as _asset_request
 from bandori_models.zst_model_archive import (
     VIRTUAL_SEP,
@@ -213,10 +213,18 @@ class ModelManager:
 
     def _discover(self, *, keys_only: bool):
         roots = model_search_dirs()
-        sources = [{"path": str(root), "override_folders": root == MODELS_DIR and root != BUNDLED_MODELS_DIR}
-                   for root in roots]
+        # Native catalogs index by basename. Keep collections separate until
+        # their package names have been translated to stable character IDs.
+        catalogs = []
         try:
-            catalog = _asset_request("catalog", roots=sources, mode="keys" if keys_only else "full")
+            for revue in (False, True):
+                group = [root for root in roots if (root.name == REVUE_MODELS) == revue]
+                if not group:
+                    continue
+                sources = [{"path": str(root), "override_folders": root == MODELS_DIR and root != BUNDLED_MODELS_DIR}
+                           for root in group]
+                result = _asset_request("catalog", roots=sources, mode="keys" if keys_only else "full")
+                catalogs.append((group[0], result))
         except ValueError as exc:
             # Earlier ABI-v1 libraries implement individual archive reads but lack the catalog operation.
             if "unknown variant" not in str(exc):
@@ -225,12 +233,18 @@ class ModelManager:
             # Source checkouts may only have loose models and no native library.
             pass
         else:
-            self._character_images = catalog["images"]
+            self._character_images = {}
             self._model_paths = {}
-            for character, costumes in catalog["characters"]:
-                self._characters.setdefault(character, {})["costumes"] = list(costumes.values())
-                if not keys_only:
-                    self._model_paths.update(((character, item["id"]), item["path"]) for item in costumes.values())
+            for root, result in catalogs:
+                for stem, costumes in result["characters"]:
+                    character = model_key(root, stem)
+                    if not character:
+                        continue
+                    if stem in result["images"]:
+                        self._character_images[character] = result["images"][stem]
+                    self._characters.setdefault(character, {})["costumes"] = list(costumes.values())
+                    if not keys_only:
+                        self._model_paths.update(((character, item["id"]), item["path"]) for item in costumes.values())
             return
         self._scan_compat(roots, keys_only=keys_only)
 
@@ -245,28 +259,32 @@ class ModelManager:
             entries = [entry for entry in sorted(root.iterdir()) if not entry.name.startswith("_")]
             override = root == MODELS_DIR and root != BUNDLED_MODELS_DIR
             for entry in entries:
-                if not entry.is_dir():
+                character = model_key(root, entry.name)
+                if not entry.is_dir() or not character:
                     continue
                 if not keys_only:
                     self._scan_model_dir(entry, override=override)
                 elif has_valid_model_directory(entry):
-                    self._merge_character_costumes(entry.name, placeholder, override=override)
+                    self._merge_character_costumes(character, placeholder, override=override)
                     image = self._find_dir_character_image(entry)
                     if image:
-                        self._character_images[entry.name] = image
+                        self._character_images[character] = image
 
             archive_cache = self._load_archive_scan_cache(root)
             for entry in entries:
                 if entry.is_file() and entry.suffix.lower() == ".zst":
+                    character = model_key(root, entry.stem)
+                    if not character:
+                        continue
                     result = self._cached_archive_scan_result(entry, archive_cache)
                     if result is None:
                         result = self._read_model_archive(entry)
                     if keys_only:
-                        self._merge_character_costumes(entry.stem, placeholder, override=True)
+                        self._merge_character_costumes(character, placeholder, override=True)
                         if result and result.get("image_path"):
-                            self._character_images[entry.stem] = result["image_path"]
+                            self._character_images[character] = result["image_path"]
                     elif result is not None:
-                        self._apply_archive_scan_result(result)
+                        self._apply_archive_scan_result(result, character)
 
     @staticmethod
     def _load_archive_scan_cache(root: Path) -> dict:
@@ -337,7 +355,7 @@ class ModelManager:
         existing["costumes"] = sorted(by_id.values(), key=lambda item: item["id"])
 
     def _scan_model_dir(self, entry: Path, *, override: bool = False):
-        char_name = entry.name
+        char_name = model_key(entry.parent, entry.name)
         costumes = []
         for costume_dir in sorted(entry.iterdir()):
             if not costume_dir.is_dir():
@@ -364,13 +382,13 @@ class ModelManager:
             print(f"Failed to scan model archive {archive_path}: {exc}")
             return None
 
-    def _apply_archive_scan_result(self, result: dict):
-        for char_name, costume_id, model_path in result["model_paths"]:
-            self._model_paths[(char_name, costume_id)] = model_path
-        image_path = result["image_path"]
-        if image_path:
-            self._character_images[result["character"]] = image_path
-        self._merge_character_costumes(result["character"], result["costumes"], override=True)
+    def _apply_archive_scan_result(self, result: dict, character: str = ""):
+        character = character or result["character"]
+        for _, costume_id, model_path in result["model_paths"]:
+            self._model_paths[(character, costume_id)] = model_path
+        if result["image_path"]:
+            self._character_images[character] = result["image_path"]
+        self._merge_character_costumes(character, result["costumes"], override=True)
 
     def _parse_outfit_json(self):
         chars = catalog(OUTFIT_JSON, "characters")
@@ -521,10 +539,13 @@ class ModelManager:
     def _refresh_character_image_source(self, character: str) -> str:
         image_path = ""
         for root in model_search_dirs():
-            directory_image = self._find_dir_character_image(root / character)
+            if is_revue(character) != (root.name == REVUE_MODELS):
+                continue
+            stem = REVUE_PACKS.get(character, character)
+            directory_image = self._find_dir_character_image(root / stem)
             if directory_image:
                 image_path = directory_image
-            archive = root / f"{character}.zst"
+            archive = root / f"{stem}.zst"
             if archive.is_file():
                 result = self._read_model_archive(archive)
                 if result and result.get("image_path"):
@@ -599,7 +620,9 @@ class ModelManager:
         if model_path:
             return model_path
         for root in model_lookup_dirs():
-            path = self._find_valid_model_manifest(root / character / costume)
+            if is_revue(character) != (root.name == REVUE_MODELS):
+                continue
+            path = self._find_valid_model_manifest(root / REVUE_PACKS.get(character, character) / costume)
             if path:
                 return str(path.resolve())
         return ""
