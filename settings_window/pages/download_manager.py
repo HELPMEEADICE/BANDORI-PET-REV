@@ -1,5 +1,5 @@
 from pathlib import Path
-from bandori_models.collections_data import CROSSOVER, REVUE_PACKS, catalog as read_catalog, model_key, model_package_path
+from bandori_models.collections_data import REVUE_PACKS, catalog as read_catalog, model_key, model_package_path
 
 from settings_window.constants import *
 from settings_window.workers import ModelPackageDownloadWorker
@@ -458,12 +458,6 @@ class DownloadManagementPageMixin:
 
     def _download_manager_action(self, entry: dict) -> str:
         if entry['archives']:
-            # Updating from the base server would discard local crossover outfits.
-            key = entry.get("character")
-            if key in CROSSOVER and any(
-                item["id"].startswith("relive_") for item in self._model_manager.get_costumes(key)
-            ):
-                return ""
             return "update"
         if entry['catalogued'] and not entry['folders']:
             return 'download'

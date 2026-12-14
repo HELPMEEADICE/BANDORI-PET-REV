@@ -52,6 +52,15 @@ def test_wizard_keeps_crossover_costumes_in_base_packages():
     assert set(collab) == CROSSOVER
 
 
+def test_crossover_packages_can_update_with_relive_costumes_installed():
+    page = DownloadManagementPageMixin()
+    page._model_manager = ModelManager(discover_models=False)
+    with patch.object(page._model_manager, "get_costumes", return_value=[{"id": "relive_stage"}]):
+        for key in CROSSOVER:
+            entry = {"character": key, "archives": [Path("models") / f"{key}.zst"]}
+            assert page._download_manager_action(entry) == "update"
+
+
 def test_package_routes(tmp_path):
     root = tmp_path / "models"
     root.mkdir()
