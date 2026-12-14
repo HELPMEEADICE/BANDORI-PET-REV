@@ -106,6 +106,11 @@ class MacOSStatusItem:
         if button is not None:
             button.setToolTip_(str(tooltip or ""))
 
+    def set_revue_theme(self, revue: bool):
+        button = self._status_item.button()
+        if button is not None:
+            button.setImage_(_status_image(revue))
+
     def setIcon(self, _icon):
         button = self._status_item.button()
         if button is not None:
@@ -137,11 +142,16 @@ class MacOSStatusItem:
             self._status_item = None
 
 
-def _status_image():
-    image = _load_bundle_icon()
+def _status_image(revue=False):
+    image = None
+    if revue:
+        from bandori_models.collections_data import collection_icon_path
+        image = NSImage.alloc().initWithContentsOfFile_(collection_icon_path(True))
+    if image is None:
+        image = _load_bundle_icon()
     if image is not None:
         image.setSize_(NSMakeSize(18, 18))
-        image.setTemplate_(False)
+        image.setTemplate_(revue)
         return image
     return _fallback_image()
 

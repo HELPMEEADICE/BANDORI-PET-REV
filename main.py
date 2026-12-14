@@ -27,6 +27,7 @@ from shiboken6 import isValid
 from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon, QWidget
 
 from bandori_models.model_manager import ModelManager
+from bandori_models.collections_data import revue_theme_enabled
 from bandori_models.outfit_description_config import (
     OUTFIT_DESCRIPTIONS_KEY,
     normalize_outfit_descriptions,
@@ -133,7 +134,7 @@ def main():
 
     import bandori_platform.macos_patch as macos_patch
     macos_patch.hide_dock_icon_if_needed()
-    app.setWindowIcon(load_tray_icon())
+    app.setWindowIcon(load_tray_icon(revue_theme_enabled(cfg)))
     app.setApplicationName(APP_NAME)
     app.setApplicationDisplayName(APP_NAME)
     app.setOrganizationName(APP_NAME)
@@ -202,6 +203,17 @@ def main():
     tray_ref = {"menu": None, "actions": [], "anchor": tray_anchor}
     quit_ref = {"running": False}
 
+    def refresh_tray_brand():
+        revue = revue_theme_enabled(cfg)
+        icon = load_tray_icon(revue)
+        app.setWindowIcon(icon)
+        if tray_icon is not None:
+            tray_icon.setToolTip("Revue Starlight" if revue else _tr("MainTray.tooltip"))
+            if hasattr(tray_icon, "set_revue_theme"):
+                tray_icon.set_revue_theme(revue)
+            else:
+                tray_icon.setIcon(icon)
+
     def init_tray():
         nonlocal tray_icon
         if sys.platform == "darwin":
@@ -229,13 +241,13 @@ def main():
                             },
                         ],
                     )
+                    refresh_tray_brand()
                     return
             except Exception as exc:
                 print(f"Native macOS status item failed: {exc}", file=sys.stderr)
 
         tray_icon = QSystemTrayIcon(app)
-        tray_icon.setIcon(load_tray_icon())
-        tray_icon.setToolTip(_tr("MainTray.tooltip"))
+        refresh_tray_brand()
 
         menu = QMenu(tray_anchor)
         chat_action = menu.addAction(_tr("MainTray.chat"))
@@ -477,10 +489,7 @@ def main():
     def show_system_notification(app_title: str, title: str, text: str):
         if tray_icon is None:
             return
-        icon = load_tray_icon()
-        if not icon.isNull():
-            app.setWindowIcon(icon)
-            tray_icon.setIcon(icon)
+        refresh_tray_brand()
         set_windows_app_user_model_id(APP_AUMID)
         app.setApplicationName(APP_NAME)
         app.setApplicationDisplayName(APP_NAME)
@@ -1294,6 +1303,12 @@ def main():
 
     def on_settings_changed(data):
         nonlocal char, costume
+        if isinstance(data.get("revue_theme"), bool):
+            cfg.set("revue_theme", data["revue_theme"])
+            refresh_tray_brand()
+            if len(data) == 1:
+                cfg.save()
+                return
         _SETTINGS_MAP = (
             ("fps", "fps", 120),
             ("show_fps", "show_fps", False),

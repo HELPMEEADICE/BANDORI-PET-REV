@@ -19,7 +19,9 @@ from shiboken6 import isValid
 from bandori_core.i18n_manager import tr as _tr
 from qfluentwidgets import Action, BodyLabel, StrongBodyLabel, FluentIcon, ProgressBar, TransparentToolButton, isDarkTheme
 from qfluentwidgets.common.config import qconfig
-from bandori_core.process_utils import app_base_dir, app_data_dir
+from bandori_core.process_utils import app_data_dir
+from bandori_models.collections_data import revue_theme_enabled
+from bandori_ui.collection_icon import collection_icon
 from bandori_services.network_worker import CancelableNetworkWorker
 from bandori_services.public_network import open_public_url
 from bandori_core.app_theme import (
@@ -583,9 +585,6 @@ class ChatWindow(ChatWindowMixin, QWidget):
             self._db.delete_empty_conversations(self._conversation_key, self._chat_user_key)
         self._display_name = self._chat_display_name()
 
-        icon_path = os.path.join(app_base_dir(), "logo.ico")
-        if os.path.exists(icon_path):
-            self.setWindowIcon(QIcon(icon_path))
         self.setWindowTitle(_tr("ChatWindow.title", name=self._display_name))
         self._apply_chat_window_minimum_size()
         self._apply_default_chat_window_size()
@@ -2241,7 +2240,7 @@ class ChatWindow(ChatWindowMixin, QWidget):
 
         self._input = ChatComposerTextEdit()
         self._input.set_chat_mime_handlers(self._mime_has_chat_attachments, self._add_chat_attachments_from_mime)
-        self._input.setPlaceholderText(_tr("ChatWindow.input_placeholder"))
+        self._apply_collection_brand(revue_theme_enabled(self._cfg, self._character))
         self._input.setAcceptRichText(False)
         self._input.setFixedHeight(46)
         self._input.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
@@ -5432,6 +5431,12 @@ class ChatWindow(ChatWindowMixin, QWidget):
                 self._load_or_create_conversation()
                 self._refresh_group_list()
 
+    def _apply_collection_brand(self, revue: bool):
+        self.setWindowIcon(collection_icon(revue))
+        self._input.setPlaceholderText(_tr(
+            "ChatWindow.revue_input_placeholder" if revue else "ChatWindow.input_placeholder"
+        ))
+
     def apply_runtime_settings(self, data: dict):
         if not isinstance(data, dict):
             return False
@@ -5447,6 +5452,8 @@ class ChatWindow(ChatWindowMixin, QWidget):
             if isinstance(patched, dict):
                 data = restore_secrets(patched, data)
         self._reload_runtime_config()
+        if isinstance(data.get("revue_theme"), bool):
+            self._apply_collection_brand(data["revue_theme"])
         return True
 
     def _history_user_label(self) -> str:

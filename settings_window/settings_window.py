@@ -1,6 +1,9 @@
 import time
-from bandori_models.collections_data import REVUE_MODELS, REVUE_PACKS, is_revue
+from bandori_models.collections_data import (
+    REVUE_MODELS, REVUE_PACKS, is_revue, revue_theme_enabled,
+)
 from settings_window.collection_reveal import CollectionReveal
+from bandori_ui.collection_icon import collection_icon
 
 
 _DETAIL_IMAGE_PIXMAP_CACHE_LIMIT = 8
@@ -116,7 +119,9 @@ class SettingsWindow(
         self._show_launch = show_launch
         self._start_on_costumes = start_on_costumes
         self._first_run_wizard = bool(first_run_wizard)
-        self._revue = not first_run_wizard and is_revue(self._current_char)
+        self._revue = not first_run_wizard and revue_theme_enabled(self._cfg, self._current_char)
+        if start_on_costumes and not first_run_wizard:
+            self._revue = is_revue(self._current_char)
         self._reveal = None
         self._wizard_step = 0
         self._wizard_step_labels: list[BodyLabel] = []
@@ -1588,7 +1593,6 @@ class SettingsWindow(
         self._brand = QToolButton(sidebar)
         self._brand.setFixedSize(24, 24)
         self._brand.setIconSize(QSize(24, 24))
-        self._brand.setIcon(QIcon(_app_icon_path() or ""))
         self._brand.setAutoRaise(True)
         self._brand.setStyleSheet("QToolButton { background: transparent; border: none; padding: 0; }")
         self._brand.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -1826,12 +1830,21 @@ class SettingsWindow(
 
         return sidebar
 
+    def _update_window_brand(self):
+        # The About page identifies the host application in either collection.
+        revue = self._revue and self._current_page != "about"
+        if hasattr(self, "_brand"):
+            self._brand.setIcon(collection_icon(revue, dark=isDarkTheme()))
+        self.setWindowIcon(collection_icon(revue))
+        self.setWindowTitle(_tr("SettingsWindow.revue_title" if revue else "SettingsWindow.title"))
+
     def _style_collection(self):
         from qfluentwidgets import setThemeColor
 
         dark = isDarkTheme()
         color = ("#ffbd57" if dark else "#b52739") if self._revue else accent_color(dark)
         setThemeColor(color, save=False)
+        self._update_window_brand()
         other = "BanG Dream!" if self._revue else "Revue Starlight"
         self._brand.setToolTip(other)
         self._brand.setAccessibleName(other)
@@ -1860,6 +1873,7 @@ class SettingsWindow(
         origin = self._brand.mapTo(self, self._brand.rect().center())
         self._revue = not self._revue
         self._style_collection()
+        self.settings_changed.emit({"revue_theme": self._revue})
         self._download_manager_loaded = False
         if self._current_page == "download_management":
             self._refresh_download_management_page()
@@ -1903,6 +1917,7 @@ class SettingsWindow(
             elif nav_key == "plugins":
                 self._refresh_plugins_page()
         self._current_page = nav_key
+        self._update_window_brand()
         self._animate_indicator(nav_key)
 
     def _activate_char_page_for_model_list(self):
@@ -1917,6 +1932,7 @@ class SettingsWindow(
         self._costume_page.hide()
         self._char_page.show()
         self._current_page = "characters"
+        self._update_window_brand()
         self._animate_indicator("characters")
 
     def _animate_indicator(self, nav_key: str):
@@ -2972,6 +2988,7 @@ class SettingsWindow(
             self._enter_model_selection()
         else:
             self._on_char_selected(char_key)
+        self._update_window_brand()
         self._animate_indicator("characters")
         self.showNormal()
         self.raise_()

@@ -173,7 +173,7 @@ def main():
     app.setApplicationDisplayName("BandoriPet Chat")
     app.setOrganizationName(APP_NAME)
     app.setQuitOnLastWindowClosed(False)
-    app_icon = _apply_app_icon(app)
+    _apply_app_icon(app)
 
     apply_app_theme(cfg.get("dark_theme", False))
 
@@ -200,8 +200,6 @@ def main():
         group_characters=characters if len(characters) > 1 else None,
         start_private_chat=args.start_private_chat,
     )
-    if not app_icon.isNull():
-        window.setWindowIcon(app_icon)
     window.action_triggered.connect(window.emit_action_for_ipc)
     window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
     window.closed.connect(app.quit)

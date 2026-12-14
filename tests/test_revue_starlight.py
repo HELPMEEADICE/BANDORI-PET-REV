@@ -112,3 +112,39 @@ def test_picker_switch_keeps_mixed_desktop_and_blocks_stale_costumes():
         window.close()
         window.deleteLater()
         app.processEvents()
+
+
+def test_theme_switch_updates_brand_except_about_and_survives_restart(tmp_path):
+    from bandori_core.config_manager import ConfigManager
+    from bandori_models.collections_data import revue_theme_enabled
+    from bandori_ui.collection_icon import collection_icon
+
+    app = QApplication.instance() or QApplication([])
+    config_path = tmp_path / "config.json"
+    config = ConfigManager(config_path)
+    manager = ModelManager(discover_models=False)
+    window = SettingsWindow(manager, config_manager=config)
+    updates = []
+    window.settings_changed.connect(updates.append)
+    try:
+        base_title = window.windowTitle()
+        base_icon = window.windowIcon().pixmap(24, 24).toImage()
+        window._brand.click()
+        assert updates == [{"revue_theme": True}]
+        assert "Revue Starlight" in window.windowTitle()
+        assert window.windowIcon().pixmap(24, 24).toImage() != base_icon
+        assert not window._brand.icon().isNull()
+        assert collection_icon(True, dark=True).pixmap(24, 24).toImage() != collection_icon(True).pixmap(24, 24).toImage()
+        window._on_nav_selected("about")
+        assert window.windowTitle() == base_title
+        assert window.windowIcon().pixmap(24, 24).toImage() == base_icon
+        window._on_nav_selected("characters")
+        assert "Revue Starlight" in window.windowTitle()
+        assert len(updates) == 1
+        config.set("revue_theme", True)
+        assert config.save()
+        assert revue_theme_enabled(ConfigManager(config_path), "kasumi")
+    finally:
+        window.close()
+        window.deleteLater()
+        app.processEvents()

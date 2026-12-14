@@ -52,6 +52,24 @@ def is_revue(key: str) -> bool:
     return key in REVUE_PACKS
 
 
+def revue_theme_enabled(config, character="") -> bool:
+    """A mixed desktop keeps its chosen collection regardless of model order."""
+    if config is None:
+        return is_revue(character)
+    value = config.get("revue_theme", None)
+    return value if isinstance(value, bool) else is_revue(character or config.get("character", ""))
+
+
+def collection_icon_path(revue: bool) -> str:
+    from bandori_core.process_utils import app_base_dir, app_icon_path
+
+    if revue:
+        icon = app_base_dir() / "band_logo" / "revue_starlight.png"
+        if icon.is_file():
+            return str(icon)
+    return app_icon_path()
+
+
 def resource_dir(base: Path, key: str, name: str) -> Path:
     return base / (f"revue_starlight_{name}" if is_revue(key) else name)
 
