@@ -68,6 +68,7 @@ cargo build --release --manifest-path native/pet_backend/Cargo.toml -p bandori-p
 
 首次启动向导只下载 BanG Dream! 模型。完成向导后，点击设置窗口左上角的 **BanG Dream!** 按钮切换到 **Revue Starlight**。进入「下载管理」按角色下载，再到「角色列表」点击「添加 Live2D 模型」，按学校、角色、服装选择。已添加的两作角色可以同屏。切换主题只改变选择范围，不会移除桌宠。
 
+- 人设选自 [POSITION ZERO](https://github.com/HELPMEEADICE/POSITION-ZERO)，按 [CC BY-SA 4.0](revue_starlight_characters/LICENSE) 授权。
 - DLC 收录六个校组的 32 位舞台少女，共 1,019 套造型。部分服装没有原始名称，使用按画面整理的描述。
 - Poppin’Party 和 RAISE A SUILEN 的 15 套联动造型随 BanG Dream! 角色包提供。已有旧包的用户可在「下载管理」更新对应角色。
 - [模型资源分支](https://github.com/HELPMEEADICE/BANDORI-PET-REV/tree/revue_starlight_assets)中的两类包分别放到数据目录的 `revue_starlight_models/` 和 `models/`。无需切换代码分支。源码安装使用上面的单分支克隆可避免 Git 一并获取资源分支。

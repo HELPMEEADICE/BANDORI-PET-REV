@@ -16,6 +16,10 @@ BANDORI = dict(zip("805 806 807 808 809 826 827 828 830 831".split(),
                    "kasumi tae rimi saaya arisa pareo chu2 lock rei masuki".split()))
 SCHOOLS = ["圣翔音乐学园", "凛明馆女学校", "芙洛提亚艺术学校", "西克菲尔特音乐学院",
            "西克菲尔特音乐学院中等部", "青岚综合艺术院"]
+SCHOOL_IDS = {str(cid): index for index, ids in enumerate((
+    range(101, 110), range(201, 206), range(301, 306), range(401, 406),
+    range(406, 411), range(501, 504),
+)) for cid in ids}
 ALIASES = {"音无一爱": "音无一惠", "凤未知留": "凤满", "野野宫菈乐菲": "野野宫拉拉芬"}
 INDEX = ".bandori_zst_index.json"
 
@@ -94,7 +98,7 @@ def main(source, profiles):
         # Story sprites and playable cards can refer to the same actor.
         if "601" <= cid <= "605":
             cid = str(int(cid) - 195)
-        if cid >= "800" and cid not in BANDORI:
+        if cid not in SCHOOL_IDS and cid not in BANDORI:
             continue
         label = converter.convert(title).replace(name, "").strip()
         if cid in BANDORI:
@@ -106,7 +110,7 @@ def main(source, profiles):
             key = "rs_" + cid
             target = root / f"{key}.zst"
             costume = mid
-            school = int(cid[0]) - 1 if cid < "406" else 4 if cid < "500" else 5
+            school = SCHOOL_IDS[cid]
             if key not in outfits:
                 display = ALIASES.get(name, name)
                 shutil.copytree(profile_dirs[display], dest / display, dirs_exist_ok=True)

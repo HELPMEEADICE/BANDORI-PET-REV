@@ -43,6 +43,8 @@
   "SettingsWindow.nav_about": "Sobre",
   "SettingsWindow.revue_school": "Escolha uma escola e depois uma aluna",
   "SettingsWindow.revue_download": "Instale os modelos na gestão de transferências",
+  "SettingsWindow.revue_back": "Voltar às escolas",
+  "SettingsWindow.revue_search": "Pesquisar personagem / escola / chave",
   "SettingsWindow.band_title": "Selecionar banda",
   "SettingsWindow.band_subtitle": "Escolha primeiro uma banda e depois escolha uma personagem",
   "SettingsWindow.band_back": "Voltar às Bandas",

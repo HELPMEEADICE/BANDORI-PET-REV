@@ -43,6 +43,8 @@
   "SettingsWindow.nav_about": "关于",
   "SettingsWindow.revue_school": "选择学校，再选择舞台少女",
   "SettingsWindow.revue_download": "请在下载管理中下载舞台少女模型",
+  "SettingsWindow.revue_back": "返回学校",
+  "SettingsWindow.revue_search": "搜索角色 / 学校 / key",
   "SettingsWindow.band_title": "选择乐队",
   "SettingsWindow.band_subtitle": "请先选择乐队，再选择角色",
   "SettingsWindow.band_back": "返回乐队",

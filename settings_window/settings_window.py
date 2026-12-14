@@ -1843,6 +1843,12 @@ class SettingsWindow(
         self._nav_indicator.setStyleSheet(f"background: {color}; border-radius: 2px;")
         self._import_custom_btn.setVisible(not self._revue)
         self._revue_download.setVisible(self._revue)
+        self._selection_back_btn.setText(_tr(
+            "SettingsWindow.revue_back" if self._revue else "SettingsWindow.band_back"
+        ))
+        self._character_search.setPlaceholderText(_tr(
+            "SettingsWindow.revue_search" if self._revue else "SettingsWindow.character_search_placeholder"
+        ))
         self._update_all_theme_bgs()
         self._update_sidebar_style()
         self._update_switch_button_style()

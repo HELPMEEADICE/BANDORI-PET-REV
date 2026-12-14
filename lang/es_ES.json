@@ -43,6 +43,8 @@
   "SettingsWindow.nav_about": "Acerca de",
   "SettingsWindow.revue_school": "Elige una escuela y luego una chica del escenario",
   "SettingsWindow.revue_download": "Instala los modelos desde la gestión de descargas",
+  "SettingsWindow.revue_back": "Volver a escuelas",
+  "SettingsWindow.revue_search": "Buscar personaje / escuela / clave",
   "SettingsWindow.band_title": "Seleccionar Banda",
   "SettingsWindow.band_subtitle": "Elige primero una banda, luego elige un personaje",
   "SettingsWindow.band_back": "Volver a Bandas",
