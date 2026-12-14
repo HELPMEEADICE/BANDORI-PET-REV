@@ -41,6 +41,8 @@
   "SettingsWindow.nav_display": "表示設定",
   "SettingsWindow.nav_tts": "TTS 設定",
   "SettingsWindow.nav_about": "バージョン情報",
+  "SettingsWindow.revue_school": "学校を選択してから舞台少女を選択してください",
+  "SettingsWindow.revue_download": "ダウンロード管理から舞台少女のモデルを入手してください",
   "SettingsWindow.band_title": "バンド選択",
   "SettingsWindow.band_subtitle": "バンドを先に選んでから、キャラクターを選択してください",
   "SettingsWindow.band_back": "バンド選択に戻る",

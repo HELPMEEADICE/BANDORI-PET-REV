@@ -41,6 +41,8 @@
   "SettingsWindow.nav_display": "Paramètres d'affichage",
   "SettingsWindow.nav_tts": "Configuration TTS",
   "SettingsWindow.nav_about": "À propos",
+  "SettingsWindow.revue_school": "Choisissez une école puis une élève",
+  "SettingsWindow.revue_download": "Installez les modèles depuis le gestionnaire de téléchargements",
   "SettingsWindow.band_title": "Sélectionner la bande",
   "SettingsWindow.band_subtitle": "Choisissez d'abord un groupe, puis choisissez un personnage",
   "SettingsWindow.band_back": "Retour aux groupes",

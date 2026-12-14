@@ -566,9 +566,11 @@ class ModelListItem(QWidget):
 
     def _apply_theme(self):
         dark = isDarkTheme()
-        selected_bg = QColor(BANDORI_PRIMARY_SOFT_DARK if dark else BANDORI_PRIMARY_SOFT)
+        selected_bg = self._selected_color(dark)
         bg = self._qss_color(self._animated_bg) if self._animated_bg else self._qss_color(selected_bg) if self._current else "transparent"
         hover = BANDORI_PRIMARY_SOFT_DARK_HOVER if dark else BANDORI_PRIMARY_SOFT_HOVER
+        if self.parentWidget().property("revue"):
+            hover = "#364468" if dark else "#d7e1ff"
         text = "#f7f7fb" if dark else "#1f2328"
         muted = "#9aa5bd" if dark else "#657089"
         danger = "#ff6b6b" if dark else "#c42b1c"
@@ -594,11 +596,15 @@ class ModelListItem(QWidget):
     def _qss_color(color: QColor) -> str:
         return f"rgba({color.red()}, {color.green()}, {color.blue()}, {color.alpha()})"
 
+    def _selected_color(self, dark):
+        if self.parentWidget().property("revue"):
+            return QColor("#43405a" if dark else "#ffeed5")
+        return QColor(BANDORI_PRIMARY_SOFT_DARK if dark else BANDORI_PRIMARY_SOFT)
+
     def _play_selected_animation(self):
-        dark = isDarkTheme()
-        start = QColor(BANDORI_PRIMARY_SOFT_DARK if dark else BANDORI_PRIMARY_SOFT)
+        end = self._selected_color(isDarkTheme())
+        start = QColor(end)
         start.setAlpha(0)
-        end = QColor(BANDORI_PRIMARY_SOFT_DARK if dark else BANDORI_PRIMARY_SOFT)
 
         anim = QVariantAnimation(self)
         anim.setDuration(220)
@@ -636,6 +642,10 @@ class AddModelListItem(QPushButton):
         bg = "#242226" if dark else BANDORI_PRIMARY_SOFT
         hover = "#30262b" if dark else BANDORI_PRIMARY_SOFT_HOVER
         text = BANDORI_PRIMARY_DARK if dark else BANDORI_PRIMARY
+        if self.parentWidget().property("revue"):
+            text = border = "#ffbd57" if dark else "#b52739"
+            bg = "#202740" if dark else "#edf1ff"
+            hover = "#364468" if dark else "#d7e1ff"
         self.setStyleSheet(f"""
             QPushButton {{
                 color: {text};
@@ -843,7 +853,7 @@ class BandCard(CardWidget):
                  logo_path: str = "", roleplay_status: str = "red", parent=None):
         super().__init__(parent)
         self._band_id = band_id
-        self.setFixedSize(180, 120)
+        self.setFixedSize(180, 146 if band_id.startswith("rs_school_") else 120)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
         self._status_dot = RoleplayStatusDot(roleplay_status, self)
@@ -855,6 +865,7 @@ class BandCard(CardWidget):
 
         name_label = StrongBodyLabel(display_name, self)
         name_label.setWordWrap(True)
+        name_label.setContentsMargins(0, 0, 16, 0)
         layout.addWidget(name_label)
 
         self._count_label = BodyLabel(_tr("character_count", count=character_count), self)

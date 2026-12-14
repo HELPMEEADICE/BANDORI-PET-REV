@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QMessageBox
 
 from bandori_core.i18n_manager import tr as _tr
 from bandori_core.process_utils import app_base_dir, app_data_dir
+from bandori_models.collections_data import REVUE_MODELS, catalog, is_revue
 from bandori_models.native_assets import request as _asset_request
 from bandori_models.zst_model_archive import (
     VIRTUAL_SEP,
@@ -130,7 +131,7 @@ def has_valid_model_directory(character_dir: Path) -> bool:
 def model_search_dirs() -> list[Path]:
     dirs = []
     candidates = (BUNDLED_MODELS_DIR, MODELS_DIR) if getattr(sys, "frozen", False) else (MODELS_DIR,)
-    for path in candidates:
+    for path in (*candidates, *(root.with_name(REVUE_MODELS) for root in candidates)):
         if path not in dirs:
             dirs.append(path)
     return dirs
@@ -139,7 +140,7 @@ def model_search_dirs() -> list[Path]:
 def model_lookup_dirs() -> list[Path]:
     dirs = []
     candidates = (MODELS_DIR, BUNDLED_MODELS_DIR) if getattr(sys, "frozen", False) else (MODELS_DIR,)
-    for path in candidates:
+    for path in (*candidates, *(root.with_name(REVUE_MODELS) for root in candidates)):
         if path not in dirs:
             dirs.append(path)
     return dirs
@@ -201,24 +202,10 @@ class ModelManager:
 
     def _scan_advanced_roleplay_support(self) -> dict[str, bool]:
         support = {character: False for character in self.characters}
-        if not CHARACTERS_DIR.exists():
-            return support
-
-        display_to_keys: dict[str, list[str]] = {}
-        for character in self.characters:
-            display_to_keys.setdefault(self.get_display_name(character), []).append(character)
-        for entry in sorted(CHARACTERS_DIR.iterdir()):
-            if not entry.is_dir():
-                continue
-            characters = display_to_keys.get(entry.name, [])
-            if not characters:
-                continue
-            has_markdown = any(
-                path.is_file() and path.suffix.lower() == ".md"
-                for path in entry.iterdir()
-            )
-            for character in characters:
-                support[character] = has_markdown
+        for key in self.characters:
+            root = BASE_DIR / "revue_starlight_characters" if is_revue(key) else CHARACTERS_DIR
+            folder = root / self.get_display_name(key)
+            support[key] = any(path.is_file() for path in folder.glob("*.md"))
         return support
 
     def _scan(self):
@@ -386,14 +373,7 @@ class ModelManager:
         self._merge_character_costumes(result["character"], result["costumes"], override=True)
 
     def _parse_outfit_json(self):
-        if not OUTFIT_JSON.exists():
-            return
-        try:
-            data = json.loads(OUTFIT_JSON.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError, ValueError) as exc:
-            print(f"Failed to parse outfit.json: {exc}")
-            return
-        chars = data.get("characters", {})
+        chars = catalog(OUTFIT_JSON, "characters")
         for key, info in chars.items():
             self._characters.setdefault(key, {})
             self._characters[key]["display"] = info.get("display", key)
@@ -403,16 +383,7 @@ class ModelManager:
                 self._costume_names[key].update(costumes)
 
     def _parse_band_json(self):
-        if BAND_JSON.exists():
-            try:
-                data = json.loads(BAND_JSON.read_text(encoding="utf-8"))
-                configured_bands = data.get("bands", [])
-            except (json.JSONDecodeError, OSError, ValueError) as exc:
-                print(f"Failed to parse band.json: {exc}")
-                configured_bands = []
-        else:
-            configured_bands = []
-
+        configured_bands = catalog(BAND_JSON, "bands")
         configured_character_keys = set()
         seen = set()
         for band in configured_bands:
@@ -534,6 +505,10 @@ class ModelManager:
                         return b""
 
     def _get_character_image_source(self, character: str) -> str:
+        if is_revue(character):
+            portrait = BASE_DIR / "revue_starlight_characters" / self.get_display_name(character) / "portrait.png"
+            if portrait.is_file():
+                return str(portrait)
         image_path = self._character_images.get(character, "")
         if not image_path and character not in getattr(self, "_characters", {}):
             return ""

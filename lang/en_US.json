@@ -41,6 +41,8 @@
   "SettingsWindow.nav_display": "Display Settings",
   "SettingsWindow.nav_tts": "TTS Config",
   "SettingsWindow.nav_about": "About",
+  "SettingsWindow.revue_school": "Choose a school, then a Stage Girl",
+  "SettingsWindow.revue_download": "Open Download Management to install Revue Starlight models",
   "SettingsWindow.band_title": "Select Band",
   "SettingsWindow.band_subtitle": "Choose a band first, then choose a character",
   "SettingsWindow.band_back": "Back to Bands",

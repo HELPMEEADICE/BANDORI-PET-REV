@@ -620,12 +620,16 @@ class TTSRequestWorker(_CancelableTTSWorker):
         url = str(self._config.get("tts_api_url", "") or "").strip() or "http://127.0.0.1:9880/"
         return url if url.endswith("/") else url + "/"
 
+    def _reference_dir(self):
+        from bandori_models.collections_data import resource_dir
+        return resource_dir(app_base_dir(), self._reference_character(), "audio_reference")
+
     def _reference_character(self) -> str:
         return str(self._config.get("tts_reference_character", "") or "").strip() or self._character
 
     def _reference_audio_path(self) -> str:
         ref_char = self._reference_character()
-        ref_dir = app_base_dir() / "audio_reference"
+        ref_dir = self._reference_dir()
         for suffix in (".mp3", ".wav", ".flac", ".ogg", ".m4a"):
             path = ref_dir / f"{ref_char}{suffix}"
             if path.exists():
@@ -636,7 +640,7 @@ class TTSRequestWorker(_CancelableTTSWorker):
         if text_language not in {"Japanese", "ja", "日文"}:
             return ""
         ref_char = self._reference_character()
-        path = app_base_dir() / "audio_reference" / "dialog.json"
+        path = self._reference_dir() / "dialog.json"
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except Exception:
@@ -682,7 +686,7 @@ class TTSRequestWorker(_CancelableTTSWorker):
         return True
 
     def _reference_lora_id(self) -> str:
-        path = app_base_dir() / "audio_reference" / "dialog.json"
+        path = self._reference_dir() / "dialog.json"
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except Exception:

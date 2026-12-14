@@ -13,7 +13,8 @@
         "rs_107",
         "rs_108",
         "rs_109"
-      ]
+      ],
+      "logo": "band_logo/revue_school_1.png"
     },
     {
       "id": "rs_school_1",
@@ -24,7 +25,8 @@
         "rs_203",
         "rs_204",
         "rs_205"
-      ]
+      ],
+      "logo": "band_logo/revue_school_2.png"
     },
     {
       "id": "rs_school_2",
@@ -35,7 +37,8 @@
         "rs_303",
         "rs_304",
         "rs_305"
-      ]
+      ],
+      "logo": "band_logo/revue_school_3.png"
     },
     {
       "id": "rs_school_3",
@@ -46,7 +49,8 @@
         "rs_403",
         "rs_404",
         "rs_405"
-      ]
+      ],
+      "logo": "band_logo/revue_school_4.png"
     },
     {
       "id": "rs_school_4",
@@ -57,7 +61,8 @@
         "rs_408",
         "rs_409",
         "rs_410"
-      ]
+      ],
+      "logo": "band_logo/revue_school_4.png"
     },
     {
       "id": "rs_school_5",
@@ -66,7 +71,8 @@
         "rs_501",
         "rs_502",
         "rs_503"
-      ]
+      ],
+      "logo": "band_logo/revue_school_5.png"
     }
   ]
 }

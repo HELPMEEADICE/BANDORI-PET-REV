@@ -48,9 +48,9 @@ class TTSPageMixin:
         layout.addWidget(tts_ref_label)
         self._tts_reference_character = OpaqueDropDownComboBox(page)
         self._tts_reference_character.addItem(_tr("SettingsWindow.tts_reference_auto", "跟随当前角色"), userData="")
-        ref_dir = app_base_dir() / "audio_reference"
         ref_paths = []
-        if ref_dir.exists():
+        for folder in ("audio_reference", "revue_starlight_audio_reference"):
+            ref_dir = app_base_dir() / folder
             for suffix in ("*.mp3", "*.wav", "*.flac", "*.ogg", "*.m4a"):
                 ref_paths.extend(ref_dir.glob(suffix))
         seen_refs = set()

@@ -41,6 +41,8 @@
   "SettingsWindow.nav_display": "Anzeigeeinstellungen",
   "SettingsWindow.nav_tts": "TTS Konfig",
   "SettingsWindow.nav_about": "Über",
+  "SettingsWindow.revue_school": "Schule und dann eine Bühnenschülerin auswählen",
+  "SettingsWindow.revue_download": "Modelle in der Downloadverwaltung installieren",
   "SettingsWindow.band_title": "Band auswählen",
   "SettingsWindow.band_subtitle": "Wählen Sie zuerst eine Band und dann einen Charakter",
   "SettingsWindow.band_back": "Zurück zu Bands",

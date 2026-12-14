@@ -1,4 +1,5 @@
 from pathlib import Path
+from bandori_models.collections_data import catalog as read_catalog, resource_dir
 
 from settings_window.constants import *
 from settings_window.workers import ModelPackageDownloadWorker
@@ -176,11 +177,7 @@ class DownloadManagementPageMixin:
 
     def _download_manager_catalog(self) -> dict[str, dict]:
         catalog = {}
-        try:
-            data = json.loads(OUTFIT_JSON.read_text(encoding='utf-8'))
-            characters = data.get('characters', {})
-        except (OSError, json.JSONDecodeError, ValueError):
-            characters = {}
+        characters = read_catalog(OUTFIT_JSON, "characters")
         if isinstance(characters, dict):
             for character, info in characters.items():
                 key = str(character or '').strip()
@@ -204,11 +201,7 @@ class DownloadManagementPageMixin:
 
     @staticmethod
     def _download_manager_band_data() -> list[dict]:
-        try:
-            data = json.loads(BAND_JSON.read_text(encoding='utf-8'))
-            bands = data.get('bands', [])
-        except (OSError, json.JSONDecodeError, ValueError):
-            bands = []
+        bands = read_catalog(BAND_JSON, "bands")
         return [band for band in bands if isinstance(band, dict)]
 
     def _download_manager_entries(self, sources: dict[str, dict]) -> list[dict]:
@@ -235,7 +228,10 @@ class DownloadManagementPageMixin:
         by_character = {entry['character']: entry for entry in entries}
         grouped = []
         assigned = set()
-        for band in self._download_manager_band_data():
+        bands = self._download_manager_band_data()
+        if getattr(self, "_revue", False):
+            bands.sort(key=lambda band: not band.get("id", "").startswith("rs_school_"))
+        for band in bands:
             characters = [
                 by_character[character]
                 for character in band.get('characters', [])
@@ -623,7 +619,7 @@ class DownloadManagementPageMixin:
         if not row:
             return
         entry = row['entry']
-        archive = MODELS_DIR / f'{character}.zst'
+        archive = resource_dir(MODELS_DIR.parent, character, "models") / f'{character}.zst'
         entry['archives'] = [archive] if archive.exists() else entry['archives']
         if archive.exists():
             try:

@@ -69,6 +69,8 @@ def main(source, profiles):
         shutil.copy2(profiles / name, dest)
     site = source / "web_karthuria/dist"
     models = {m["id"]: m for m in json.loads((site / "models.json").read_bytes())}
+    for i in range(1, 6):
+        shutil.copy2(site / f"icons/icon_school_badge_{i}.png", Path("band_logo") / f"revue_school_{i}.png")
     outfits = {}
     bands = defaultdict(list)
     packs = defaultdict(dict)
@@ -99,6 +101,7 @@ def main(source, profiles):
             if key not in outfits:
                 display = ALIASES.get(name, name)
                 shutil.copytree(profile_dirs[display], dest / display, dirs_exist_ok=True)
+                shutil.copy2(site / f"icons/chara_portrait_{cid}.png", dest / display / "portrait.png")
                 bands[school].append(key)
                 outfits[key] = {"display": display, "costumes": {}}
             costumes = outfits[key]["costumes"]
@@ -116,7 +119,8 @@ def main(source, profiles):
     save("outfit.json", bg)
     save("revue_starlight_outfit.json", {"characters": outfits})
     save("revue_starlight_band.json", {"bands": [
-        {"id": f"rs_school_{i}", "display": SCHOOLS[i], "characters": sorted(keys)}
+        {"id": f"rs_school_{i}", "display": SCHOOLS[i], "characters": sorted(keys),
+         "logo": f"band_logo/revue_school_{(1, 2, 3, 4, 4, 5)[i]}.png"}
         for i, keys in sorted(bands.items())]})
     with ThreadPoolExecutor(5) as pool:
         list(pool.map(pack, packs.items()))

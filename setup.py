@@ -28,6 +28,8 @@ DEFAULT_WINDOWS_INSTALLER_CODEPAGE = 936
 WINDOWS_INSTALLER_CODEPAGE_ENV = "BANDORIPET_MSI_CODEPAGE"
 INNO_RESOURCE_DIRS = (
     "audio_reference",
+    "revue_starlight_audio_reference",
+    "revue_starlight_characters",
     "characters",
     "events",
     "pixels",
@@ -339,6 +341,8 @@ class BuildMacWithResourceLinks(bdist_mac):
             "logo.ico",
             "band.json",
             "outfit.json",
+            "revue_starlight_outfit.json",
+            "revue_starlight_band.json",
         ):
             source = Path(self.resources_dir) / filename
             origin = Path(self.bin_dir) / filename
@@ -532,6 +536,8 @@ include_files = [
     include_if_exists("logo.ico"),
     include_if_exists("band.json"),
     include_if_exists("outfit.json"),
+    include_if_exists("revue_starlight_band.json"),
+    include_if_exists("revue_starlight_outfit.json"),
     *(include_if_exists(dirname) for dirname in INNO_RESOURCE_DIRS),
     include_package_subdir("_sounddevice_data", "portaudio-binaries"),
     include_package_dir("_soundfile_data"),

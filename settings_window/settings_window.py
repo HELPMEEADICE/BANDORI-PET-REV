@@ -1,4 +1,6 @@
 import time
+from bandori_models.collections_data import is_revue
+from settings_window.collection_reveal import CollectionReveal
 
 
 _DETAIL_IMAGE_PIXMAP_CACHE_LIMIT = 8
@@ -114,6 +116,8 @@ class SettingsWindow(
         self._show_launch = show_launch
         self._start_on_costumes = start_on_costumes
         self._first_run_wizard = bool(first_run_wizard)
+        self._revue = not first_run_wizard and is_revue(self._current_char)
+        self._reveal = None
         self._wizard_step = 0
         self._wizard_step_labels: list[BodyLabel] = []
         self._model_download_worker = None
@@ -237,6 +241,9 @@ class SettingsWindow(
 
         self._launched = False
         self._init_ui()
+        if not first_run_wizard:
+            self._style_collection()
+            self._connect_theme_changed(self._style_collection)
         QApplication.instance().installEventFilter(self)
 
         if self._current_costume:
@@ -741,6 +748,8 @@ class SettingsWindow(
 
     def _apply_theme_bg(self, w: QWidget):
         bg = _BG_DARK if isDarkTheme() else _BG_LIGHT
+        if self._revue:
+            bg = "#161b30" if isDarkTheme() else "#f4f6ff"
         pal = w.palette()
         pal.setColor(QPalette.ColorRole.Window, QColor(bg))
         w.setPalette(pal)
@@ -1120,6 +1129,8 @@ class SettingsWindow(
     def _available_model_count(self) -> int:
         count = 0
         for character in self._model_manager.characters:
+            if is_revue(character):
+                continue
             for costume in self._model_manager.get_costumes(character):
                 costume_id = costume.get("id", "")
                 if costume_id and self._model_manager.get_model_json_path(character, costume_id):
@@ -1153,7 +1164,7 @@ class SettingsWindow(
         return {
             character
             for character in self._model_manager.characters
-            if self._model_manager.get_costumes(character)
+            if not is_revue(character) and self._model_manager.get_costumes(character)
         }
 
     def _missing_model_package_keys(self) -> list[str]:
@@ -1511,6 +1522,9 @@ class SettingsWindow(
         dark = isDarkTheme()
         sidebar_bg = "#181818" if dark else "#f5f6f8"
         sidebar_border = "#404040" if dark else "#d5d5d5"
+        if self._revue:
+            sidebar_bg = "#101428" if dark else "#e7ecfc"
+            sidebar_border = "#343f61" if dark else "#cbd4f1"
         self._sidebar.setStyleSheet(f"""
             #sidebar {{
                 background: {sidebar_bg};
@@ -1566,15 +1580,15 @@ class SettingsWindow(
         brand_row = QHBoxLayout()
         brand_row.setContentsMargins(10, 4, 4, 10)
         brand_row.setSpacing(8)
-        icon_path = _app_icon_path()
-        if icon_path:
-            icon_label = QLabel(sidebar)
-            icon_label.setFixedSize(24, 24)
-            icon_label.setPixmap(QIcon(icon_path).pixmap(24, 24))
-            brand_row.addWidget(icon_label)
-        title = StrongBodyLabel(_tr("SettingsWindow.nav_title"), sidebar)
-        title.setMinimumWidth(0)
-        brand_row.addWidget(title, 1)
+        self._brand = QPushButton(sidebar)
+        self._brand.setIconSize(QSize(24, 24))
+        self._brand.setFixedHeight(34)
+        self._brand_switch = QLabel(self._brand)
+        self._brand_switch.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self._brand_switch.setGeometry(157, 10, 14, 14)
+        self._brand.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._brand.clicked.connect(lambda: self._toggle_collection())
+        brand_row.addWidget(self._brand)
         layout.addLayout(brand_row)
 
         nav_scroll = ScrollArea(sidebar)
@@ -1806,6 +1820,50 @@ class SettingsWindow(
 
         return sidebar
 
+    def _style_collection(self):
+        from qfluentwidgets import setThemeColor
+
+        dark = isDarkTheme()
+        color = ("#ffbd57" if dark else "#b52739") if self._revue else accent_color(dark)
+        setThemeColor(color, save=False)
+        self._brand.setIcon(QIcon() if self._revue else QIcon(_app_icon_path() or ""))
+        self._brand.setText("★  Revue Starlight" if self._revue else " BanG Dream!")
+        self._brand_switch.setPixmap(FluentIcon.SYNC.icon(color=QColor(color)).pixmap(14, 14))
+        other = "BanG Dream!" if self._revue else "Revue Starlight"
+        self._brand.setToolTip(other)
+        self._brand.setAccessibleName(self._brand.text() + " " + other)
+        self._brand.setStyleSheet(f"""
+            QPushButton {{ border: 0; border-radius: 8px; color: {color};
+                text-align: left; padding-left: 3px; font-size: 14px; font-weight: 700; }}
+            QPushButton:hover {{ background: rgba(128,128,160,38); }}
+            QPushButton:focus {{ border: 1px solid {color}; }}
+        """)
+        self._nav_buttons["characters"]._accent = QColor(color)
+        self._nav_buttons["characters"].update()
+        self._nav_indicator.setStyleSheet(f"background: {color}; border-radius: 2px;")
+        self._import_custom_btn.setVisible(not self._revue)
+        self._revue_download.setVisible(self._revue)
+        self._update_all_theme_bgs()
+        self._update_sidebar_style()
+        self._update_switch_button_style()
+        self._update_side_panel_style()
+        self._refresh_model_list()
+
+    def _toggle_collection(self):
+        if self._reveal is not None and isValid(self._reveal):
+            return
+        self._hide_costume_preview()
+        snapshot = self.grab()
+        origin = self._brand.mapTo(self, QPoint(15, self._brand.height() // 2))
+        self._revue = not self._revue
+        self._style_collection()
+        if self._selecting_model and self._current_page in ("characters", "costumes"):
+            self._selected_band = ""
+            self._character_search.clear()
+            self._character_filter_combo.setCurrentIndex(0)
+            self._enter_model_selection()
+        self._reveal = CollectionReveal(self, origin, snapshot)
+
     def _on_nav_selected(self, nav_key: str):
         page = self._ensure_page(nav_key)
         if page is None:
@@ -1966,6 +2024,10 @@ class SettingsWindow(
         self._import_custom_btn.setFixedHeight(36)
         self._import_custom_btn.clicked.connect(self._import_custom_model)
         character_tools.addWidget(self._import_custom_btn)
+        self._revue_download = PushButton(FluentIcon.DOWNLOAD, _tr("SettingsWindow.nav_download_management"), page)
+        self._revue_download.clicked.connect(lambda: self._on_nav_selected("download_management"))
+        self._revue_download.hide()
+        character_tools.addWidget(self._revue_download)
         layout.addWidget(self._character_tools_widget)
 
         scroll = ScrollArea()
@@ -2215,6 +2277,9 @@ class SettingsWindow(
         dark = isDarkTheme()
         card_bg = "#252525" if dark else "#ffffff"
         card_border = "#3a3a3a" if dark else "#e5e7eb"
+        if self._revue:
+            card_bg = "#222b46" if dark else "#ffffff"
+            card_border = "#425070" if dark else "#cbd4f1"
         hint_color = "#a7b0bf" if dark else "#687385"
         self._detail_card.setStyleSheet(f"""
             CardWidget {{
@@ -2238,17 +2303,22 @@ class SettingsWindow(
         self._detail_click_motion_label.setStyleSheet(f"color: {hint_color};")
         self._detail_click_motion_hint.setStyleSheet(f"color: {hint_color};")
         self._detail_click_motion_scope_label.setStyleSheet(f"color: {hint_color};")
+        base = BANDORI_PRIMARY_DARK if dark else BANDORI_PRIMARY
+        hover = BANDORI_PRIMARY_DARK_HOVER if dark else BANDORI_PRIMARY_HOVER
+        pressed = BANDORI_PRIMARY_DARK_PRESSED if dark else BANDORI_PRIMARY_PRESSED
+        if self._revue:
+            base, hover, pressed = "#cb3048", "#e24458", "#a81e37"
         self._switch_model_btn.setStyleSheet(f"""
             QPushButton {{
                 color: #ffffff;
-                background: {BANDORI_PRIMARY if not dark else BANDORI_PRIMARY_DARK};
-                border: 1px solid {accent_color(dark)};
+                background: {base};
+                border: 1px solid {base};
                 border-radius: 66px;
                 font-size: 18px;
                 font-weight: 700;
             }}
-            QPushButton:hover {{ background: {BANDORI_PRIMARY_HOVER if not dark else BANDORI_PRIMARY_DARK_HOVER}; }}
-            QPushButton:pressed {{ background: {BANDORI_PRIMARY_PRESSED if not dark else BANDORI_PRIMARY_DARK_PRESSED}; }}
+            QPushButton:hover {{ background: {hover}; }}
+            QPushButton:pressed {{ background: {pressed}; }}
         """)
         self._detail_action_scroll.setStyleSheet(f"""
             #modelDetailActionScroll {{
@@ -2299,7 +2369,9 @@ class SettingsWindow(
             self._detail_format_badge.raise_()
         self._detail_name.setText(display)
         self._detail_costume.setText(_tr("SettingsWindow.detail_costume", costume=costume_name))
-        self._detail_band.setText(_tr("SettingsWindow.detail_band", band=band_name) if band_name else "")
+        if band_name and not is_revue(character):
+            band_name = _tr("SettingsWindow.detail_band", band=band_name)
+        self._detail_band.setText(band_name)
         self._set_model_detail_metadata_loading()
         self._queue_model_detail_metadata_load(item)
 
@@ -2732,6 +2804,8 @@ class SettingsWindow(
             self._model_manager.get_band_characters(band_id)
             if band_id else list(self._model_manager.characters)
         )
+        source_characters = [c for c in source_characters
+                             if is_revue(c) == self._revue and self._model_manager.get_costumes(c)]
         characters = self._filtered_characters(source_characters)
         self._selection_title.setText(_tr("SettingsWindow.char_title"))
         if band_id:
@@ -2768,7 +2842,7 @@ class SettingsWindow(
         card_idx = 0
         for band in self._model_manager.bands:
             characters = band.get("characters", [])
-            if not characters:
+            if not characters or is_revue(characters[0]) != self._revue:
                 continue
             card = BandCard(
                 band.get("id", ""), band.get("display", ""),
@@ -2785,6 +2859,11 @@ class SettingsWindow(
             if col >= cols_per_row:
                 col = 0
                 row += 1
+
+        if self._revue:
+            self._selection_title.setText("Revue Starlight")
+            self._selection_subtitle.setText(_tr("SettingsWindow.revue_school") if card_idx
+                                             else _tr("SettingsWindow.revue_download"))
 
     def _populate_characters(self, band_id: str):
         self._populate_character_results(band_id)
@@ -2848,6 +2927,8 @@ class SettingsWindow(
         return page
 
     def _on_char_selected(self, char_key: str):
+        if is_revue(char_key) != self._revue:
+            return
         self._selecting_model = True
         self._current_char = char_key
         self._remember_character(char_key)
@@ -2876,7 +2957,10 @@ class SettingsWindow(
             stacked_page.hide()
         for key, btn in self._nav_buttons.items():
             btn.setChecked(key == "characters")
-        self._on_char_selected(char_key)
+        if is_revue(char_key) != self._revue:
+            self._enter_model_selection()
+        else:
+            self._on_char_selected(char_key)
         self._animate_indicator("characters")
         self.showNormal()
         self.raise_()
@@ -2976,6 +3060,8 @@ class SettingsWindow(
                     break
 
     def _on_costume_clicked(self, btn: CostumeItem, costume_id: str):
+        if is_revue(self._current_char) != self._revue:
+            return
         for b in self._costume_buttons:
             b.setChecked(False)
         btn.setChecked(True)
@@ -3463,6 +3549,9 @@ class SettingsWindow(
         dark = isDarkTheme()
         bg = "#232125" if dark else "#fff8fb"
         border = "#3b343a" if dark else "#f1d7e1"
+        if self._revue:
+            bg = "#202740" if dark else "#edf1ff"
+            border = "#39476d" if dark else "#cbd4f1"
         title = "#fff6fb" if dark else "#2b2228"
         muted = "#d4c3cc" if dark else "#6a5b63"
         self._model_list_scroll.parentWidget().setStyleSheet(f"""
@@ -3519,6 +3608,7 @@ class SettingsWindow(
         return True
 
     def _refresh_model_list(self):
+        self._model_list_widget.setProperty("revue", self._revue)
         while self._model_list_layout.count():
             item = self._model_list_layout.takeAt(0)
             widget = item.widget() if item else None
