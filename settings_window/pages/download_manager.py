@@ -1,5 +1,5 @@
 from pathlib import Path
-from bandori_models.collections_data import CROSSOVER, REVUE_PACKS, catalog as read_catalog, is_revue, model_key
+from bandori_models.collections_data import CROSSOVER, REVUE_PACKS, catalog as read_catalog, model_key, model_package_path
 
 from settings_window.constants import *
 from settings_window.workers import ModelPackageDownloadWorker
@@ -397,8 +397,8 @@ class DownloadManagementPageMixin:
             )
             button.setFixedHeight(34)
             button.clicked.connect(
-                lambda checked=False, character=entry['character'], force=is_update:
-                self._start_download_manager_package(character, force)
+                lambda checked=False, item=entry:
+                self._start_download_manager_package(item['character'], bool(item['archives']))
             )
             self._download_manager_action_buttons[entry['character']] = button
             row.addWidget(button)
@@ -443,8 +443,6 @@ class DownloadManagementPageMixin:
         return f"{name} · {' · '.join(descriptions)}"
 
     def _download_manager_action(self, entry: dict) -> str:
-        if is_revue(entry.get("character")):
-            return ""
         if entry['archives']:
             # Updating from the base server would discard local crossover outfits.
             key = entry.get("character")
@@ -628,7 +626,7 @@ class DownloadManagementPageMixin:
         if not row:
             return
         entry = row['entry']
-        archive = MODELS_DIR / f'{character}.zst'
+        archive = model_package_path(MODELS_DIR, character)
         entry['archives'] = [archive] if archive.exists() else entry['archives']
         if archive.exists():
             try:

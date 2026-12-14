@@ -42,6 +42,12 @@ REVUE_PACKS = {
 _REVUE_KEYS = {name: key for key, name in REVUE_PACKS.items()}
 
 
+def model_package_path(models_dir: Path, character: str) -> Path:
+    if character in REVUE_PACKS:
+        return models_dir.with_name(REVUE_MODELS) / f"{REVUE_PACKS[character]}.zst"
+    return models_dir / f"{character}.zst"
+
+
 def model_key(root: Path, stem: str) -> str:
     if root.name == REVUE_MODELS:
         return _REVUE_KEYS.get(stem, stem if stem in REVUE_PACKS else "")

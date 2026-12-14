@@ -44,7 +44,7 @@
   "SettingsWindow.nav_about": "バージョン情報",
   "SettingsWindow.revue_school": "学校を選択してから舞台少女を選択してください",
   "SettingsWindow.revue_folder": "モデルフォルダー",
-  "SettingsWindow.revue_download": "キャラクターパックを revue_starlight_models に入れ、アプリを再起動してください。",
+  "SettingsWindow.revue_download": "ダウンロード管理で舞台少女のモデルを選択してください。",
   "SettingsWindow.revue_back": "学校に戻る",
   "SettingsWindow.revue_search": "キャラクター / 学校 / キーで検索",
   "SettingsWindow.band_title": "バンド選択",

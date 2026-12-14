@@ -5,6 +5,8 @@ import wave
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QApplication
 
@@ -12,7 +14,7 @@ from bandori_audio.tts_manager import TTSRequestWorker
 from bandori_models.collections_data import CROSSOVER, REVUE_PACKS, is_revue
 from bandori_models.model_manager import ModelManager
 from settings_window.settings_window import SettingsWindow
-from settings_window.pages.download_manager import discover_download_model_sources
+from settings_window.pages.download_manager import DownloadManagementPageMixin, discover_download_model_sources
 from tests.test_native_assets import write_archive
 from settings_window.workers import ModelPackageDownloadWorker
 
@@ -63,6 +65,39 @@ def test_package_routes(tmp_path):
         assert url.endswith(f"/{folder}/{key}.zst")
         assert "modelscope.cn" in url
         assert (tmp_path / folder / f"{key}.zst").read_bytes() == b"zst"
+
+
+@pytest.mark.parametrize("key,name", [("rs_101", "karen"), ("rs_204", "rui")])
+def test_revue_download_and_update(tmp_path, key, name):
+    base = tmp_path / "models"
+    base.mkdir()
+    original = base / f"{name}.zst"
+    original.write_bytes(b"base")
+    target = tmp_path / "revue_starlight_models" / original.name
+    entry = dict(character=key, archives=[], folders=[], catalogued=True)
+    page = DownloadManagementPageMixin()
+    assert page._download_manager_action(entry) == "download"
+    payload = bytes.fromhex("28 b5 2f fd")
+    response = io.BytesIO(payload)
+    response.headers = {"Content-Length": str(len(payload))}
+    worker = ModelPackageDownloadWorker([key], base)
+    with patch("urllib.request.urlopen", return_value=response) as request:
+        assert worker._download_one(key) == "downloaded"
+    assert request.call_args.args[0].full_url == (
+        "https://modelscope.cn/datasets/HELPMEEADICE/Revue-Starlight-Live2D/"
+        f"resolve/master/models/{name}.zst?view=false"
+    )
+    assert worker._download_one(key) == "skipped"
+    entry["archives"] = [target]
+    assert page._download_manager_action(entry) == "update"
+    worker = ModelPackageDownloadWorker([key], base, overwrite=True)
+    response = io.BytesIO(b"<html>")
+    response.headers = {"Content-Length": "6"}
+    with patch("urllib.request.urlopen", return_value=response), pytest.raises(RuntimeError, match="Invalid"):
+        worker._download_one(key)
+    assert target.read_bytes() == payload
+    assert not target.with_suffix(".zst.part").exists()
+    assert original.read_bytes() == b"base"
 
 
 def test_same_given_names_are_isolated_by_collection(tmp_path):

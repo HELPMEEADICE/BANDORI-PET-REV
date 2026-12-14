@@ -66,7 +66,7 @@ cargo build --release --manifest-path native/pet_backend/Cargo.toml -p bandori-p
 
 ### 可选 DLC · 少女☆歌剧 Revue Starlight -Re LIVE-
 
-首次启动向导只下载 BanG Dream! 模型。将本地 DLC 包放进数据目录下的 `revue_starlight_models/`，重新打开程序，点击设置左上角的图标切换作品。进入「角色列表」点击「添加 Live2D 模型」，按学校、角色、服装选择。两作可以同屏，切换主题不会移除已添加的角色。
+首次启动向导只下载 BanG Dream! 模型。点击设置左上角的图标切换至 Revue Starlight，在「下载管理」中按角色下载或更新 [ModelScope 模型包](https://modelscope.cn/datasets/HELPMEEADICE/Revue-Starlight-Live2D)。程序会将模型保存到数据目录的 `revue_starlight_models/` 并自动重新扫描。进入「角色列表」点击「添加 Live2D 模型」，按学校、角色、服装选择。两作可以同屏，切换主题不会移除已添加的角色。
 
 - 人设选自 [POSITION ZERO](https://github.com/HELPMEEADICE/POSITION-ZERO)，按 [CC BY-SA 4.0](revue_starlight_characters/LICENSE) 授权。
 - DLC 收录六个校组的 32 位舞台少女，共 1,019 套造型。部分服装没有原始名称，使用按画面整理的描述。

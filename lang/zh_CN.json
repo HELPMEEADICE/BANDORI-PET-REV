@@ -44,7 +44,7 @@
   "SettingsWindow.nav_about": "关于",
   "SettingsWindow.revue_school": "选择学校，再选择舞台少女",
   "SettingsWindow.revue_folder": "模型文件夹",
-  "SettingsWindow.revue_download": "将角色包放入 revue_starlight_models 文件夹，重启程序后即可选择。",
+  "SettingsWindow.revue_download": "请在「下载管理」中选择要下载的舞台少女。",
   "SettingsWindow.revue_back": "返回学校",
   "SettingsWindow.revue_search": "搜索角色 / 学校 / key",
   "SettingsWindow.band_title": "选择乐队",
