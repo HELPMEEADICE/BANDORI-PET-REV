@@ -202,10 +202,9 @@ class ModelPackageDownloadWorker(QThread):
                 raise RuntimeError(
                     f"incomplete response: expected {length} bytes, got {downloaded_size}"
                 )
-            if is_revue(package_key):
-                with part.open("rb") as package:
-                    if package.read(4) != bytes.fromhex("28 b5 2f fd"):
-                        raise RuntimeError("Invalid Revue Starlight Zstandard package")
+            with part.open("rb") as package:
+                if package.read(4) != bytes.fromhex("28 b5 2f fd"):
+                    raise RuntimeError(f"Invalid Zstandard package: {filename}")
             part.replace(target)
             installed = True
             return "downloaded"

@@ -299,6 +299,16 @@ class DownloadManagementPageMixin:
             self._download_manager_entries(sources)
         )
 
+    def _update_download_manager_summary(self):
+        entries = self._download_manager_entries_snapshot
+        downloaded = sum(bool(entry['archives'] or entry['folders']) for entry in entries)
+        self._download_manager_summary.setText(_tr(
+            'SettingsWindow.download_management_summary',
+            default='已下载 {downloaded}/{total} 个模型记录',
+            downloaded=downloaded,
+            total=len(entries),
+        ))
+
     def _populate_download_management_page(self, entries: list[dict]):
         self._download_manager_render_generation += 1
         generation = self._download_manager_render_generation
@@ -310,13 +320,8 @@ class DownloadManagementPageMixin:
         self._download_manager_action_buttons = {}
         self._download_manager_rows = {}
 
-        downloaded = sum(bool(entry['archives'] or entry['folders']) for entry in entries)
-        self._download_manager_summary.setText(_tr(
-            'SettingsWindow.download_management_summary',
-            default='已下载 {downloaded}/{total} 个模型记录',
-            downloaded=downloaded,
-            total=len(entries),
-        ))
+        self._download_manager_entries_snapshot = entries
+        self._update_download_manager_summary()
         render_queue = []
         self._download_sections = {}
         for section, band_name, band_entries in self._group_download_manager_entries(entries):
@@ -642,6 +647,7 @@ class DownloadManagementPageMixin:
             except OSError:
                 pass
         entry['catalogued'] = True
+        self._update_download_manager_summary()
         row['detail'].setText(self._download_manager_entry_detail(entry))
         row['badge'].setText(self._download_manager_source_label(entry))
         self._style_download_manager_badge(row['badge'], entry)

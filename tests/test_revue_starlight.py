@@ -66,14 +66,22 @@ def test_package_routes(tmp_path):
     root.mkdir()
     for key, folder in [("kasumi", "models"), ("ran", "models")]:
         worker = ModelPackageDownloadWorker([key], root)
-        response = io.BytesIO(b"zst")
-        response.headers = {"Content-Length": "3"}
+        payload = bytes.fromhex("28 b5 2f fd")
+        response = io.BytesIO(payload)
+        response.headers = {"Content-Length": str(len(payload))}
         with patch("urllib.request.urlopen", return_value=response) as request:
             assert worker._download_one(key) == "downloaded"
         url = request.call_args.args[0].full_url
         assert url.endswith(f"/{folder}/{key}.zst")
         assert "modelscope.cn" in url
-        assert (tmp_path / folder / f"{key}.zst").read_bytes() == b"zst"
+        target = tmp_path / folder / f"{key}.zst"
+        assert target.read_bytes() == payload
+        response = io.BytesIO(b"<html>")
+        response.headers = {"Content-Length": "6"}
+        with patch("urllib.request.urlopen", return_value=response), pytest.raises(RuntimeError, match="Invalid"):
+            ModelPackageDownloadWorker([key], root, overwrite=True)._download_one(key)
+        assert target.read_bytes() == payload
+        assert not target.with_suffix(".zst.part").exists()
 
 
 @pytest.mark.parametrize("key,name", [("rs_101", "karen"), ("rs_204", "rui")])
@@ -128,7 +136,7 @@ def test_same_given_names_are_isolated_by_collection(tmp_path):
         assert not manager.get_model_json_path(name, "stage")
 
 
-def test_download_theme_switch_reuses_rows_and_progress():
+def test_download_theme_switch_reuses_rows_and_progress(tmp_path):
     app = QApplication.instance() or QApplication([])
     window = SettingsWindow(ModelManager(discover_models=False))
     try:
@@ -154,6 +162,15 @@ def test_download_theme_switch_reuses_rows_and_progress():
         assert window._download_manager_rows["rs_101"] is row
         assert row["progress"].value() == 47
         assert not row["button"].isEnabled()
+        archive = tmp_path / "revue_starlight_models" / "karen.zst"
+        archive.parent.mkdir()
+        archive.touch()
+        assert "0/2" in window._download_manager_summary.text()
+        with patch("settings_window.pages.download_manager.MODELS_DIR", tmp_path / "models"):
+            window._mark_download_manager_card_complete("rs_101")
+            window._mark_download_manager_card_complete("rs_101")
+        assert "1/2" in window._download_manager_summary.text()
+        assert row["entry"]["archives"] == [archive]
     finally:
         window.close()
         window.deleteLater()
