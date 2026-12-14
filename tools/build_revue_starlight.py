@@ -1,0 +1,131 @@
+"""Build Re LIVE! packs from extracted_live2d_all and the offline Karthuria catalog."""
+import argparse
+import io
+import json
+import shutil
+import tarfile
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+from pathlib import Path
+
+import zstandard
+from opencc import OpenCC
+
+BANDORI = dict(zip("805 806 807 808 809 826 827 828 830 831".split(),
+                   "kasumi tae rimi saaya arisa pareo chu2 lock rei masuki".split()))
+SCHOOLS = ["圣翔音乐学园", "凛明馆女学校", "芙洛提亚艺术学校", "西克菲尔特音乐学院",
+           "西克菲尔特音乐学院中等部", "青岚综合艺术院", "特别角色", "联动角色"]
+ALIASES = {"音无一爱": "音无一惠", "凤未知留": "凤满", "野野宫菈乐菲": "野野宫拉拉芬",
+           "安德露": "安德鲁", "雨宫": "雨宫诗音", "真井": "真井雾子", "八云": "八云响子"}
+INDEX = ".bandori_zst_index.json"
+
+
+def pack(job):
+    target, files = job
+    tmp = target.with_suffix(".tmp")
+    with ExitStack() as stack:
+        old = None
+        keep = []
+        if target.parent.name == "models":
+            stream = stack.enter_context(zstandard.ZstdDecompressor().stream_reader(
+                stack.enter_context(target.open("rb"))))
+            old = stack.enter_context(tarfile.open(fileobj=stream, mode="r|"))
+            first = old.next()
+            if first.name != INDEX:
+                raise ValueError(target)
+            keep = [n for n in json.load(old.extractfile(first))["files"] if n not in files]
+        output = stack.enter_context(zstandard.ZstdCompressor(level=4).stream_writer(
+            stack.enter_context(tmp.open("wb"))))
+        tar = stack.enter_context(tarfile.open(fileobj=output, mode="w|"))
+        data = json.dumps({"files": keep + list(files)}).encode()
+        info = tarfile.TarInfo(INDEX)
+        info.size = len(data)
+        tar.addfile(info, io.BytesIO(data))
+        if old:
+            remaining = set(keep)
+            for member in old:
+                if member.name in remaining:
+                    tar.addfile(member, old.extractfile(member))
+                    remaining.remove(member.name)
+            if remaining:
+                raise ValueError(remaining)
+        for name, path in files.items():
+            tar.add(path, name, recursive=False)
+    tmp.replace(target)
+    print(target, flush=True)
+
+
+def save(path, data):
+    Path(path).write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf8")
+
+
+def main(source, profiles):
+    root = Path("revue_starlight_models")
+    root.mkdir(exist_ok=True)
+    dest = Path("revue_starlight_characters")
+    dest.mkdir(exist_ok=True)
+    for folder in profiles.glob("*/*/soul.md"):
+        shutil.copytree(folder.parent, dest / folder.parent.name, dirs_exist_ok=True)
+    for name in ("README.md", "LICENSE"):
+        shutil.copy2(profiles / name, dest)
+    site = source / "web_karthuria/dist"
+    models = {m["id"]: m for m in json.loads((site / "models.json").read_bytes())}
+    outfits = {}
+    bands = defaultdict(list)
+    packs = defaultdict(dict)
+    bg = json.loads(Path("outfit.json").read_bytes())
+    converter = OpenCC("t2s")
+    for folder in sorted((source / "extracted_live2d_all").iterdir()):
+        if not folder.is_dir():
+            continue
+        mid = folder.name.split("_")[0]
+        cid = mid[:3]
+        name, _, title = models[mid]["name"].partition(" · ")
+        # Story sprites and playable cards can refer to the same actor.
+        if "601" <= cid <= "605":
+            cid = str(int(cid) - 195)
+        if cid in ("832", "833"):
+            cid = {"832": "907", "833": "905"}[cid]
+            name = models[cid + "0001"]["name"].partition(" · ")[0]
+        label = converter.convert(title).replace(name, "").strip()
+        if cid in BANDORI:
+            key = BANDORI[cid]
+            target = Path("models") / f"{key}.zst"
+            costume = "relive_" + mid
+            bg["characters"][key]["costumes"][costume] = "Re LIVE! 联动 " + mid[-2:]
+        else:
+            key = "rs_" + cid
+            target = root / f"{key}.zst"
+            costume = mid
+            school = (int(cid[0])-1 if cid < "406" else 4 if cid < "500" else
+                      5 if cid < "600" else 6 if cid in {"802","803","822","823","825"} else 7)
+            if key not in outfits:
+                bands[school].append(key)
+                outfits[key] = {"display": ALIASES.get(name, name), "costumes": {}}
+            costumes = outfits[key]["costumes"]
+            if not label or label == mid:
+                label = f"造型 {mid}"
+            if label in costumes.values():
+                label += f" · {mid}"
+            costumes[mid] = label
+            icon = site / f"icons/card_icon_{mid}.png"
+            if icon.exists():
+                packs[target].setdefault("character.png", icon)
+        for path in sorted(folder.rglob("*")):
+            if path.is_file():
+                packs[target][costume + "/" + path.relative_to(folder).as_posix()] = path
+    save("outfit.json", bg)
+    save("revue_starlight_outfit.json", {"characters": outfits})
+    save("revue_starlight_band.json", {"bands": [
+        {"id": f"rs_school_{i}", "display": SCHOOLS[i], "characters": sorted(keys)}
+        for i, keys in sorted(bands.items())]})
+    with ThreadPoolExecutor(5) as pool:
+        list(pool.map(pack, packs.items()))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source", type=Path)
+    parser.add_argument("profiles", type=Path)
+    main(**vars(parser.parse_args()))
