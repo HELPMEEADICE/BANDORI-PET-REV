@@ -42,6 +42,21 @@ def test_school_cast_and_local_resources():
             assert 3 <= audio.getnframes() / audio.getframerate() <= 10
 
 
+def test_japanese_reference_text_follows_reference_audio():
+    folder = ROOT / "revue_starlight_audio_reference"
+    sources = json.loads((folder / "sources.json").read_bytes())
+    dialog = json.loads((folder / "dialog.json").read_bytes())
+    assert dialog.keys() == sources.keys() == REVUE_PACKS.keys()
+    for key, line in dialog.items():
+        assert line.strip()
+        worker = TTSRequestWorker(0, 0, "", key, {})
+        assert worker._reference_prompt_text("Japanese") == line
+        assert worker._reference_prompt_text("Chinese") == ""
+    worker = TTSRequestWorker(0, 0, "", "rui", {"tts_reference_character": "rs_204"})
+    assert Path(worker._reference_audio_path()) == folder / "rs_204.wav"
+    assert worker._reference_prompt_text("ja") == dialog["rs_204"]
+
+
 def test_wizard_keeps_crossover_costumes_in_base_packages():
     base = json.loads((ROOT / "outfit.json").read_bytes())["characters"]
     expected = SettingsWindow._expected_model_package_keys(None)
