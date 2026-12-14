@@ -569,7 +569,7 @@ class ModelListItem(QWidget):
         selected_bg = self._selected_color(dark)
         bg = self._qss_color(self._animated_bg) if self._animated_bg else self._qss_color(selected_bg) if self._current else "transparent"
         hover = BANDORI_PRIMARY_SOFT_DARK_HOVER if dark else BANDORI_PRIMARY_SOFT_HOVER
-        if self.parentWidget().property("revue"):
+        if self.parentWidget() and self.parentWidget().property("revue"):
             hover = "#364468" if dark else "#d7e1ff"
         text = "#f7f7fb" if dark else "#1f2328"
         muted = "#9aa5bd" if dark else "#657089"
@@ -597,7 +597,7 @@ class ModelListItem(QWidget):
         return f"rgba({color.red()}, {color.green()}, {color.blue()}, {color.alpha()})"
 
     def _selected_color(self, dark):
-        if self.parentWidget().property("revue"):
+        if self.parentWidget() and self.parentWidget().property("revue"):
             return QColor("#43405a" if dark else "#ffeed5")
         return QColor(BANDORI_PRIMARY_SOFT_DARK if dark else BANDORI_PRIMARY_SOFT)
 
@@ -642,7 +642,7 @@ class AddModelListItem(QPushButton):
         bg = "#242226" if dark else BANDORI_PRIMARY_SOFT
         hover = "#30262b" if dark else BANDORI_PRIMARY_SOFT_HOVER
         text = BANDORI_PRIMARY_DARK if dark else BANDORI_PRIMARY
-        if self.parentWidget().property("revue"):
+        if self.parentWidget() and self.parentWidget().property("revue"):
             text = border = "#ffbd57" if dark else "#b52739"
             bg = "#202740" if dark else "#edf1ff"
             hover = "#364468" if dark else "#d7e1ff"

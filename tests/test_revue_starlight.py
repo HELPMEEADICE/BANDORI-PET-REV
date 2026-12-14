@@ -1,0 +1,89 @@
+import io
+import json
+import os
+import wave
+from pathlib import Path
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+from PySide6.QtWidgets import QApplication
+
+from bandori_audio.tts_manager import TTSRequestWorker
+from bandori_models.collections_data import CROSSOVER, is_revue
+from bandori_models.model_manager import ModelManager
+from settings_window.settings_window import SettingsWindow
+from settings_window.workers import ModelPackageDownloadWorker
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_school_cast_and_local_resources():
+    outfits = json.loads((ROOT / "revue_starlight_outfit.json").read_bytes())["characters"]
+    schools = json.loads((ROOT / "revue_starlight_band.json").read_bytes())["bands"]
+    cast = [key for school in schools for key in school["characters"]]
+    assert len(cast) == len(set(cast)) == 32
+    assert set(cast) == outfits.keys()
+    assert sum(len(item["costumes"]) for item in outfits.values()) == 1019
+    mgr = ModelManager(discover_models=False)
+    for key in cast:
+        assert is_revue(key)
+        assert mgr.get_display_name(key) == outfits[key]["display"]
+        assert mgr.has_advanced_roleplay(key)
+        assert Path(mgr.get_character_image_path(key)).is_file()
+        worker = TTSRequestWorker(0, 0, "", key, {})
+        with wave.open(worker._reference_audio_path()) as audio:
+            assert audio.getnchannels() == 1
+            assert 3 <= audio.getnframes() / audio.getframerate() <= 10
+
+
+def test_wizard_keeps_crossover_costumes_in_base_packages():
+    base = json.loads((ROOT / "outfit.json").read_bytes())["characters"]
+    expected = SettingsWindow._expected_model_package_keys(None)
+    assert set(expected) == set(base)
+    assert not any(map(is_revue, expected))
+    collab = [key for key, item in base.items() for cid in item["costumes"] if cid.startswith("relive_")]
+    assert len(collab) == 15
+    assert set(collab) == CROSSOVER
+
+
+def test_package_routes(tmp_path):
+    root = tmp_path / "models"
+    root.mkdir()
+    for key, folder in [("rs_101", "revue_starlight_models"), ("kasumi", "models"), ("ran", "models")]:
+        worker = ModelPackageDownloadWorker([key], root)
+        response = io.BytesIO(b"zst")
+        response.headers = {"Content-Length": "3"}
+        with patch("urllib.request.urlopen", return_value=response) as request:
+            assert worker._download_one(key) == "downloaded"
+        url = request.call_args.args[0].full_url
+        assert url.endswith(f"/{folder}/{key}.zst")
+        assert ("revue_starlight_assets" in url) == (key != "ran")
+        assert (tmp_path / folder / f"{key}.zst").read_bytes() == b"zst"
+
+
+def test_picker_switch_keeps_mixed_desktop_and_blocks_stale_costumes():
+    app = QApplication.instance() or QApplication([])
+    mgr = ModelManager(discover_models=False)
+    for key, costume in [("kasumi", "live_default"), ("rs_101", "1010001")]:
+        mgr._model_paths[key, costume] = f"{key}/{costume}/model.json"
+        mgr._characters[key]["costumes"] = [{"id": costume, "path": mgr._model_paths[key, costume]}]
+    mgr._bands.clear()
+    mgr._parse_band_json()
+    window = SettingsWindow(mgr, "kasumi", "live_default")
+    try:
+        window._add_model_from_list()
+        assert [card._band_id for card in window._selection_cards] == ["poppin_party"]
+        window._on_char_selected("kasumi")
+        window._brand.click()
+        assert [card._band_id for card in window._selection_cards] == ["rs_school_0"]
+        window._on_costume_clicked(None, "live_default")
+        assert len(window._configured_models) == 1
+        window._character_search.setText("rs_101")
+        assert [card._char_key for card in window._selection_cards] == ["rs_101"]
+        window._on_char_selected("rs_101")
+        window._on_costume_clicked(window._costume_buttons[0], "1010001")
+        assert [item["character"] for item in window._configured_models] == ["kasumi", "rs_101"]
+    finally:
+        window.close()
+        window.deleteLater()
+        app.processEvents()

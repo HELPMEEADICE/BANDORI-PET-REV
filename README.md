@@ -59,10 +59,20 @@ QQ群：1033517952
 ### 2. 克隆仓库
 
 ```bash
-git clone --recurse-submodules https://github.com/HELPMEEADICE/BANDORI-PET-REV.git
+git clone --single-branch --branch revue_starlight --recurse-submodules https://github.com/HELPMEEADICE/BANDORI-PET-REV.git
 cd BANDORI-PET-REV
 cargo build --release --manifest-path native/pet_backend/Cargo.toml -p bandori-pet-native -p pet-assets --locked
 ```
+
+### 可选 DLC · 少女☆歌剧 Revue Starlight -Re LIVE-
+
+首次启动向导只下载 BanG Dream! 模型。完成向导后，点击设置窗口左上角的 **BanG Dream!** 按钮切换到 **Revue Starlight**。进入「下载管理」按角色下载，再到「角色列表」点击「添加 Live2D 模型」，按学校、角色、服装选择。已添加的两作角色可以同屏。切换主题只改变选择范围，不会移除桌宠。
+
+- DLC 收录六个校组的 32 位舞台少女，共 1,019 套造型。部分服装没有原始名称，使用按画面整理的描述。
+- Poppin’Party 和 RAISE A SUILEN 的 15 套联动造型随 BanG Dream! 角色包提供。已有旧包的用户可在「下载管理」更新对应角色。
+- [模型资源分支](https://github.com/HELPMEEADICE/BANDORI-PET-REV/tree/revue_starlight_assets)中的两类包分别放到数据目录的 `revue_starlight_models/` 和 `models/`。无需切换代码分支。源码安装使用上面的单分支克隆可避免 Git 一并获取资源分支。
+- `revue_starlight_outfit.json` 和 `revue_starlight_band.json` 记录服装和学校。人设、头像与参考音频分别位于 `revue_starlight_characters/` 和 `revue_starlight_audio_reference/`。参考音频的来源编号见 `sources.json`。TTS 选择「跟随当前角色」即可使用。
+- 本地重新打包需要 `zstandard` 和 `opencc-python-reimplemented`。在项目根目录执行 `python tools/build_revue_starlight.py <资源根目录> <人设根目录>`。脚本会更新本地的十个联动角色包，请先备份自行修改的模型。
 
 ### 3. 下载模型文件（必需！）
 

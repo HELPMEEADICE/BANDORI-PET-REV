@@ -1857,6 +1857,9 @@ class SettingsWindow(
         origin = self._brand.mapTo(self, QPoint(15, self._brand.height() // 2))
         self._revue = not self._revue
         self._style_collection()
+        self._download_manager_loaded = False
+        if self._current_page == "download_management":
+            self._refresh_download_management_page()
         if self._selecting_model and self._current_page in ("characters", "costumes"):
             self._selected_band = ""
             self._character_search.clear()

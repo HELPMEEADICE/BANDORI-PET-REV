@@ -68,11 +68,16 @@ pub struct ModelInfo {
 }
 
 impl ModelInfo {
-    /// First motion group that looks like an idle loop, else the first group.
+    /// Prefer an idle loop, then the Re LIVE neutral pose, then the first group.
     pub fn default_motion_group(&self) -> Option<&str> {
         self.motion_groups
             .iter()
             .find(|group| group.to_ascii_lowercase().contains("idle"))
+            .or_else(|| {
+                self.motion_groups
+                    .iter()
+                    .find(|group| group.as_str() == "Normal1")
+            })
             .or_else(|| self.motion_groups.first())
             .map(String::as_str)
     }

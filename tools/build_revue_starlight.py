@@ -20,6 +20,12 @@ ALIASES = {"音无一爱": "音无一惠", "凤未知留": "凤满", "野野宫�
 INDEX = ".bandori_zst_index.json"
 
 
+def crossover_label(cid, mid):
+    if cid > "809":
+        return "RAS 舞台装"
+    return "花咲川制服" if mid.endswith("2") else "波点舞台装"
+
+
 def pack(job):
     target, files = job
     tmp = target.with_suffix(".tmp")
@@ -71,6 +77,9 @@ def main(source, profiles):
     models = {m["id"]: m for m in json.loads((site / "models.json").read_bytes())}
     for i in range(1, 6):
         shutil.copy2(site / f"icons/icon_school_badge_{i}.png", Path("band_logo") / f"revue_school_{i}.png")
+    # Preserve curated labels for costumes without a title in the game data.
+    existing = Path("revue_starlight_outfit.json")
+    previous = json.loads(existing.read_bytes())["characters"] if existing.exists() else {}
     outfits = {}
     bands = defaultdict(list)
     packs = defaultdict(dict)
@@ -92,7 +101,7 @@ def main(source, profiles):
             key = BANDORI[cid]
             target = Path("models") / f"{key}.zst"
             costume = "relive_" + mid
-            bg["characters"][key]["costumes"][costume] = "Re LIVE! 联动 " + mid[-2:]
+            bg["characters"][key]["costumes"][costume] = "Re LIVE! · " + crossover_label(cid, mid)
         else:
             key = "rs_" + cid
             target = root / f"{key}.zst"
@@ -106,7 +115,7 @@ def main(source, profiles):
                 outfits[key] = {"display": display, "costumes": {}}
             costumes = outfits[key]["costumes"]
             if not label or label == mid:
-                label = f"造型 {mid}"
+                label = previous.get(key, {}).get("costumes", {}).get(mid, f"造型 {mid}")
             if label in costumes.values():
                 label += f" · {mid}"
             costumes[mid] = label
