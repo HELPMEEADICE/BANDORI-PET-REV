@@ -1843,7 +1843,7 @@ class SettingsWindow(
 
         dark = isDarkTheme()
         color = ("#ffbd57" if dark else "#b52739") if self._revue else accent_color(dark)
-        setThemeColor(color, save=False)
+        setThemeColor(color, save=False, lazy=True)
         self._update_window_brand()
         other = "BanG Dream!" if self._revue else "Revue Starlight"
         self._brand.setToolTip(other)
@@ -1875,9 +1875,7 @@ class SettingsWindow(
         self._revue = not self._revue
         self._style_collection()
         self.settings_changed.emit({"revue_theme": self._revue})
-        self._download_manager_loaded = False
-        if self._current_page == "download_management":
-            self._refresh_download_management_page()
+        self._order_download_collections()
         if self._selecting_model and self._current_page in ("characters", "costumes"):
             self._selected_band = ""
             self._character_search.clear()

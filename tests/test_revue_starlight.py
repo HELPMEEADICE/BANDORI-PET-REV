@@ -119,6 +119,38 @@ def test_same_given_names_are_isolated_by_collection(tmp_path):
         assert not manager.get_model_json_path(name, "stage")
 
 
+def test_download_theme_switch_reuses_rows_and_progress():
+    app = QApplication.instance() or QApplication([])
+    window = SettingsWindow(ModelManager(discover_models=False))
+    try:
+        window._ensure_page("download_management")
+        window._current_page = "download_management"
+        window._download_manager_loaded = True
+        entries = [
+            entry for entry in window._download_manager_entries({})
+            if entry["character"] in ("kasumi", "rs_101")
+        ]
+        window._populate_download_management_page(entries)
+        window._render_download_manager_batch(window._download_manager_render_generation)
+        row = window._download_manager_rows["rs_101"]
+        row["progress"].setValue(47)
+        row["button"].setEnabled(False)
+        layout = window._download_manager_list_layout
+        assert layout.itemAt(0).widget() is window._download_sections["bandori"]
+        with patch.object(window, "_refresh_download_management_page") as refresh:
+            window._brand.click()
+            refresh.assert_not_called()
+        assert window._download_manager_loaded
+        assert layout.itemAt(0).widget() is window._download_sections["revue"]
+        assert window._download_manager_rows["rs_101"] is row
+        assert row["progress"].value() == 47
+        assert not row["button"].isEnabled()
+    finally:
+        window.close()
+        window.deleteLater()
+        app.processEvents()
+
+
 def test_picker_switch_keeps_mixed_desktop_and_blocks_stale_costumes():
     app = QApplication.instance() or QApplication([])
     mgr = ModelManager(discover_models=False)

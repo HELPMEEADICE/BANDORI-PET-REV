@@ -225,7 +225,14 @@ class DownloadManagementPageMixin:
             })
         return entries
 
-    def _group_download_manager_entries(self, entries: list[dict]) -> list[tuple[str, list[dict]]]:
+    def _order_download_collections(self):
+        # Both catalogs share a scan. Move whole sections, keeping live downloads intact.
+        sections = getattr(self, "_download_sections", {})
+        first = sections.get("revue" if self._revue else "bandori")
+        if first is not None and self._download_manager_list_layout.indexOf(first) > 0:
+            self._download_manager_list_layout.insertWidget(0, first)
+
+    def _group_download_manager_entries(self, entries: list[dict]) -> list[tuple[str, str, list[dict]]]:
         by_character = {entry['character']: entry for entry in entries}
         grouped = []
         assigned = set()
@@ -239,7 +246,8 @@ class DownloadManagementPageMixin:
                 if character in by_character
             ]
             if characters:
-                grouped.append((str(band.get('display') or band.get('id') or ''), characters))
+                section = "revue" if band.get("id", "").startswith("rs_school_") else "bandori"
+                grouped.append((section, str(band.get('display') or band.get('id') or ''), characters))
                 assigned.update(entry['character'] for entry in characters)
         remaining = sorted(
             (entry for entry in entries if entry['character'] not in assigned),
@@ -247,6 +255,7 @@ class DownloadManagementPageMixin:
         )
         if remaining:
             grouped.append((
+                "custom",
                 _tr('ModelManager.custom_models_band', default='自定义模型'),
                 remaining,
             ))
@@ -309,10 +318,19 @@ class DownloadManagementPageMixin:
             total=len(entries),
         ))
         render_queue = []
-        for band_name, band_entries in self._group_download_manager_entries(entries):
-            render_queue.append(('band', band_name))
+        self._download_sections = {}
+        for section, band_name, band_entries in self._group_download_manager_entries(entries):
+            if section not in self._download_sections:
+                container = QWidget(self._download_manager_list)
+                layout = QVBoxLayout(container)
+                layout.setContentsMargins(0, 0, 0, 0)
+                layout.setSpacing(12)
+                self._download_sections[section] = container
+                self._download_manager_list_layout.addWidget(container)
+            container = self._download_sections[section]
+            render_queue.append((container, 'band', band_name))
             for entry in band_entries:
-                render_queue.append(('entry', entry))
+                render_queue.append((container, 'entry', entry))
         self._download_manager_render_queue = render_queue
         QTimer.singleShot(
             0,
@@ -325,15 +343,11 @@ class DownloadManagementPageMixin:
         queue = self._download_manager_render_queue
         batch = queue[:6]
         del queue[:6]
-        for kind, value in batch:
+        for container, kind, value in batch:
             if kind == 'band':
-                self._download_manager_list_layout.addWidget(
-                    SubtitleLabel(value, self._download_manager_list)
-                )
+                container.layout().addWidget(SubtitleLabel(value, container))
             else:
-                self._download_manager_list_layout.addWidget(
-                    self._create_download_manager_card(value)
-                )
+                container.layout().addWidget(self._create_download_manager_card(value, container))
         if queue:
             QTimer.singleShot(
                 0,
@@ -350,8 +364,8 @@ class DownloadManagementPageMixin:
         for row in getattr(self, '_download_manager_rows', {}).values():
             self._style_download_manager_badge(row['badge'], row['entry'])
 
-    def _create_download_manager_card(self, entry: dict) -> QWidget:
-        card = CardWidget(self._download_manager_list)
+    def _create_download_manager_card(self, entry: dict, parent: QWidget) -> QWidget:
+        card = CardWidget(parent)
         card.setObjectName('downloadManagerCard')
         layout = QVBoxLayout(card)
         layout.setContentsMargins(16, 12, 16, 12)
