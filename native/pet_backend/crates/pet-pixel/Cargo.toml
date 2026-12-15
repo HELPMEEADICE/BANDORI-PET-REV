@@ -1,0 +1,14 @@
+[package]
+name = "pet-pixel"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Pixel pet atlas, animation timing, hit coordinates and desktop wandering"
+
+[dependencies]
+image = { workspace = true, features = ["webp"] }
+pet-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

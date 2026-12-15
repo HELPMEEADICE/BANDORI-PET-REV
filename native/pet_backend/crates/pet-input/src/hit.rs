@@ -58,6 +58,14 @@ impl AlphaTexture {
         }
     }
 
+    /// Sample an exact atlas texel without filtering across a frame boundary.
+    pub fn texel_alpha(&self, x: u32, y: u32) -> u8 {
+        if x >= self.width || y >= self.height {
+            return 0;
+        }
+        self.alpha_at(x as usize, y as usize)
+    }
+
     fn alpha_at(&self, x: usize, y: usize) -> u8 {
         match &self.alpha {
             AlphaStorage::Dense(bytes) => bytes
@@ -502,6 +510,10 @@ pub struct HoverState {
 }
 
 impl HoverState {
+    pub fn inside(&self) -> bool {
+        self.inside
+    }
+
     /// Records the latest verdict; returns the new state only when it changed.
     pub fn update(&mut self, inside: bool) -> Option<bool> {
         if self.inside == inside {

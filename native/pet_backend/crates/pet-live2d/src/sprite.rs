@@ -1,72 +1,47 @@
 //! Pixel pets use the same native renderer and alpha hit testing as Live2D.
 use std::path::Path;
 
+use crate::{Live2dError, ModelInfo};
 use neocari::assets::DecodedTexture;
 use neocari::moc3::{Moc3DrawableMesh, Moc3DrawableVertex};
 use pet_config::ModelFormat;
-use serde_json::Value;
+use pet_pixel::{Frame, Player, Wander};
 
-use crate::{Live2dError, ModelInfo};
-
+/// Geometry bridge for callers of the common model API (bounds and diagnostics).
 pub struct SpriteAdapter {
     info: ModelInfo,
     textures: Vec<DecodedTexture>,
     meshes: Vec<Moc3DrawableMesh>,
-    animations: Value,
-    active: String,
-    elapsed: f32,
-    cols: f32,
-    rows: f32,
-    displayed_frame: Option<(usize, u64)>,
+    pub player: Player,
+    pub wander: Wander,
+    atlas_size: (u32, u32),
+    pub displayed: Frame,
 }
 
 impl SpriteAdapter {
     pub fn load(path: &Path) -> Result<Self, Live2dError> {
-        let image = image::open(path)
-            .map_err(|e| Live2dError::Unsupported(e.to_string()))?
-            .into_rgba8();
-        let metadata: Value = serde_json::from_slice(
-            &std::fs::read(path.with_file_name("frames.json"))
-                .map_err(|e| Live2dError::Unsupported(e.to_string()))?,
-        )
-        .map_err(|e| Live2dError::Unsupported(e.to_string()))?;
-        let cols = metadata["spriteSheet"]["totalCols"]
-            .as_u64()
-            .unwrap_or(8)
-            .clamp(1, 256) as f32;
-        let rows = metadata["spriteSheet"]["totalRows"]
-            .as_u64()
-            .unwrap_or(9)
-            .clamp(1, 256) as f32;
-        let width = image.width() as f32 / cols;
-        let height = image.height() as f32 / rows;
-        let animations = metadata["animations"].clone();
-        let names = animations
-            .as_object()
-            .ok_or_else(|| Live2dError::Unsupported("invalid sprite animations".into()))?
-            .keys()
-            .cloned()
-            .collect();
+        let (player, image) = pet_pixel::load(path)
+            .map_err(|e| Live2dError::Unsupported(format!("{}: {e}", path.display())))?;
+        let displayed = player.frame();
+        let atlas_size = image.dimensions();
         let texture = DecodedTexture::new(image.width(), image.height(), image.into_raw());
         let mut result = Self {
             info: ModelInfo {
                 format: ModelFormat::Moc,
-                motion_groups: names,
+                motion_groups: player.names().map(str::to_owned).collect(),
                 expression_names: Vec::new(),
                 texture_count: 1,
-                canvas_width: width,
-                canvas_height: height,
+                canvas_width: displayed.width as f32,
+                canvas_height: displayed.height as f32,
             },
             textures: vec![texture],
             meshes: Vec::new(),
-            animations,
-            active: "idle".into(),
-            elapsed: 0.0,
-            cols,
-            rows,
-            displayed_frame: None,
+            player,
+            wander: Wander::new(pet_util::Rng::from_entropy()),
+            atlas_size,
+            displayed,
         };
-        result.update(0.0);
+        result.update(0.);
         Ok(result)
     }
     pub fn info(&self) -> &ModelInfo {
@@ -82,28 +57,18 @@ impl SpriteAdapter {
         std::mem::take(&mut self.textures)
     }
     pub fn update(&mut self, dt: f32) -> bool {
-        self.elapsed += dt;
-        let animation = &self.animations[&self.active];
-        let frames = animation["frames"].as_u64().unwrap_or(1).max(1) as usize;
-        let fps = animation["fps"].as_f64().unwrap_or(8.0).max(1.0) as f32 / 3.0;
-        let frame = (self.elapsed * fps) as usize;
-        if frame >= frames && animation["loop"] == false {
-            self.active = "idle".into();
-            self.elapsed = 0.0;
-            return self.update(0.0);
-        }
-        let col = frame % frames;
-        let row = animation["row"].as_u64().unwrap_or(0);
-        if self.displayed_frame == Some((col, row)) {
+        self.player.advance(dt);
+        let f = self.player.frame();
+        if !self.meshes.is_empty() && self.displayed == f {
             return true;
         }
-        self.displayed_frame = Some((col, row));
-        let (col, row) = (col as f32, row as f32);
+        self.displayed = f;
+        let (aw, ah) = (self.atlas_size.0 as f32, self.atlas_size.1 as f32);
         let (u0, v0, u1, v1) = (
-            col / self.cols,
-            row / self.rows,
-            (col + 1.0) / self.cols,
-            (row + 1.0) / self.rows,
+            f.x as f32 / aw,
+            f.y as f32 / ah,
+            (f.x + f.width) as f32 / aw,
+            (f.y + f.height) as f32 / ah,
         );
         let (w, h) = (self.info.canvas_width, self.info.canvas_height);
         self.meshes = vec![Moc3DrawableMesh::from_parts(
@@ -123,14 +88,7 @@ impl SpriteAdapter {
         true
     }
     pub fn play_motion(&mut self, name: &str) -> bool {
-        if self.animations.get(name).is_none() {
-            return false;
-        }
-        if self.active != name {
-            self.active = name.into();
-            self.elapsed = 0.0;
-        }
-        true
+        self.player.play(name)
     }
     pub fn play_expression(&mut self, _name: &str) -> bool {
         false
@@ -140,14 +98,13 @@ impl SpriteAdapter {
         0
     }
     pub fn stop_motions(&mut self) {
-        self.active = "idle".into();
-        self.elapsed = 0.0;
+        self.player.stop();
     }
     pub fn is_motion_finished(&self) -> bool {
-        self.active == "idle"
+        !self.player.triggered()
     }
     pub fn active_motion_group(&self) -> Option<&str> {
-        Some(&self.active)
+        Some(self.player.active())
     }
     pub fn set_drag(&mut self, _x: f32, _y: f32) {}
     pub fn set_auto_blink(&mut self, _enabled: bool) {}
@@ -167,29 +124,10 @@ mod tests {
     use super::*;
 
     fn sprite() -> SpriteAdapter {
-        let mut sprite = SpriteAdapter {
-            info: ModelInfo {
-                format: ModelFormat::Moc,
-                motion_groups: vec!["idle".into(), "jump".into()],
-                expression_names: vec![],
-                texture_count: 1,
-                canvas_width: 32.0,
-                canvas_height: 48.0,
-            },
-            textures: vec![],
-            meshes: vec![],
-            animations: serde_json::json!({
-                "idle": {"frames": 4, "fps": 12, "row": 0, "loop": true},
-                "jump": {"frames": 2, "fps": 12, "row": 1, "loop": false},
-            }),
-            active: "idle".into(),
-            elapsed: 0.0,
-            cols: 4.0,
-            rows: 2.0,
-            displayed_frame: None,
-        };
-        assert!(sprite.update(0.0));
-        sprite
+        SpriteAdapter::load(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../pixels/arisa.webp"),
+        )
+        .unwrap()
     }
 
     #[test]
@@ -204,21 +142,21 @@ mod tests {
             assert_eq!(sprite.meshes.as_ptr(), meshes);
             assert_eq!(sprite.meshes[0].vertices().as_ptr(), vertices);
         }
-        assert!(sprite.update(0.1));
-        assert_eq!(sprite.meshes[0].vertices()[0].uv(), [0.25, 0.0]);
-        assert!(sprite.update(0.75));
+        assert!(sprite.update(0.25));
+        assert_eq!(sprite.meshes[0].vertices()[0].uv(), [0.125, 0.0]);
+        assert!(sprite.update(1.875));
         assert_eq!(sprite.meshes[0].vertices()[0].uv(), [0.0, 0.0]);
     }
 
     #[test]
     fn sprite_motion_changes_and_completion_update_the_displayed_row() {
         let mut sprite = sprite();
-        assert!(sprite.play_motion("jump"));
+        assert!(sprite.play_motion("waving"));
         sprite.update(0.0);
-        assert_eq!(sprite.meshes[0].vertices()[0].uv(), [0.0, 0.5]);
-        sprite.update(0.25);
-        assert_eq!(sprite.meshes[0].vertices()[0].uv(), [0.25, 0.5]);
-        sprite.update(0.25);
+        assert_eq!(sprite.meshes[0].vertices()[0].uv(), [0.0, 3. / 9.]);
+        sprite.update(0.5);
+        assert_eq!(sprite.meshes[0].vertices()[0].uv(), [0.125, 3. / 9.]);
+        sprite.update(1.5);
         assert_eq!(sprite.active_motion_group(), Some("idle"));
         assert_eq!(sprite.meshes[0].vertices()[0].uv(), [0.0, 0.0]);
         sprite.update(0.25);

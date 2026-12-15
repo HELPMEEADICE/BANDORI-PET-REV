@@ -140,6 +140,7 @@ dependencies = [
  "pet-input",
  "pet-ipc",
  "pet-live2d",
+ "pet-pixel",
  "pet-render",
  "pet-util",
  "pet-window",
@@ -1744,15 +1745,26 @@ dependencies = [
 name = "pet-live2d"
 version = "0.1.0"
 dependencies = [
- "image",
  "neocari",
  "pet-config",
+ "pet-pixel",
  "pet-util",
  "pet-vrm",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
  "tracing",
+]
+
+[[package]]
+name = "pet-pixel"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "pet-util",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1778,6 +1790,7 @@ dependencies = [
  "bytemuck",
  "neocari",
  "pet-config",
+ "pet-pixel",
  "pet-vrm",
  "pollster",
  "smaa",

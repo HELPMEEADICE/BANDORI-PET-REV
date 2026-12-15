@@ -111,6 +111,10 @@ def validate_build(directory, target, arch):
     for name in (*RESOURCES, "models"):
         if not (directory / name).exists():
             raise ValueError(f"Missing frozen resource: {directory / name}")
+    for name in ("frames.json", "arisa.webp", "rana.webp"):
+        asset = directory / "pixels" / name
+        if not asset.is_file() or not asset.stat().st_size:
+            raise ValueError(f"Missing pixel pet asset: {asset}")
     for name in USER_DATA:
         if (directory / name).exists():
             raise ValueError(f"User data must not be packaged: {name}")

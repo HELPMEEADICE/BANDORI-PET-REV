@@ -15,4 +15,4 @@ serde.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 serde_json.workspace = true
-image = { version = "0.25", default-features = false, features = ["png", "webp"] }
+pet-pixel.workspace = true

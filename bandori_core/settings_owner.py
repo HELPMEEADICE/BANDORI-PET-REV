@@ -88,7 +88,6 @@ def _models_runtime_signature(models) -> tuple:
             str(item.get("character", "") or "").strip(),
             str(item.get("costume", "") or "").strip(),
             str(item.get("path", "") or "").strip(),
-            str(item.get("pet_mode", "live2d") or "live2d").strip(),
         ))
     return tuple(signature)
 

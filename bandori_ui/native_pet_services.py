@@ -147,6 +147,8 @@ class NativePetServices(QObject):
         if role.get("costume") and event.get("costume") != role["costume"]:
             return
         kind = event.get("event")
+        if kind in ("ready", "mode") and data.get("pet_mode") in ("pixel", "live2d"):
+            role["mode"] = data["pet_mode"]
         if kind == "ready":
             if role.get("instance") != event.get("instance") and char in self._overlays:
                 self._overlays[char].invalidate_screen_history()
@@ -175,8 +177,10 @@ class NativePetServices(QObject):
         elif kind == "snapshot":
             self._start_outfit_description(char, data.get("path", ""))
         elif kind == "placement":
-            role["placement"] = data
-            self._save_placement(char, event.get("costume", ""), data)
+            placement = dict(data)
+            mode = placement.pop("pet_mode", None)
+            role["placement"] = placement
+            self._save_placement(char, event.get("costume", ""), placement, mode)
         elif kind == "context_menu":
             self.show_menu(char, data)
         elif kind == "double_click":
@@ -362,12 +366,21 @@ class NativePetServices(QObject):
         worker.error.connect(lambda _error: finished())
         worker.start()
 
-    def _save_placement(self, char, costume, placement):
+    def _save_placement(self, char, costume, placement, mode=None):
         self.cfg.load()
         models = list(self.cfg.get("models", []))
+        if not models and (char, costume) == (self.cfg.get("character"), self.cfg.get("costume")):
+            prefix = "pixel_window_" if (mode or self.cfg.get("pet_mode")) == "pixel" else "window_"
+            self.cfg.set(prefix + "placement", placement)
+            for key in ("x", "y", "width", "height"):
+                if key in placement:
+                    self.cfg.set(prefix + key, placement[key])
+            self.cfg.save()
+            return
         for model in models:
             if model.get("character") == char and model.get("costume") == costume:
-                pixel = model.get("pet_mode") == "pixel"
+                # The previous mode can report a final position after SETTINGS commits.
+                pixel = (mode or model.get("pet_mode")) == "pixel"
                 model["pixel_window_placement" if pixel else "window_placement"] = placement
                 for key in ("x", "y", "width", "height"):
                     prefix = "pixel_window_" if pixel else "window_"
@@ -422,7 +435,9 @@ class NativePetServices(QObject):
                                  request_stop=lambda: commands.publish("EXIT"))
         items = []
         for action, glyph, color in (("chat", "💬", [138,43,226]), ("costume", "👗", [220,50,120]), ("motion", "🎬", [30,144,255]), ("pixel", "2D", [124,92,210])):
-            if action == "pixel" and not (app_base_dir() / "pixels" / (char + ".webp")).is_file():
+            if action == "pixel" and self.roles.get(char, {}).get("mode") != "pixel" and not all(
+                (app_base_dir() / "pixels" / name).is_file() for name in (char + ".webp", "frames.json")
+            ):
                 continue
             items.append({"action": action, "label": tr("PetWindow.radial_" + action), "glyph": glyph, "color": color, "enabled": True})
         # The menu process converts the captured native point with its own Qt
@@ -465,6 +480,16 @@ class NativePetServices(QObject):
         import copy
         self.cfg.load()
         models = copy.deepcopy(self.cfg.get("models", []))
+        role = self.roles.get(char, {})
+        if not models and char == self.cfg.get("character") and role.get("costume"):
+            # A legacy single-role launch has no models[] entry yet.
+            model = {"character": char, "costume": role["costume"], "path": role.get("path", ""),
+                     "pet_mode": self.cfg.get("pet_mode", "live2d")}
+            for prefix in ("window_", "pixel_window_"):
+                for field in ("x", "y", "placement"):
+                    key = prefix + field
+                    model[key] = self.cfg.get(key, {} if field == "placement" else -1)
+            models.append(model)
         for model in models:
             if model.get("character") == char:
                 model["pet_mode"] = "live2d" if model.get("pet_mode") == "pixel" else "pixel"

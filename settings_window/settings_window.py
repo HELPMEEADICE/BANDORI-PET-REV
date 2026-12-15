@@ -3770,6 +3770,7 @@ class SettingsWindow(
                 "window_height",
                 "pixel_window_x",
                 "pixel_window_y",
+                "pixel_window_placement",
                 "pet_mode",
             )
             if previous.get("character") == character and previous.get("costume") == costume:
@@ -3797,6 +3798,7 @@ class SettingsWindow(
                         "window_height",
                         "pixel_window_x",
                         "pixel_window_y",
+                        "pixel_window_placement",
                         "pet_mode",
                     )
                     if item.get("costume") == costume:

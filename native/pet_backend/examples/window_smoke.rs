@@ -54,6 +54,48 @@ fn assert_hidden(role: &mut role::Role) {
     assert!(!role.renderer.is_fused());
 }
 
+fn check_pixel_frame(role: &mut role::Role) {
+    let (width, height) = role.size();
+    assert_eq!(role.renderer.render_size(), (width, height));
+    // A second, solid magenta frame must never bleed into the current one.
+    for scale in [1.0, 0.75, 1.15] {
+        role.set_music_scale(scale);
+        let rgba = role
+            .renderer
+            .capture_rgba(&role.model_gpu, width, height)
+            .unwrap();
+        for (i, px) in rgba.chunks(4).enumerate() {
+            let cursor = ((i as u32 % width) as f32, (i as u32 / width) as f32);
+            let opaque = role.hit_test(cursor, 8, 0);
+            assert_eq!(
+                px,
+                if opaque { [40, 180, 220, 255] } else { [0; 4] },
+                "cursor {cursor:?}, scale {scale}"
+            );
+        }
+        assert!(!role.hit_test((0., 0.), 0, 0));
+        let center = (width as f32 / 2., height as f32 / 2.);
+        assert!(role.hit_test(center, 254, 0));
+        assert!(!role.hit_test(center, 255, 0));
+    }
+    role.set_music_scale(1.);
+    let center = (width as f32 / 2., height as f32 / 2.);
+    let config = Config::default();
+    assert!(!role.on_left_press((0., 0.), &config, 10));
+    assert!(role.on_left_press(center, &config, 11));
+    assert_eq!(role.on_left_release(), (false, (0., 0.)));
+    assert!(role.model.play_motion("waving"));
+    role.advance_model(0.);
+    assert!(role.hit_test((0., 0.), 8, 0));
+    assert_eq!(
+        &role
+            .renderer
+            .capture_rgba(&role.model_gpu, width, height)
+            .unwrap()[..4],
+        &[255, 0, 255, 255]
+    );
+}
+
 impl Probe {
     fn transition(&mut self, stage: Stage) {
         self.stage = stage;
@@ -139,6 +181,9 @@ impl ApplicationHandler for Probe {
         match self.stage {
             Stage::Startup if presented => {
                 assert_eq!(role.window.is_visible(), Some(true));
+                if self.entry.pet_mode == PetMode::Pixel {
+                    check_pixel_frame(role);
+                }
                 role.set_hidden(true);
                 assert_hidden(role);
                 role.set_hidden(false);
@@ -205,14 +250,17 @@ fn main() {
     }));
     let directory = tempfile::tempdir().unwrap();
     let sprite = directory.path().join("probe.webp");
-    image::RgbaImage::from_fn(128, 128, |x, y| {
+    image::RgbaImage::from_fn(128, 256, |x, y| {
+        if y >= 128 {
+            return image::Rgba([255, 0, 255, 255]);
+        }
         image::Rgba([40, 180, 220, if x > 16 && y > 16 { 255 } else { 0 }])
     })
     .save(&sprite)
     .unwrap();
     std::fs::write(
         directory.path().join("frames.json"),
-        r#"{"spriteSheet":{"totalCols":1,"totalRows":1},"animations":{"idle":{"frames":1,"row":0,"loop":true}}}"#,
+        r#"{"spriteSheet":{"totalCols":1,"totalRows":2},"animations":{"idle":{"frames":1,"row":0,"loop":true},"waving":{"frames":1,"row":1,"loop":false}}}"#,
     )
     .unwrap();
     let mut entry = ModelEntry {
@@ -241,6 +289,7 @@ fn main() {
         ),
         config: Config {
             vsync: false,
+            live2d_quality: pet_config::Live2dQuality::Ultra,
             ..Default::default()
         },
         entry,

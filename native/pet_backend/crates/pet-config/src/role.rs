@@ -62,10 +62,21 @@ pub fn project_role(
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
-    entry_map.insert(
-        "pixel_path".into(),
-        json!(assets_root.join("pixels").join(format!("{character}.webp"))),
-    );
+    // Legacy single-role configs stored the mode and coordinates at the root.
+    if raw.get("character").and_then(Value::as_str) == Some(character)
+        && raw.get("costume").and_then(Value::as_str) == Some(costume)
+    {
+        for key in [
+            "pet_mode",
+            "pixel_window_x",
+            "pixel_window_y",
+            "pixel_window_placement",
+        ] {
+            if let Some(value) = raw.get(key) {
+                entry_map.entry(key).or_insert_with(|| value.clone());
+            }
+        }
+    }
     let key = format!("{character}\t{costume}");
     if let Some(profile) = raw
         .get("model_action_settings")
@@ -74,31 +85,49 @@ pub fn project_role(
     {
         entry_map.extend(profile.clone());
     }
+    entry_map.insert(
+        "pixel_path".into(),
+        json!(assets_root.join("pixels").join(format!("{character}.webp"))),
+    );
     let mut entry = ModelEntry::new(character, costume, path, ModelFormat::from_path(path));
     for key in ["character", "costume", "path", "format"] {
         entry_map.remove(key);
     }
     read_fields!(entry_map.remove, entry;
-        pet_mode, window_x, window_y, window_width, window_height, pixel_window_placement,
+        pet_mode, window_x, window_y, window_width, window_height, pixel_window_x, pixel_window_y,
         default_motion, default_expression,
     );
-    let placement = entry_map.remove("window_placement");
-    if let Some(record) = placement
-        .as_ref()
-        .and_then(Value::as_object)
-        .filter(|record| !record.is_empty())
-    {
-        read_fields!(record.get, entry.window_placement;
-            x, y, width, height, screen_name, screen_serial, screen_manufacturer, screen_model,
-            screen_geometry, screen_available_geometry, relative_x, relative_y, right_offset,
-            bottom_offset, device_pixel_ratio,
-        );
-    } else if entry.window_x != -1 || entry.window_y != -1 {
-        // Legacy positions use (-1, -1) as the unsaved sentinel and a 400x500 window.
-        entry.window_placement.x = entry.window_x;
-        entry.window_placement.y = entry.window_y;
-        entry.window_placement.width = 400;
-        entry.window_placement.height = 500;
+    for (key, target, x, y) in [
+        (
+            "window_placement",
+            &mut entry.window_placement,
+            entry.window_x,
+            entry.window_y,
+        ),
+        (
+            "pixel_window_placement",
+            &mut entry.pixel_window_placement,
+            entry.pixel_window_x,
+            entry.pixel_window_y,
+        ),
+    ] {
+        let placement = entry_map.remove(key);
+        if let Some(record) = placement
+            .as_ref()
+            .and_then(Value::as_object)
+            .filter(|record| !record.is_empty())
+        {
+            read_fields!(record.get, target;
+                x, y, width, height, screen_name, screen_serial, screen_manufacturer, screen_model,
+                screen_geometry, screen_available_geometry, relative_x, relative_y, right_offset,
+                bottom_offset, device_pixel_ratio,
+            );
+        } else if x != -1 || y != -1 {
+            target.x = x;
+            target.y = y;
+            target.width = 400;
+            target.height = 500;
+        }
     }
     entry.extras = entry_map;
     let extras = &entry.extras;
@@ -225,4 +254,26 @@ mod tests {
         );
         assert_eq!(entry.window_placement.screen_name, "left");
     }
+}
+
+#[test]
+fn pixel_placement_never_overwrites_live2d() {
+    let raw = json!({"character":"arisa","costume":"a","pet_mode":"pixel","pixel_window_y":77,
+        "models":[{"character":"arisa","costume":"a","window_x":150,"pixel_window_x":37}]});
+    let (_, mut entry) = project_role(
+        raw.as_object().unwrap(),
+        "arisa",
+        "a",
+        "a",
+        Path::new("assets"),
+    );
+    assert_eq!(
+        (entry.active_placement().x, entry.active_placement().y),
+        (37, 77)
+    );
+    let mut moved = entry.active_placement().clone();
+    moved.x = -400;
+    entry.record_position(moved);
+    assert_eq!(entry.pixel_window_x, -400);
+    assert_eq!(entry.window_placement.x, 150);
 }

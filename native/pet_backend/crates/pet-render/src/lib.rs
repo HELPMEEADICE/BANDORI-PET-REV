@@ -12,6 +12,8 @@
 
 mod antialias;
 mod fps;
+mod pixel;
+pub use pixel::render_pixel_preview;
 mod vrm;
 
 use std::sync::Arc;
@@ -372,6 +374,7 @@ fn choose_present_mode(modes: &[wgpu::PresentMode], vsync: bool) -> wgpu::Presen
 
 /// GPU state for one loaded model.
 pub struct ModelGpu {
+    pixel: Option<pixel::PixelGpu>,
     vrm: Option<vrm::VrmGpu>,
     mesh_buffers: WgpuMeshBuffers,
     textures: Vec<WgpuTexture>,
@@ -416,6 +419,7 @@ impl ModelGpu {
         let transform = renderer.create_transform(&gpu.device, &matrix);
         let drawable_count = mesh_buffers.drawables().len();
         Ok(Self {
+            pixel: None,
             vrm: None,
             mesh_buffers,
             textures: uploaded,
@@ -497,7 +501,7 @@ impl ModelGpu {
 
     /// Number of uploaded textures.
     pub fn texture_count(&self) -> usize {
-        self.textures.len()
+        self.textures.len() + usize::from(self.pixel.is_some())
     }
 
     /// Reads the uploaded model into straight-alpha RGBA pixels without a window.
@@ -644,7 +648,10 @@ fn render_model_offscreen(
         mapped_at_creation: false,
     });
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
-    if let Some(vrm) = &model.vrm {
+    if let Some(pixel) = &model.pixel {
+        let mut pass = begin_color_pass(&mut encoder, "bandori-pet.pixel.capture", &view);
+        pixel.draw(gpu, &mut pass, &view);
+    } else if let Some(vrm) = &model.vrm {
         vrm.encode(gpu, &mut encoder, &view, width, height, true);
     } else {
         for mask in [true, false] {
@@ -773,7 +780,7 @@ struct Blit {
     pipeline: wgpu::RenderPipeline,
     bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
-    opacity: wgpu::Buffer,
+    options: wgpu::Buffer,
 }
 
 impl Blit {
@@ -849,9 +856,9 @@ impl Blit {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let opacity = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("bandori-pet.blit.opacity"),
-            size: 16,
+        let options = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("bandori-pet.blit.options"),
+            size: 32,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -859,16 +866,16 @@ impl Blit {
             pipeline,
             bind_group_layout,
             sampler,
-            opacity,
+            options,
         }
     }
 
-    fn set_opacity(&self, queue: &wgpu::Queue, opacity: f32) {
+    fn set_opacity(&self, queue: &wgpu::Queue, opacity: f32, native_size: bool) {
         let value = opacity.clamp(0.0, 1.0);
         queue.write_buffer(
-            &self.opacity,
+            &self.options,
             0,
-            bytemuck::cast_slice(&[value, 0.0f32, 0.0, 0.0]),
+            bytemuck::cast_slice(&[value, f32::from(native_size), 0.0, 0.0]),
         );
     }
 
@@ -887,7 +894,7 @@ impl Blit {
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: self.opacity.as_entire_binding(),
+                    resource: self.options.as_entire_binding(),
                 },
             ],
         })
@@ -1063,7 +1070,7 @@ impl SceneRenderer {
         let format = surface.format();
         let renderer = WgpuLive2dRenderer::new(&gpu.device, format);
         let blit = Blit::new(&gpu.device, format, "fs_blit");
-        blit.set_opacity(&gpu.queue, opacity);
+        blit.set_opacity(&gpu.queue, opacity, quality.resolution_scale() == 1.);
         let (width, height) = surface.size();
         let scale = quality.resolution_scale();
         let intermediate = Intermediate::new(
@@ -1149,6 +1156,7 @@ impl SceneRenderer {
             return;
         }
         self.quality = quality;
+        self.set_opacity(self.opacity);
         self.smaa = None;
         self.resize_intermediate();
         if quality == Live2dQuality::Ultra {
@@ -1187,7 +1195,11 @@ impl SceneRenderer {
     /// Applies window opacity (multiplied into the blit).
     pub fn set_opacity(&mut self, opacity: f32) {
         self.opacity = opacity.clamp(0.0, 1.0);
-        self.blit.set_opacity(&self.gpu.queue, self.opacity);
+        self.blit.set_opacity(
+            &self.gpu.queue,
+            self.opacity,
+            self.quality.resolution_scale() == 1.,
+        );
     }
 
     /// Resizes the swapchain and the intermediate target.
@@ -1306,7 +1318,7 @@ impl SceneRenderer {
             });
 
         // Pass 0: clipping masks into the offscreen atlas (Live2D only).
-        if model.vrm.is_none() {
+        if model.vrm.is_none() && model.pixel.is_none() {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("bandori-pet.mask_pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1366,7 +1378,9 @@ impl SceneRenderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            if model.vrm.is_none() {
+            if let Some(pixel) = &model.pixel {
+                pixel.draw(&self.gpu, &mut pass, &self.intermediate.view);
+            } else if model.vrm.is_none() {
                 self.renderer
                     .draw_with_textures_clipping_and_transform(
                         &mut pass,

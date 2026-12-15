@@ -18,6 +18,7 @@ def _main_source() -> str:
 @pytest.mark.parametrize("importing", [False, True], ids=["apply", "import"])
 @pytest.mark.parametrize("change,active,expected", [
     ({"models": [{"character": "a", "costume": "b", "path": "one", "window_x": 12}]}, True, False),
+    ({"models": [{"character": "a", "costume": "b", "path": "one", "pet_mode": "pixel"}]}, True, False),
     ({"models": [{"character": "a", "costume": "b", "path": "two"}]}, True, True),
     ({"character": "z", "costume": "b"}, True, True),
     ({"vsync": False}, True, True),

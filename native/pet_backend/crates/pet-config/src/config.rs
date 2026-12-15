@@ -82,15 +82,14 @@ impl Live2dQuality {
     }
 }
 
-/// Which renderer drives a role window. `pixel` is reserved (only two characters
-/// ship sprites) and has no UI in v0.
+/// Which renderer drives a role window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum PetMode {
-    /// Live2D model (the only implemented mode).
+    /// Live2D or VRM model.
     #[default]
     Live2d,
-    /// Reserved pixel-art mode.
+    /// Animated WebP atlas.
     Pixel,
 }
 
@@ -229,8 +228,10 @@ pub struct ModelEntry {
     pub window_height: u32,
     /// Full placement record.
     pub window_placement: Placement,
-    /// Reserved placement record for pixel mode.
-    pub pixel_window_placement: Value,
+    /// Independent desktop position of the pixel pet.
+    pub pixel_window_placement: Placement,
+    pub pixel_window_x: i32,
+    pub pixel_window_y: i32,
     /// Default motion group; empty means the model's first idle motion.
     pub default_motion: String,
     /// Default expression; empty means "no expression".
@@ -253,7 +254,9 @@ impl Default for ModelEntry {
             window_width: 500,
             window_height: 625,
             window_placement: Placement::default(),
-            pixel_window_placement: Value::Object(Map::new()),
+            pixel_window_placement: Placement::default(),
+            pixel_window_x: -1,
+            pixel_window_y: -1,
             default_motion: String::new(),
             default_expression: String::new(),
             extras: Map::new(),
@@ -281,6 +284,27 @@ impl ModelEntry {
     /// Stable key `"<character>\t<costume>"` used by `model_action_settings`.
     pub fn action_key(&self) -> String {
         format!("{}\t{}", self.character, self.costume)
+    }
+
+    pub fn active_placement(&self) -> &Placement {
+        match self.pet_mode {
+            PetMode::Pixel => &self.pixel_window_placement,
+            PetMode::Live2d => &self.window_placement,
+        }
+    }
+
+    pub fn record_position(&mut self, placement: Placement) {
+        match self.pet_mode {
+            PetMode::Pixel => {
+                self.pixel_window_x = placement.x;
+                self.pixel_window_y = placement.y;
+                self.pixel_window_placement = placement;
+            }
+            PetMode::Live2d => {
+                self.window_placement = placement;
+                self.sync_placement_mirror();
+            }
+        }
     }
 
     /// Copies the placement record into the legacy mirrored fields.

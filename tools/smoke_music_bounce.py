@@ -45,7 +45,7 @@ def main():
                      "pet_mode":"pixel" if args.pixel else "live2d"}
             config = directory / "config.json"
             config.write_text(json.dumps({"models":[model],"music_bounce_enabled":True,
-                "fps":60,"live2d_scale":50,"drag_locked":False}), encoding="utf-8")
+                "fps":60,"live2d_scale":50,"drag_locked":args.pixel}), encoding="utf-8")
             program, arguments = native_program_and_args(ROOT, args.character, "music-smoke", args.model,
                                                         config_path=config, data_dir=ROOT)
             for flag, queue in zip(["--inbound","--reliable-inbound","--broadcast","--control"], queues):

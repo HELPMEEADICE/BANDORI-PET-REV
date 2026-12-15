@@ -149,6 +149,19 @@ cargo run --release --manifest-path native/pet_backend/Cargo.toml --example rend
 
 两种模型的全程几何校验值及三个抽样帧的 RGBA 像素在优化前后均一致。moc3 动画求值路径没有改动，表中的小幅波动保留原始测量结果；实际收益随模型、驱动及硬件而变化。
 
+## 像素模式
+
+在有咲或乐奈的右键轮盘选择像素模式即可切换。主进程保存 `models[].pet_mode` 并发送 `SETTINGS`，原生角色复用当前窗口和 wgpu 设备。像素位置单独存入 `pixel_window_placement`、`pixel_window_x` 和 `pixel_window_y`。锁定时停止漫游，悬停时播放 `waiting`。点击、拖动、双击、右键、隐藏与退出沿用原生窗口事件。启动时若读取像素资源失败，进程报告错误并尝试加载原服装。
+
+`pet-pixel` 读取应用资源目录的 `pixels/<character>.webp` 和 `pixels/frames.json`。请确保图集能被 `totalCols` 和 `totalRows` 整除。两张内置图集均为 1536×1872，按 8 列 9 行得到 192×208 单帧。动画沿用每帧三拍，显式触发的动作优先播放一轮。图集只上传一次，CPU 仅保留命中所需的透明度。像素模式直接取样源像素，跳过降分辨率与 SMAA，仍支持窗口缩放、DPI、透明度、FPS 和音乐弹跳。
+
+图形桌面可运行以下回归。第一条生成临时图集，逐像素检查颜色、透明度、命中与音乐缩放。第二条需已安装相应服装，验证真实启动、锁定、两种模式的独立位置、解锁漫游和退出。附加 `--assets-root` 可以指定冻结目录。测试使用临时配置。
+
+```sh
+cargo run --manifest-path native/pet_backend/Cargo.toml --example window_smoke --locked
+python tools/smoke_native_backend.py --pixel-roundtrip --character arisa --costume live_default --model models/arisa.zst::live_default/model.json
+```
+
 ## 鼠标检测与像素动画开销
 
 鼠标悬停、点击和透明区域穿透在模型所属线程上直接读取当前网格，不再为每次检测分配和复制完整的顶点、UV 与索引快照。区域分类只做坐标转换。需要独立持有几何数据的调用方仍可使用 `FrameSnapshot`；两条检测路径共用三角形插值和 alpha 采样逻辑。像素动画继续推进时间和动作状态，只在实际显示的行列发生变化时重建四边形。

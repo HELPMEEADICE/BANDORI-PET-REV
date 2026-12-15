@@ -11,7 +11,12 @@ def frozen_windows_tree(tmp_path, machine=0x8664, arch="AMD64"):
     build = tmp_path / "BUILD" / f"BANDORI-PET-REV-RELEASE-WIN-{arch}"
     build.mkdir(parents=True)
     for name in release.RESOURCES:
-        (build / name).write_text("resource", encoding="utf-8")
+        if name == "pixels":
+            (build / name).mkdir()
+            for asset in ("frames.json", "arisa.webp", "rana.webp"):
+                (build / name / asset).write_bytes(b"sprite")
+        else:
+            (build / name).write_text("resource", encoding="utf-8")
     (build / "models").mkdir()
     (build / "lib").mkdir()
     (build / "lib" / "library.zip").write_bytes(b"frozen python")
@@ -30,6 +35,14 @@ def frozen_windows_tree(tmp_path, machine=0x8664, arch="AMD64"):
     for service in ("scheduler", "process", "update"):
         (build / "lib" / "bandori_core" / f"_pet_{service}.pyd").write_bytes(header)
     return build
+
+
+@pytest.mark.parametrize("asset", ["frames.json", "arisa.webp", "rana.webp"])
+def test_frozen_build_requires_pixel_assets(tmp_path, asset):
+    build = frozen_windows_tree(tmp_path)
+    (build / "pixels" / asset).write_bytes(b"")
+    with pytest.raises(ValueError, match="Missing pixel pet asset"):
+        release.validate_build(build, "windows", "x86_64")
 
 
 @pytest.mark.parametrize("tag", ["3.2.1", "v3.2.1"])

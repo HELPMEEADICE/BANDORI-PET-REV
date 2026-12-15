@@ -4,7 +4,7 @@
 
 @group(0) @binding(0) var source_texture: texture_2d<f32>;
 @group(0) @binding(1) var source_sampler: sampler;
-@group(0) @binding(2) var<uniform> options: vec4<f32>;
+@group(0) @binding(2) var<uniform> options: array<vec4<f32>, 2>;
 
 struct VertexOutput {
   @builtin(position) position: vec4<f32>,
@@ -29,9 +29,28 @@ fn vs_blit(@builtin(vertex_index) index: u32) -> VertexOutput {
 
 @fragment
 fn fs_blit(input: VertexOutput) -> @location(0) vec4<f32> {
+  if options[0].y > 0.0 {
+    return textureLoad(source_texture, vec2<i32>(input.position.xy), 0) * options[0].x;
+  }
   let sampled = textureSample(source_texture, source_sampler, input.uv);
-  let opacity = options.x;
+  let opacity = options[0].x;
   return vec4<f32>(sampled.rgb * opacity, sampled.a * opacity);
+}
+
+// Atlas coordinates are in source texels. A discrete fetch avoids smoothing
+// and cannot sample a neighboring animation, even under non-integral DPI.
+@fragment
+fn fs_pixel(input: VertexOutput) -> @location(0) vec4<f32> {
+  let frame = options[0];
+  let viewport = options[1];
+  let uv = input.position.xy / viewport.xy;
+  let v = 1.0 + (uv.y - 1.0) / viewport.z;
+  if v < 0.0 || v >= 1.0 {
+    return vec4<f32>(0.0);
+  }
+  let offset = floor(vec2<f32>(uv.x, v) * frame.zw);
+  let rgba = textureLoad(source_texture, vec2<i32>(frame.xy + offset), 0);
+  return vec4<f32>(rgba.rgb * rgba.a, rgba.a);
 }
 
 @fragment

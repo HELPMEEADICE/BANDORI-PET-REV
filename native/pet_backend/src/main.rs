@@ -249,7 +249,8 @@ impl App {
             };
             let _ = self.bus.send(&format!("PEER_POS\t{payload}"), false);
             if save {
-                let placement = serde_json::to_value(&role.placement).unwrap();
+                let mut placement = serde_json::to_value(&role.placement).unwrap();
+                placement["pet_mode"] = json!(role.entry.pet_mode);
                 self.emit("placement", placement);
             }
         }
@@ -369,16 +370,30 @@ impl App {
                     &self.args.path,
                     &self.args.assets_root,
                 );
+                let switching = self
+                    .role
+                    .as_ref()
+                    .is_some_and(|r| r.entry.pet_mode != entry.pet_mode);
+                if switching || (!self.config.drag_locked && config.drag_locked) {
+                    self.release_left(true);
+                }
+                if switching {
+                    self.position(true);
+                }
                 if let Some(role) = self.role.as_mut() {
                     let defaults_changed = role.entry.default_motion != entry.default_motion
                         || role.entry.default_expression != entry.default_expression;
-                    if role.entry.pet_mode != entry.pet_mode {
+                    if switching {
                         let cache = ModelCache::new(
                             self.args.root.join(".cache/neocari"),
                             self.args.root.join("models"),
                         );
                         if let Err(error) = role.swap_model(&entry, &cache, &config) {
-                            eprintln!("model switch failed: {error}");
+                            self.emit(
+                                "error",
+                                json!({"message":format!("model switch failed: {error}")}),
+                            );
+                            return;
                         }
                     }
                     role.entry.default_motion = entry.default_motion.clone();
@@ -398,6 +413,11 @@ impl App {
                 }
                 self.config = config;
                 self.entry = entry;
+                if switching {
+                    self.expression_until = None;
+                    self.emit("mode", json!({"pet_mode":self.entry.pet_mode}));
+                    self.position(false);
+                }
             }
             "ACTION" if parts.len() >= 2 => {
                 if parts.len() == 2 {
@@ -698,16 +718,25 @@ impl ApplicationHandler for App {
             self.args.root.join(".cache/neocari"),
             self.args.root.join("models"),
         );
-        match role::Role::create(
-            event_loop,
-            &self.entry,
-            &self.config,
-            &Paths::with_root(&self.args.root),
-            &cache,
-            None,
-        ) {
+        let paths = Paths::with_root(&self.args.assets_root);
+        let create = |entry: &ModelEntry, config: &Config| {
+            role::Role::create(event_loop, entry, config, &paths, &cache, None)
+        };
+        let mut result = create(&self.entry, &self.config);
+        if let Err(role::RoleError::Model(error)) = &result {
+            if self.entry.pet_mode == pet_config::PetMode::Pixel {
+                self.emit(
+                    "error",
+                    json!({"message":format!("pixel pet unavailable, loading costume: {error}")}),
+                );
+                self.entry.pet_mode = pet_config::PetMode::Live2d;
+                self.config.models = vec![self.entry.clone()];
+                result = create(&self.entry, &self.config);
+            }
+        }
+        match result {
             Ok(mut role) => {
-                if self.entry.window_placement.is_unset() && self.args.index > 0 {
+                if self.entry.active_placement().is_unset() && self.args.index > 0 {
                     let offset = self.args.index as i32 * 36;
                     role.set_position(role.base_position.0 - offset, role.base_position.1 - offset);
                     role.record_placement();
@@ -716,7 +745,10 @@ impl ApplicationHandler for App {
                 let _ = self
                     .bus
                     .send(&format!("REGISTER\tPET\t{}", self.args.character), true);
-                self.emit("ready", json!({"backend":"neocari"}));
+                self.emit(
+                    "ready",
+                    json!({"backend":"neocari","pet_mode":self.entry.pet_mode}),
+                );
                 self.position(false);
             }
             Err(error) => {
@@ -1005,6 +1037,24 @@ fn main() {
                 for _ in 0..(time * 120.0).round() as usize {
                     model.update(1.0 / 120.0);
                 }
+            }
+            if let pet_live2d::ModelHandle::Sprite(sprite) = &mut model {
+                sprite.update(0.);
+                let frame = sprite.displayed;
+                let rgba = pet_render::render_pixel_preview(
+                    &sprite.textures()[0],
+                    frame,
+                    frame.width,
+                    frame.height,
+                )?;
+                image::save_buffer(
+                    output,
+                    &rgba,
+                    frame.width,
+                    frame.height,
+                    image::ColorType::Rgba8,
+                )?;
+                return Ok(());
             }
             let bounds = pet_window::content_size(model.meshes()).ok_or("model has no bounds")?;
             let matrix = pet_window::fit_matrix(bounds, 0.95, model.flips_y());

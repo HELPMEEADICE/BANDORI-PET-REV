@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use pet_assets::ModelCache;
 use pet_behavior::{BehaviorContext, Command, RoleBehavior, RoleBehaviorConfig, WindowMotionKind};
-use pet_config::{Config, ModelEntry, Placement};
+use pet_config::{Config, Live2dQuality, ModelEntry, Placement};
 use pet_input::hit::{cursor_to_model, hit_test_meshes, AlphaTexture, HitStability, HoverState};
 
 use pet_live2d::{ModelHandle, ModelInfo};
@@ -167,6 +167,10 @@ impl Role {
         stretch.scale(1.0, scale);
         stretch.translate(0.0, scale - 1.0);
         self.matrix = neocari::core::Matrix44::multiply_matrices(&stretch, &base);
+        if let ModelHandle::Sprite(sprite) = &self.model {
+            self.model_gpu.update_pixel(sprite.displayed, scale);
+            return;
+        }
         self.model_gpu
             .set_matrix(self.renderer.gpu(), self.renderer.renderer(), self.matrix);
     }
@@ -224,7 +228,7 @@ impl Role {
         let tracking_reference = tracking_reference(scale, dpr);
         let (width, height) = layout.window_size(scale, dpr);
         let primary = monitors.iter().find(|monitor| monitor.is_primary).cloned();
-        let mut stored = entry.window_placement.clone();
+        let mut stored = entry.active_placement().clone();
         #[cfg(target_os = "linux")]
         if is_wayland {
             stored = placement::placement_at_scale(&stored, dpr);
@@ -331,7 +335,7 @@ impl Role {
             }
         }
 
-        let quality = config.live2d_quality;
+        let quality = render_quality(&model, config);
         let renderer = match gpu {
             Some(gpu) => SceneRenderer::with_gpu(
                 gpu,
@@ -350,8 +354,11 @@ impl Role {
         };
 
         let matrix = layout.matrix(model.flips_y());
+        let model_gpu = upload(&renderer, &model, matrix)?;
         if let Ok(output) = std::env::var("BANDORI_PET_SNAPSHOT") {
-            let rgba = if let Some(vrm) = model.vrm() {
+            let rgba = if matches!(model, ModelHandle::Sprite(_)) {
+                renderer.capture_rgba(&model_gpu, width, height)?
+            } else if let Some(vrm) = model.vrm() {
                 pet_render::render_vrm_preview_with_quality(vrm, matrix, width, height, quality)?
             } else {
                 pet_render::render_preview_with_quality(
@@ -366,19 +373,10 @@ impl Role {
             image::save_buffer(output, &rgba, width, height, image::ColorType::Rgba8)
                 .map_err(|error| RoleError::Window(format!("snapshot failed: {error}")))?;
         }
-        let model_gpu = if let Some(vrm) = model.vrm() {
-            ModelGpu::new_vrm(renderer.gpu(), vrm, matrix, renderer.format())?
-        } else {
-            renderer.upload_model(model.meshes(), model.textures(), matrix)?
-        };
         let textures = Self::take_hit_textures(&mut model);
 
         let mut behavior = RoleBehavior::new(pet_util::Rng::from_entropy().next_u64());
-        let mut behavior_config = RoleBehaviorConfig::from(config);
-        if let Some(actions) = config.model_action_settings.get(&entry.action_key()) {
-            behavior_config.click_actions = actions.clone();
-        }
-        behavior.set_config(behavior_config);
+        behavior.set_config(behavior_settings(config, entry));
 
         model.set_auto_blink(true);
         model.set_auto_breath(true);
@@ -475,11 +473,8 @@ impl Role {
 
     /// Replaces the behavior config after a settings change.
     pub fn set_behavior_config(&mut self, config: &Config) {
-        let mut behavior_config = RoleBehaviorConfig::from(config);
-        if let Some(actions) = config.model_action_settings.get(&self.entry.action_key()) {
-            behavior_config.click_actions = actions.clone();
-        }
-        self.behavior.set_config(behavior_config);
+        self.behavior
+            .set_config(behavior_settings(config, &self.entry));
     }
 
     /// Applies instant-level settings (fps handled by the loop, opacity/quality here).
@@ -490,7 +485,8 @@ impl Role {
         }
         self.renderer.set_show_fps(config.show_fps);
         self.renderer.set_opacity(config.opacity);
-        self.renderer.set_quality(config.live2d_quality);
+        self.renderer
+            .set_quality(render_quality(&self.model, config));
         if self.renderer.vsync() != config.vsync {
             self.renderer.set_vsync(config.vsync);
         }
@@ -598,7 +594,7 @@ impl Role {
             return;
         }
         let dpr = self.window.scale_factor();
-        let saved = placement::placement_at_scale(&self.entry.window_placement, dpr);
+        let saved = placement::placement_at_scale(self.entry.active_placement(), dpr);
         let _ = self.apply_scale(config, dpr);
         let size = self
             .layout
@@ -632,8 +628,7 @@ impl Role {
             &monitor,
         );
         self.placement = recorded;
-        self.entry.window_placement = self.placement.clone();
-        self.entry.sync_placement_mirror();
+        self.entry.record_position(self.placement.clone());
         self.base_position = (x, y);
     }
 
@@ -655,6 +650,14 @@ impl Role {
 
     /// Advances the model by `dt` and uploads the resulting meshes.
     pub fn advance_model(&mut self, dt: f32) {
+        if let ModelHandle::Sprite(sprite) = &mut self.model {
+            if !self.hidden && !self.hide_live2d_model {
+                sprite.update(dt);
+                self.model_gpu
+                    .update_pixel(sprite.displayed, self.music_scale);
+            }
+            return;
+        }
         if let Some((x, y, width, _)) = self.window_rect() {
             let units_per_pixel = self.layout.viewport.width() / width.max(1) as f32;
             if let Some(vrm) = self.model.vrm_mut() {
@@ -818,6 +821,12 @@ impl Role {
     /// Tests a local physical-pixel cursor position against the model.
     pub fn hit_test(&mut self, cursor: (f32, f32), alpha_threshold: u8, now_ms: u64) -> bool {
         let size = self.window.inner_size();
+        if let ModelHandle::Sprite(sprite) = &self.model {
+            return sprite
+                .displayed
+                .texel(cursor, self.size(), self.music_scale)
+                .is_some_and(|(x, y)| self.textures[0].texel_alpha(x, y) > alpha_threshold);
+        }
         let result = hit_test_meshes(
             self.model.meshes(),
             &self.textures,
@@ -946,6 +955,37 @@ impl Role {
         }
     }
 
+    fn tick_pixel(&mut self, dt: f32) {
+        let rect = self.window_rect();
+        let ModelHandle::Sprite(sprite) = &mut self.model else {
+            return;
+        };
+        if self.hidden
+            || self.hide_live2d_model
+            || self.dragging.is_some()
+            || self.behavior.window_motion_active()
+            || sprite.player.triggered()
+        {
+            sprite.wander.reset();
+            return;
+        }
+        let hover = self.hover.inside();
+        if hover || self.behavior.config().drag_locked || rect.is_none() {
+            sprite.wander.reset();
+            sprite
+                .player
+                .ambient(if hover { "waiting" } else { "idle" });
+            return;
+        }
+        let rect = rect.unwrap();
+        let (next, animation) = sprite.wander.step(dt, rect, self.placement.work_area());
+        sprite.player.ambient(animation);
+        if next != (rect.0, rect.1) {
+            self.base_position = next;
+            self.set_position(next.0, next.1);
+        }
+    }
+
     /// Runs one behavior tick and applies its commands.
     pub fn tick_behavior(
         &mut self,
@@ -956,6 +996,12 @@ impl Role {
         own_center: (f32, f32),
     ) -> Vec<Command> {
         let size = self.window.inner_size();
+        if matches!(self.model, ModelHandle::Sprite(_)) {
+            self.tick_pixel(dt);
+            if !self.behavior.window_motion_active() {
+                return Vec::new();
+            }
+        }
         let hour = pet_util::time_of_day::local_hour();
         // Window events stop outside the window and while it is click-through.
         // Sample the screen cursor every tick, keeping out-of-bounds local
@@ -1077,6 +1123,11 @@ impl Role {
         }
         let local = (global.0 - x as f32, global.1 - y as f32);
         let size = self.window.inner_size();
+        if matches!(self.model, ModelHandle::Sprite(_)) {
+            let hit = self.hit_test(local, config.live2d_hit_alpha_threshold, now_ms);
+            let hover = self.stability.confirm_with(hit, local, now_ms, 80);
+            return (!hit, hover);
+        }
         let raw_hit = hit_test_meshes(
             self.model.meshes(),
             &self.textures,
@@ -1243,8 +1294,7 @@ impl Role {
     /// Model entry snapshot with the latest placement.
     pub fn entry(&self) -> ModelEntry {
         let mut entry = self.entry.clone();
-        entry.window_placement = self.placement.clone();
-        entry.sync_placement_mirror();
+        entry.record_position(self.placement.clone());
         entry
     }
 
@@ -1273,12 +1323,7 @@ impl Role {
         let scale = config.effective_scale_percent();
         let (width, height) = layout.window_size(scale, dpr);
         let matrix = layout.matrix(model.flips_y());
-        let model_gpu = if let Some(vrm) = model.vrm() {
-            ModelGpu::new_vrm(self.renderer.gpu(), vrm, matrix, self.renderer.format())?
-        } else {
-            self.renderer
-                .upload_model(model.meshes(), model.textures(), matrix)?
-        };
+        let model_gpu = upload(&self.renderer, &model, matrix)?;
         let textures = Self::take_hit_textures(&mut model);
 
         self.model = model;
@@ -1302,13 +1347,34 @@ impl Role {
             height,
         ));
         self.request_size(width, height);
-        self.set_position(
-            x + old_width as i32 - width as i32,
-            y + old_height as i32 - height as i32,
+        let mut saved = entry.active_placement().clone();
+        #[cfg(target_os = "linux")]
+        if self.wayland.is_some() {
+            saved = placement::placement_at_scale(&saved, dpr);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            saved = placement::placement_at_scale(&saved, dpr);
+        }
+        if saved.is_unset() {
+            saved.x = x + old_width as i32 - width as i32;
+            saved.y = y + old_height as i32 - height as i32;
+        }
+        let monitors = self.monitors();
+        let target = placement::resolve_position(
+            &saved,
+            (width, height),
+            &monitors,
+            monitors.iter().find(|m| m.is_primary),
         );
+        self.set_position(target.x, target.y);
+        self.base_position = (target.x, target.y);
         self.model.set_auto_blink(true);
         self.model.set_auto_breath(true);
-        self.behavior.set_config(RoleBehaviorConfig::from(config));
+        self.behavior = RoleBehavior::new(pet_util::Rng::from_entropy().next_u64());
+        self.set_behavior_config(config);
+        self.renderer
+            .set_quality(render_quality(&self.model, config));
         let (x, y) = self.behavior.drag();
         self.model.set_drag(x, y);
         for command in self.behavior.start(0.0) {
@@ -1411,6 +1477,51 @@ impl Role {
 /// Applies a mouse-button state, returning whether the press was on the model.
 pub fn is_left(state: ElementState, button: MouseButton) -> bool {
     state == ElementState::Pressed && button == MouseButton::Left
+}
+
+fn render_quality(model: &ModelHandle, config: &Config) -> Live2dQuality {
+    // Always use native resolution without SMAA for pixel art.
+    if matches!(model, ModelHandle::Sprite(_)) {
+        Live2dQuality::Balanced
+    } else {
+        config.live2d_quality
+    }
+}
+
+fn upload(
+    renderer: &SceneRenderer,
+    model: &ModelHandle,
+    matrix: neocari::core::Matrix44,
+) -> Result<ModelGpu, RenderError> {
+    if let ModelHandle::Sprite(sprite) = model {
+        ModelGpu::new_pixel(
+            renderer.gpu(),
+            renderer.renderer(),
+            renderer.format(),
+            &sprite.textures()[0],
+            sprite.displayed,
+        )
+    } else if let Some(vrm) = model.vrm() {
+        ModelGpu::new_vrm(renderer.gpu(), vrm, matrix, renderer.format())
+    } else {
+        renderer.upload_model(model.meshes(), model.textures(), matrix)
+    }
+}
+
+fn behavior_settings(config: &Config, entry: &ModelEntry) -> RoleBehaviorConfig {
+    let mut settings = RoleBehaviorConfig::from(config);
+    if let Some(actions) = config.model_action_settings.get(&entry.action_key()) {
+        settings.click_actions = actions.clone();
+    }
+    if entry.pet_mode == pet_config::PetMode::Pixel {
+        settings.idle_actions = false;
+        settings.random_actions = false;
+        settings.head_tracking = false;
+        settings.mutual_gaze = false;
+        settings.default_motion.clear();
+        settings.default_expression.clear();
+    }
+    settings
 }
 
 fn layout_for_model(

@@ -100,6 +100,10 @@ jobs:
           cargo build --manifest-path native/pet_backend/Cargo.toml -p pet-ipc --example ipc_peer --locked
           cargo build --manifest-path native/pet_backend/Cargo.toml -p pet-ipc --example level_peer --locked
           cargo build --manifest-path native/pet_backend/Cargo.toml -p pet-behavior --example music_trace --locked
+      - name: Test pixel menu and placement persistence
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m pytest tests/test_native_pet_services.py tests/test_main_settings_relaunch_policy.py tests/test_release_packaging.py -q -k "pixel or owner_relaunches"
       - name: Test native music parity and service lifecycle
         env:
           QT_QPA_PLATFORM: offscreen

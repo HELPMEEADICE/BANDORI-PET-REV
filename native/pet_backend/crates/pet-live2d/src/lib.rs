@@ -142,7 +142,10 @@ impl ModelHandle {
         {
             return Ok(Self::Vrm(vrm::VrmAdapter::load(model_path)?));
         }
-        if model_path.extension().is_some_and(|e| e == "webp") {
+        if model_path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("webp"))
+        {
             return Ok(Self::Sprite(sprite::SpriteAdapter::load(model_path)?));
         }
         let is_moc3 = model_path

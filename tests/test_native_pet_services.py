@@ -65,6 +65,30 @@ def test_pixel_position_uses_its_own_saved_coordinates(services):
     assert cfg.data["models"][0]["window_x"] == 800
 
 
+def test_single_role_without_models_keeps_pixel_placement_on_toggle(services, monkeypatch):
+    service, cfg, _ = services
+    cfg.data.update(models=[], character="kasumi", costume="live_default", pet_mode="pixel", window_x=20)
+    service.handle_event({"character": "kasumi", "costume": "live_default", "event": "placement",
+                          "data": {"pet_mode": "pixel", "x": 47, "y": 60}})
+    send = Mock()
+    monkeypatch.setattr("bandori_core.ipc_bus.send_ipc_message", send)
+    service._toggle_pixel("kasumi")
+    model = json.loads(send.call_args.args[0].split("\t", 1)[1])["models"][0]
+    assert model["window_x"] == 20
+    assert model["pixel_window_placement"]["x"] == 47
+    assert model["pet_mode"] == "live2d"
+
+
+def test_outgoing_pixel_position_after_switch_uses_event_mode(services):
+    service, cfg, _ = services
+    service.handle_event({"character": "kasumi", "costume": "live_default", "event": "placement",
+                          "data": {"pet_mode": "pixel", "x": 40, "y": 50}})
+    model = cfg.data["models"][0]
+    assert model["pixel_window_placement"] == {"x": 40, "y": 50}
+    assert "window_x" not in model
+    assert model["pet_mode"] == "live2d"
+
+
 def test_pixel_switch_sends_patch_without_mutating_controller_snapshot(services, monkeypatch):
     service, cfg, _ = services
     send = Mock()
