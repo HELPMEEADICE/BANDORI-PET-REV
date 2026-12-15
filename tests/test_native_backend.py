@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
@@ -35,6 +36,29 @@ def test_music_updates_cannot_fill_the_reliable_command_queue():
     from bandori_core.ipc_bus import is_reliable_ipc_line
     assert not is_reliable_ipc_line('NATIVE_CONTROL\t{"character":"kasumi","command":"music_scale","scale":1.0}')
     assert is_reliable_ipc_line('NATIVE_CONTROL\t{"character":"kasumi","command":"snapshot","path":"frame.png"}')
+
+
+def _clean_headless_stderr(stderr, platform):
+    if not stderr:
+        return True
+    # Xvfb lacks an XSETTINGS provider. Accept only this single winit diagnostic.
+    return platform == "linux" and re.fullmatch(
+        rb"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z +WARN +"
+        rb"winit::platform_impl::linux::x11::xdisplay: error setting XSETTINGS; "
+        rb"Xft options won't reload automatically\n?",
+        re.sub(rb"\x1b\[[0-9;]*m", b"", stderr),
+    ) is not None
+
+
+def test_headless_stderr_only_allows_the_linux_xsettings_warning():
+    warning = (b"\x1b[2m2026-12-12T07:29:46.505178Z\x1b[0m \x1b[33m WARN\x1b[0m "
+               b"\x1b[2mwinit::platform_impl::linux::x11::xdisplay\x1b[0m\x1b[2m:\x1b[0m "
+               b"error setting XSETTINGS; Xft options won't reload automatically\n")
+    assert _clean_headless_stderr(warning, "linux")
+    assert not _clean_headless_stderr(warning, "win32")
+    assert not _clean_headless_stderr(warning * 2, "linux")
+    assert not _clean_headless_stderr(warning + b"native IPC: disconnected\n", "linux")
+    assert not _clean_headless_stderr(warning.replace(b"WARN", b"ERROR"), "linux")
 
 
 def test_headless_pet_registering_after_shutdown_exits_cooperatively(tmp_path, monkeypatch):
@@ -75,8 +99,15 @@ def test_headless_pet_registering_after_shutdown_exits_cooperatively(tmp_path, m
                 if not registry["peers"]:
                     time.sleep(0.005)
             out, err = process.communicate(timeout=2)
-            assert process.returncode == 0 and not err, (process.returncode, out, err)
-            assert any(p["kind"] == "PET" for p in registry["peers"].values())
+            assert process.returncode == 0, (process.returncode, out, err)
+            assert _clean_headless_stderr(err, sys.platform), err
+            assert len(registry["peers"]) == 1, registry["peers"]
+            peer_id, peer = next(iter(registry["peers"].items()))
+            assert peer["kind"] == "PET" and peer.get("shutdown_announced"), peer
+            assert any(
+                frame.sender_id == peer_id and frame.line == "UNREGISTER\tPET\ttest"
+                for frame in map(decode_ipc_envelope, inbound.read_available())
+            ), (out, err)
         finally:
             if process.poll() is None:
                 process.kill()
