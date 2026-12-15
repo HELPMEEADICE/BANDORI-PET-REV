@@ -26,6 +26,8 @@ from bandori_platform.screen_awareness_config import (
     normalize_screen_awareness_model_mode,
 )
 
+SCREEN_ROUND_TIMEOUT_SECONDS = 50
+
 _REEXPORTED_CONFIG_NAMES = (
     SCREEN_AWARENESS_MAX_INTERVAL_MINUTES,
     SCREEN_AWARENESS_MIN_INTERVAL_MINUTES,
@@ -99,7 +101,8 @@ class ScreenAwarenessVisionWorker(CancelableNetworkWorker):
         remaining = self.deadline - time.monotonic()
         if remaining <= 0 or (dispatch and self._main_after_aux and remaining < 5):
             raise ScreenStopped("timeout")
-        return remaining
+        # On the same clock tick, (start + budget) - start can round above budget.
+        return min(remaining, SCREEN_ROUND_TIMEOUT_SECONDS)
 
     def _approve(self):
         self._approval.clear()

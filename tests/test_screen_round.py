@@ -453,6 +453,15 @@ def test_duplicate_and_notification_receipts(pipeline):
     assert notify.call_count == 4
 
 
+def test_same_tick_dispatch_respects_timeout_cap(pipeline, monkeypatch):
+    s, _, _, _, _, _, _, _, complete = pipeline
+    # Crossing 512 seconds rounds (start + 50) - start to 50.00000000000006.
+    fake = SimpleNamespace(monotonic=lambda: 462.016)
+    monkeypatch.setattr(rounds, "time", fake)
+    monkeypatch.setattr(vision, "time", fake)
+    assert s.trigger_screen_awareness_now() and complete() == "presented"
+
+
 def test_budget_checked_at_dispatch_and_after_slow_aux(pipeline, monkeypatch):
     s, cfg, c, _, _, _, net, _, complete = pipeline
     ticks = [10.0]

@@ -17,7 +17,11 @@ from bandori_core.reminder_core import isoformat, local_now
 from bandori_llm.llm_manager import build_system_prompt, _get_user_display_name, strip_action_tags
 from bandori_llm.llm_thinking import split_thinking_text
 from bandori_platform.capture_safety import check_capture_safety
-from bandori_platform.screen_awareness import ScreenAwarenessVisionWorker, screen_awareness_aux_config
+from bandori_platform.screen_awareness import (
+    SCREEN_ROUND_TIMEOUT_SECONDS,
+    ScreenAwarenessVisionWorker,
+    screen_awareness_aux_config,
+)
 from bandori_services.network_worker import delete_thread_when_stopped
 
 _ROUTE_KEYS = (
@@ -242,7 +246,7 @@ class ScreenRoundMixin:
         if self._screen:
             self._status("cancelling" if self._screen.get("cancel") else "processing")
             return False
-        deadline = time.monotonic() + 50
+        deadline = time.monotonic() + SCREEN_ROUND_TIMEOUT_SECONDS
         self._screen_seq += 1
         self._status("checking")
         route = self._route_snapshot()

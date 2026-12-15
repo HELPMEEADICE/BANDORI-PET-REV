@@ -74,6 +74,8 @@ def test_wss_pair_auth_request_and_revoke(tmp_path, monkeypatch):
     config = FakeConfig(port)
     controller = FakeController()
     server = CompanionServer(controller, config)
+    # Loopback pairing uses a known endpoint. LAN discovery has separate tests.
+    monkeypatch.setattr(server, "_start_mdns", lambda _port: None)
     pairing = server.security.issue_pairing(profile_key="alice", host_candidates=["127.0.0.1"], port=port)
     device_id = "88df7a5f-c27a-4cbe-bf44-586179189c0d"
     credential = "remote-credential-with-more-than-32-characters"
