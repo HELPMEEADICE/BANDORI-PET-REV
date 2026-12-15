@@ -35,7 +35,6 @@ def test_school_cast_and_local_resources():
         assert is_revue(key)
         assert mgr.get_display_name(key) == outfits[key]["display"]
         assert mgr.has_advanced_roleplay(key)
-        assert Path(mgr.get_character_image_path(key)).is_file()
         worker = TTSRequestWorker(0, 0, "", key, {})
         with wave.open(worker._reference_audio_path()) as audio:
             assert audio.getnchannels() == 1
@@ -138,13 +137,14 @@ def test_same_given_names_are_isolated_by_collection(tmp_path):
     dlc.mkdir()
     for name in ("maya", "rui"):
         write_archive(base / f"{name}.zst", {"casual/model.json": b"{}"})
-        write_archive(dlc / f"{name}.zst", {"stage/model.model3.json": b"{}"})
+        write_archive(dlc / f"{name}.zst", {"character.png": name.encode(), "stage/model.model3.json": b"{}"})
     sources = discover_download_model_sources([base, dlc])
     with patch("bandori_models.model_manager.model_search_dirs", return_value=[base, dlc]):
         manager = ModelManager()
     for name, key in (("maya", "rs_105"), ("rui", "rs_204")):
         assert sources[key]["archives"] == [dlc / f"{name}.zst"]
         assert sources[name]["archives"] == [base / f"{name}.zst"]
+        assert manager.get_character_image_data(key) == name.encode()
         assert manager.get_model_json_path(key, "stage")
         assert not manager.get_model_json_path(key, "casual")
         assert manager.get_model_json_path(name, "casual")

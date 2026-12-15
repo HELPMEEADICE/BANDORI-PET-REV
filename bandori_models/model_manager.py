@@ -523,10 +523,6 @@ class ModelManager:
                         return b""
 
     def _get_character_image_source(self, character: str) -> str:
-        if is_revue(character):
-            portrait = BASE_DIR / "revue_starlight_characters" / self.get_display_name(character) / "portrait.png"
-            if portrait.is_file():
-                return str(portrait)
         image_path = self._character_images.get(character, "")
         if not image_path and character not in getattr(self, "_characters", {}):
             return ""

@@ -118,7 +118,7 @@ def main(source, profiles):
             if key not in outfits:
                 display = ALIASES.get(name, name)
                 shutil.copytree(profile_dirs[display], dest / display, dirs_exist_ok=True)
-                shutil.copy2(site / f"icons/chara_portrait_{cid}.png", dest / display / "portrait.png")
+                packs[target]["character.png"] = site / f"icons/chara_portrait_{cid}.png"
                 bands[school].append(key)
                 outfits[key] = {"display": display, "costumes": {}}
             costumes = outfits[key]["costumes"]
@@ -127,9 +127,6 @@ def main(source, profiles):
             if label in costumes.values():
                 label += f" · {mid}"
             costumes[mid] = label
-            icon = site / f"icons/card_icon_{mid}.png"
-            if icon.exists():
-                packs[target].setdefault("character.png", icon)
         for path in sorted(folder.rglob("*")):
             if path.is_file():
                 packs[target][costume + "/" + path.relative_to(folder).as_posix()] = path
