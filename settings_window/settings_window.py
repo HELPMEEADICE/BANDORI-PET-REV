@@ -3,6 +3,7 @@ from bandori_models.collections_data import (
     REVUE_MODELS, REVUE_PACKS, is_revue, revue_theme_enabled,
 )
 from settings_window.collection_reveal import CollectionReveal
+from settings_window.motion import can_animate, fade_in, stagger_in
 from bandori_ui.collection_icon import collection_icon
 
 
@@ -638,10 +639,14 @@ class SettingsWindow(
         QTimer.singleShot(0, self._refresh_visible_model_detail_image)
         if not hasattr(self, '_entrance_done'):
             self._entrance_done = True
-            QTimer.singleShot(80, self._play_entrance)
-            QTimer.singleShot(120, lambda: self._animate_indicator(self._current_page))
+            if can_animate(self):
+                self._play_entrance()
+            QTimer.singleShot(0, self, lambda: self._animate_indicator(self._current_page))
 
     def hideEvent(self, event):
+        for animation in (getattr(self, "_indicator_anim", None), getattr(self, "_entrance_anim", None)):
+            if animation is not None and animation.state() == QPropertyAnimation.State.Running:
+                animation.setCurrentTime(animation.duration())
         self._model_detail_suspended = True
         self._model_detail_image_request_id += 1
         self._model_detail_metadata_request_id += 1
@@ -660,28 +665,12 @@ class SettingsWindow(
         # a graphics effect. The portrait can arrive while the first frame is
         # fading in; an ancestor effect can leave its backing store blank until
         # the character page is hidden and shown again.
-        self.setWindowOpacity(0.0)
-        anim = QPropertyAnimation(self, b"windowOpacity", self)
-        anim.setDuration(280)
+        self._entrance_anim = anim = QPropertyAnimation(self, b"windowOpacity", self)
+        anim.setDuration(220)
         anim.setStartValue(0.0)
         anim.setEndValue(1.0)
         anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         anim.finished.connect(self._refresh_visible_model_detail_image)
-        anim.start()
-
-    @staticmethod
-    def _animate_button_in(btn):
-        if btn is None or not isValid(btn):
-            return
-        effect = QGraphicsOpacityEffect(btn)
-        effect.setOpacity(0.0)
-        btn.setGraphicsEffect(effect)
-        anim = QPropertyAnimation(effect, b"opacity", btn)
-        anim.setDuration(200)
-        anim.setStartValue(0.0)
-        anim.setEndValue(1.0)
-        anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        anim.finished.connect(lambda: btn.setGraphicsEffect(None) if isValid(btn) else None)
         anim.start()
 
     def _retire_settings_worker(self, worker):
@@ -1798,6 +1787,8 @@ class SettingsWindow(
         nav_layout.addWidget(btn_plugins)
 
         nav_layout.addStretch()
+        self._sidebar_nav_scroll = nav_scroll
+        self._sidebar_nav_content = nav_content
         nav_scroll.setWidget(nav_content)
         nav_scroll.verticalScrollBar().valueChanged.connect(
             lambda _value: self._position_nav_indicator(self._current_page)
@@ -1827,6 +1818,9 @@ class SettingsWindow(
             border-radius: 2px;
         """)
         self._nav_indicator.hide()
+        self._indicator_anim = QPropertyAnimation(self._nav_indicator, b"pos", sidebar)
+        self._indicator_anim.setDuration(220)
+        self._indicator_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
 
         return sidebar
 
@@ -1915,6 +1909,8 @@ class SettingsWindow(
                 self._refresh_download_management_page()
             elif nav_key == "plugins":
                 self._refresh_plugins_page()
+        if nav_key != self._current_page:
+            fade_in(page.findChild(TitleLabel))
         self._current_page = nav_key
         self._update_window_brand()
         self._animate_indicator(nav_key)
@@ -1942,32 +1938,18 @@ class SettingsWindow(
         target = self._nav_indicator_geometry(nav_key)
         if target is None:
             return
-        target_x = target.x()
-        target_y = target.y()
-
-        if not self._nav_indicator.isVisible():
-            self._nav_indicator.move(target_x, target_y)
-            self._nav_indicator.show()
-            effect = QGraphicsOpacityEffect(self._nav_indicator)
-            effect.setOpacity(0.0)
-            self._nav_indicator.setGraphicsEffect(effect)
-            anim = QPropertyAnimation(effect, b"opacity", self._nav_indicator)
-            anim.setDuration(200)
-            anim.setStartValue(0.0)
-            anim.setEndValue(1.0)
-            anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-            anim.finished.connect(lambda: self._nav_indicator.setGraphicsEffect(None))
-            anim.start()
-            return
-
-        if hasattr(self, '_indicator_anim') and self._indicator_anim:
-            self._indicator_anim.stop()
-        self._indicator_anim = QPropertyAnimation(self._nav_indicator, b"geometry")
-        self._indicator_anim.setDuration(300)
-        self._indicator_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self._indicator_anim.setStartValue(self._nav_indicator.geometry())
-        self._indicator_anim.setEndValue(target)
-        self._indicator_anim.start()
+        self._indicator_anim.stop()
+        indicator = self._nav_indicator
+        if not indicator.isVisible():
+            indicator.move(target.topLeft())
+            indicator.show()
+            fade_in(indicator)
+        elif not can_animate(btn):
+            indicator.move(target.topLeft())
+        elif indicator.pos() != target.topLeft():
+            self._indicator_anim.setStartValue(indicator.pos())
+            self._indicator_anim.setEndValue(target.topLeft())
+            self._indicator_anim.start()
 
     def _nav_indicator_geometry(self, nav_key: str) -> QRect | None:
         btn = self._nav_buttons.get(nav_key)
@@ -1985,6 +1967,7 @@ class SettingsWindow(
     def _position_nav_indicator(self, nav_key: str):
         if not hasattr(self, "_nav_indicator"):
             return
+        self._indicator_anim.stop()
         target = self._nav_indicator_geometry(nav_key)
         if target is None:
             self._nav_indicator.hide()
@@ -2715,7 +2698,6 @@ class SettingsWindow(
         col = 0
         row = 0
         cols_per_row = 3
-        card_idx = 0
         for char_key in characters:
             costumes = self._model_manager.get_costumes(char_key)
             if not costumes:
@@ -2735,14 +2717,13 @@ class SettingsWindow(
             card.char_selected.connect(self._on_char_selected)
             card.favorite_toggled.connect(self._set_character_favorite)
             card.delete_requested.connect(self._delete_custom_model)
-            card.animate_in(delay_ms=card_idx * 50)
             self._char_grid.addWidget(card, row, col)
             self._selection_cards.append(card)
             col += 1
-            card_idx += 1
             if col >= cols_per_row:
                 col = 0
                 row += 1
+        stagger_in(self._selection_cards)
 
     def _custom_import_error_message(self, error: CustomModelImportError) -> str:
         return _tr(f"SettingsWindow.custom_model_err_{error.code}", **error.params)
@@ -2885,7 +2866,6 @@ class SettingsWindow(
                 self._selection_grid_widget
             )
             card.band_selected.connect(self._on_band_selected)
-            card.animate_in(delay_ms=card_idx * 80)
             self._char_grid.addWidget(card, row, col)
             self._selection_cards.append(card)
             col += 1
@@ -2893,6 +2873,7 @@ class SettingsWindow(
             if col >= cols_per_row:
                 col = 0
                 row += 1
+        stagger_in(self._selection_cards)
 
         if self._revue:
             self._selection_title.setText("Revue Starlight")
@@ -3057,7 +3038,7 @@ class SettingsWindow(
             self._costume_empty_label = None
 
         costumes = self._filtered_costumes(char_key, self._model_manager.get_costumes(char_key))
-        for idx, costume in enumerate(costumes):
+        for costume in costumes:
             cid = costume["id"]
             cname = costume.get("_display_name") or self._model_manager.get_costume_display_name(char_key, cid)
             btn = CostumeItem(
@@ -3072,10 +3053,10 @@ class SettingsWindow(
             btn.preview_toggled.connect(self._toggle_costume_preview)
             btn.preview_cancelled.connect(self._hide_hover_costume_preview)
             btn.favorite_toggled.connect(self._set_costume_favorite)
-            btn.animate_in(delay_ms=idx * 40)
             self._costume_buttons.append(btn)
             self._costume_list.insertWidget(self._costume_list.count() - 1, btn)
 
+        stagger_in(self._costume_buttons)
         if not self._costume_buttons:
             self._costume_empty_label = _wrap_label(BodyLabel(_tr("SettingsWindow.no_costume_results"), self._costume_list_widget))
             self._costume_empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -3670,7 +3651,7 @@ class SettingsWindow(
             item = layout.itemAt(index)
             widget = item.widget() if item else None
             if isinstance(widget, ModelListItem):
-                widget.set_current(widget._character == self._selected_list_character)
+                widget.set_current(widget._character == self._selected_list_character, animate=True)
 
     def _select_model_list_item(self, character: str):
         for item in self._configured_models:

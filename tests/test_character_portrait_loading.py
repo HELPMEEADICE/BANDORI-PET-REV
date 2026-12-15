@@ -161,7 +161,11 @@ def test_late_portrait_decode_failure_retries_without_switching_pages(portrait_a
     try:
         with patch.object(manager, "get_character_image_data", side_effect=[b"broken", expected]) as read:
             window.show()
-            QTest.qWait(900)
+            # Keep giving the Python image worker a chance to run even after
+            # the entrance animation stops waking the Qt event loop.
+            deadline = time.monotonic() + 0.9
+            while time.monotonic() < deadline:
+                QTest.qWait(10)
             assert not window._detail_image.pixmap().isNull()
             assert read.call_count == 2
     finally:
