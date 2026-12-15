@@ -222,8 +222,8 @@ impl ModelHandle {
         }
     }
 
-    /// Plays a resting group, forcing MOC3 motions to loop. Other formats retain
-    /// their native playback semantics.
+    /// Restores the neutral pose for Re LIVE or loops a regular MOC3 resting
+    /// motion. Other formats retain their native playback semantics.
     pub fn play_rest_motion(&mut self, group: &str) -> bool {
         match self {
             ModelHandle::Moc3(adapter) => adapter.play_rest_motion(group),
