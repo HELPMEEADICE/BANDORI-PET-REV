@@ -3,7 +3,7 @@ from __future__ import annotations
 from copy import deepcopy
 from datetime import datetime, timedelta
 
-from bandori_core.reminder_core import isoformat, normalize_time, parse_iso_datetime
+from bandori_core.reminder_core import in_time_window, isoformat, normalize_time, parse_iso_datetime
 
 
 PROACTIVE_CARE_POLICY_CONFIG_KEY = "proactive_care_policy"
@@ -207,10 +207,7 @@ def _in_quiet_hours(policy: dict, now: datetime) -> bool:
         return False
     start = _minutes_of_day(policy.get("quiet_start", "23:30"))
     end = _minutes_of_day(policy.get("quiet_end", "08:00"))
-    current = now.hour * 60 + now.minute
-    if start <= end:
-        return start <= current <= end
-    return current >= start or current <= end
+    return in_time_window(now.hour * 60 + now.minute, start, end)
 
 
 def _state_from_desktop(desktop_state: dict | None) -> str:

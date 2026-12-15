@@ -1,8 +1,16 @@
 """Settings bundle schema shared by the data page and the main configuration writer."""
 
+import json
 import math
+import os
+import tempfile
 
 from bandori_core.config_manager import BUILTIN_LLM_API_PROFILES, DEFAULTS, normalized_llm_profiles
+
+try:
+    from bandori_core import _pet_update
+except ImportError:
+    _pet_update = None
 
 
 DATA_PACKAGE_FORMAT = "bandori_pet_settings_bundle"
@@ -281,6 +289,8 @@ _U64_MAX = (1 << 64) - 1
 
 
 def _validate_import_numbers(value, field, max_integer):
+    if _pet_update is not None:
+        return _pet_update.validate_numbers(value, field, max_integer)
     if isinstance(value, int):
         if not _I64_MIN <= value <= max_integer:
             raise ValueError(field)
@@ -295,6 +305,24 @@ def _validate_import_numbers(value, field, max_integer):
 def validate_relationship_numbers(data):
     # The DB bridge extracts every integer (even nested row metadata) as i64.
     _validate_import_numbers(data, DATA_CATEGORY_RELATIONSHIP, _I64_MAX)
+
+
+def save_data_package(path, payload):
+    """Only replace the previous export after encoding and flushing the entire bundle."""
+    content = json.dumps(payload, indent=2, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    path = os.path.abspath(path)
+    if _pet_update is not None:
+        return _pet_update.save_package(path, content)
+    temp = tempfile.NamedTemporaryFile(dir=os.path.dirname(path), delete=False)
+    try:
+        with temp:
+            temp.write(content)
+            temp.flush()
+            os.fsync(temp.fileno())
+        os.replace(temp.name, path)
+    finally:
+        if os.path.exists(temp.name):
+            os.unlink(temp.name)
 
 
 def import_fields(values, keys):

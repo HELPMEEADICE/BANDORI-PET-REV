@@ -43,6 +43,12 @@ config.json.*
 /bandori_core/_pet_audio*.so
 /bandori_core/_pet_config*.pyd
 /bandori_core/_pet_config*.so
+/bandori_core/_pet_scheduler*.pyd
+/bandori_core/_pet_scheduler*.so
+/bandori_core/_pet_process*.pyd
+/bandori_core/_pet_process*.so
+/bandori_core/_pet_update*.pyd
+/bandori_core/_pet_update*.so
 /.cache/
 /revue_starlight_models/
 /revue_starlight_characters/*/portrait.png

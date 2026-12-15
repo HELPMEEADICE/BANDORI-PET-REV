@@ -13,6 +13,9 @@ python tools/build_ipc.py
 python tools/build_db.py
 python tools/build_audio.py
 python tools/build_config.py
+python tools/build_scheduler.py
+python tools/build_process.py
+python tools/build_update.py
 python main.py
 ```
 

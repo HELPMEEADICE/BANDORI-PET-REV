@@ -156,6 +156,9 @@ jobs:
           python tools/build_db.py
           python tools/build_audio.py
           python tools/build_config.py
+          python tools/build_scheduler.py
+          python tools/build_process.py
+          python tools/build_update.py
       - name: Install Inno Setup 6
         if: runner.os == 'Windows'
         shell: pwsh

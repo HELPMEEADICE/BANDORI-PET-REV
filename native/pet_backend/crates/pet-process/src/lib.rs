@@ -1,0 +1,143 @@
+//! Each token identifies one owned QProcess object, never a reusable OS PID.
+use std::collections::{hash_map::Entry, HashMap};
+
+#[derive(Debug, PartialEq)]
+enum Stage {
+    Running,
+    Retiring,
+    Killing,
+    Reaping,
+}
+
+#[derive(Default)]
+pub struct Lifecycle {
+    children: HashMap<usize, Stage>,
+    shutdown: bool,
+    forced: bool,
+    drained: bool,
+}
+
+impl Lifecycle {
+    pub fn register(&mut self, token: usize) -> bool {
+        if self.shutdown {
+            return false;
+        }
+        match self.children.entry(token) {
+            Entry::Vacant(e) => {
+                e.insert(Stage::Running);
+                true
+            }
+            Entry::Occupied(_) => false,
+        }
+    }
+
+    pub fn retire(&mut self, token: usize) -> bool {
+        if let Some(stage @ Stage::Running) = self.children.get_mut(&token) {
+            *stage = Stage::Retiring;
+            return true;
+        }
+        false
+    }
+
+    pub fn escalate(&mut self, token: usize) -> bool {
+        if let Some(stage @ Stage::Retiring) = self.children.get_mut(&token) {
+            *stage = Stage::Killing;
+            self.forced |= self.shutdown;
+            return true;
+        }
+        false
+    }
+
+    // Keep ownership through final output callbacks, even when they reenter Qt.
+    pub fn begin_reap(&mut self, token: usize) -> bool {
+        match self.children.get_mut(&token) {
+            None | Some(Stage::Reaping) => false,
+            Some(stage) => {
+                *stage = Stage::Reaping;
+                true
+            }
+        }
+    }
+
+    pub fn release(&mut self, token: usize) {
+        if matches!(self.children.get(&token), Some(Stage::Reaping)) {
+            self.children.remove(&token);
+        }
+    }
+
+    pub fn shutdown(&mut self) -> bool {
+        !std::mem::replace(&mut self.shutdown, true)
+    }
+
+    pub fn drain(&mut self, workers_busy: bool) -> bool {
+        self.shutdown
+            && self.children.is_empty()
+            && !workers_busy
+            && !std::mem::replace(&mut self.drained, true)
+    }
+
+    pub fn forced(&self) -> bool {
+        self.forced
+    }
+}
+
+#[cfg(windows)]
+pub mod windows {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, WaitForSingleObject, INFINITE, PROCESS_SYNCHRONIZE,
+    };
+
+    pub fn open(pid: u32) -> std::io::Result<OwnedHandle> {
+        // SAFETY: OpenProcess returns a fresh handle owned by this caller or null.
+        let raw = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+        if raw.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(unsafe { OwnedHandle::from_raw_handle(raw) })
+    }
+
+    pub fn wait(handle: &OwnedHandle) -> bool {
+        // SAFETY: handle remains borrowed until the wait completes.
+        unsafe { WaitForSingleObject(handle.as_raw_handle(), INFINITE) == WAIT_OBJECT_0 }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn stale_timers_and_reentrant_receipts_are_ignored() {
+        let mut l = Lifecycle::default();
+        assert!(l.register(1));
+        assert!(l.retire(1));
+        assert!(!l.register(1));
+        assert!(l.register(2));
+        assert!(!l.escalate(2));
+        assert!(l.begin_reap(1));
+        assert!(!l.begin_reap(1));
+        assert!(!l.escalate(1));
+        l.release(1);
+        assert!(!l.escalate(1));
+        assert!(l.retire(2));
+    }
+
+    #[test]
+    fn shutdown_drains_once_after_receipt_and_workers() {
+        let mut l = Lifecycle::default();
+        assert!(l.register(1));
+        assert!(l.shutdown());
+        assert!(!l.shutdown());
+        assert!(!l.register(2));
+        assert!(l.retire(1));
+        assert!(l.escalate(1));
+        assert!(l.forced());
+        assert!(l.begin_reap(1));
+        assert!(!l.drain(false));
+        l.release(1);
+        assert!(!l.drain(true));
+        assert!(l.drain(false));
+        assert!(!l.drain(false));
+    }
+}

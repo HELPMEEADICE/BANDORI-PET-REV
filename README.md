@@ -136,6 +136,9 @@ python tools/build_ipc.py
 python tools/build_db.py
 python tools/build_audio.py
 python tools/build_config.py
+python tools/build_scheduler.py
+python tools/build_process.py
+python tools/build_update.py
 ```
 
 `tools/build_ipc.py` 为当前 Python 和 CPU 架构显式构建 Rust IPC 扩展。更新 IPC 源码后需重新运行；模块导入不会触发编译，缺少扩展会明确报错。协议、生命周期、测试与基准见 [Rust IPC 说明](docs/rust-ipc.md)。
@@ -143,6 +146,8 @@ python tools/build_config.py
 `tools/build_db.py` 显式构建必需的 Rust SQLite 扩展，复用同一套 PyO3 abi3 和架构选择逻辑。源码修改后需重新构建；程序启动不会自动运行 Cargo。数据库结构、兼容接口、备份恢复及性能结果见 [Rust 数据库说明](docs/rust-database-migration.md)。
 
 `tools/build_audio.py` 为当前 Python 构建 ASR 录音、TTS 设备输出、WAV／OGG 解码和口型同步扩展。更新 Rust 音频代码后需重新运行。性能对比见 [ASR 录音基准](docs/benchmarks/asr-recording.md)和 [TTS 播放基准](docs/benchmarks/tts-playback.md)。
+
+`tools/build_scheduler.py`、`tools/build_process.py`、`tools/build_update.py` 分别构建提醒调度、进程管理、更新和数据包处理扩展。更新相关 Rust 代码后，请用运行桌宠的 Python 重新构建对应扩展。
 
 `tools/build_config.py` 为当前 Python 构建配置保存扩展。它使用现有的 `config.json` 和 `config.json.lock`，在锁内重新读取、合并并原子替换配置文件。
 

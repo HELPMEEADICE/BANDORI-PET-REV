@@ -6,6 +6,11 @@ from datetime import datetime, timedelta
 
 from bandori_core.i18n_manager import tr as _tr
 
+try:
+    from bandori_core import _pet_scheduler as _scheduler
+except ImportError:
+    _scheduler = None
+
 
 ALARM_CONFIG_KEY = "alarms"
 POMODORO_CONFIG_KEY = "pomodoros"
@@ -192,11 +197,23 @@ def compute_next_alarm_at(time_text: str, repeat_days=None, after: datetime | No
     hour, minute = [int(part) for part in time_text.split(":", 1)]
     repeat_days = normalize_repeat_days(repeat_days)
 
+    date_offset = None
     if not repeat_days and date_text:
         try:
             date = datetime.strptime(str(date_text).strip(), "%Y-%m-%d").date()
         except ValueError:
             return None
+        date_offset = (date - after.date()).days
+
+    if _scheduler is not None and after.tzinfo is None:
+        offset = _scheduler.alarm_day(
+            after.weekday(), after.hour * 60 + after.minute, hour * 60 + minute, repeat_days, date_offset,
+        )
+        if offset is None:
+            return None
+        return after.replace(hour=hour, minute=minute, second=0) + timedelta(days=offset)
+
+    if date_offset is not None:
         candidate = datetime.combine(date, datetime.min.time()).replace(hour=hour, minute=minute)
         return candidate if candidate > after else None
 
@@ -255,7 +272,12 @@ def _is_in_active_window(dt: datetime, active_start: str, active_end: str) -> bo
     end = _minutes_of_day(active_end)
     if start is None or end is None:
         return True
-    current = dt.hour * 60 + dt.minute
+    return in_time_window(dt.hour * 60 + dt.minute, start, end)
+
+
+def in_time_window(current: int, start: int, end: int) -> bool:
+    if _scheduler is not None:
+        return _scheduler.in_window(current, start, end)
     if start <= end:
         return start <= current <= end
     return current >= start or current <= end
@@ -286,6 +308,12 @@ def compute_next_proactive_at(item: dict, after: datetime | None = None) -> date
     interval = _clamp_minutes(item.get("interval_minutes"), 60, 10, 480)
     active_start = normalize_time(item.get("active_start") or "09:00") or "09:00"
     active_end = normalize_time(item.get("active_end") or "22:00") or "22:00"
+    if _scheduler is not None and after.tzinfo is None:
+        delay = _scheduler.proactive_delay(
+            after.hour * 60 + after.minute, after.second, interval,
+            _minutes_of_day(active_start), _minutes_of_day(active_end),
+        )
+        return after + timedelta(seconds=delay)
     candidate = after + timedelta(minutes=interval)
     if _is_in_active_window(candidate, active_start, active_end):
         return candidate
@@ -439,6 +467,15 @@ def clamp_repeat_count(value) -> int:
     except (TypeError, ValueError, OverflowError):
         count = 1
     return max(1, min(24, count))
+
+
+def advance_pomodoro_phase(phase: str, completed: int, repeats: int) -> tuple[str, int]:
+    if _scheduler is not None:
+        return _scheduler.advance(phase == "focus", completed, repeats)
+    if phase == "focus":
+        completed += 1
+        return ("long_break" if completed % 4 == 0 else "short_break"), completed
+    return ("completed" if completed >= repeats else "focus"), completed
 
 
 def normalize_pomodoro(item, now: datetime | None = None) -> dict | None:

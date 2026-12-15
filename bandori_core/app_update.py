@@ -770,8 +770,24 @@ def _download_asset(
             "downloading the update",
         )
     target = download_dir / safe_name
-    partial = target.with_name(f"{target.name}.part")
     req = urllib.request.Request(url, headers={"User-Agent": f"{APP_NAME}/{APP_VERSION}"})
+    try:
+        from bandori_core import _pet_update
+    except ImportError:
+        _pet_update = None
+    if _pet_update is not None:
+        writer = _pet_update.Download(target, max(0, expected_size), expected_digest)
+        try:
+            with _open_url(req, timeout=30, purpose="downloading the update") as resp:
+                while chunk := resp.read(1024 * 1024):
+                    writer.append(chunk)
+            writer.finish()
+        finally:
+            writer.abort()
+        return target
+
+    # Source checkouts can still update before building the extension.
+    partial = target.with_name(f"{target.name}.part")
     try:
         with (
             _open_url(req, timeout=30, purpose="downloading the update") as resp,

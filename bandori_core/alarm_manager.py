@@ -34,6 +34,7 @@ from bandori_core.reminder_core import (
     REMINDER_DISPLAY_MODE_KEY,
     SCREEN_AWARENESS_DISPLAY_MODE_KEY,
     SHORT_BREAK_SECONDS,
+    advance_pomodoro_phase,
     compute_next_alarm_at,
     compute_next_proactive_at,
     default_reminder_character,
@@ -372,12 +373,10 @@ class ReminderScheduler(ScreenRoundMixin, SingleShotTTSCallbacksMixin, QObject):
         phase = str(pomodoro.get("phase", "focus") or "focus")
         description = pomodoro.get("description", "")
 
-        if phase == "focus":
-            completed += 1
+        next_phase, completed = advance_pomodoro_phase(phase, completed, repeat_count)
+        if next_phase in ("long_break", "short_break"):
             pomodoro["completed_focus_count"] = completed
-            long_break = completed % 4 == 0
-            next_phase = "long_break" if long_break else "short_break"
-            duration = LONG_BREAK_SECONDS if long_break else SHORT_BREAK_SECONDS
+            duration = LONG_BREAK_SECONDS if next_phase == "long_break" else SHORT_BREAK_SECONDS
             pomodoro["phase"] = next_phase
             self._start_text_generation({
                 "kind": "pomodoro_break",
@@ -392,7 +391,7 @@ class ReminderScheduler(ScreenRoundMixin, SingleShotTTSCallbacksMixin, QObject):
                 "triggered_at": isoformat(now),
             })
         else:
-            if completed >= repeat_count:
+            if next_phase == "completed":
                 pomodoro["status"] = "completed"
                 pomodoro["phase"] = "completed"
                 pomodoro["phase_started_at"] = isoformat(now)

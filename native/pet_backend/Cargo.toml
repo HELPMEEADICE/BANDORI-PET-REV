@@ -7,7 +7,8 @@ resolver = "2"
 exclude = ["vendor/neocari"]
 # Keep the Python portrait loader's shared library beside the renderer.
 default-members = [".", "crates/pet-assets"]
-members = ["crates/pet-config", "crates/pet-config-python", "crates/pet-i18n", "crates/pet-live2d", "crates/pet-render", "crates/pet-input", "crates/pet-behavior", "crates/pet-window", "crates/pet-util", "crates/pet-assets", "crates/pet-vrm", "crates/pet-ipc", "crates/pet-ipc-python", "crates/pet-db", "crates/pet-db-python", "crates/pet-audio", "crates/pet-audio-python"]
+members = ["crates/pet-config", "crates/pet-config-python", "crates/pet-i18n", "crates/pet-live2d", "crates/pet-render", "crates/pet-input", "crates/pet-behavior", "crates/pet-window", "crates/pet-util", "crates/pet-assets", "crates/pet-vrm", "crates/pet-ipc", "crates/pet-ipc-python", "crates/pet-db", "crates/pet-db-python", "crates/pet-audio", "crates/pet-audio-python",
+    "crates/pet-scheduler", "crates/pet-scheduler-python", "crates/pet-process", "crates/pet-process-python", "crates/pet-update", "crates/pet-update-python"]
 
 [workspace.package]
 version = "0.1.0"
@@ -18,6 +19,9 @@ authors = ["BANDORI-PET contributors"]
 repository = "https://github.com/HELPMEEADICE/BANDORI-PET-REV"
 
 [workspace.dependencies]
+pet-scheduler = { path = "crates/pet-scheduler" }
+pet-process = { path = "crates/pet-process" }
+pet-update = { path = "crates/pet-update" }
 pet-ipc = { path = "crates/pet-ipc" }
 memmap2 = "0.9"
 fs2 = "0.4"

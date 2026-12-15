@@ -145,6 +145,9 @@ cargo build --release --manifest-path native/pet_backend/Cargo.toml -p bandori-p
 "$PYTHON" tools/build_ipc.py
 "$PYTHON" tools/build_audio.py
 "$PYTHON" tools/build_config.py
+"$PYTHON" tools/build_scheduler.py
+"$PYTHON" tools/build_process.py
+"$PYTHON" tools/build_update.py
 
 echo "Source dependencies are ready. Start BandoriPet with:"
 echo "  $PYTHON main.py"

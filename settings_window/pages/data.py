@@ -3,7 +3,7 @@ import sqlite3
 import uuid
 from dataclasses import dataclass
 
-from bandori_core.data_package import import_fields, public_profiles, validate_relationship_numbers
+from bandori_core.data_package import import_fields, public_profiles, save_data_package, validate_relationship_numbers
 from settings_window.constants import *
 from settings_window.widgets import *
 from settings_window.workers import *
@@ -599,8 +599,7 @@ class DataManagementPageMixin:
             parent_dir = os.path.dirname(os.path.abspath(path))
             if parent_dir:
                 os.makedirs(parent_dir, exist_ok=True)
-            with open(path, "w", encoding="utf-8") as f:
-                json.dump(payload, f, indent=2, ensure_ascii=False)
+            save_data_package(path, payload)
         except (OSError, TypeError, ValueError) as exc:
             self._package_result(InfoBar.error, _tr("SettingsWindow.data_export_failed_title"), str(exc), 4000)
             return

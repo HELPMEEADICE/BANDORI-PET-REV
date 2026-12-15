@@ -228,6 +228,9 @@ jobs:
           python tools/build_db.py --debug
           python tools/build_audio.py --debug
           python tools/build_config.py --debug
+          python tools/build_scheduler.py --debug
+          python tools/build_process.py --debug
+          python tools/build_update.py --debug
       - name: Run regression tests
         shell: bash
         run: |

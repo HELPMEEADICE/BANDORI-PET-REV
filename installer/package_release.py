@@ -72,6 +72,11 @@ def validate_config_extension(directory, target, arch):
     return validate_native_extension(directory, target, arch, "_pet_config", "config")
 
 
+def validate_service_extensions(directory, target, arch):
+    for service in ("scheduler", "process", "update"):
+        validate_native_extension(directory, target, arch, f"_pet_{service}", service)
+
+
 def validate_native_extension(directory, target, arch, module, label):
     suffix = ".pyd" if target == "windows" else ".so"
     extensions = list(directory.rglob("*" + module + "*" + suffix))
@@ -118,6 +123,7 @@ def validate_build(directory, target, arch):
     validate_db_extension(directory, target, arch)
     validate_audio_extension(directory, target, arch)
     validate_config_extension(directory, target, arch)
+    validate_service_extensions(directory, target, arch)
     for name in EXECUTABLES:
         path = directory / (name + (".exe" if target == "windows" else ""))
         with path.open("rb") as binary:

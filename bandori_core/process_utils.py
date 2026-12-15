@@ -501,6 +501,27 @@ def _install_windows_parent_handle_watch(
     if os.name != "nt" or parent_pid <= 0:
         return False
     try:
+        from bandori_core._pet_process import ParentHandle
+    except ImportError:
+        pass
+    else:
+        try:
+            handle = ParentHandle(parent_pid)
+        except OSError:
+            return False
+
+        def _watch_native():
+            if handle.wait():
+                try:
+                    if callable(on_parent_death):
+                        on_parent_death()
+                finally:
+                    (request_quit or app.quit)()
+
+        threading.Thread(target=_watch_native, name="BandoriPetParentDeathWatch", daemon=True).start()
+        return True
+
+    try:
         import ctypes
         from ctypes import wintypes
     except Exception:
