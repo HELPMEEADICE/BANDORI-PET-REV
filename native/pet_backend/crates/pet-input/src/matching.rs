@@ -190,6 +190,27 @@ pub fn resolve_expression_by_tag(
     expression_names.first().cloned().unwrap_or_default()
 }
 
+/// Identify Re LIVE by its motion groups, including crossover costumes.
+pub fn is_relive_model(names: &[String]) -> bool {
+    ["Normal1", "Normal2", "Normal3", "Greet1"]
+        .iter()
+        .all(|group| names.iter().any(|name| name == group))
+}
+
+fn relive_tags(region: ClickRegion) -> &'static [&'static str] {
+    match region {
+        ClickRegion::Head => &["surprised", "shy", "happy", "greet"],
+        ClickRegion::UpperBodyLeft | ClickRegion::LowerBodyLeft => {
+            &["think", "doubt", "trouble", "shy"]
+        }
+        ClickRegion::UpperBodyRight | ClickRegion::LowerBodyRight => {
+            &["agree", "deny", "emphasis", "happy"]
+        }
+        ClickRegion::UpperBodyCenter => &["happy", "charaspecial", "greet", "surprised"],
+        ClickRegion::LowerBodyCenter => &["shy", "surprised", "angry", "trouble"],
+    }
+}
+
 /// Picks an automatic motion for a region (two tiers, then random non-idle).
 pub fn choose_auto_motion(
     region: ClickRegion,
@@ -200,7 +221,11 @@ pub fn choose_auto_motion(
     if motion_names.is_empty() {
         return String::new();
     }
-    let (first, second) = auto_buckets(region);
+    let (first, second) = if is_relive_model(motion_names) {
+        (relive_tags(region), auto_buckets(region).0)
+    } else {
+        auto_buckets(region)
+    };
     for bucket in [first, second] {
         let mut available: Vec<String> = bucket
             .iter()
@@ -407,6 +432,35 @@ mod tests {
         assert_eq!(expression_candidates("nf_left"), vec!["smile", "idle"]);
         assert_eq!(expression_candidates("kandou"), vec!["surprised", "kime"]);
         assert!(expression_candidates("banana").is_empty());
+    }
+
+    #[test]
+    fn relive_auto_varies_across_every_region() {
+        let motions = names(&[
+            "Normal1",
+            "Normal2",
+            "Normal3",
+            "Greet1",
+            "Surprised1",
+            "Happy1",
+            "Happy2",
+            "Shy1",
+            "Doubt1",
+            "Agree1",
+            "CharaSpecial1",
+            "LeftToScreen1",
+            "RightToScreen1",
+        ]);
+        let mut rng = Rng::seeded(9);
+        for region in CLICK_REGIONS {
+            let picks: std::collections::HashSet<_> = (0..64)
+                .map(|_| choose_auto_motion(region, &motions, "rs_101", &mut rng))
+                .collect();
+            assert!(picks.len() > 1, "{region:?}: {picks:?}");
+            assert!(picks.iter().all(|name| motions.contains(name)
+                && !name.starts_with("Normal")
+                && !name.contains("ToScreen")));
+        }
     }
 
     #[test]
