@@ -5,6 +5,8 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtWidgets import QPlainTextEdit, QVBoxLayout
+from settings_window.widgets import DisclosureSection
 
 from settings_window.pages.mcp import MCPPageMixin
 
@@ -42,6 +44,26 @@ class McpJsonErrorMessageTest(unittest.TestCase):
         self.assertIn("line", message.lower())
         self.assertIn("column", message.lower())
         self.assertIn("[]", message)
+
+    def test_invalid_hidden_json_reopens_editor(self):
+        for text in ("{", "{}"):
+            with self.subTest(text=text):
+                harness = _McpHarness(text)
+                drawer = harness._mcp_servers_drawer = DisclosureSection("MCP servers", harness)
+                editor = harness._llm_mcp_servers_text = QPlainTextEdit(drawer.body)
+                editor.setPlainText(text)
+                drawer.body_layout.addWidget(editor)
+                QVBoxLayout(harness).addWidget(drawer)
+                harness.show()
+                self.app.processEvents()
+                try:
+                    self.assertFalse(editor.isVisible())
+                    with patch("settings_window.pages.mcp.InfoBar.error"):
+                        self.assertIsNone(harness._parse_mcp_servers_text())
+                    self.assertTrue(editor.isVisible())
+                    self.assertTrue(drawer.toggle.isChecked())
+                finally:
+                    harness.close()
 
 
 if __name__ == "__main__":

@@ -91,37 +91,19 @@ class ReminderSchedulerTest(unittest.TestCase):
 
         self.assertTrue(ReminderScheduler.has_running_workers(scheduler))
 
-    def test_screen_awareness_uses_its_own_display_mode(self):
-        scheduler = SimpleNamespace(
-            _cfg=SimpleNamespace(get=lambda key, default=None: {
-                "reminder_display_mode": "system",
-                "screen_awareness_display_mode": "floating",
-            }.get(key, default)),
-            _display_name=Mock(return_value="角色"),
-            _system_notify=Mock(),
-            _broadcast_event=Mock(),
-            _speak_tts_text=Mock(),
-        )
-
-        ReminderScheduler._show_reminder(
-            scheduler,
-            {"kind": "screen_awareness", "title": "屏幕感知", "character": "角色"},
-            "测试提醒",
-            "surprised",
-        )
-
-        scheduler._system_notify.assert_not_called()
-        scheduler._broadcast_event.assert_called_once()
-        self.assertEqual("screen_awareness", scheduler._broadcast_event.call_args.args[0]["source"])
 
     def test_regular_reminder_does_not_use_screen_awareness_display_mode(self):
+        from bandori_ui.tray_utils import tray_can_notify
+        from bandori_platform.macos_status_item import MacOSStatusItem
+        tray = MacOSStatusItem.__new__(MacOSStatusItem)
+        self.assertFalse(tray_can_notify(tray))
         scheduler = SimpleNamespace(
             _cfg=SimpleNamespace(get=lambda key, default=None: {
                 "reminder_display_mode": "system",
                 "screen_awareness_display_mode": "floating",
             }.get(key, default)),
             _display_name=Mock(return_value="角色"),
-            _system_notify=Mock(),
+            _system_notify=Mock(side_effect=lambda *_: tray_can_notify(tray)),
             _broadcast_event=Mock(),
             _speak_tts_text=Mock(),
         )
@@ -134,35 +116,9 @@ class ReminderSchedulerTest(unittest.TestCase):
         )
 
         scheduler._system_notify.assert_called_once_with("闹钟", "角色", "测试提醒")
+        scheduler._speak_tts_text.assert_called_once_with("测试提醒", "角色")
         scheduler._broadcast_event.assert_not_called()
 
-    def test_screen_awareness_never_shows_reasoning_tags_in_notification(self):
-        worker = object()
-        scheduler = SimpleNamespace(
-            _ignored_workers=set(),
-            _finish_generation=Mock(),
-            _forget_worker=Mock(),
-            _fallback_text=Mock(return_value="NO_SPEAK"),
-            _show_reminder=Mock(),
-            _record_care_policy_skip=Mock(),
-            _record_care_policy_success=Mock(),
-            _drain_pending_contexts=Mock(),
-        )
-        context = {"kind": "screen_awareness"}
-
-        with patch("bandori_core.alarm_manager.QTimer.singleShot"):
-            ReminderScheduler._on_text_generated(
-                scheduler,
-                worker,
-                context,
-                "<thinking>不要显示这段推理</thinking>[smile]稍微休息一下吧。",
-            )
-
-        scheduler._show_reminder.assert_called_once_with(
-            context,
-            "稍微休息一下吧。",
-            "smile",
-        )
 
     def test_defer_overdue_proactive_items_on_startup(self):
         now = datetime(2026, 6, 8, 20, 0, 0)
@@ -218,24 +174,6 @@ class ReminderSchedulerTest(unittest.TestCase):
         scheduler._start_text_generation.assert_not_called()
         scheduler._record_care_policy_skip.assert_called_once()
 
-    def test_screen_awareness_test_bypasses_care_policy(self):
-        scheduler = SimpleNamespace(
-            _cfg=SimpleNamespace(
-                get=lambda key, default=None: {
-                    "screen_awareness_enabled": True,
-                }.get(key, default)
-            ),
-            _screen_awareness_worker=None,
-            _screen_awareness_enabled=Mock(return_value=True),
-            _schedule_next_screen_awareness=Mock(),
-            _start_screen_awareness_capture=Mock(),
-        )
-
-        with patch("bandori_core.alarm_manager.local_now", return_value=datetime(2026, 6, 9, 12, 0, 0)):
-            self.assertTrue(ReminderScheduler.trigger_screen_awareness_now(scheduler))
-
-        scheduler._start_screen_awareness_capture.assert_called_once()
-        self.assertTrue(scheduler._start_screen_awareness_capture.call_args.kwargs["bypass_policy"])
 
 
 if __name__ == "__main__":

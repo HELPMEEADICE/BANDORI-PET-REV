@@ -89,7 +89,8 @@ def services(monkeypatch):
         "models": [{"character": "kasumi", "costume": "live_default", "pet_mode": "live2d"}],
         "compact_ai_window_enabled": True,
     })
-    service = NativePetServices(app, cfg, Mock(), Mock(), Mock())
+    from bandori_core.owned_processes import OwnedProcesses
+    service = NativePetServices(app, cfg, Mock(), Mock(), Mock(), OwnedProcesses())
     service.configure_models(copy.deepcopy(cfg.get("models")))
     yield service
     service.close()

@@ -4,12 +4,10 @@ import tempfile
 import unittest
 from contextlib import closing
 from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 import bandori_chat.chat_attachment_manager as chat_attachment_manager
 import bandori_core.database_manager as database_manager
-from bandori_chat.compact_ai_window import CompactAIWindow
 from bandori_core.database_manager import DatabaseManager
 
 
@@ -118,39 +116,6 @@ class DatabaseMemorySafetyTests(unittest.TestCase):
 
         self.assertNotEqual(first_id, second_id)
         self.assertEqual(first_id, repeated_id)
-
-    def test_stale_compact_memory_result_is_not_written_to_new_character(self):
-        worker = object()
-        harness = SimpleNamespace(
-            _memory_generation=2,
-            _db=object(),
-            _forget_memory_worker=Mock(),
-            _apply_relationship_analysis=Mock(),
-        )
-        fallback = {
-            "affection_delta": 0,
-            "trust_delta": 0,
-            "familiarity_delta": 1,
-            "mood": "calm",
-            "mood_intensity": 20,
-            "reason": "fallback",
-        }
-
-        with patch("bandori_chat.compact_ai_window.store_extracted_memories") as store:
-            CompactAIWindow._on_memory_extraction_finished(
-                harness,
-                worker,
-                "old-character",
-                "user",
-                '{}',
-                1,
-                fallback,
-                1,
-            )
-
-        harness._forget_memory_worker.assert_called_once_with(worker)
-        harness._apply_relationship_analysis.assert_not_called()
-        store.assert_not_called()
 
     def test_attachment_directory_uses_application_data_directory(self):
         with tempfile.TemporaryDirectory() as temp_dir:

@@ -75,6 +75,8 @@ pub struct AppConfigSnapshots<'a, M> {
     pub pending: &'a M,
     pub loaded: &'a M,
     pub current: &'a M,
+    /// An accepted settings command specifies values, not a diff against `loaded`.
+    pub patch: Option<&'a M>,
 }
 
 /// Merge the known top-level settings in their default order. The binding
@@ -84,23 +86,19 @@ pub fn merge_app_document<M, V: Clone, E>(
     snapshots: AppConfigSnapshots<'_, M>,
     get: impl Fn(&M, &str) -> Result<Option<V>, E>,
     equal: impl Fn(&V, &V) -> Result<bool, E>,
-    truthy: impl Fn(&V) -> Result<bool, E>,
-    boolean: impl Fn(bool) -> V,
 ) -> Result<Vec<(String, V)>, E> {
-    let legacy_awareness = get(snapshots.current, "desktop_state_awareness_enabled")?
-        .as_ref()
-        .map(&truthy)
-        .transpose()?
-        .unwrap_or(false);
     defaults
         .into_iter()
         .map(|(key, default)| {
+            if let Some(patch) = snapshots.patch {
+                if let Some(value) = get(patch, &key)? {
+                    return Ok((key, value));
+                }
+            }
             let pending = get(snapshots.pending, &key)?.unwrap_or_else(|| default.clone());
             let loaded = get(snapshots.loaded, &key)?.unwrap_or_else(|| default.clone());
             let current = get(snapshots.current, &key)?;
-            let value = if key == "screen_awareness_enabled" && legacy_awareness {
-                boolean(truthy(&pending)?)
-            } else if key == "screen_awareness_display_mode" && current.is_none() {
+            let value = if key == "screen_awareness_display_mode" && current.is_none() {
                 pending
             } else {
                 let current = current.unwrap_or(default);

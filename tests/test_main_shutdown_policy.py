@@ -1,4 +1,5 @@
 from pathlib import Path
+import pytest
 
 
 def test_main_process_exports_its_pid_to_owned_helpers():
@@ -11,21 +12,121 @@ def test_tray_exit_defers_quit_until_context_menu_unwinds():
     assert "exit_action.triggered.connect(lambda: QTimer.singleShot(0, quit_all))" in source
 
 
-def test_main_shutdown_uses_cooperative_nonblocking_process_close():
-    source = Path("main.py").read_text(encoding="utf-8")
-    assert "notify_child_processes_shutdown()" in source
-    assert "QTimer.singleShot(50, _quit_when_reminders_stop)" in source
-    assert "app.aboutToQuit.connect(notify_child_processes_shutdown)" in source
-    assert "app.aboutToQuit.connect(lambda: close_settings_process(force=False, wait=False))" in source
-    assert "app.aboutToQuit.connect(lambda: close_pet_processes(force=False, wait=False))" in source
+def _run_owned_shutdown(mode):
+    """Fresh QCoreApplication, not main: exercise actual OS children and Qt exit ordering."""
+    import json
+    import sys
+    import threading
+    from PySide6.QtCore import QCoreApplication, QProcess, QTimer
+    from bandori_core.owned_processes import OwnedProcesses
+
+    app = QCoreApplication([])
+    if mode == "external-stalled":
+        def shutdown():
+            owner.shutdown(lambda: None, lambda: None, lambda: False, app.quit)
+        owner = OwnedProcesses.for_application(app, shutdown)
+        owner.WATCHDOG_SECONDS = 0.25
+        app.aboutToQuit.connect(lambda: threading.Event().wait(5))
+        QTimer.singleShot(0, app.quit)
+        return owner.exit_code(app.exec())
+    owner = OwnedProcesses(app)
+    if mode == "stalled":
+        owner.WATCHDOG_SECONDS = 0.15
+        owner.shutdown(lambda: threading.Event().wait(5), lambda: None, lambda: False, app.quit)
+        raise AssertionError("blocked owner returned without watchdog failure")
+
+    out, err, completed = bytearray(), bytearray(), []
+    workers = [mode == "external"]
+    process = QProcess(app)
+    process.setProgram(sys.executable)
+    process.setArguments(["-I", "-u", "-c",
+        "import sys; print('READY'); assert input() == 'shutdown'; "
+        "print('ack', file=sys.stderr); assert input() == 'release'; "
+        "print('terminal output'); print('terminal log', file=sys.stderr)"])
+    if mode == "forced":
+        owner.KILL_AFTER_MS = 80
+
+    def shutdown():
+        owner.shutdown(lambda: process.write(b"shutdown\n"), lambda: None, lambda: workers[0], app.quit)
+
+    def before_quit():
+        shutdown()
+        owner.wait_for_shutdown()
+        completed.append(("drained", len(completed), workers[0]))
+    app.aboutToQuit.connect(before_quit)
+
+    def read_out(p):
+        data = bytes(p.readAllStandardOutput())
+        out.extend(data)
+        if b"READY" in data:
+            QTimer.singleShot(0, app.quit if mode == "external" else shutdown)
+
+    def read_err(p):
+        data = bytes(p.readAllStandardError())
+        err.extend(data)
+        if b"ack" in data and mode != "forced":
+            # Remain alive across a shutdown poll even with no reminder worker.
+            QTimer.singleShot(75, p, lambda: p.write(b"release\n"))
+
+    def finished(p):
+        completed.append((p.state().name, out.decode().splitlines(), err.decode().splitlines()))
+        if workers[0]:
+            QTimer.singleShot(75, lambda: workers.__setitem__(0, False))
+    owner.start(process, finished, read_err, read_out)
+    rc = owner.exit_code(app.exec())
+    print(json.dumps(completed))
+    return rc
 
 
-def test_main_force_exit_watchdog_does_not_depend_on_qt_event_loop():
-    source = Path("main.py").read_text(encoding="utf-8")
-    quit_source = source.split("    def quit_all():", 1)[1].split("    def init_ipc_server", 1)[0]
-    assert "threading.Timer" in quit_source
-    assert "QTimer.singleShot(1500, _force_exit)" not in quit_source
-    assert "scheduler.has_running_workers()" in quit_source
+@pytest.mark.parametrize("mode", ["tray", "external", "forced", "stalled", "external-stalled"])
+def test_exit_drains_children_and_reports_escalation(mode):
+    import json
+    import subprocess
+    import sys
+    proc = subprocess.run([sys.executable, "-c",
+        "import sys; from tests.test_main_shutdown_policy import _run_owned_shutdown as run; "
+        "sys.exit(run(sys.argv[1]))", mode], capture_output=True, text=True, timeout=8)
+    assert proc.returncode == int(mode in {"forced", "stalled", "external-stalled"}), (proc.stderr, proc.stdout)
+    if mode in {"stalled", "external-stalled"}:
+        assert proc.stderr.splitlines() == ["Main shutdown did not drain before its deadline; forcing exit."]
+        return
+    end, drained = json.loads(proc.stdout)
+    assert drained == ["drained", 1, False] and end[0] == "NotRunning"
+    if mode == "forced":
+        assert len(proc.stderr.splitlines()) == 1 and proc.stderr.startswith("Forcing owned child to exit:")
+        assert end[1:] == [["READY"], ["ack"]]
+    else:
+        assert proc.stderr == ""
+        assert end[1:] == [["READY", "terminal output"], ["ack", "terminal log"]]
+
+
+def test_failed_start_and_already_finished_are_reaped_once(tmp_path, capsys):
+    import sys
+    from PySide6.QtCore import QCoreApplication, QEvent, QProcess
+    from PySide6.QtWidgets import QApplication
+    from shiboken6 import isValid
+    from bandori_core.owned_processes import OwnedProcesses
+    app = QApplication.instance() or QApplication([])
+    owner = OwnedProcesses()
+    seen = []
+    def done(p):
+        seen.append((p.program(), p.state()))
+        owner.retire(p)  # Reentrant terminal cleanup must not deliver another receipt.
+    absent = str(tmp_path / "nonexistent-program")
+    for program in (absent, sys.executable):
+        p = QProcess()
+        p.setProgram(program)
+        p.setArguments(["-I", "-c", "pass"])
+        owner.start(p, done, lambda _: None)
+        if program == absent:
+            assert not p.waitForStarted(2000)
+        else:
+            assert p.waitForFinished(2000)
+        owner.retire(p)
+        QCoreApplication.sendPostedEvents(p, QEvent.Type.DeferredDelete)
+        assert not isValid(p)
+    assert seen == [(program, QProcess.ProcessState.NotRunning) for program in (absent, sys.executable)]
+    assert f"Cannot start {absent}" in capsys.readouterr().err
 
 
 def test_napcat_reply_overlay_requires_successful_send():
@@ -71,11 +172,98 @@ def test_chat_process_uses_immediate_shutdown_path():
     assert "100 if self._immediate_shutdown else 1000" in window_source
 
 
-def test_settings_apply_does_not_block_on_flush_before_close():
-    settings_source = Path("settings_window/settings_window.py").read_text(encoding="utf-8")
-    apply_source = settings_source.split("    def _on_apply(self):", 1)[1].split("    def connect_ipc_output", 1)[0]
-    main_source = Path("main.py").read_text(encoding="utf-8")
+def test_settings_apply_recovers_lost_ack_or_times_out_and_can_retry(tmp_path, monkeypatch):
+    from PySide6.QtCore import QEventLoop, QTimer
+    from PySide6.QtWidgets import QApplication
+    from bandori_core.config_manager import ConfigManager
+    from bandori_core.settings_bus import SettingsRelay, commit_settings_patch, deliver_screen_reply
+    from settings_window.pages.screen_awareness import ScreenAwarenessPageMixin
+    from tests.test_settings_apply_save_semantics import _ApplyHarness
+    app = QApplication.instance() or QApplication([])
+    class Harness(_ApplyHarness):
+        _request_screen_save = ScreenAwarenessPageMixin._request_screen_save
+        accept_screen_receipt = ScreenAwarenessPageMixin.accept_screen_receipt
+    w = Harness()
+    w._cfg = ConfigManager(tmp_path / "settings.json")
+    w._screen_awareness_enabled = True
+    w._screen_draft = lambda: {"screen_awareness_enabled": True}
+    monkeypatch.setattr("settings_window.pages.screen_awareness._RECEIPT_DELAYS_MS", (5, 5))
+    owner = ConfigManager(tmp_path / "settings.json")
+    emitted = []
+    relay = SettingsRelay(lambda line, **kw: emitted.append(line))
+    def pump():
+        loop = QEventLoop()
+        QTimer.singleShot(90, loop.quit)
+        loop.exec()
+    def respond(query):
+        assert query.startswith("SCREEN_SETTINGS_QUERY\t")
+        relay.query(query.partition("\t")[2])
+        deliver_screen_reply(w, emitted[-1])
+    def unexpected():
+        raise AssertionError("Apply must not start a paid test")
+    w._show_launch = True
+    w._on_apply()
+    app.processEvents()
+    pump()  # Neither copy of the first command arrived, no reply possible.
+    assert not w.closed and not w.launches and not w._launched and not w.model_payloads
+    w._ipc_output = respond
+    w._on_apply()
+    assert relay.accept(w.settings_payloads[-1].copy(), lambda patch: commit_settings_patch(owner, patch), unexpected)
+    assert not w.closed and not w.launches and not w._cfg.get("screen_awareness_enabled")
+    pump()  # Lost original ACK: query must finish the first-run wizard exactly once.
+    assert w.closed and w.launches == 1 and w.model_payloads == [("kasumi", "default")]
+    assert w._cfg.get("screen_awareness_enabled") and owner.get("screen_awareness_enabled")
+    respond("SCREEN_SETTINGS_QUERY\t" + w.settings_payloads[-1]["screen_settings_operation"])
+    assert w.launches == 1 and len(w.settings_payloads) == 2
+    clean = Harness()
+    clean._cfg = ConfigManager(tmp_path / "settings.json")
+    clean._screen_awareness_enabled = True
+    clean._screen_awareness_settings_data = clean._screen_draft = lambda: {"screen_awareness_enabled": True}
+    clean._show_launch = True
+    clean._on_apply()
+    assert clean.closed and clean.launches == 1 and "screen_settings_operation" not in clean.settings_payloads[-1]
 
-    assert "flush_save()" not in apply_source
-    assert "cfg.save()" in main_source.split("    def on_settings_changed(data):", 1)[1].split("    def launch_pet", 1)[0]
-    assert "launch_pet(persist_config=False)" in main_source.split('        elif line == "LAUNCH":', 1)[1].split('        elif line == "EXIT":', 1)[0]
+
+@pytest.mark.parametrize("old_first,old_accepted", [(True, True), (True, False), (False, True), (False, False)])
+def test_only_current_visible_apply_can_finish(tmp_path, monkeypatch, old_first, old_accepted):
+    from unittest.mock import Mock
+    from PySide6.QtGui import QCloseEvent
+    from PySide6.QtWidgets import QApplication
+    from bandori_core.config_manager import ConfigManager
+    from settings_window.pages.screen_awareness import ScreenAwarenessPageMixin
+    from settings_window.settings_window import SettingsWindow
+    from tests.test_settings_apply_save_semantics import _ApplyHarness
+    app = QApplication.instance() or QApplication([])
+    class Harness(_ApplyHarness):
+        _request_screen_save = ScreenAwarenessPageMixin._request_screen_save
+        accept_screen_receipt = ScreenAwarenessPageMixin.accept_screen_receipt
+    w = Harness()
+    w._keep_alive_on_close = w._show_launch = w._screen_awareness_enabled = True
+    w._dispose_live2d_preview = lambda: None
+    w._detail_image_pixmap_cache = {}
+    w._cfg = ConfigManager(tmp_path / "settings.json")
+    w._screen_draft = lambda: {"screen_awareness_interval_minutes": 7}
+    error = Mock()
+    monkeypatch.setattr("settings_window.pages.screen_awareness.InfoBar.error", error)
+    w.show()
+    w._on_apply()
+    old = dict(operation=w.settings_payloads[-1]["screen_settings_operation"], accepted=old_accepted, sequence=1)
+    SettingsWindow.closeEvent(w, QCloseEvent())
+    assert not w.isVisible() and not w._launched
+    w.show()
+    w._screen_draft = lambda: {"screen_awareness_interval_minutes": 9}
+    w._on_apply()
+    new = dict(operation=w.settings_payloads[-1]["screen_settings_operation"], accepted=True, sequence=2)
+    if old_first:
+        w.accept_screen_receipt(old)
+        assert w._launched and not w.closed and not w.launches and not w.model_payloads
+        if old_accepted:
+            assert w._cfg.get("screen_awareness_interval_minutes") == 7
+    w.accept_screen_receipt(new)
+    if not old_first:
+        w.accept_screen_receipt(old)
+    assert w._cfg.get("screen_awareness_interval_minutes") == 9
+    assert w.closed and w.launches == 1 and len(w.model_payloads) == 1
+    error.assert_not_called()
+    w.hide()
+    app.processEvents()

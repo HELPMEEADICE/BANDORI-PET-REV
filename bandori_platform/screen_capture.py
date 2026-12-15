@@ -10,12 +10,14 @@ from PIL import ImageGrab
 _SCREENSHOT_LOCK = threading.Lock()
 
 
-def capture_screenshot_data_url(max_width: int = 1280) -> tuple[str, int, int, int, int]:
-    try:
-        with _SCREENSHOT_LOCK:
+def capture_screenshot_data_url(max_width: int = 1280, *, before_grab=None) -> tuple[str, int, int, int, int]:
+    with _SCREENSHOT_LOCK:
+        if before_grab is not None:
+            before_grab()
+        try:
             image = ImageGrab.grab(all_screens=True)
-    except Exception:
-        raise RuntimeError("Failed to capture screenshot. This may happen when no display is available or a security restriction prevents screen capture.")
+        except Exception:
+            raise RuntimeError("Screen capture unavailable") from None
     max_width = max(640, min(1920, _int(max_width, 1280)))
     original_width, original_height = image.size
     _desktop_left, _desktop_top, desktop_width, desktop_height = desktop_bounds(original_width, original_height)

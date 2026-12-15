@@ -32,6 +32,106 @@ class _LLMPageHarness(LLMPageMixin, QWidget):
         pass
 
 
+def test_full_chat_refresh_requires_private_identity():
+    from unittest.mock import Mock
+    w = SimpleNamespace(_chat_user_key="u", _character="a", _conv_id=8, _is_group_chat=False,
+                        _generation_busy=lambda:False, _load_messages=Mock(), _clear_message_widgets=Mock())
+    w._active_edit_bubble = None
+    w.screen_interaction = lambda: False
+    w.flush_screen_history = lambda: ChatWindow.flush_screen_history(w)
+    identity = dict(user_key="u",character="a",conv_id=8)
+    for other in [dict(identity,user_key="v"),dict(identity,character="b"),dict(identity,conv_id=7)]:
+        ChatWindow.refresh_screen_history(w,other)
+    w._is_group_chat=True;ChatWindow.refresh_screen_history(w,identity)
+    w._load_messages.assert_not_called()
+    w._is_group_chat=False;ChatWindow.refresh_screen_history(w,identity)
+    w._load_messages.assert_called_once();w._clear_message_widgets.assert_called_once()
+
+
+def test_full_chat_busy_is_interaction_not_existence_or_background_content():
+    from unittest.mock import Mock
+    w = SimpleNamespace(isVisible=Mock(return_value=True),isMinimized=Mock(return_value=False),
+                        isActiveWindow=Mock(return_value=False),_input=Mock(),_generation_busy=Mock(return_value=False),
+                        _tts_active_workers={},_tts_playing_sequence=None,_tts_player=Mock())
+    w._tts_translation_workers = {}
+    w._tts_next_sequence = w._tts_next_play_sequence = 0
+    w._active_edit_bubble = None
+    w._input.hasFocus.return_value=True;w._tts_player.is_idle.return_value=True
+    assert not ChatWindow.screen_interaction(w)
+    w.isActiveWindow.return_value=True;assert ChatWindow.screen_interaction(w)
+    w.isMinimized.return_value=True;assert not ChatWindow.screen_interaction(w)
+    w._generation_busy.return_value=True;assert ChatWindow.screen_interaction(w)
+    w._generation_busy.return_value=False;w._tts_player.is_idle.return_value=False
+    assert ChatWindow.screen_interaction(w)
+
+
+def test_translation_and_ordered_playback_defer_history_until_drained():
+    from unittest.mock import Mock
+    for switch in [True, False]:
+        w = SimpleNamespace(isVisible=lambda: False, _active_edit_bubble=None, _generation_busy=lambda: False,
+                            _tts_translation_workers={0: Mock()}, _tts_active_workers={}, _tts_next_sequence=1,
+                            _tts_next_play_sequence=0, _tts_playing_sequence=None, _tts_player=Mock(),
+                            _is_group_chat=False, _conv_id=7, _chat_user_key="u", _character="a",
+                            _clear_message_widgets=Mock(), _load_messages=Mock())
+        w._tts_player.is_idle.return_value = True
+        w.screen_interaction = lambda: ChatWindow.screen_interaction(w)
+        w.flush_screen_history = lambda: ChatWindow.flush_screen_history(w)
+        ChatWindow.refresh_screen_history(w, dict(conv_id=7, character="a", user_key="u"))
+        w._clear_message_widgets.assert_not_called()
+        w._tts_translation_workers.clear()
+        w.flush_screen_history()
+        w._clear_message_widgets.assert_not_called()
+        w._tts_next_play_sequence = 1
+        if switch:
+            w._conv_id = 8
+        w.flush_screen_history()
+        assert w._load_messages.call_count == w._clear_message_widgets.call_count == int(not switch)
+
+
+def test_filtered_speech_does_not_leave_history_refresh_busy():
+    from unittest.mock import Mock
+    from bandori_audio.tts_common import TTSStreamText
+    from bandori_audio.tts_manager import TTSTranslationWorker
+    w = SimpleNamespace(isVisible=lambda: False, _active_edit_bubble=None, _generation_busy=lambda: False,
+                        _tts_translation_workers={}, _tts_active_workers={}, _tts_next_sequence=0,
+                        _tts_next_play_sequence=0, _tts_playing_sequence=None, _tts_player=Mock(),
+                        _is_group_chat=False, _conv_id=7, _chat_user_key="u", _character="a",
+                        _clear_message_widgets=Mock(), _load_messages=Mock(), _tts_enabled=lambda: True,
+                        _tts_input=None, _tts_request_allowed=True, _tts_queue=[], _tts_audio_buffers={},
+                        _tts_bubbles={}, _tts_characters={}, _tts_destinations={}, _tts_completed_sequences=set(),
+                        _active_reply_stream=None, _current_bubble=None, _tts_should_translate=lambda: False,
+                        _start_next_tts_request=lambda: None)
+    for name in ("_flush_tts_text", "_queue_tts_request", "_clean_tts_payload", "_register_tts_sequence",
+                 "_release_tts_audio_in_order", "screen_interaction", "flush_screen_history", "refresh_screen_history"):
+        setattr(w, name, getattr(ChatWindow, name).__get__(w))
+    w._tts_player.is_idle.return_value = True
+    # Stream filtering precedes sentence flushing and the final queue filter.
+    w._tts_text_buffer = ""
+    w._tts_text_filter = TTSStreamText()
+    w._can_stream_tts_input = lambda: False
+    ChatWindow._enqueue_tts_text(w, ChatWindow._clean_tts_stream_text(w, "[s[mo[wave]tion]mile]"), "a")
+    w._flush_tts_text("a")
+    assert not w.screen_interaction() and not w._tts_queue
+    w.refresh_screen_history(dict(conv_id=7, character="a", user_key="u"))
+    w._load_messages.assert_called_once()
+    w._tts_request_allowed = False
+    w._queue_tts_request(w._register_tts_sequence("a", None), "not allowed", "a")
+    assert not w.screen_interaction() and not w._tts_queue
+    w._tts_request_allowed = True
+    w._tts_generation = 1
+    seq = w._register_tts_sequence("a", None)
+    worker = TTSTranslationWorker(seq, 1, "[smile]", "a", {})
+    w._tts_translation_workers[seq] = worker
+    w.sender = lambda: worker
+    worker.translated.connect(lambda *args: ChatWindow._on_tts_translation_ready(w, *args))
+    worker.run()  # A filtered translation emits no text to enqueue.
+    ChatWindow._on_tts_translation_finished(w)
+    assert not w.screen_interaction() and not w._tts_queue
+    w._tts_text_buffer = "next turn"
+    w._flush_tts_text("a")
+    assert w._tts_queue == [(w._tts_next_play_sequence, "next turn", "a")] and w.screen_interaction()
+
+
 class ChatContextLimitTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

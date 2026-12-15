@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from bandori_core.reminder_core import isoformat, normalize_time, parse_iso_datetime
 
 
 PROACTIVE_CARE_POLICY_CONFIG_KEY = "proactive_care_policy"
+RUNTIME_FIELDS = ("last_care_at", "last_screen_awareness_at", "last_skip_reason")
 
 CARE_RULE_MODES = {"normal", "quiet", "silent", "encourage"}
 CARE_DESKTOP_STATES = (
@@ -170,6 +171,29 @@ def normalize_proactive_care_policy(value) -> dict:
     }
 
 
+def editable_care_policy(value):
+    return {k: v for k, v in normalize_proactive_care_policy(value).items() if k not in RUNTIME_FIELDS}
+
+
+def screen_eligible_at(policy, now, state, anchor):
+    policy = normalize_proactive_care_policy(policy)
+    ready = anchor + timedelta(minutes=policy["global_cooldown_minutes"])
+    if not policy["enabled"]:
+        return ready
+    last = parse_iso_datetime(policy["last_care_at"])
+    if last:
+        rule = policy["state_rules"][_state_from_desktop(state)]
+        ready = max(ready, last + timedelta(minutes=_cooldown_minutes(policy, rule)))
+    if _in_quiet_hours(policy, now):
+        # The existing policy includes the whole configured end minute.
+        end = _minutes_of_day(policy["quiet_end"])
+        until = now.replace(hour=end // 60, minute=end % 60, second=0, microsecond=0) + timedelta(minutes=1)
+        if until <= now:
+            until += timedelta(days=1)
+        ready = max(ready, until)
+    return ready
+
+
 def _minutes_of_day(time_text: str) -> int:
     normalized = normalize_time(time_text)
     if not normalized:
@@ -236,7 +260,7 @@ def evaluate_proactive_care(
     policy = normalize_proactive_care_policy(policy)
     kind = str(kind or "").strip()
     proactive_kind = str(proactive_kind or "").strip()
-    if bypass or not policy.get("enabled"):
+    if not policy.get("enabled"):
         return _result(True, tone_hint="自然、简短，不要解释触发机制。")
     state = _state_from_desktop(desktop_state)
     rule = policy["state_rules"].get(state) or policy["state_rules"]["unknown"]
@@ -257,7 +281,7 @@ def evaluate_proactive_care(
             return _result(False, f"{state}_silent", _cooldown_minutes(policy, rule))
 
     remaining = _cooldown_remaining(policy, rule, now)
-    if remaining > 0:
+    if remaining > 0 and not bypass:
         return _result(False, "cooldown", remaining)
 
     tone = {
@@ -274,9 +298,6 @@ def mark_proactive_care_result(policy, *, kind: str, now: datetime | None = None
     policy = normalize_proactive_care_policy(policy)
     if skip_reason:
         policy["last_skip_reason"] = str(skip_reason)[:160]
-        if str(kind or "") == "screen_awareness":
-            policy["last_care_at"] = isoformat(now)
-            policy["last_screen_awareness_at"] = isoformat(now)
     else:
         policy["last_care_at"] = isoformat(now)
         policy["last_skip_reason"] = ""
