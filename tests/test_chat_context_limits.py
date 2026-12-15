@@ -98,7 +98,7 @@ def test_filtered_speech_does_not_leave_history_refresh_busy():
                         _is_group_chat=False, _conv_id=7, _chat_user_key="u", _character="a",
                         _clear_message_widgets=Mock(), _load_messages=Mock(), _tts_enabled=lambda: True,
                         _tts_input=None, _tts_request_allowed=True, _tts_queue=[], _tts_audio_buffers={},
-                        _tts_bubbles={}, _tts_characters={}, _tts_destinations={}, _tts_completed_sequences=set(),
+                        _tts_bubbles={}, _tts_characters={}, _tts_destinations={}, _tts_emotions={}, _tts_completed_sequences=set(),
                         _active_reply_stream=None, _current_bubble=None, _tts_should_translate=lambda: False,
                         _start_next_tts_request=lambda: None)
     for name in ("_flush_tts_text", "_queue_tts_request", "_clean_tts_payload", "_register_tts_sequence",

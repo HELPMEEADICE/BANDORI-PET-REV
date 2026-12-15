@@ -99,7 +99,7 @@ class TTSReferenceTextTests(unittest.TestCase):
             window.deleteLater()
 
     def test_irodori_reference_request_and_translation_failure(self):
-        config = {"tts_preset": "irodori", "tts_language": "Japanese"}
+        config = {"tts_preset": "irodori", "tts_language": "Japanese", "emotion_text": "優しく"}
         session = Mock()
         session.post.return_value = Mock(status_code=200, headers={}, content=b"audio")
         with (
@@ -113,6 +113,7 @@ class TTSReferenceTextTests(unittest.TestCase):
             lora.assert_not_called()
             payload = session.post.call_args.kwargs["json"]
             self.assertEqual("こんにちは", payload["text"])
+            self.assertEqual("優しく", payload["emotion_text"])
             self.assertEqual("close", payload["stream_mode"])
             self.assertEqual("reference.wav", payload["refer_wav_path"])
             translate.return_value = ""
@@ -132,6 +133,7 @@ class TTSReferenceTextTests(unittest.TestCase):
                 with self.subTest(streaming=streaming, enabled=enabled):
                     config = {
                         "tts_api_url": "http://tts-reference-test/",
+                        "emotion_text": "ignored by Qwen",
                         "tts_language": "Japanese",
                         "tts_translate_to_selected_language": False,
                         "tts_streaming": streaming,
@@ -154,6 +156,7 @@ class TTSReferenceTextTests(unittest.TestCase):
                          patch.object(worker, "_apply_qwen_lora"):
                         worker.run()
                     payload = session.post.call_args.kwargs["json"]
+                    self.assertNotIn("emotion_text", payload)
                     self.assertEqual("reference.wav", payload["refer_wav_path"])
                     self.assertEqual("こんにちは", payload["text"])
                     self.assertEqual("normal" if streaming else "close", payload["stream_mode"])

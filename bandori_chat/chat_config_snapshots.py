@@ -28,6 +28,8 @@ COMMON_TOOL_CONFIG_KEYS = (
 )
 
 CHAT_TOOL_CONFIG_KEYS = (
+    "tts_enabled",
+    "tts_preset",
     "user_name",
     "user_profiles",
     "active_user_profile",

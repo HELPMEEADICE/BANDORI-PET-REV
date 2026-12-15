@@ -97,6 +97,7 @@ class _ReplyStreamHarness:
         self._tts_bubbles = {}
         self._tts_characters = {}
         self._tts_destinations = {}
+        self._tts_emotions = {}
 
     def activate(self, stream):
         self._worker = stream.worker
@@ -290,11 +291,28 @@ class GroupReplyStreamBindingTests(unittest.TestCase):
         harness._current_bubble = current_bubble
         harness._tts_text_buffer = "segment speech"
 
-        harness._flush_tts_text("character-a", segment_bubble)
+        harness._flush_tts_text("character-a", segment_bubble, "優しく")
+        self.assertEqual({0: "優しく"}, harness._tts_emotions)
 
         self.assertIs(segment_bubble, harness._tts_bubbles[0])
         self.assertEqual("character-a", harness._tts_characters[0])
         self.assertEqual([(0, "segment speech", "character-a")], harness.queued_tts)
+
+    def test_out_of_order_translations_keep_their_speech_emotions(self):
+        harness = Mock()
+        harness._cfg = {"tts_preset": "irodori"}
+        harness._tts_active_workers = {}
+        harness._tts_playing_sequence = None
+        harness._tts_queue = [(1, "またね", "b"), (0, "こんにちは", "a")]
+        harness._tts_emotions = {0: "嬉しそうに", 1: "寂しそうに"}
+        with patch("chat_window.chat_window.TTSRequestWorker") as worker:
+            for seq, text, emotion in [(0, "こんにちは", "嬉しそうに"), (1, "またね", "寂しそうに")]:
+                harness._tts_next_play_sequence = seq
+                ChatWindow._start_next_tts_request(harness)
+                self.assertEqual(text, worker.call_args.args[2])
+                self.assertEqual(emotion, worker.call_args.args[4]["emotion_text"])
+                harness._tts_active_workers.clear()
+        self.assertFalse(harness._tts_emotions)
 
     def test_detach_during_tts_does_not_write_to_finished_stream(self):
         harness = _ReplyStreamHarness()

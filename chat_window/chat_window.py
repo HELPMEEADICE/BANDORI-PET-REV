@@ -459,6 +459,7 @@ class ChatWindow(ChatWindowMixin, QWidget):
         self._tts_bubbles: dict[int, MessageBubble] = {}
         self._tts_characters: dict[int, str] = {}
         self._tts_destinations: dict[int, str] = {}
+        self._tts_emotions: dict[int, str] = {}
         self._tts_remote_chunk_sequence = 0
         self._tts_remote_target = ""
         self._tts_completed_sequences: set[int] = set()
@@ -6788,7 +6789,8 @@ class ChatWindow(ChatWindowMixin, QWidget):
             except Exception:
                 pass
         reasoning_clean = strip_action_tags(reasoning_text)
-        self._flush_tts_text(stream.character, stream.bubble)
+        take_emotion = getattr(stream.worker, "take_speech_emotion", None)
+        self._flush_tts_text(stream.character, stream.bubble, take_emotion() if take_emotion else "")
         if self._is_active_reply_stream(stream):
             self._stream_flush_timer.stop()
             self._stream_buffer = ""
@@ -7042,6 +7044,7 @@ class ChatWindow(ChatWindowMixin, QWidget):
         self._tts_bubbles.clear()
         self._tts_characters.clear()
         self._tts_destinations.clear()
+        self._tts_emotions.clear()
         self._tts_remote_chunk_sequence = 0
         self._tts_remote_target = ""
         self._tts_completed_sequences.clear()
@@ -7084,7 +7087,7 @@ class ChatWindow(ChatWindowMixin, QWidget):
         except Exception:
             return False
 
-    def _flush_tts_text(self, character: str, bubble: MessageBubble | None = None):
+    def _flush_tts_text(self, character: str, bubble: MessageBubble | None = None, emotion_text: str = ""):
         self._tts_text_filter = TTSStreamText()
         if self._tts_input is not None:
             self._tts_input.finish(self._current_tts_rate)
@@ -7097,6 +7100,8 @@ class ChatWindow(ChatWindowMixin, QWidget):
         if text:
             target_bubble = bubble if bubble is not None else self._current_bubble
             sequence = self._register_tts_sequence(character, target_bubble)
+            if emotion_text:
+                self._tts_emotions[sequence] = emotion_text
             self._queue_tts_request(sequence, text, character)
         self._start_next_tts_request()
 
@@ -7179,6 +7184,9 @@ class ChatWindow(ChatWindowMixin, QWidget):
         sequence, text, character = self._tts_queue.pop(next_index)
         config = tts_config_snapshot(self._cfg)
         config["tts_translate_to_selected_language"] = False
+        emotion = self._tts_emotions.pop(sequence, "")
+        if emotion and config.get("tts_preset") == "irodori":
+            config["emotion_text"] = emotion
         config["tts_speed_rate"] = self._current_tts_rate
         worker = TTSRequestWorker(sequence, self._tts_generation, text, character, config, self)
         self._tts_active_workers[sequence] = worker
@@ -7323,6 +7331,7 @@ class ChatWindow(ChatWindowMixin, QWidget):
             self._tts_bubbles.pop(self._tts_next_play_sequence, None)
             self._tts_characters.pop(self._tts_next_play_sequence, None)
             self._tts_destinations.pop(self._tts_next_play_sequence, None)
+            self._tts_emotions.pop(self._tts_next_play_sequence, None)
             self._tts_completed_sequences.remove(self._tts_next_play_sequence)
             self._tts_next_play_sequence += 1
 

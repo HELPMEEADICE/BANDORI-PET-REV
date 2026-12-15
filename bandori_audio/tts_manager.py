@@ -413,7 +413,11 @@ class TTSRequestWorker(_CancelableTTSWorker):
                 prompt_text = self._reference_prompt_text(selected_language)
                 if prompt_text:
                     payload["prompt_text"] = prompt_text
-            if not irodori:
+            if irodori:
+                emotion = self._config.get("emotion_text")
+                if isinstance(emotion, str) and emotion.strip():
+                    payload["emotion_text"] = emotion.strip()
+            else:
                 self._apply_qwen_lora(payload)
             speed_applied = self._apply_speed_factor(payload)
 

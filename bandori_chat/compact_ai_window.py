@@ -116,6 +116,7 @@ class _ReplyTurn:
     action_tail: str = ""
     actions: list[str] = field(default_factory=list)
     speech_filter: TTSStreamText | None = None
+    emotion_text: str = ""
 
 
 def _color_from_config(value: str, alpha: int) -> QColor:
@@ -1721,6 +1722,9 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
                 if limit:
                     self._history = self._history[-limit:]
                 if text_input is None:
+                    if turn.config.get("tts_preset") == "irodori":
+                        # Compact chat speaks only the final auto-continue segment.
+                        turn.emotion_text = worker.take_speech_emotion(latest=True)
                     self._speak_tts_text(clean, turn, rate)
             behavior = infer_emotion_behavior(full_text, acts)
             if behavior and turn.config.get("emotion_behavior_enabled", True):
@@ -2028,6 +2032,8 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
         self._tts_playing_character = character
         config = tts_config_snapshot(turn.config)
         config["tts_speed_rate"] = speed_rate
+        if turn.emotion_text:
+            config["emotion_text"] = turn.emotion_text
         worker = TTSRequestWorker(0, generation, text, character, config, self)
         self._tts_worker = worker
         worker.audio_ready.connect(self._on_tts_audio_ready, Qt.ConnectionType.QueuedConnection)

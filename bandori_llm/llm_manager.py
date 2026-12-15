@@ -1,4 +1,5 @@
 import json
+from collections import deque
 from copy import deepcopy
 import re
 import threading
@@ -14,6 +15,7 @@ from bandori_llm.llm_api_compat import (
     responses_api_url,
     sanitize_chat_body_for_url,
 )
+from bandori_llm.emotion_tool import emotion_tool_request, parse_emotion_call
 from bandori_llm.llm_thinking import (
     apply_responses_thinking_options as _apply_responses_thinking_options,
     apply_thinking_options as _apply_thinking_options,
@@ -822,10 +824,52 @@ class _CancelableNetworkWorker(QThread):
         self._response_lock = threading.Lock()
         self._active_response = None
         self._tool_trace = []
+        self._speech_emotions = deque()
 
     @property
     def tool_trace(self) -> list[dict]:
         return [dict(item) for item in self._tool_trace]
+
+    def take_speech_emotion(self, *, latest=False):
+        # Qt may deliver several completed segments after the worker has moved on.
+        if latest and self._speech_emotions:
+            return self._speech_emotions.pop()
+        return self._speech_emotions.popleft() if self._speech_emotions else ""
+
+    def _finish_speech_emotion(self, content: str, *, responses: bool):
+        if not self._tool_config.get("tts_enabled") or self._tool_config.get("tts_preset") != "irodori":
+            return
+        emotion = ""
+        if content.strip() and not self._cancelled:
+            try:
+                emotion = self._request_speech_emotion(content, responses)
+            except Exception as exc:
+                # An incompatible provider must not discard an already completed reply.
+                if not self._cancelled:
+                    self._record_tool_call({"function": {"name": "emotion_text"}}, f"Failed: {type(exc).__name__}")
+        self._speech_emotions.append(emotion or "自然で落ち着いた口調で話す")
+
+    def _request_speech_emotion(self, content, responses):
+        body = emotion_tool_request(self._model_id, content, responses)
+        req = urllib.request.Request(
+            self._api_url, data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+            headers=openai_compat_headers(self._api_key), method="POST",
+        )
+        resp = self._open_response(req, 20)
+        if resp is None:
+            return ""
+        try:
+            with resp:
+                data = json.loads(resp.read())
+        finally:
+            self._release_response(resp)
+        self._usage = merge_token_usage(self._usage, data.get("usage", {}))
+        call_id, emotion = parse_emotion_call(data, responses)
+        self._record_tool_call({
+            "id": call_id,
+            "function": {"name": "emotion_text", "arguments": json.dumps({"emotion_text": emotion}, ensure_ascii=False)},
+        }, emotion)
+        return emotion
 
     def _record_tool_call(self, tool_call: dict, result: str):
         function = tool_call.get("function") or {}
@@ -1033,6 +1077,9 @@ class LLMStreamWorker(_CancelableNetworkWorker):
                         if self._show_search_sources:
                             self._remember_search_source_items(inline_sources)
                             content = parsed_content
+                        self._finish_speech_emotion(content, responses=False)
+                        if self._cancelled:
+                            return
                         self.auto_continue_boundary.emit(content, reasoning, list(self._search_sources))
                 self._full_text = ""
                 self._reasoning_text = ""
@@ -1073,6 +1120,9 @@ class LLMStreamWorker(_CancelableNetworkWorker):
             if self._show_search_sources:
                 self._remember_search_source_items(inline_sources)
                 content = parsed_content
+            self._finish_speech_emotion(content, responses=False)
+            if self._cancelled:
+                return
             self.finished.emit(content, reasoning, list(self._search_sources))
         except urllib.error.HTTPError as e:
             if not self._cancelled:
@@ -1393,6 +1443,9 @@ class ResponsesStreamWorker(_CancelableNetworkWorker):
                         if self._show_search_sources:
                             self._remember_search_source_items(inline_sources)
                             content = parsed_content
+                        self._finish_speech_emotion(content, responses=True)
+                        if self._cancelled:
+                            return
                         self.auto_continue_boundary.emit(
                             content,
                             reasoning,
@@ -1468,6 +1521,9 @@ class ResponsesStreamWorker(_CancelableNetworkWorker):
             if self._show_search_sources:
                 self._remember_search_source_items(inline_sources)
                 content = parsed_content
+            self._finish_speech_emotion(content, responses=True)
+            if self._cancelled:
+                return
             self.finished.emit(content, reasoning, list(self._search_sources))
         except urllib.error.HTTPError as e:
             if self._cancelled:
