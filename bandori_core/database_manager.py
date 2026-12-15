@@ -244,6 +244,16 @@ class DatabaseManager:
     def assign_legacy_chat_history_user(self, user_key: str) -> int:
         return self._invoke("assign_legacy_chat_history_user", locals())
 
+    def get_relationship_context(self, character: str, user_key: str, global_character: str, limit: int = 8) -> dict:
+        return self._invoke("get_relationship_context", locals())
+
+    def apply_memory_extraction(
+        self, character: str, user_key: str, global_character: str,
+        memories: list[dict], outdated: list[str], *,
+        source_message_id: int | None = None, source_group_message_id: int | None = None,
+    ) -> None:
+        self._invoke("apply_memory_extraction", locals())
+
     def get_relationship_state(self, character: str, user_key: str = "") -> dict:
         return self._invoke("get_relationship_state", locals())
 

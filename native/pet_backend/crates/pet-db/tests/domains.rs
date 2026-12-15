@@ -40,3 +40,24 @@ fn chat_memory_and_external_domains() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn extraction_is_atomic_and_character_first() -> Result<()> {
+    let d = Database::open(std::path::Path::new(":memory:"))?;
+    let mut a = json!({"character":"A","global_character":"G","user_key":"U","source_message_id":42,
+        "outdated":[],"memories":[{"content":"old data"},{"scope":"user","content":"old data"}]});
+    d.call("apply_memory_extraction", &a)?;
+    let before = d.call("get_relationship_context", &a)?;
+    assert_eq!(before["global_memories"][0]["source_message_id"], 42);
+    a["outdated"] = json!(["OLD　Data"]);
+    a["memories"] = json!([{"content":"replacement"},{"content":""}]);
+    assert!(d.call("apply_memory_extraction", &a).is_err());
+    assert_eq!(d.call("get_relationship_context", &a)?, before);
+    a["memories"] = json!([{"content":"replacement"}]);
+    d.call("apply_memory_extraction", &a)?;
+    let after = d.call("get_relationship_context", &a)?;
+    assert_eq!(after["global_memories"], before["global_memories"]);
+    assert_eq!(after["memories"].as_array().unwrap().len(), 1);
+    assert_eq!(after["memories"][0]["content"], "replacement");
+    Ok(())
+}

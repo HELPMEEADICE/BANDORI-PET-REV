@@ -161,7 +161,9 @@ fn dispatch(c: &Connection, op: &str, a: &Value) -> Result<Value> {
         | "get_character_album_days" => albums::call(c, op, a),
         "get_chat_history_filter_options" => search::filters(c),
         "search_chat_history" => search::search(c, a),
-        "get_relationship_state"
+        "apply_memory_extraction"
+        | "get_relationship_context"
+        | "get_relationship_state"
         | "upsert_relationship_state"
         | "apply_relationship_delta"
         | "add_character_memory"

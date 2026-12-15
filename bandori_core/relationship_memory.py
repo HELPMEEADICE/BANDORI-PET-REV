@@ -402,28 +402,9 @@ def store_extracted_memories(
     memories = parse_memory_extraction_response(response_text)
     outdated = parse_memory_supersede_response(response_text)
 
-    if outdated:
-        # Match the model's verbatim lines against stored memories in both the
-        # current character's scope and the shared global profile, then delete.
-        index: dict[str, tuple[int, str]] = {}
-        for owner in (character, GLOBAL_MEMORY_CHARACTER):
-            for existing in db.get_character_memories(owner, user_key, limit=100):
-                key = _normalize_memory_match_key(existing.get("content", ""))
-                if key and key not in index:
-                    index[key] = (existing.get("id", 0), owner)
-        for line in outdated:
-            hit = index.get(_normalize_memory_match_key(line))
-            if hit and hit[0]:
-                db.delete_character_memory(hit[0], hit[1], user_key)
-
-    for memory in memories:
-        owner = GLOBAL_MEMORY_CHARACTER if memory["scope"] == "user" else character
-        db.add_character_memory(
-            owner,
-            user_key,
-            memory["kind"],
-            memory["content"],
-            memory["importance"],
+    if memories or outdated:
+        db.apply_memory_extraction(
+            character, user_key, GLOBAL_MEMORY_CHARACTER, memories, outdated,
             source_message_id=source_message_id,
             source_group_message_id=source_group_message_id,
         )
@@ -503,9 +484,10 @@ def analyze_interaction(user_text: str, actions: list[str] | None = None) -> dic
 
 
 def build_relationship_context(db, character: str, user_key: str, display_name: str = "") -> str:
-    state = db.get_relationship_state(character, user_key)
-    memories = db.get_character_memories(character, user_key, limit=8)
-    global_memories = db.get_character_memories(GLOBAL_MEMORY_CHARACTER, user_key, limit=8)
+    snapshot = db.get_relationship_context(character, user_key, GLOBAL_MEMORY_CHARACTER)
+    state = snapshot["state"]
+    memories = snapshot["memories"]
+    global_memories = snapshot["global_memories"]
     user_label = display_name or display_user_name(user_key) or _tr("Relationship.default_user", "当前用户")
     lines = [
         _tr("Relationship.context_title", "【长期记忆与关系状态】"),

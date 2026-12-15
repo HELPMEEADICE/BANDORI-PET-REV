@@ -216,8 +216,77 @@ pub fn memories(c: &Connection, a: &Value, by_kind: bool) -> Result<Value> {
     Ok(json!(query(c,&format!("SELECT {MEMORY} FROM character_memories WHERE character=? AND user_key=?{filter} ORDER BY {order} LIMIT ?"),&p)?.into_iter().map(memory_row).collect::<Vec<_>>()))
 }
 
+fn match_key(text: &str) -> String {
+    // Python re's Unicode whitespace also includes these four separators.
+    text.replace(
+        |ch: char| ch.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&ch),
+        "",
+    )
+    .to_lowercase()
+}
+
+// Database::call wraps apply_* in one IMMEDIATE transaction.
+fn apply_extraction(c: &Connection, a: &Value) -> Result<Value> {
+    let outdated = a["outdated"]
+        .as_array()
+        .ok_or_else(|| Error::Invalid("expected outdated array".into()))?;
+    let incoming = a["memories"]
+        .as_array()
+        .ok_or_else(|| Error::Invalid("expected memories array".into()))?;
+    let mut wanted: std::collections::HashSet<_> = outdated
+        .iter()
+        .filter_map(Value::as_str)
+        .map(match_key)
+        .filter(|k| !k.is_empty())
+        .collect();
+    // Preserve the first match in rank order, preferring the character over the global profile.
+    for owner in [&a["character"], &a["global_character"]] {
+        if wanted.is_empty() {
+            break;
+        }
+        let args = json!({"character":owner,"user_key":user(a),"limit":100});
+        if let Value::Array(rows) = memories(c, &args, false)? {
+            for row in rows {
+                if wanted.remove(&match_key(&string(&row, "content"))) {
+                    exec(
+                        c,
+                        "DELETE FROM character_memories WHERE id=? AND character=? AND user_key=?",
+                        &[row["id"].clone(), owner.clone(), json!(user(a))],
+                    )?;
+                }
+            }
+        }
+    }
+    for item in incoming {
+        if trim(item, "content").is_empty() {
+            return Err(Error::Invalid("empty extracted memory".into()));
+        }
+        let mut entry = item.clone();
+        entry["character"] = if item["scope"] == "user" {
+            a["global_character"].clone()
+        } else {
+            a["character"].clone()
+        };
+        for key in ["user_key", "source_message_id", "source_group_message_id"] {
+            entry[key] = a[key].clone();
+        }
+        add(c, &entry, false)?;
+    }
+    Ok(Value::Null)
+}
+
 pub fn call(c: &Connection, op: &str, a: &Value) -> Result<Value> {
     match op {
+        "apply_memory_extraction" => apply_extraction(c, a),
+        "get_relationship_context" => {
+            let mut global = a.clone();
+            global["character"] = a["global_character"].clone();
+            Ok(json!({
+                "state":state(c,a)?,
+                "memories":memories(c,a,false)?,
+                "global_memories":memories(c,&global,false)?
+            }))
+        }
         "get_relationship_state" => state(c, a),
         "upsert_relationship_state" | "apply_relationship_delta" => {
             change_state(c, a, op == "apply_relationship_delta")
