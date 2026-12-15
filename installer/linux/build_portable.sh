@@ -77,6 +77,10 @@ required_resources=(
     libpet_assets.so
     .bandoripet-managed-files
     audio_reference
+    revue_starlight_audio_reference
+    revue_starlight_characters
+    revue_starlight_band.json
+    revue_starlight_outfit.json
     band.json
     band_logo
     characters

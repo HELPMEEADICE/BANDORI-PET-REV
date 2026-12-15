@@ -6,6 +6,7 @@ import urllib.parse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from settings_window.constants import *
+from bandori_models.collections_data import is_revue, model_package_path
 from bandori_live2d.click_motion_presets import (
     BUILTIN_PROFILE_NAMES,
     builtin_click_motion_profiles,
@@ -152,9 +153,14 @@ class ModelPackageDownloadWorker(QThread):
         self.finished.emit({"downloaded": downloaded, "failed": failed})
 
     def _download_one(self, package_key: str):
-        url = f"{MODEL_PACKAGE_BASE_URL}/{urllib.parse.quote(package_key, safe='')}.zst"
-        target = self._models_dir / f"{package_key}.zst"
-        part = self._models_dir / f"{package_key}.zst.part"
+        target = model_package_path(self._models_dir, package_key)
+        filename = urllib.parse.quote(target.name, safe="")
+        if is_revue(package_key):
+            url = f"{REVUE_PACKAGE_BASE_URL}/{filename}?view=false"
+        else:
+            url = f"{MODEL_PACKAGE_BASE_URL}/{filename}"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        part = target.with_suffix(".zst.part")
         if self._cancelled():
             self._remove_partial_file(part)
             return "cancelled"
@@ -196,6 +202,9 @@ class ModelPackageDownloadWorker(QThread):
                 raise RuntimeError(
                     f"incomplete response: expected {length} bytes, got {downloaded_size}"
                 )
+            with part.open("rb") as package:
+                if package.read(4) != bytes.fromhex("28 b5 2f fd"):
+                    raise RuntimeError(f"Invalid Zstandard package: {filename}")
             part.replace(target)
             installed = True
             return "downloaded"

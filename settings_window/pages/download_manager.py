@@ -1,4 +1,5 @@
 from pathlib import Path
+from bandori_models.collections_data import REVUE_PACKS, catalog as read_catalog, model_key, model_package_path
 
 from settings_window.constants import *
 from settings_window.workers import ModelPackageDownloadWorker
@@ -32,6 +33,7 @@ def discover_download_model_sources(
                 character = entry.name
             else:
                 continue
+            character = model_key(entry.parent, character)
             if not character:
                 continue
             source = sources.setdefault(character, {'archives': [], 'folders': []})
@@ -176,11 +178,7 @@ class DownloadManagementPageMixin:
 
     def _download_manager_catalog(self) -> dict[str, dict]:
         catalog = {}
-        try:
-            data = json.loads(OUTFIT_JSON.read_text(encoding='utf-8'))
-            characters = data.get('characters', {})
-        except (OSError, json.JSONDecodeError, ValueError):
-            characters = {}
+        characters = read_catalog(OUTFIT_JSON, "characters")
         if isinstance(characters, dict):
             for character, info in characters.items():
                 key = str(character or '').strip()
@@ -204,11 +202,7 @@ class DownloadManagementPageMixin:
 
     @staticmethod
     def _download_manager_band_data() -> list[dict]:
-        try:
-            data = json.loads(BAND_JSON.read_text(encoding='utf-8'))
-            bands = data.get('bands', [])
-        except (OSError, json.JSONDecodeError, ValueError):
-            bands = []
+        bands = read_catalog(BAND_JSON, "bands")
         return [band for band in bands if isinstance(band, dict)]
 
     def _download_manager_entries(self, sources: dict[str, dict]) -> list[dict]:
@@ -231,18 +225,29 @@ class DownloadManagementPageMixin:
             })
         return entries
 
-    def _group_download_manager_entries(self, entries: list[dict]) -> list[tuple[str, list[dict]]]:
+    def _order_download_collections(self):
+        # Both catalogs share a scan. Move whole sections, keeping live downloads intact.
+        sections = getattr(self, "_download_sections", {})
+        first = sections.get("revue" if self._revue else "bandori")
+        if first is not None and self._download_manager_list_layout.indexOf(first) > 0:
+            self._download_manager_list_layout.insertWidget(0, first)
+
+    def _group_download_manager_entries(self, entries: list[dict]) -> list[tuple[str, str, list[dict]]]:
         by_character = {entry['character']: entry for entry in entries}
         grouped = []
         assigned = set()
-        for band in self._download_manager_band_data():
+        bands = self._download_manager_band_data()
+        if getattr(self, "_revue", False):
+            bands.sort(key=lambda band: not band.get("id", "").startswith("rs_school_"))
+        for band in bands:
             characters = [
                 by_character[character]
                 for character in band.get('characters', [])
                 if character in by_character
             ]
             if characters:
-                grouped.append((str(band.get('display') or band.get('id') or ''), characters))
+                section = "revue" if band.get("id", "").startswith("rs_school_") else "bandori"
+                grouped.append((section, str(band.get('display') or band.get('id') or ''), characters))
                 assigned.update(entry['character'] for entry in characters)
         remaining = sorted(
             (entry for entry in entries if entry['character'] not in assigned),
@@ -250,6 +255,7 @@ class DownloadManagementPageMixin:
         )
         if remaining:
             grouped.append((
+                "custom",
                 _tr('ModelManager.custom_models_band', default='自定义模型'),
                 remaining,
             ))
@@ -293,6 +299,16 @@ class DownloadManagementPageMixin:
             self._download_manager_entries(sources)
         )
 
+    def _update_download_manager_summary(self):
+        entries = self._download_manager_entries_snapshot
+        downloaded = sum(bool(entry['archives'] or entry['folders']) for entry in entries)
+        self._download_manager_summary.setText(_tr(
+            'SettingsWindow.download_management_summary',
+            default='已下载 {downloaded}/{total} 个模型记录',
+            downloaded=downloaded,
+            total=len(entries),
+        ))
+
     def _populate_download_management_page(self, entries: list[dict]):
         self._download_manager_render_generation += 1
         generation = self._download_manager_render_generation
@@ -304,18 +320,22 @@ class DownloadManagementPageMixin:
         self._download_manager_action_buttons = {}
         self._download_manager_rows = {}
 
-        downloaded = sum(bool(entry['archives'] or entry['folders']) for entry in entries)
-        self._download_manager_summary.setText(_tr(
-            'SettingsWindow.download_management_summary',
-            default='已下载 {downloaded}/{total} 个模型记录',
-            downloaded=downloaded,
-            total=len(entries),
-        ))
+        self._download_manager_entries_snapshot = entries
+        self._update_download_manager_summary()
         render_queue = []
-        for band_name, band_entries in self._group_download_manager_entries(entries):
-            render_queue.append(('band', band_name))
+        self._download_sections = {}
+        for section, band_name, band_entries in self._group_download_manager_entries(entries):
+            if section not in self._download_sections:
+                container = QWidget(self._download_manager_list)
+                layout = QVBoxLayout(container)
+                layout.setContentsMargins(0, 0, 0, 0)
+                layout.setSpacing(12)
+                self._download_sections[section] = container
+                self._download_manager_list_layout.addWidget(container)
+            container = self._download_sections[section]
+            render_queue.append((container, 'band', band_name))
             for entry in band_entries:
-                render_queue.append(('entry', entry))
+                render_queue.append((container, 'entry', entry))
         self._download_manager_render_queue = render_queue
         QTimer.singleShot(
             0,
@@ -328,15 +348,11 @@ class DownloadManagementPageMixin:
         queue = self._download_manager_render_queue
         batch = queue[:6]
         del queue[:6]
-        for kind, value in batch:
+        for container, kind, value in batch:
             if kind == 'band':
-                self._download_manager_list_layout.addWidget(
-                    SubtitleLabel(value, self._download_manager_list)
-                )
+                container.layout().addWidget(SubtitleLabel(value, container))
             else:
-                self._download_manager_list_layout.addWidget(
-                    self._create_download_manager_card(value)
-                )
+                container.layout().addWidget(self._create_download_manager_card(value, container))
         if queue:
             QTimer.singleShot(
                 0,
@@ -353,8 +369,8 @@ class DownloadManagementPageMixin:
         for row in getattr(self, '_download_manager_rows', {}).values():
             self._style_download_manager_badge(row['badge'], row['entry'])
 
-    def _create_download_manager_card(self, entry: dict) -> QWidget:
-        card = CardWidget(self._download_manager_list)
+    def _create_download_manager_card(self, entry: dict, parent: QWidget) -> QWidget:
+        card = CardWidget(parent)
         card.setObjectName('downloadManagerCard')
         layout = QVBoxLayout(card)
         layout.setContentsMargins(16, 12, 16, 12)
@@ -400,8 +416,8 @@ class DownloadManagementPageMixin:
             )
             button.setFixedHeight(34)
             button.clicked.connect(
-                lambda checked=False, character=entry['character'], force=is_update:
-                self._start_download_manager_package(character, force)
+                lambda checked=False, item=entry:
+                self._start_download_manager_package(item['character'], bool(item['archives']))
             )
             self._download_manager_action_buttons[entry['character']] = button
             row.addWidget(button)
@@ -442,12 +458,12 @@ class DownloadManagementPageMixin:
                 'SettingsWindow.download_management_record_detail',
                 default='尚未下载，已有模型记录',
             ))
-        return f"{entry['character']} · {' · '.join(descriptions)}"
+        name = REVUE_PACKS.get(entry['character'], entry['character'])
+        return f"{name} · {' · '.join(descriptions)}"
 
-    @staticmethod
-    def _download_manager_action(entry: dict) -> str:
+    def _download_manager_action(self, entry: dict) -> str:
         if entry['archives']:
-            return 'update'
+            return "update"
         if entry['catalogued'] and not entry['folders']:
             return 'download'
         return ''
@@ -623,7 +639,7 @@ class DownloadManagementPageMixin:
         if not row:
             return
         entry = row['entry']
-        archive = MODELS_DIR / f'{character}.zst'
+        archive = model_package_path(MODELS_DIR, character)
         entry['archives'] = [archive] if archive.exists() else entry['archives']
         if archive.exists():
             try:
@@ -631,6 +647,7 @@ class DownloadManagementPageMixin:
             except OSError:
                 pass
         entry['catalogued'] = True
+        self._update_download_manager_summary()
         row['detail'].setText(self._download_manager_entry_detail(entry))
         row['badge'].setText(self._download_manager_source_label(entry))
         self._style_download_manager_badge(row['badge'], entry)

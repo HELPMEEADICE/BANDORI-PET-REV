@@ -68,11 +68,16 @@ pub struct ModelInfo {
 }
 
 impl ModelInfo {
-    /// First motion group that looks like an idle loop, else the first group.
+    /// Prefer an idle loop, then the Re LIVE neutral pose, then the first group.
     pub fn default_motion_group(&self) -> Option<&str> {
         self.motion_groups
             .iter()
             .find(|group| group.to_ascii_lowercase().contains("idle"))
+            .or_else(|| {
+                self.motion_groups
+                    .iter()
+                    .find(|group| group.as_str() == "Normal1")
+            })
             .or_else(|| self.motion_groups.first())
             .map(String::as_str)
     }
@@ -217,8 +222,8 @@ impl ModelHandle {
         }
     }
 
-    /// Plays a resting group, forcing MOC3 motions to loop. Other formats retain
-    /// their native playback semantics.
+    /// Restores the neutral pose for Re LIVE or loops a regular MOC3 resting
+    /// motion. Other formats retain their native playback semantics.
     pub fn play_rest_motion(&mut self, group: &str) -> bool {
         match self {
             ModelHandle::Moc3(adapter) => adapter.play_rest_motion(group),

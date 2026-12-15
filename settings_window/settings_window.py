@@ -1,4 +1,10 @@
 import time
+from bandori_models.collections_data import (
+    REVUE_MODELS, REVUE_PACKS, is_revue, revue_theme_enabled,
+)
+from settings_window.collection_reveal import CollectionReveal
+from settings_window.motion import can_animate, fade_in, stagger_in
+from bandori_ui.collection_icon import collection_icon
 
 
 _DETAIL_IMAGE_PIXMAP_CACHE_LIMIT = 8
@@ -114,6 +120,10 @@ class SettingsWindow(
         self._show_launch = show_launch
         self._start_on_costumes = start_on_costumes
         self._first_run_wizard = bool(first_run_wizard)
+        self._revue = not first_run_wizard and revue_theme_enabled(self._cfg, self._current_char)
+        if start_on_costumes and not first_run_wizard:
+            self._revue = is_revue(self._current_char)
+        self._reveal = None
         self._wizard_step = 0
         self._wizard_step_labels: list[BodyLabel] = []
         self._model_download_worker = None
@@ -237,6 +247,9 @@ class SettingsWindow(
 
         self._launched = False
         self._init_ui()
+        if not first_run_wizard:
+            self._style_collection()
+            self._connect_theme_changed(self._style_collection)
         QApplication.instance().installEventFilter(self)
 
         if self._current_costume:
@@ -629,10 +642,14 @@ class SettingsWindow(
         QTimer.singleShot(0, self, self._refresh_visible_model_detail_image)
         if not hasattr(self, '_entrance_done'):
             self._entrance_done = True
-            QTimer.singleShot(80, self, self._play_entrance)
-            QTimer.singleShot(120, self, lambda: self._animate_indicator(self._current_page))
+            if can_animate(self):
+                self._play_entrance()
+            QTimer.singleShot(0, self, lambda: self._animate_indicator(self._current_page))
 
     def hideEvent(self, event):
+        for animation in (getattr(self, "_indicator_anim", None), getattr(self, "_entrance_anim", None)):
+            if animation is not None and animation.state() == QPropertyAnimation.State.Running:
+                animation.setCurrentTime(animation.duration())
         self._model_detail_suspended = True
         self._model_detail_image_request_id += 1
         self._model_detail_metadata_request_id += 1
@@ -651,28 +668,12 @@ class SettingsWindow(
         # a graphics effect. The portrait can arrive while the first frame is
         # fading in; an ancestor effect can leave its backing store blank until
         # the character page is hidden and shown again.
-        self.setWindowOpacity(0.0)
-        anim = QPropertyAnimation(self, b"windowOpacity", self)
-        anim.setDuration(280)
+        self._entrance_anim = anim = QPropertyAnimation(self, b"windowOpacity", self)
+        anim.setDuration(220)
         anim.setStartValue(0.0)
         anim.setEndValue(1.0)
         anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         anim.finished.connect(self._refresh_visible_model_detail_image)
-        anim.start()
-
-    @staticmethod
-    def _animate_button_in(btn):
-        if btn is None or not isValid(btn):
-            return
-        effect = QGraphicsOpacityEffect(btn)
-        effect.setOpacity(0.0)
-        btn.setGraphicsEffect(effect)
-        anim = QPropertyAnimation(effect, b"opacity", btn)
-        anim.setDuration(200)
-        anim.setStartValue(0.0)
-        anim.setEndValue(1.0)
-        anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        anim.finished.connect(lambda: btn.setGraphicsEffect(None) if isValid(btn) else None)
         anim.start()
 
     def _retire_settings_worker(self, worker):
@@ -744,6 +745,8 @@ class SettingsWindow(
 
     def _apply_theme_bg(self, w: QWidget):
         bg = _BG_DARK if isDarkTheme() else _BG_LIGHT
+        if self._revue:
+            bg = "#161b30" if isDarkTheme() else "#f4f6ff"
         pal = w.palette()
         pal.setColor(QPalette.ColorRole.Window, QColor(bg))
         w.setPalette(pal)
@@ -1123,6 +1126,8 @@ class SettingsWindow(
     def _available_model_count(self) -> int:
         count = 0
         for character in self._model_manager.characters:
+            if is_revue(character):
+                continue
             for costume in self._model_manager.get_costumes(character):
                 costume_id = costume.get("id", "")
                 if costume_id and self._model_manager.get_model_json_path(character, costume_id):
@@ -1156,12 +1161,17 @@ class SettingsWindow(
         return {
             character
             for character in self._model_manager.characters
-            if self._model_manager.get_costumes(character)
+            if not is_revue(character) and self._model_manager.get_costumes(character)
         }
 
     def _missing_model_package_keys(self) -> list[str]:
         installed = self._installed_model_package_keys()
         return [key for key in self._expected_model_package_keys() if key not in installed]
+
+    def _open_revue_folder(self):
+        folder = MODELS_DIR.with_name(REVUE_MODELS)
+        folder.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder.resolve())))
 
     def _open_models_dir(self):
         MODELS_DIR.mkdir(parents=True, exist_ok=True)
@@ -1514,6 +1524,9 @@ class SettingsWindow(
         dark = isDarkTheme()
         sidebar_bg = "#181818" if dark else "#f5f6f8"
         sidebar_border = "#404040" if dark else "#d5d5d5"
+        if self._revue:
+            sidebar_bg = "#101428" if dark else "#e7ecfc"
+            sidebar_border = "#343f61" if dark else "#cbd4f1"
         self._sidebar.setStyleSheet(f"""
             #sidebar {{
                 background: {sidebar_bg};
@@ -1569,15 +1582,15 @@ class SettingsWindow(
         brand_row = QHBoxLayout()
         brand_row.setContentsMargins(10, 4, 4, 10)
         brand_row.setSpacing(8)
-        icon_path = _app_icon_path()
-        if icon_path:
-            icon_label = QLabel(sidebar)
-            icon_label.setFixedSize(24, 24)
-            icon_label.setPixmap(QIcon(icon_path).pixmap(24, 24))
-            brand_row.addWidget(icon_label)
-        title = StrongBodyLabel(_tr("SettingsWindow.nav_title"), sidebar)
-        title.setMinimumWidth(0)
-        brand_row.addWidget(title, 1)
+        self._brand = QToolButton(sidebar)
+        self._brand.setFixedSize(24, 24)
+        self._brand.setIconSize(QSize(24, 24))
+        self._brand.setAutoRaise(True)
+        self._brand.setStyleSheet("QToolButton { background: transparent; border: none; padding: 0; }")
+        self._brand.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._brand.clicked.connect(lambda: self._toggle_collection())
+        brand_row.addWidget(self._brand)
+        brand_row.addWidget(StrongBodyLabel(_tr("SettingsWindow.nav_title"), sidebar), 1)
         layout.addLayout(brand_row)
 
         nav_scroll = ScrollArea(sidebar)
@@ -1777,6 +1790,8 @@ class SettingsWindow(
         nav_layout.addWidget(btn_plugins)
 
         nav_layout.addStretch()
+        self._sidebar_nav_scroll = nav_scroll
+        self._sidebar_nav_content = nav_content
         nav_scroll.setWidget(nav_content)
         nav_scroll.verticalScrollBar().valueChanged.connect(
             lambda _value: self._position_nav_indicator(self._current_page)
@@ -1806,8 +1821,64 @@ class SettingsWindow(
             border-radius: 2px;
         """)
         self._nav_indicator.hide()
+        self._indicator_anim = QPropertyAnimation(self._nav_indicator, b"pos", sidebar)
+        self._indicator_anim.setDuration(220)
+        self._indicator_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
 
         return sidebar
+
+    def _update_window_brand(self):
+        # The About page identifies the host application in either collection.
+        revue = self._revue and self._current_page != "about"
+        if hasattr(self, "_brand"):
+            self._brand.setIcon(collection_icon(revue, dark=isDarkTheme()))
+        self.setWindowIcon(collection_icon(revue))
+        self.setWindowTitle(_tr("SettingsWindow.revue_title" if revue else "SettingsWindow.title"))
+
+    def _style_collection(self):
+        from qfluentwidgets import setThemeColor
+
+        dark = isDarkTheme()
+        color = ("#ffbd57" if dark else "#b52739") if self._revue else accent_color(dark)
+        setThemeColor(color, save=False, lazy=True)
+        self._update_window_brand()
+        other = "BanG Dream!" if self._revue else "Revue Starlight"
+        self._brand.setToolTip(other)
+        self._brand.setAccessibleName(other)
+        self._nav_buttons["characters"]._accent = QColor(color)
+        self._nav_buttons["characters"].update()
+        self._nav_indicator.setStyleSheet(f"background: {color}; border-radius: 2px;")
+        self._import_custom_btn.setVisible(not self._revue)
+        self._revue_folder.setVisible(self._revue)
+        self._revue_download.setVisible(self._revue)
+        self._selection_back_btn.setText(_tr(
+            "SettingsWindow.revue_back" if self._revue else "SettingsWindow.band_back"
+        ))
+        self._character_search.setPlaceholderText(_tr(
+            "SettingsWindow.revue_search" if self._revue else "SettingsWindow.character_search_placeholder"
+        ))
+        self._update_all_theme_bgs()
+        self._update_sidebar_style()
+        self._update_switch_button_style()
+        self._update_side_panel_style()
+        self._refresh_model_list()
+
+    def _toggle_collection(self):
+        if self._reveal is not None and isValid(self._reveal):
+            return
+        self._hide_costume_preview()
+        snapshot = self.grab()
+        origin = self._brand.mapTo(self, self._brand.rect().center())
+        self._revue = not self._revue
+        self._style_collection()
+        self.settings_changed.emit({"revue_theme": self._revue})
+        self._order_download_collections()
+        if self._selecting_model and self._current_page in ("characters", "costumes"):
+            self._selected_band = ""
+            self._character_search.clear()
+            self._character_filter_combo.setCurrentIndex(0)
+            self._enter_model_selection()
+        self._reveal = CollectionReveal(self, origin, snapshot)
 
     def _on_nav_selected(self, nav_key: str):
         page = self._ensure_page(nav_key)
@@ -1841,7 +1912,10 @@ class SettingsWindow(
                 self._refresh_download_management_page()
             elif nav_key == "plugins":
                 self._refresh_plugins_page()
+        if nav_key != self._current_page:
+            fade_in(page.findChild(TitleLabel))
         self._current_page = nav_key
+        self._update_window_brand()
         self._animate_indicator(nav_key)
 
     def _activate_char_page_for_model_list(self):
@@ -1856,6 +1930,7 @@ class SettingsWindow(
         self._costume_page.hide()
         self._char_page.show()
         self._current_page = "characters"
+        self._update_window_brand()
         self._animate_indicator("characters")
 
     def _animate_indicator(self, nav_key: str):
@@ -1866,32 +1941,18 @@ class SettingsWindow(
         target = self._nav_indicator_geometry(nav_key)
         if target is None:
             return
-        target_x = target.x()
-        target_y = target.y()
-
-        if not self._nav_indicator.isVisible():
-            self._nav_indicator.move(target_x, target_y)
-            self._nav_indicator.show()
-            effect = QGraphicsOpacityEffect(self._nav_indicator)
-            effect.setOpacity(0.0)
-            self._nav_indicator.setGraphicsEffect(effect)
-            anim = QPropertyAnimation(effect, b"opacity", self._nav_indicator)
-            anim.setDuration(200)
-            anim.setStartValue(0.0)
-            anim.setEndValue(1.0)
-            anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-            anim.finished.connect(lambda: self._nav_indicator.setGraphicsEffect(None))
-            anim.start()
-            return
-
-        if hasattr(self, '_indicator_anim') and self._indicator_anim:
-            self._indicator_anim.stop()
-        self._indicator_anim = QPropertyAnimation(self._nav_indicator, b"geometry")
-        self._indicator_anim.setDuration(300)
-        self._indicator_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self._indicator_anim.setStartValue(self._nav_indicator.geometry())
-        self._indicator_anim.setEndValue(target)
-        self._indicator_anim.start()
+        self._indicator_anim.stop()
+        indicator = self._nav_indicator
+        if not indicator.isVisible():
+            indicator.move(target.topLeft())
+            indicator.show()
+            fade_in(indicator)
+        elif not can_animate(btn):
+            indicator.move(target.topLeft())
+        elif indicator.pos() != target.topLeft():
+            self._indicator_anim.setStartValue(indicator.pos())
+            self._indicator_anim.setEndValue(target.topLeft())
+            self._indicator_anim.start()
 
     def _nav_indicator_geometry(self, nav_key: str) -> QRect | None:
         btn = self._nav_buttons.get(nav_key)
@@ -1909,6 +1970,7 @@ class SettingsWindow(
     def _position_nav_indicator(self, nav_key: str):
         if not hasattr(self, "_nav_indicator"):
             return
+        self._indicator_anim.stop()
         target = self._nav_indicator_geometry(nav_key)
         if target is None:
             self._nav_indicator.hide()
@@ -1969,6 +2031,18 @@ class SettingsWindow(
         self._import_custom_btn.setFixedHeight(36)
         self._import_custom_btn.clicked.connect(self._import_custom_model)
         character_tools.addWidget(self._import_custom_btn)
+        self._revue_download = PushButton(FluentIcon.DOWNLOAD, _tr("SettingsWindow.nav_download_management"), page)
+        self._revue_download.clicked.connect(lambda: self._on_nav_selected("download_management"))
+        self._revue_download.hide()
+        character_tools.addWidget(self._revue_download)
+        self._revue_folder = QToolButton(page)
+        self._revue_folder.setIcon(FluentIcon.FOLDER.icon())
+        self._revue_folder.setFixedSize(36, 36)
+        self._revue_folder.setToolTip(_tr("SettingsWindow.revue_folder"))
+        self._revue_folder.setAccessibleName(_tr("SettingsWindow.revue_folder"))
+        self._revue_folder.clicked.connect(self._open_revue_folder)
+        self._revue_folder.hide()
+        character_tools.addWidget(self._revue_folder)
         layout.addWidget(self._character_tools_widget)
 
         scroll = ScrollArea()
@@ -2015,7 +2089,7 @@ class SettingsWindow(
         card_layout.setContentsMargins(card_h_margin, 22, card_h_margin, 22)
         card_layout.setSpacing(12)
 
-        self._detail_image = QLabel(self._detail_card)
+        self._detail_image = PortraitLabel(self._detail_card)
         self._detail_image.setFixedSize(self._detail_card.width() - card_h_margin * 2, 260)
         self._detail_image.setAlignment(Qt.AlignmentFlag.AlignCenter)
         card_layout.addWidget(self._detail_image, 0, Qt.AlignmentFlag.AlignHCenter)
@@ -2218,6 +2292,9 @@ class SettingsWindow(
         dark = isDarkTheme()
         card_bg = "#252525" if dark else "#ffffff"
         card_border = "#3a3a3a" if dark else "#e5e7eb"
+        if self._revue:
+            card_bg = "#222b46" if dark else "#ffffff"
+            card_border = "#425070" if dark else "#cbd4f1"
         hint_color = "#a7b0bf" if dark else "#687385"
         self._detail_card.setStyleSheet(f"""
             CardWidget {{
@@ -2241,17 +2318,22 @@ class SettingsWindow(
         self._detail_click_motion_label.setStyleSheet(f"color: {hint_color};")
         self._detail_click_motion_hint.setStyleSheet(f"color: {hint_color};")
         self._detail_click_motion_scope_label.setStyleSheet(f"color: {hint_color};")
+        base = BANDORI_PRIMARY_DARK if dark else BANDORI_PRIMARY
+        hover = BANDORI_PRIMARY_DARK_HOVER if dark else BANDORI_PRIMARY_HOVER
+        pressed = BANDORI_PRIMARY_DARK_PRESSED if dark else BANDORI_PRIMARY_PRESSED
+        if self._revue:
+            base, hover, pressed = "#cb3048", "#e24458", "#a81e37"
         self._switch_model_btn.setStyleSheet(f"""
             QPushButton {{
                 color: #ffffff;
-                background: {BANDORI_PRIMARY if not dark else BANDORI_PRIMARY_DARK};
-                border: 1px solid {accent_color(dark)};
+                background: {base};
+                border: 1px solid {base};
                 border-radius: 66px;
                 font-size: 18px;
                 font-weight: 700;
             }}
-            QPushButton:hover {{ background: {BANDORI_PRIMARY_HOVER if not dark else BANDORI_PRIMARY_DARK_HOVER}; }}
-            QPushButton:pressed {{ background: {BANDORI_PRIMARY_PRESSED if not dark else BANDORI_PRIMARY_DARK_PRESSED}; }}
+            QPushButton:hover {{ background: {hover}; }}
+            QPushButton:pressed {{ background: {pressed}; }}
         """)
         self._detail_action_scroll.setStyleSheet(f"""
             #modelDetailActionScroll {{
@@ -2302,12 +2384,15 @@ class SettingsWindow(
             self._detail_format_badge.raise_()
         self._detail_name.setText(display)
         self._detail_costume.setText(_tr("SettingsWindow.detail_costume", costume=costume_name))
-        self._detail_band.setText(_tr("SettingsWindow.detail_band", band=band_name) if band_name else "")
+        if band_name and not is_revue(character):
+            band_name = _tr("SettingsWindow.detail_band", band=band_name)
+        self._detail_band.setText(band_name)
         self._set_model_detail_metadata_loading()
         self._queue_model_detail_metadata_load(item)
 
         self._detail_image.clear()
         self._detail_image.setText(display)
+        self._portrait_retry_available = True
         self._queue_model_detail_image_load(character)
 
     def _load_detail_character_pixmap(self, character: str):
@@ -2401,6 +2486,10 @@ class SettingsWindow(
 
         pixmap = QPixmap.fromImage(result["image"])
         pixmap = pixmap if not pixmap.isNull() else None
+        if pixmap is None and self._portrait_retry_available:
+            self._portrait_retry_available = False
+            QTimer.singleShot(180, self, lambda: self._refresh_visible_model_detail_image()
+                              if request_id == self._model_detail_image_request_id else None)
         self._cache_detail_character_pixmap(character, pixmap)
         self._show_model_detail_pixmap(character, pixmap)
 
@@ -2580,7 +2669,7 @@ class SettingsWindow(
         display = self._model_manager.get_display_name(character)
         band_id = self._model_manager.get_character_band(character)
         band = self._model_manager.get_band_display_name(band_id) if band_id else ""
-        haystack = " ".join([character, display, band]).lower()
+        haystack = " ".join([character, display, band, REVUE_PACKS.get(character, "")]).lower()
         return text in haystack
 
     def _filtered_characters(self, characters: list[str]) -> list[str]:
@@ -2612,7 +2701,6 @@ class SettingsWindow(
         col = 0
         row = 0
         cols_per_row = 3
-        card_idx = 0
         for char_key in characters:
             costumes = self._model_manager.get_costumes(char_key)
             if not costumes:
@@ -2632,14 +2720,13 @@ class SettingsWindow(
             card.char_selected.connect(self._on_char_selected)
             card.favorite_toggled.connect(self._set_character_favorite)
             card.delete_requested.connect(self._delete_custom_model)
-            card.animate_in(delay_ms=card_idx * 50)
             self._char_grid.addWidget(card, row, col)
             self._selection_cards.append(card)
             col += 1
-            card_idx += 1
             if col >= cols_per_row:
                 col = 0
                 row += 1
+        stagger_in(self._selection_cards)
 
     def _custom_import_error_message(self, error: CustomModelImportError) -> str:
         return _tr(f"SettingsWindow.custom_model_err_{error.code}", **error.params)
@@ -2735,6 +2822,8 @@ class SettingsWindow(
             self._model_manager.get_band_characters(band_id)
             if band_id else list(self._model_manager.characters)
         )
+        source_characters = [c for c in source_characters
+                             if is_revue(c) == self._revue and self._model_manager.get_costumes(c)]
         characters = self._filtered_characters(source_characters)
         self._selection_title.setText(_tr("SettingsWindow.char_title"))
         if band_id:
@@ -2771,7 +2860,7 @@ class SettingsWindow(
         card_idx = 0
         for band in self._model_manager.bands:
             characters = band.get("characters", [])
-            if not characters:
+            if not characters or is_revue(characters[0]) != self._revue:
                 continue
             card = BandCard(
                 band.get("id", ""), band.get("display", ""),
@@ -2780,7 +2869,6 @@ class SettingsWindow(
                 self._selection_grid_widget
             )
             card.band_selected.connect(self._on_band_selected)
-            card.animate_in(delay_ms=card_idx * 80)
             self._char_grid.addWidget(card, row, col)
             self._selection_cards.append(card)
             col += 1
@@ -2788,6 +2876,12 @@ class SettingsWindow(
             if col >= cols_per_row:
                 col = 0
                 row += 1
+        stagger_in(self._selection_cards)
+
+        if self._revue:
+            self._selection_title.setText("Revue Starlight")
+            self._selection_subtitle.setText(_tr("SettingsWindow.revue_school") if card_idx
+                                             else _tr("SettingsWindow.revue_download"))
 
     def _populate_characters(self, band_id: str):
         self._populate_character_results(band_id)
@@ -2851,6 +2945,8 @@ class SettingsWindow(
         return page
 
     def _on_char_selected(self, char_key: str):
+        if is_revue(char_key) != self._revue:
+            return
         self._selecting_model = True
         self._current_char = char_key
         self._remember_character(char_key)
@@ -2879,7 +2975,11 @@ class SettingsWindow(
             stacked_page.hide()
         for key, btn in self._nav_buttons.items():
             btn.setChecked(key == "characters")
-        self._on_char_selected(char_key)
+        if is_revue(char_key) != self._revue:
+            self._enter_model_selection()
+        else:
+            self._on_char_selected(char_key)
+        self._update_window_brand()
         self._animate_indicator("characters")
         self.showNormal()
         self.raise_()
@@ -2941,7 +3041,7 @@ class SettingsWindow(
             self._costume_empty_label = None
 
         costumes = self._filtered_costumes(char_key, self._model_manager.get_costumes(char_key))
-        for idx, costume in enumerate(costumes):
+        for costume in costumes:
             cid = costume["id"]
             cname = costume.get("_display_name") or self._model_manager.get_costume_display_name(char_key, cid)
             btn = CostumeItem(
@@ -2956,10 +3056,10 @@ class SettingsWindow(
             btn.preview_toggled.connect(self._toggle_costume_preview)
             btn.preview_cancelled.connect(self._hide_hover_costume_preview)
             btn.favorite_toggled.connect(self._set_costume_favorite)
-            btn.animate_in(delay_ms=idx * 40)
             self._costume_buttons.append(btn)
             self._costume_list.insertWidget(self._costume_list.count() - 1, btn)
 
+        stagger_in(self._costume_buttons)
         if not self._costume_buttons:
             self._costume_empty_label = _wrap_label(BodyLabel(_tr("SettingsWindow.no_costume_results"), self._costume_list_widget))
             self._costume_empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -2979,6 +3079,8 @@ class SettingsWindow(
                     break
 
     def _on_costume_clicked(self, btn: CostumeItem, costume_id: str):
+        if is_revue(self._current_char) != self._revue:
+            return
         for b in self._costume_buttons:
             b.setChecked(False)
         btn.setChecked(True)
@@ -3492,6 +3594,9 @@ class SettingsWindow(
         dark = isDarkTheme()
         bg = "#232125" if dark else "#fff8fb"
         border = "#3b343a" if dark else "#f1d7e1"
+        if self._revue:
+            bg = "#202740" if dark else "#edf1ff"
+            border = "#39476d" if dark else "#cbd4f1"
         title = "#fff6fb" if dark else "#2b2228"
         muted = "#d4c3cc" if dark else "#6a5b63"
         self._model_list_scroll.parentWidget().setStyleSheet(f"""
@@ -3547,6 +3652,7 @@ class SettingsWindow(
         return True
 
     def _refresh_model_list(self):
+        self._model_list_widget.setProperty("revue", self._revue)
         while self._model_list_layout.count():
             item = self._model_list_layout.takeAt(0)
             widget = item.widget() if item else None
@@ -3573,7 +3679,7 @@ class SettingsWindow(
             item = layout.itemAt(index)
             widget = item.widget() if item else None
             if isinstance(widget, ModelListItem):
-                widget.set_current(widget._character == self._selected_list_character)
+                widget.set_current(widget._character == self._selected_list_character, animate=True)
 
     def _select_model_list_item(self, character: str):
         for item in self._configured_models:

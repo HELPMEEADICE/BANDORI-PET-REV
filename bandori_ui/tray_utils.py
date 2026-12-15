@@ -14,7 +14,12 @@ def tray_can_notify(tray) -> bool:
             and tray.isSystemTrayAvailable() and tray.supportsMessages())
 
 
-def load_tray_icon() -> QIcon:
+def load_tray_icon(revue: bool = False) -> QIcon:
+    if revue:
+        from bandori_ui.collection_icon import collection_icon
+        icon = collection_icon(True)
+        if not icon.isNull():
+            return icon
     if sys.platform == "darwin":
         return _macos_status_icon()
 

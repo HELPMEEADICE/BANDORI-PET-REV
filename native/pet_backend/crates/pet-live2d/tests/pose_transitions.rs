@@ -1,6 +1,7 @@
 //! Optional real-asset regression: pose changes must fade instead of snapping.
 //!
-//! Set `BANDORI_PET_TEST_MOC3` to an extracted `.model3.json` to run these.
+//! Set `BANDORI_PET_TEST_MOC3` to a Bandori manifest and `BANDORI_PET_TEST_RELIVE`
+//! to an extracted Re LIVE `model.model3.json` (Karen 1010001).
 //! Smoothness is measured on the drawable meshes, i.e. on what is on screen:
 //! vertex positions are already in clip space, so one step of `1.0` would move a
 //! point across the whole canvas in a single frame. A hard cut between two poses
@@ -225,6 +226,62 @@ fn resting_motions_loop_but_triggered_motions_play_once() {
             model.is_motion_finished(),
             "triggered motion looped: {group}"
         );
+        assert_eq!(model.active_motion_group(), None);
+    }
+}
+
+#[test]
+fn relive_click_returns_to_a_stable_pose_and_accepts_another_click() {
+    let Some(path) = std::env::var_os("BANDORI_PET_TEST_RELIVE") else {
+        eprintln!("skipped: set BANDORI_PET_TEST_RELIVE to a Re LIVE manifest");
+        return;
+    };
+    let mut model = Moc3Adapter::load(&PathBuf::from(path)).unwrap();
+    assert_eq!(model.info().default_motion_group(), Some("Normal1"));
+    let param = |model: &Moc3Adapter, id| model.runtime().runtime().parameter_value(id).unwrap();
+
+    // A user-selected animation still loops until replaced. Returning to
+    // Normal1 must also work when the feedback timeout interrupts a clip.
+    assert!(model.play_rest_motion("Greet1"));
+    for _ in 0..360 {
+        assert!(model.update(FRAME));
+    }
+    assert!(!model.is_motion_finished());
+    assert!(model.play_rest_motion("Normal1"));
+    assert!(model.is_transitioning());
+    assert!(model.is_motion_finished());
+    for _ in 0..30 {
+        assert!(model.update(FRAME));
+    }
+    let arm = param(&model, "ParamLArmA03");
+    assert!(arm.abs() > 1.0, "fell back to the raised-arm rig");
+
+    for click in ["Greet1", "Normal1"] {
+        assert!(model.play_motion(click));
+        assert!(!model.is_motion_finished());
+        for _ in 0..540 {
+            assert!(model.update(FRAME));
+            if model.is_motion_finished() {
+                break;
+            }
+        }
+        assert!(model.is_motion_finished());
+        assert!(model.play_rest_motion("Normal1"));
+        for _ in 0..30 {
+            assert!(model.update(FRAME));
+        }
+        // The arms should stay settled across multiple Normal1 durations
+        // while blinking and gaze tracking remain live.
+        model.set_drag(0.5, 0.0);
+        let mut blinked = false;
+        for _ in 0..420 {
+            assert!(model.update(FRAME));
+            assert!((param(&model, "ParamLArmA03") - arm).abs() < 0.001);
+            blinked |= param(&model, "ParamEyeLOpen") < 0.5;
+        }
+        assert!(blinked);
+        assert!(param(&model, "ParamAngleX") > 1.0);
+        assert!(model.is_motion_finished());
         assert_eq!(model.active_motion_group(), None);
     }
 }

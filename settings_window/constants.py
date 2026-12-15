@@ -171,6 +171,7 @@ from bandori_ui.ui_helpers import AVATAR_EXTENSIONS, FluentContextTextEdit, roun
 
 _BG_LIGHT = "#ffffff"
 _BG_DARK = "#1e1e1e"
+REVUE_PACKAGE_BASE_URL = "https://modelscope.cn/datasets/HELPMEEADICE/Revue-Starlight-Live2D/resolve/master/models"
 MODEL_PACKAGE_BASE_URL = "https://modelscope.cn/datasets/HELPMEEADICE/BanG-Dream-Live2D/resolve/master/models"
 
 _ROLEPLAY_STATUS_COLORS = {

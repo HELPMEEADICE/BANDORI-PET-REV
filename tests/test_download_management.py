@@ -15,10 +15,10 @@ from settings_window.workers import ModelPackageDownloadWorker
 
 
 class _DownloadResponse:
-    headers = {"Content-Length": "3"}
+    headers = {"Content-Length": "7"}
 
     def __init__(self):
-        self._chunks = [b"new", b""]
+        self._chunks = [bytes.fromhex("28 b5 2f fd") + b"new", b""]
 
     def read(self, _size):
         return self._chunks.pop(0)
@@ -199,7 +199,7 @@ class DownloadManagementTests(unittest.TestCase):
             with patch("settings_window.workers.urllib.request.urlopen", return_value=_DownloadResponse()):
                 worker._download_one("kasumi")
 
-            self.assertEqual(b"new", target.read_bytes())
+            self.assertEqual(bytes.fromhex("28 b5 2f fd") + b"new", target.read_bytes())
 
     def test_truncated_download_keeps_existing_zst_package(self):
         with tempfile.TemporaryDirectory() as temp_dir:

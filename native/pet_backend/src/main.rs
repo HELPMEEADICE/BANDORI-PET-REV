@@ -988,6 +988,15 @@ fn main() {
                     return Err(format!("unknown motion: {motion}").into());
                 }
             }
+            // Re LIVE exports use a rigging pose (arms raised) before a motion runs.
+            if option("--motion").is_none()
+                && model.info().default_motion_group() == Some("Normal1")
+                && model.play_rest_motion("Normal1")
+            {
+                for _ in 0..72 {
+                    model.update(1.0 / 120.0);
+                }
+            }
             if let Some(time) = option("--time") {
                 let time: f32 = time.parse()?;
                 if !time.is_finite() || !(0.0..=600.0).contains(&time) {

@@ -245,6 +245,7 @@ BUILTIN_LLM_API_PROFILES = [
 ]
 
 DEFAULTS = {
+    "revue_theme": None,
     "character": "",
     "costume": "",
     OUTFIT_DESCRIPTIONS_KEY: {},

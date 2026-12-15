@@ -193,6 +193,14 @@ impl IdlePlanner {
             }
         }
         let motion = motion.or_else(|| {
+            if pet_input::matching::is_relive_model(ctx.motion_names) {
+                let choices: Vec<_> = ctx
+                    .motion_names
+                    .iter()
+                    .filter(|name| name.as_str() != "Normal1" && !name.contains("ToScreen"))
+                    .collect();
+                return rng.pick(&choices).copied().cloned();
+            }
             ctx.motion_names
                 .iter()
                 .find(|name| {
@@ -297,6 +305,21 @@ mod tests {
             planner.context_kind(&context(4.0, 10.0, 15, &motions, &expressions), 1),
             AmbientKind::None
         );
+    }
+
+    #[test]
+    fn relive_ambient_varies_without_rest_or_screen_transitions() {
+        let motions =
+            ["Normal1", "Normal2", "Normal3", "Greet1", "LeftToScreen1"].map(str::to_owned);
+        let mut planner = IdlePlanner::default();
+        let mut rng = Rng::seeded(4);
+        let picks: std::collections::HashSet<_> = (0..32)
+            .filter_map(|i| {
+                let ctx = context(i as f64 * 200.0, 10.0, 12, &motions, &[]);
+                planner.tick(&ctx, &mut rng, true, true)?.motion
+            })
+            .collect();
+        assert_eq!(picks, motions[1..4].iter().cloned().collect());
     }
 
     #[test]

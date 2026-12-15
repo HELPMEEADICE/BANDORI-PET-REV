@@ -1,0 +1,78 @@
+{
+  "bands": [
+    {
+      "id": "rs_school_0",
+      "display": "圣翔音乐学园",
+      "characters": [
+        "rs_101",
+        "rs_102",
+        "rs_103",
+        "rs_104",
+        "rs_105",
+        "rs_106",
+        "rs_107",
+        "rs_108",
+        "rs_109"
+      ],
+      "logo": "band_logo/revue_school_1.png"
+    },
+    {
+      "id": "rs_school_1",
+      "display": "凛明馆女学校",
+      "characters": [
+        "rs_201",
+        "rs_202",
+        "rs_203",
+        "rs_204",
+        "rs_205"
+      ],
+      "logo": "band_logo/revue_school_2.png"
+    },
+    {
+      "id": "rs_school_2",
+      "display": "芙洛提亚艺术学校",
+      "characters": [
+        "rs_301",
+        "rs_302",
+        "rs_303",
+        "rs_304",
+        "rs_305"
+      ],
+      "logo": "band_logo/revue_school_3.png"
+    },
+    {
+      "id": "rs_school_3",
+      "display": "西克菲尔特音乐学院",
+      "characters": [
+        "rs_401",
+        "rs_402",
+        "rs_403",
+        "rs_404",
+        "rs_405"
+      ],
+      "logo": "band_logo/revue_school_4.png"
+    },
+    {
+      "id": "rs_school_4",
+      "display": "西克菲尔特音乐学院中等部",
+      "characters": [
+        "rs_406",
+        "rs_407",
+        "rs_408",
+        "rs_409",
+        "rs_410"
+      ],
+      "logo": "band_logo/revue_school_4.png"
+    },
+    {
+      "id": "rs_school_5",
+      "display": "青岚综合艺术院",
+      "characters": [
+        "rs_501",
+        "rs_502",
+        "rs_503"
+      ],
+      "logo": "band_logo/revue_school_5.png"
+    }
+  ]
+}

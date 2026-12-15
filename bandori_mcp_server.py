@@ -125,20 +125,18 @@ def call_tool(name: str, arguments: dict) -> str:
 
 
 def _load_characters() -> list[dict]:
-    path = Path(app_base_dir()) / "band.json"
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
-        return []
+    from bandori_models.collections_data import catalog
+    root = Path(app_base_dir())
+    characters = catalog(root / "outfit.json", "characters")
     result = []
-    for band in data.get("bands", []) if isinstance(data, dict) else []:
+    for band in catalog(root / "band.json", "bands"):
         for item in band.get("characters", []) or []:
             if isinstance(item, dict):
                 key = str(item.get("id", "") or item.get("key", "") or "").strip()
                 name = str(item.get("display", "") or item.get("name", "") or key).strip()
             else:
                 key = str(item or "").strip()
-                name = key
+                name = characters.get(key, {}).get("display", key)
             if key:
                 result.append({"key": key, "name": name, "band": band.get("id", "")})
     return result

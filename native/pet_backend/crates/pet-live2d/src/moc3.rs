@@ -61,6 +61,8 @@ pub struct Moc3Adapter {
     expression_paths: HashMap<String, PathBuf>,
     motion_cache: HashMap<PathBuf, Motion3>,
     expression_cache: HashMap<String, Expression3>,
+    /// Re LIVE rigs need the settled Normal1 pose whenever no clip is playing.
+    neutral_pose: Option<MotionPlayer>,
     player: Option<PlayingMotion>,
     /// Cross-fades the pose across motion starts, ends and replacements.
     transition: PoseTransition,
@@ -141,7 +143,7 @@ impl Moc3Adapter {
         };
 
         let seed = pet_util::Rng::from_entropy().next_u64();
-        Ok(Self {
+        let mut adapter = Self {
             model,
             model_dir,
             info,
@@ -149,6 +151,7 @@ impl Moc3Adapter {
             expression_paths,
             motion_cache: HashMap::new(),
             expression_cache: HashMap::new(),
+            neutral_pose: None,
             player: None,
             transition: PoseTransition::default(),
             expressions: ExpressionManager::new(),
@@ -162,7 +165,21 @@ impl Moc3Adapter {
             time: 0.0,
             mouth_open: 0.0,
             mouth_form: 0.0,
-        })
+        };
+        // Re LIVE exports mark Normal1 as looping, but its opening gesture
+        // does not join its last frame. Keep only the settled sample at rest.
+        if adapter.info.default_motion_group() == Some("Normal1")
+            && ["Normal2", "Normal3", "Greet1"]
+                .iter()
+                .all(|group| adapter.info.has_motion_group(group))
+        {
+            adapter.neutral_pose = adapter.group_motion("Normal1").map(|motion| {
+                let mut pose = MotionPlayer::new_once(motion);
+                pose.tick(pose.motion().meta().duration());
+                pose
+            });
+        }
+        Ok(adapter)
     }
 
     /// Static model facts.
@@ -199,6 +216,7 @@ impl Moc3Adapter {
 
         let Self {
             model,
+            neutral_pose,
             player,
             transition,
             expressions,
@@ -240,6 +258,8 @@ impl Moc3Adapter {
                 *player = None;
                 motion_ended = true;
             }
+        } else if let Some(pose) = neutral_pose {
+            pose.apply(runtime);
         }
 
         expressions.tick(delta);
@@ -291,31 +311,22 @@ impl Moc3Adapter {
         self.play_motion_with_looping(group, false)
     }
 
-    /// Plays a resting motion in a loop, regardless of the file's `Loop` flag.
+    /// Restores the Re LIVE neutral pose or loops a regular resting motion.
     pub fn play_rest_motion(&mut self, group: &str) -> bool {
+        if group == "Normal1" && self.neutral_pose.is_some() {
+            // A finished click has already started fading back to this pose.
+            // Only interrupt and fade if the feedback timeout cut a clip short.
+            if self.player.take().is_some() {
+                self.begin_pose_fade();
+            }
+            return true;
+        }
         self.play_motion_with_looping(group, true)
     }
 
     fn play_motion_with_looping(&mut self, group: &str, looping: bool) -> bool {
-        let Some(paths) = self.motion_paths.get(group) else {
-            tracing::warn!(group, "unknown moc3 motion group");
+        let Some(motion) = self.group_motion(group) else {
             return false;
-        };
-        let Some(path) = paths.first().cloned() else {
-            return false;
-        };
-        let motion = match self.motion_cache.get(&path) {
-            Some(motion) => motion.clone(),
-            None => match load_motion(&path) {
-                Ok(motion) => {
-                    self.motion_cache.insert(path.clone(), motion.clone());
-                    motion
-                }
-                Err(error) => {
-                    tracing::warn!(group, path = %path.display(), %error, "failed to load motion");
-                    return false;
-                }
-            },
         };
         self.begin_pose_fade();
         self.player = Some(PlayingMotion {
@@ -323,6 +334,27 @@ impl Moc3Adapter {
             player: MotionPlayer::with_looping(motion, looping),
         });
         true
+    }
+
+    fn group_motion(&mut self, group: &str) -> Option<Motion3> {
+        let Some(paths) = self.motion_paths.get(group) else {
+            tracing::warn!(group, "unknown moc3 motion group");
+            return None;
+        };
+        let path = paths.first()?;
+        match self.motion_cache.get(path) {
+            Some(motion) => Some(motion.clone()),
+            None => match load_motion(path) {
+                Ok(motion) => {
+                    self.motion_cache.insert(path.clone(), motion.clone());
+                    Some(motion)
+                }
+                Err(error) => {
+                    tracing::warn!(group, path = %path.display(), %error, "failed to load motion");
+                    None
+                }
+            },
+        }
     }
 
     /// Cross-fade length for motion changes, in seconds.

@@ -125,7 +125,9 @@
         "live_event_335_ur": "335期 エンジョイ！　私たちのベストサマー！",
         "bili_001_collabo_r": "bilibili联动 R",
         "bili_001_collabo_ur": "bilibili联动 UR",
-        "live_event_343_ur": "343期"
+        "live_event_343_ur": "343期",
+        "relive_805001": "Re LIVE! · 波点舞台装",
+        "relive_805002": "Re LIVE! · 花咲川制服"
       }
     },
     "yukina": {
@@ -790,7 +792,9 @@
         "gym_clothes": "体操服",
         "live_event_343_sr": "343期",
         "popipa_fes": "PPP FES",
-        "special_5th": "五周年"
+        "special_5th": "五周年",
+        "relive_806001": "Re LIVE! · 波点舞台装",
+        "relive_806002": "Re LIVE! · 花咲川制服"
       }
     },
     "rimi": {
@@ -900,7 +904,9 @@
         "gym_clothes": "体操服",
         "live_event_343_ur": "343期",
         "popipa_fes": "PPP FES",
-        "special_5th": "五周年"
+        "special_5th": "五周年",
+        "relive_807001": "Re LIVE! · 波点舞台装",
+        "relive_807002": "Re LIVE! · 花咲川制服"
       }
     },
     "saaya": {
@@ -1009,7 +1015,9 @@
         "gym_clothes": "体操服",
         "live_event_343_ssr": "343期",
         "popipa_fes": "PPP FES",
-        "special_5th": "五周年"
+        "special_5th": "五周年",
+        "relive_808001": "Re LIVE! · 波点舞台装",
+        "relive_808002": "Re LIVE! · 花咲川制服"
       }
     },
     "arisa": {
@@ -1131,7 +1139,9 @@
         "live_event_343_r": "343期",
         "popipa_fes": "PPP FES",
         "school_winter_v3": "冬季校服V3",
-        "special_5th": "五周年"
+        "special_5th": "五周年",
+        "relive_809001": "Re LIVE! · 波点舞台装",
+        "relive_809002": "Re LIVE! · 花咲川制服"
       }
     },
     "ran": {
@@ -3310,7 +3320,8 @@
         "event_158_story_01": "158期 故事1",
         "expose": "EXPOSE",
         "live_event_339_ur": "339期",
-        "special_5th": "五周年"
+        "special_5th": "五周年",
+        "relive_826001": "Re LIVE! · RAS 舞台装"
       }
     },
     "masuki": {
@@ -3367,7 +3378,8 @@
         "event_335_story_01": "335期 故事1",
         "expose": "EXPOSE",
         "live_event_339_ur": "339期",
-        "special_5th": "五周年"
+        "special_5th": "五周年",
+        "relive_831001": "Re LIVE! · RAS 舞台装"
       }
     },
     "lock": {
@@ -3432,7 +3444,8 @@
         "live_event_339_ssr": "339期",
         "school_winter_2": "冬季校服2",
         "special_5th": "五周年",
-        "story_01": "故事1"
+        "story_01": "故事1",
+        "relive_828001": "Re LIVE! · RAS 舞台装"
       }
     },
     "chu2": {
@@ -3488,7 +3501,8 @@
         "event_158_story_01": "158期 故事1",
         "expose": "EXPOSE",
         "live_event_339_sr": "339期",
-        "special_5th": "五周年"
+        "special_5th": "五周年",
+        "relive_827001": "Re LIVE! · RAS 舞台装"
       }
     },
     "mashiro": {
@@ -3888,7 +3902,8 @@
         "event_304_story_01": "304期 故事1",
         "expose": "EXPOSE",
         "live_event_339_r": "339期",
-        "special_5th": "五周年"
+        "special_5th": "五周年",
+        "relive_830001": "Re LIVE! · RAS 舞台装"
       }
     },
     "kanata": {

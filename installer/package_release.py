@@ -23,6 +23,8 @@ EXECUTABLES = (
 )
 RESOURCES = (
     ".bandoripet-managed-files", "audio_reference", "band.json", "band_logo",
+    "revue_starlight_characters", "revue_starlight_audio_reference",
+    "revue_starlight_band.json", "revue_starlight_outfit.json",
     "characters", "events", "lang", "outfit.json", "pixels",
 )
 USER_DATA = ("config.json", "data.db", "data.db-shm", "data.db-wal", "chat_attachments")

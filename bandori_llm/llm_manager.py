@@ -516,17 +516,17 @@ COMMON_RULES = (
 
 from bandori_core.process_utils import app_base_dir
 
+from bandori_models.collections_data import catalog, is_revue
+
 _BASE_DIR = app_base_dir()
+
 _CHARACTERS_DIR = _BASE_DIR / "characters"
 _OUTFIT_JSON_PATH = _BASE_DIR / "outfit.json"
 _CHAR_MD_CACHE_LOCK = threading.RLock()
 
 
 def _build_key_to_name_mapping() -> dict[str, str]:
-    if not _OUTFIT_JSON_PATH.exists():
-        return {}
-    data = json.loads(_OUTFIT_JSON_PATH.read_text(encoding="utf-8"))
-    chars = data.get("characters", {})
+    chars = catalog(_OUTFIT_JSON_PATH, "characters")
     return {key: info.get("display", key) for key, info in chars.items()}
 
 
@@ -567,7 +567,8 @@ def default_character_persona_prompt(character: str, config_manager=None) -> str
 
 
 def _character_prompt_cache_token() -> tuple[tuple[str, int, int], ...]:
-    paths = []
+    paths = [_BASE_DIR / "revue_starlight_outfit.json"]
+    paths.extend((_BASE_DIR / "revue_starlight_characters").glob("*/*.md"))
     if _OUTFIT_JSON_PATH.exists():
         paths.append(_OUTFIT_JSON_PATH)
     if not _CHARACTERS_DIR.exists():
@@ -589,14 +590,13 @@ def _path_cache_token(paths) -> tuple[tuple[str, int, int], ...]:
 
 @lru_cache(maxsize=16)
 def _load_character_md_prompt(character: str, _cache_token: tuple[tuple[str, int, int], ...]) -> str:
-    if not _CHARACTERS_DIR.exists():
-        return ""
+    root = _BASE_DIR / "revue_starlight_characters" if is_revue(character) else _CHARACTERS_DIR
 
     key_to_name = _build_key_to_name_mapping()
     character_dir_name = key_to_name.get(character, "")
     if not character_dir_name:
         return ""
-    character_dir = _CHARACTERS_DIR / character_dir_name
+    character_dir = root / character_dir_name
     if not character_dir.is_dir():
         return ""
     parts = [md_file.read_text(encoding="utf-8") for md_file in sorted(character_dir.glob("*.md"))]
