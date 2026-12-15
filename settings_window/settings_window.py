@@ -1,6 +1,6 @@
 import time
 from bandori_models.collections_data import (
-    REVUE_MODELS, REVUE_PACKS, is_revue, revue_theme_enabled,
+    REVUE_PACKS, is_revue, revue_theme_enabled,
 )
 from settings_window.collection_reveal import CollectionReveal
 from settings_window.motion import can_animate, fade_in, stagger_in
@@ -1168,11 +1168,6 @@ class SettingsWindow(
         installed = self._installed_model_package_keys()
         return [key for key in self._expected_model_package_keys() if key not in installed]
 
-    def _open_revue_folder(self):
-        folder = MODELS_DIR.with_name(REVUE_MODELS)
-        folder.mkdir(parents=True, exist_ok=True)
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder.resolve())))
-
     def _open_models_dir(self):
         MODELS_DIR.mkdir(parents=True, exist_ok=True)
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(MODELS_DIR.resolve())))
@@ -1849,7 +1844,6 @@ class SettingsWindow(
         self._nav_buttons["characters"].update()
         self._nav_indicator.setStyleSheet(f"background: {color}; border-radius: 2px;")
         self._import_custom_btn.setVisible(not self._revue)
-        self._revue_folder.setVisible(self._revue)
         self._revue_download.setVisible(self._revue)
         self._selection_back_btn.setText(_tr(
             "SettingsWindow.revue_back" if self._revue else "SettingsWindow.band_back"
@@ -2035,14 +2029,6 @@ class SettingsWindow(
         self._revue_download.clicked.connect(lambda: self._on_nav_selected("download_management"))
         self._revue_download.hide()
         character_tools.addWidget(self._revue_download)
-        self._revue_folder = QToolButton(page)
-        self._revue_folder.setIcon(FluentIcon.FOLDER.icon())
-        self._revue_folder.setFixedSize(36, 36)
-        self._revue_folder.setToolTip(_tr("SettingsWindow.revue_folder"))
-        self._revue_folder.setAccessibleName(_tr("SettingsWindow.revue_folder"))
-        self._revue_folder.clicked.connect(self._open_revue_folder)
-        self._revue_folder.hide()
-        character_tools.addWidget(self._revue_folder)
         layout.addWidget(self._character_tools_widget)
 
         scroll = ScrollArea()
