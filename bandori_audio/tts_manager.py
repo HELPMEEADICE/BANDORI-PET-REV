@@ -282,6 +282,12 @@ class _CancelableTTSWorker(QThread):
             return False
         return text_language not in {"Chinese", "zh", "中文"}
 
+    def _translate_text(self, text, language):
+        translated = _translate_to_selected_language(self._config, text, language, self)
+        if not translated and self._config.get("tts_preset") == "irodori":
+            raise ValueError("Irodori requires Japanese translation. Check the LLM configuration.")
+        return translated or text
+
 
 class TTSTranslationWorker(_CancelableTTSWorker):
     translated = Signal(int, int, str, str)
@@ -302,15 +308,15 @@ class TTSTranslationWorker(_CancelableTTSWorker):
             if not text:
                 return
             if self._should_translate(selected_language):
-                translated = _translate_to_selected_language(self._config, text, selected_language, self)
-                if translated:
-                    text = translated
+                text = self._translate_text(text, selected_language)
             if not self._cancelled.is_set():
                 self.translated.emit(self.sequence, self.generation, text, self._character)
         except Exception as exc:
             if self._cancelled.is_set():
                 return
             self.error.emit(f"TTS translation: {exc}")
+            if self._config.get("tts_preset") == "irodori":
+                return
             text = strip_tts_action_tags(self._text)
             if text:
                 self.translated.emit(self.sequence, self.generation, text, self._character)
@@ -355,7 +361,8 @@ class TTSRequestWorker(_CancelableTTSWorker):
             session = _requests().Session()
             self._set_session(session)
             tts_url = self._tts_url()
-            service = QwenTTSService.probe(session, tts_url, self._reference_character())
+            irodori = self._config.get("tts_preset") == "irodori"
+            service = None if irodori else QwenTTSService.probe(session, tts_url, self._reference_character())
             if self._text_input is not None:
                 if (not self._cancelled.is_set() and service is not None and service.continuous
                         and self._config.get("tts_streaming", True)
@@ -378,14 +385,13 @@ class TTSRequestWorker(_CancelableTTSWorker):
                 return
             if self._should_translate(selected_language):
                 try:
-                    translated = _translate_to_selected_language(self._config, text, selected_language, self)
+                    text = self._translate_text(text, selected_language)
                 except Exception as exc:
                     if self._cancelled.is_set():
                         return
                     self.error.emit(f"TTS translation: {exc}")
-                else:
-                    if translated:
-                        text = translated
+                    if irodori:
+                        return
             self.prepared_text = text
             if self._cancelled.is_set():
                 return
@@ -407,11 +413,12 @@ class TTSRequestWorker(_CancelableTTSWorker):
                 prompt_text = self._reference_prompt_text(selected_language)
                 if prompt_text:
                     payload["prompt_text"] = prompt_text
-            self._apply_qwen_lora(payload)
+            if not irodori:
+                self._apply_qwen_lora(payload)
             speed_applied = self._apply_speed_factor(payload)
 
             try_streaming = (
-                bool(self._config.get("tts_streaming", True))
+                bool(self._config.get("tts_streaming", not irodori))
                 and tts_url not in _streaming_unavailable_urls
             )
             streaming = try_streaming

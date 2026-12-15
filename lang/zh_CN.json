@@ -662,6 +662,7 @@
   "SettingsWindow.tts_reference": "参考音频角色",
   "SettingsWindow.tts_reference_auto": "跟随当前角色",
   "SettingsWindow.tts_temperature": "TTS 温度参数",
+  "SettingsWindow.tts_not_recommended": "（不推荐）",
   "SettingsWindow.tts_streaming": "启用 TTS 流式请求",
   "SettingsWindow.tts_translate_to_selected_language": "非中文 TTS 时用辅助模型逐段翻译到所选语言",
   "SettingsWindow.tts_use_reference_text": "使用参考文本",

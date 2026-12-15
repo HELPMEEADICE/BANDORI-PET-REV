@@ -662,6 +662,7 @@
   "SettingsWindow.tts_reference": "参照音声キャラクター",
   "SettingsWindow.tts_reference_auto": "現在のキャラに従う",
   "SettingsWindow.tts_temperature": "TTS 温度パラメータ",
+  "SettingsWindow.tts_not_recommended": "（非推奨）",
   "SettingsWindow.tts_streaming": "TTS ストリーミングリクエストを有効化",
   "SettingsWindow.tts_translate_to_selected_language": "非中国語 TTS 時に補助モデルで選択言語に逐次翻訳",
   "SettingsWindow.tts_use_reference_text": "参照テキストを使用",

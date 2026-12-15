@@ -662,6 +662,7 @@
   "SettingsWindow.tts_reference": "Справочный аудиосимвол",
   "SettingsWindow.tts_reference_auto": "Следовать за текущим персонажем",
   "SettingsWindow.tts_temperature": "TTS Температура",
+  "SettingsWindow.tts_not_recommended": " (не рекомендуется)",
   "SettingsWindow.tts_streaming": "Включить потоковую передачу TTS",
   "SettingsWindow.tts_translate_to_selected_language": "Перевести на выбранный язык с помощью вспомогательной модели для некитайского языка TTS",
   "SettingsWindow.tts_use_reference_text": "Использовать референсный текст",

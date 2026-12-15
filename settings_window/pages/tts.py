@@ -1,6 +1,25 @@
+from PySide6.QtCore import QSignalBlocker
+
 from settings_window.constants import *
 from settings_window.widgets import *
 from settings_window.workers import *
+from qfluentwidgets import SegmentedWidget
+
+
+class _TTSPresetSlider(SegmentedWidget):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setFixedHeight(36)
+        self.setIndicatorColor(BANDORI_PRIMARY, BANDORI_PRIMARY_DARK)
+        self.hBoxLayout.setAlignment(Qt.AlignmentFlag(0))
+        for key, name in (("qwen3", "Qwen-3-TTS"), ("irodori", "Irodori-TTS-v5-Small")):
+            item = self.addItem(key, name)
+            item.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+            item.setCursor(Qt.CursorShape.PointingHandCursor)
+            font = item.font()
+            font.setWeight(QFont.Weight.DemiBold)
+            item.setFont(font)
+        self.setCurrentItem("qwen3")
 
 
 class TTSPageMixin:
@@ -27,6 +46,11 @@ class TTSPageMixin:
         tts_enable_row.addStretch()
         tts_enable_row.addWidget(self._tts_enabled)
         layout.addLayout(tts_enable_row)
+
+        self._tts_qwen_settings = {}
+        self._tts_preset = _TTSPresetSlider(page)
+        self._tts_preset.currentItemChanged.connect(self._switch_tts_preset)
+        layout.addWidget(self._tts_preset)
 
         tts_api_label = BodyLabel(_tr("SettingsWindow.tts_api_url", "TTS API 地址"), page)
         layout.addWidget(tts_api_label)
@@ -76,10 +100,10 @@ class TTSPageMixin:
 
         tts_stream_row = QHBoxLayout()
         tts_stream_row.setContentsMargins(0, 0, 0, 0)
-        tts_stream_label = BodyLabel(_tr("SettingsWindow.tts_streaming", "启用 TTS 流式请求"), page)
+        self._tts_stream_label = BodyLabel(_tr("SettingsWindow.tts_streaming", "启用 TTS 流式请求"), page)
         self._tts_streaming = SwitchButton(page)
         self._tts_streaming.setChecked(True)
-        tts_stream_row.addWidget(tts_stream_label)
+        tts_stream_row.addWidget(self._tts_stream_label)
         tts_stream_row.addStretch()
         tts_stream_row.addWidget(self._tts_streaming)
         layout.addLayout(tts_stream_row)
@@ -142,6 +166,7 @@ class TTSPageMixin:
             hasattr(self, attr)
             for attr in (
                 "_tts_enabled",
+                "_tts_preset",
                 "_tts_api_url",
                 "_tts_language",
                 "_tts_reference_character",
@@ -188,23 +213,51 @@ class TTSPageMixin:
         self._tts_temperature.setStyleSheet(style)
         self._tts_test_text.setStyleSheet(style)
 
+    def _tts_options(self):
+        return {
+            "tts_language": self._tts_language.itemData(self._tts_language.currentIndex()) or "Chinese",
+            "tts_streaming": self._tts_streaming.isChecked(),
+            "tts_translate_to_selected_language": self._tts_translate_to_selected_language.isChecked(),
+        }
+
+    def _switch_tts_preset(self, key):
+        irodori = key == "irodori"
+        if irodori:
+            self._tts_qwen_settings = self._tts_options()
+        self._apply_tts_preset(irodori, {} if irodori else self._tts_qwen_settings)
+
+    def _apply_tts_preset(self, irodori, options):
+        with QSignalBlocker(self._tts_preset):
+            self._tts_preset.setCurrentItem("irodori" if irodori else "qwen3")
+        language = "Japanese" if irodori else options.get("tts_language", "Chinese")
+        for i in range(self._tts_language.count()):
+            if self._tts_language.itemData(i) == language:
+                self._tts_language.setCurrentIndex(i)
+                break
+        self._tts_language.setEnabled(not irodori)
+        self._tts_translate_to_selected_language.setChecked(
+            irodori or bool(options.get("tts_translate_to_selected_language", True))
+        )
+        self._tts_translate_to_selected_language.setEnabled(not irodori)
+        self._tts_streaming.setChecked(bool(options.get("tts_streaming", not irodori)))
+        label = _tr("SettingsWindow.tts_streaming", "启用 TTS 流式请求")
+        if irodori:
+            label += _tr("SettingsWindow.tts_not_recommended", "（不推荐）")
+        self._tts_stream_label.setText(label)
+
     def _load_tts_config(self):
         if self._cfg and self._tts_config_widgets_ready():
             self._tts_enabled.setChecked(bool(self._cfg.get("tts_enabled", False)))
             self._tts_api_url.setText(self._cfg.get("tts_api_url", "http://127.0.0.1:9880/"))
-            saved_tts_language = self._cfg.get("tts_language", "Chinese")
-            for i in range(self._tts_language.count()):
-                if self._tts_language.itemData(i) == saved_tts_language:
-                    self._tts_language.setCurrentIndex(i)
-                    break
+            saved_qwen = self._cfg.get("tts_qwen_settings", {})
+            self._tts_qwen_settings = saved_qwen if isinstance(saved_qwen, dict) else {}
+            self._apply_tts_preset(self._cfg.get("tts_preset") == "irodori", self._cfg)
             saved_ref = self._cfg.get("tts_reference_character", "")
             for i in range(self._tts_reference_character.count()):
                 if self._tts_reference_character.itemData(i) == saved_ref:
                     self._tts_reference_character.setCurrentIndex(i)
                     break
             self._tts_temperature.setText(str(self._cfg.get("tts_temperature", 0.9)))
-            self._tts_streaming.setChecked(bool(self._cfg.get("tts_streaming", True)))
-            self._tts_translate_to_selected_language.setChecked(bool(self._cfg.get("tts_translate_to_selected_language", True)))
             self._tts_use_reference_text.setChecked(bool(self._cfg.get("tts_use_reference_text", False)))
 
     def _current_tts_config(self, include_llm: bool = False) -> dict:
@@ -215,12 +268,12 @@ class TTSPageMixin:
         self._tts_temperature.setText(str(temperature))
         config = {
             "tts_enabled": self._tts_enabled.isChecked(),
+            "tts_preset": self._tts_preset.currentRouteKey(),
+            "tts_qwen_settings": self._tts_qwen_settings if self._tts_preset.currentRouteKey() == "irodori" else {},
+            **self._tts_options(),
             "tts_api_url": self._tts_api_url.text().strip() or "http://127.0.0.1:9880/",
-            "tts_language": self._tts_language.itemData(self._tts_language.currentIndex()) or "Chinese",
             "tts_reference_character": self._tts_reference_character.itemData(self._tts_reference_character.currentIndex()) or "",
             "tts_temperature": temperature,
-            "tts_streaming": self._tts_streaming.isChecked(),
-            "tts_translate_to_selected_language": self._tts_translate_to_selected_language.isChecked(),
             "tts_use_reference_text": self._tts_use_reference_text.isChecked(),
         }
         if include_llm and self._cfg:

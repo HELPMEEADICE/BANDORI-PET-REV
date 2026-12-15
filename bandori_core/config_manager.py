@@ -431,6 +431,8 @@ DEFAULTS = {
     "click_motion_active_profile": "",
     "reminder_display_mode": "floating",
     "tts_enabled": False,
+    "tts_preset": "qwen3",
+    "tts_qwen_settings": {},
     "tts_api_url": "http://127.0.0.1:9880/",
     "tts_language": "Chinese",
     "tts_reference_character": "",
@@ -704,6 +706,10 @@ class ConfigManager:
                     for k in DEFAULTS:
                         if k in loaded:
                             next_data[k] = loaded[k]
+                    if next_data["tts_preset"] == "irodori":
+                        next_data["tts_language"] = "Japanese"
+                        next_data["tts_translate_to_selected_language"] = True
+                        next_data["tts_streaming"] = bool(loaded.get("tts_streaming", False))
                     if "screen_awareness_display_mode" not in loaded:
                         next_data["screen_awareness_display_mode"] = normalize_display_mode(
                             loaded.get("reminder_display_mode", DEFAULTS["reminder_display_mode"])

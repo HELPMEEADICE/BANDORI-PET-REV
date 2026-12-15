@@ -662,6 +662,7 @@
   "SettingsWindow.tts_reference": "Reference Audio Character",
   "SettingsWindow.tts_reference_auto": "Follow Current Character",
   "SettingsWindow.tts_temperature": "TTS Temperature",
+  "SettingsWindow.tts_not_recommended": " (not recommended)",
   "SettingsWindow.tts_streaming": "Enable TTS Streaming",
   "SettingsWindow.tts_translate_to_selected_language": "Translate to selected language with auxiliary model for non-Chinese TTS",
   "SettingsWindow.tts_use_reference_text": "Use Reference Text",

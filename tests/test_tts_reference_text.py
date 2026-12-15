@@ -12,7 +12,7 @@ from PySide6.QtWidgets import QApplication, QWidget
 from bandori_chat.chat_config_snapshots import tts_config_snapshot
 from bandori_core.config_manager import ConfigManager
 from settings_window.pages.tts import TTSPageMixin
-from bandori_audio.tts_manager import TTSRequestWorker
+from bandori_audio.tts_manager import TTSRequestWorker, TTSTranslationWorker
 
 
 class _SettingsHarness(QWidget, TTSPageMixin):
@@ -62,6 +62,69 @@ class TTSReferenceTextTests(unittest.TestCase):
                     self.assertEqual(enabled, window._tts_use_reference_text.isChecked())
             page.deleteLater()
             window.deleteLater()
+
+    def test_preset_switch_lock_and_reload(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            path.write_text('{"tts_language":"English","tts_translate_to_selected_language":false}')
+            window = _SettingsHarness(ConfigManager(path))
+            page = window._build_tts_page()
+            original = window._current_tts_config()
+            original_label = window._tts_stream_label.text()
+            self.assertEqual("qwen3", window._tts_preset.currentRouteKey())
+            window._tts_preset.widget("irodori").click()
+            self.assertEqual("irodori", window._tts_preset.currentRouteKey())
+            self.assertFalse(window._tts_language.isEnabled())
+            self.assertFalse(window._tts_translate_to_selected_language.isEnabled())
+            self.assertNotEqual(original_label, window._tts_stream_label.text())
+            self.assertTrue(window._tts_streaming.isEnabled())
+            self.assertFalse(window._tts_streaming.isChecked())
+            window._tts_streaming.setChecked(True)
+            self.assertTrue(window._save_tts_config(show_info=False))
+            window._cfg = ConfigManager(path)
+            snapshot = tts_config_snapshot(window._cfg)
+            self.assertEqual("irodori", snapshot["tts_preset"])
+            self.assertEqual("Japanese", snapshot["tts_language"])
+            self.assertTrue(snapshot["tts_translate_to_selected_language"])
+            window._tts_preset.widget("qwen3").click()
+            window._load_tts_config()
+            self.assertEqual("irodori", window._tts_preset.currentRouteKey())
+            self.assertTrue(window._tts_streaming.isChecked())
+            window._tts_preset.widget("qwen3").click()
+            self.assertTrue(window._tts_language.isEnabled())
+            self.assertTrue(window._tts_translate_to_selected_language.isEnabled())
+            self.assertEqual(original_label, window._tts_stream_label.text())
+            self.assertEqual(original, window._current_tts_config())
+            page.deleteLater()
+            window.deleteLater()
+
+    def test_irodori_reference_request_and_translation_failure(self):
+        config = {"tts_preset": "irodori", "tts_language": "Japanese"}
+        session = Mock()
+        session.post.return_value = Mock(status_code=200, headers={}, content=b"audio")
+        with (
+            patch("bandori_audio.tts_manager._requests") as requests,
+            patch("bandori_audio.tts_manager._translate_to_selected_language", return_value="こんにちは") as translate,
+            patch.object(TTSRequestWorker, "_reference_audio_path", return_value="reference.wav"),
+            patch.object(TTSRequestWorker, "_apply_qwen_lora") as lora,
+        ):
+            requests.return_value.Session.return_value = session
+            TTSRequestWorker(0, 1, "你好", "character", config).run()
+            lora.assert_not_called()
+            payload = session.post.call_args.kwargs["json"]
+            self.assertEqual("こんにちは", payload["text"])
+            self.assertEqual("close", payload["stream_mode"])
+            self.assertEqual("reference.wav", payload["refer_wav_path"])
+            translate.return_value = ""
+            for cls in (TTSTranslationWorker, TTSRequestWorker):
+                worker = cls(0, 1, "你好", "character", config)
+                errors = []
+                worker.error.connect(errors.append)
+                if cls is TTSTranslationWorker:
+                    worker.translated.connect(lambda *args: self.fail("untranslated text"))
+                worker.run()
+                self.assertTrue(errors)
+            session.post.assert_called_once()
 
     def test_requests_only_include_reference_text_when_enabled(self):
         for streaming in (True, False):

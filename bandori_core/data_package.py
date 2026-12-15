@@ -90,6 +90,8 @@ DATA_CONFIG_KEYS = {
     ),
     DATA_CATEGORY_TTS: (
         "tts_enabled",
+        "tts_preset",
+        "tts_qwen_settings",
         "tts_api_url",
         "tts_language",
         "tts_reference_character",

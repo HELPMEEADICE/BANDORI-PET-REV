@@ -36,6 +36,7 @@ CHAT_TOOL_CONFIG_KEYS = (
 )
 
 TTS_CONFIG_KEYS = (
+    "tts_preset",
     "tts_api_url",
     "tts_language",
     "tts_reference_character",
