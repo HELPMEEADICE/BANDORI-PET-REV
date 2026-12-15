@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 from functools import partial
 import time
@@ -50,6 +51,40 @@ def test_owner_relaunches_only_for_committed_runtime_change(tmp_path, importing,
                           change.get("vsync", True))] if expected else [])
     assert (ConfigManager(path).get("llm_custom_system_prompt") == "import-only") == importing
     paid.assert_not_called()
+
+
+def test_theme_persists_before_broadcast_and_failed_update_is_not_published(tmp_path):
+    path = tmp_path / "config.json"
+    cfg = ConfigManager(path)
+    assert cfg.save(patch={"revue_theme": False})
+    broadcasts = []
+
+    def publish(line, **_kwargs):
+        payload = json.loads(line.removeprefix("SETTINGS\t"))
+        broadcasts.append((payload, ConfigManager(path).get("revue_theme")))
+
+    relaunch = Mock()
+    owner = partial(apply_owner_settings, cfg, pet_window_ref={}, active=lambda: True, relaunch=relaunch)
+    relay = SettingsRelay(publish)
+    assert relay.accept({"revue_theme": True}, owner, None)
+    assert broadcasts == [({"revue_theme": True}, True)]
+    last_update = relay.latest_settings_line
+    committed = path.read_bytes()
+    assert not relay.accept({"revue_theme": 1, "vsync": False}, owner, None)
+    assert path.read_bytes() == committed
+
+    path.write_bytes(b"[]")  # Invalid root prevents the owner from merging the patch.
+    assert not relay.accept({"revue_theme": False}, owner, None)
+    assert path.read_bytes() == b"[]"
+    assert cfg.get("revue_theme") is True
+    assert relay.latest_settings_line == last_update
+    assert broadcasts == [({"revue_theme": True}, True)]
+
+    path.write_bytes(committed)
+    assert relay.accept({"revue_theme": False, "fps": 60}, owner, None)
+    assert broadcasts[1:] == [({"revue_theme": False, "fps": 60}, False)]
+    assert ConfigManager(path).get("fps") == 60
+    relaunch.assert_not_called()
 
 
 @pytest.mark.parametrize("quit_during_restart", [False, True], ids=["old-exits-first", "quit-new-exits-first"])

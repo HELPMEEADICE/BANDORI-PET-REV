@@ -107,6 +107,10 @@ def apply_owner_settings(cfg, data, pet_window_ref, *, active, relaunch, importi
         or ("vsync" in data and bool(data["vsync"]) != bool(cfg.get("vsync", True)))
     )
     patch, refs = (dict(data) if importing else {}), {}
+    if "revue_theme" in data:
+        if importing or not isinstance(data["revue_theme"], bool):
+            return False
+        patch["revue_theme"] = data["revue_theme"]
     for cfg_key, ref_key, default in _SETTINGS_MAP:
         if cfg_key not in data:
             continue
