@@ -5,7 +5,7 @@ import re
 import copy
 import shutil
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import datetime
 from pathlib import Path
 from bandori_core.app_theme import BANDORI_PRIMARY
@@ -28,6 +28,16 @@ from bandori_models.outfit_description_config import (
     OUTFIT_RECOGNITION_ENABLED_KEY,
     normalize_outfit_descriptions,
 )
+
+
+# Source checkouts may still have an older save-only extension.
+# Preserve Python's handling of lone surrogate escapes that Rust strings cannot represent.
+try:
+    from bandori_core import _pet_config as _native_config
+except ImportError:
+    _native_config = None
+if not hasattr(_native_config, "actions"):
+    _native_config = None
 
 
 CONFIG_FILE_LOCK_TIMEOUT_SECONDS = 10.0
@@ -472,6 +482,9 @@ def normalize_model_action_profile(profile) -> dict:
     if not isinstance(profile, dict):
         return {}
 
+    if _native_config is not None:
+        with suppress(UnicodeError):
+            return _native_config.actions(profile)
     normalized = {}
     default_motion = str(profile.get("default_motion", "")).strip()
     default_expression = str(profile.get("default_expression", "")).strip()
@@ -505,6 +518,9 @@ def _normalize_web_search_engine(value) -> str:
 def _normalize_llm_api_profile(profile) -> dict | None:
     if not isinstance(profile, dict):
         return None
+    if _native_config is not None:
+        with suppress(UnicodeError):
+            return _native_config.llm(profile)
     name = str(profile.get("name", "")).strip()
     if not name:
         return None
@@ -605,6 +621,9 @@ def normalized_llm_profiles(profiles):
 def _normalize_user_profile(profile, fallback_key: str = "") -> dict | None:
     if not isinstance(profile, dict):
         return None
+    if _native_config is not None:
+        with suppress(UnicodeError):
+            return _native_config.user(profile, fallback_key or "", BANDORI_PRIMARY)
     name = str(profile.get("name", "") or profile.get("display_name", "") or "").strip()
     key = _clean_user_profile_key(profile.get("key", "") or profile.get("id", "") or fallback_key or name)
     if not key:
@@ -845,6 +864,10 @@ class ConfigManager:
         if not isinstance(servers, list):
             self._data["llm_mcp_servers"] = []
             return
+        if _native_config is not None:
+            with suppress(UnicodeError):
+                self._data["llm_mcp_servers"] = _native_config.mcp(servers)
+                return
         normalized = []
         seen = set()
         for item in servers:
@@ -917,7 +940,13 @@ class ConfigManager:
             self._data[key] = bool(self._data.get(key, DEFAULTS.get(key, False)))
 
     def _normalize_screen_awareness_settings(self):
-        normalize_screen_patch(self._data)
+        if _native_config is not None:
+            try:
+                _native_config.screen(self._data)
+            except UnicodeError:
+                normalize_screen_patch(self._data)
+        else:
+            normalize_screen_patch(self._data)
         for legacy_key in (
             "screen_awareness_vision_api_url",
             "screen_awareness_vision_api_key",

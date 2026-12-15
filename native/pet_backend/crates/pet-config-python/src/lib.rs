@@ -1,3 +1,4 @@
+mod normalize;
 use std::path::PathBuf;
 
 use pet_config::{merge_app_document, AppConfigSnapshots, AppConfigTransaction};
@@ -108,5 +109,10 @@ fn save<'py>(
 #[pymodule]
 fn _pet_config(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("BACKEND", "rust-pet-config")?;
+    module.add_function(wrap_pyfunction!(normalize::user, module)?)?;
+    module.add_function(wrap_pyfunction!(normalize::llm, module)?)?;
+    module.add_function(wrap_pyfunction!(normalize::mcp, module)?)?;
+    module.add_function(wrap_pyfunction!(normalize::screen, module)?)?;
+    module.add_function(wrap_pyfunction!(normalize::actions, module)?)?;
     module.add_function(wrap_pyfunction!(save, module)?)
 }
