@@ -244,6 +244,9 @@ def test_theme_switch_updates_brand_except_about_and_survives_restart(tmp_path):
         assert not window._brand.icon().isNull()
         assert collection_icon(True, dark=True).pixmap(24, 24).toImage() != collection_icon(True).pixmap(24, 24).toImage()
         window._on_nav_selected("about")
+        about = window._ensure_page("about")
+        about.ensurePolished()
+        assert about.palette().window().color() == window._page_stack.palette().window().color()
         assert window.windowTitle() == base_title
         assert window.windowIcon().pixmap(24, 24).toImage() == base_icon
         window._on_nav_selected("characters")

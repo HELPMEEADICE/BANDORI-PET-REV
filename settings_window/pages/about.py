@@ -159,13 +159,9 @@ class AboutPageMixin:
         card_bg = "#242424" if dark else "#ffffff"
         card_border = "#3a3a3a" if dark else "#ead8df"
         icon_bg = "#3d1d31" if dark else "#ffffff"
-        page_bg = _BG_DARK if dark else _BG_LIGHT
         text = "#f8f4f7" if dark else "#231f24"
         muted = "#cbb8c4" if dark else "#6f5b68"
         page.setStyleSheet(f"""
-            QWidget#aboutPage {{
-                background: {page_bg};
-            }}
             QWidget#aboutHero {{
                 background: {hero_bg};
                 border: 1px solid {hero_border};
