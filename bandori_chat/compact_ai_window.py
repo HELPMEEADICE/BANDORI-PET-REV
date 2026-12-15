@@ -110,6 +110,7 @@ class _ReplyTurn:
     config: dict
     user_text: str
     message_id: int
+    character_generation: int
     text: str = ""
     reasoning: str = ""
     action_tail: str = ""
@@ -246,6 +247,7 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
         self._cancelled_workers = []
         self._close_waiting_for_workers = False
         self._delete_after_close = False
+        self._character_generation = 0
         self._memory_workers = {}  # Worker lives until QThread.finished(); None means its business receipt was consumed.
         self._conv_id: int | None = None
         self._chat_user_key = user_key_from_config(self._cfg)
@@ -1028,6 +1030,8 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
             self._park_composer_draft(self._draft_origin)
         self._pending_assistant = None
         self._reset_tts()
+        # Switching back must not revive an earlier character's pending memory writes.
+        self._character_generation += 1
         self._character = character
         self._conv_id = None
         self._history.clear()
@@ -1467,7 +1471,8 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
             config = {key: config.get(key) for key in _TURN_CONFIG_KEYS}
         conv_id = self._ensure_conversation()
         message_id = self._db.add_message(conv_id, "user", text)
-        turn = _ReplyTurn((self._chat_user_key, self._character, conv_id), config, text, message_id)
+        turn = _ReplyTurn((self._chat_user_key, self._character, conv_id), config, text, message_id,
+                          self._character_generation)
         self._history.append({"role": "user", "content": text})
         history_limit = normalize_history_message_limit(
             config.get("llm_compact_history_message_limit", 12),
@@ -1699,7 +1704,8 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
             target_exists = self._commit_reply(worker, turn, clean, reasoning_text)
             if not target_exists:
                 return
-            self._apply_relationship_update(turn, clean, acts)
+            if turn.character_generation == self._character_generation:
+                self._apply_relationship_update(turn, clean, acts)
             if worker is not self._worker:
                 return
             character = turn.target[1]
@@ -1916,7 +1922,7 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
             character_name=self._model_manager.get_display_name(character),
         )
         worker = NonStreamWorker(api_url, api_key, model_id, messages, None)
-        self._memory_workers[worker] = (character, user_key, turn.message_id, fallback_analysis)
+        self._memory_workers[worker] = (turn.character_generation, turn.target, turn.message_id, fallback_analysis)
         worker.finished.connect(self._on_memory_extraction_finished, Qt.ConnectionType.QueuedConnection)
         worker.error.connect(self._on_memory_extraction_error, Qt.ConnectionType.QueuedConnection)
         # The subclass shadows finished() with finished(str,str,list) emitted *inside* run().
@@ -1932,9 +1938,13 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
     def _take_memory_receipt(self):
         worker = self.sender()
         receipt = self._memory_workers.get(worker)
-        if receipt is not None:
-            self._memory_workers[worker] = None
-        return receipt
+        if receipt is None:
+            return None
+        self._memory_workers[worker] = None
+        generation, (user_key, character, conversation), message_id, fallback = receipt
+        if generation != self._character_generation or not self._terminal_target_exists(conversation):
+            return None
+        return character, user_key, message_id, fallback
 
     @Slot(str, str, list)
     def _on_memory_extraction_finished(self, content, _reasoning, _actions):

@@ -1070,6 +1070,61 @@ def _isolated_chat(tmp_path, monkeypatch):
     return CompactAIWindow("fixture", Mock(), cfg), cfg, path
 
 
+@pytest.mark.parametrize("transition", ["switch", "switch_back", "delete"])
+@pytest.mark.parametrize("outcome", ["success", "error"])
+def test_stale_compact_memory_result_is_not_written_to_new_character(
+    tmp_path, queued_requests, monkeypatch, transition, outcome
+):
+    win, cfg, _ = _isolated_chat(tmp_path, monkeypatch)
+    user = compact_module.user_key_from_config(cfg)
+    analysis = Mock(wraps=win._apply_relationship_analysis)
+    monkeypatch.setattr(win, "_apply_relationship_analysis", analysis)
+    try:
+        win._input.setPlainText("source")
+        win.send_message()
+        queued_requests[0][0][0].finished.emit("answer", "", [])
+        _deliver_signals()
+        extractor = queued_requests[1][0][0]
+        if outcome == "success":
+            extractor.finished.emit('{"memories":[{"scope":"relationship","content":"old fact"},'
+                                    '{"scope":"user","content":"old profile"}]}', "", [])
+        else:
+            extractor.error.emit("late error")
+        if transition == "delete":
+            win._db.delete_conversation(win._conv_id)
+        else:
+            win.set_character("other")
+            if transition == "switch_back":
+                win.set_character("fixture")
+        _deliver_signals()
+        analysis.assert_not_called()
+        for owner in ("fixture", "other", compact_module.GLOBAL_MEMORY_CHARACTER):
+            assert not win._db.get_character_memories(owner, user)
+    finally:
+        win.close()
+
+
+def test_switch_back_does_not_start_extraction_for_an_old_reply(tmp_path, queued_requests, monkeypatch):
+    win, _, _ = _isolated_chat(tmp_path, monkeypatch)
+    models, memories, _ = queued_requests
+    try:
+        win._input.setPlainText("before switch")
+        win.send_message()
+        win.set_character("other")
+        win.set_character("fixture")
+        models[0][0].finished.emit("old answer", "", [])
+        _deliver_signals()
+        assert not memories
+        win._input.setPlainText("after switch")
+        win.send_message()
+        models[1][0].finished.emit("new answer", "", [])
+        _deliver_signals()
+        assert len(memories) == 1
+        assert "after switch" in memories[0][1][3][-1]["content"]
+    finally:
+        win.close()
+
+
 @pytest.mark.parametrize("outcome", ["success", "error"])
 def test_close_waits_for_real_aux_after_business_receipt(tmp_path, queued_requests, monkeypatch, outcome):
     import gc
