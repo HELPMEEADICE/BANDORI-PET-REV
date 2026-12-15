@@ -5,6 +5,19 @@ from bandori_models.model_manager import ModelManager, _MODEL_JSON_CACHE_LIMIT
 
 
 class ModelManagerMetadataCacheTest(unittest.TestCase):
+    def test_native_summary_bypasses_python_json_reader(self):
+        manager = ModelManager(scan_models=False)
+        manager._model_paths[("kasumi", "live_default")] = "kasumi/model.json"
+        summary = {"format": "moc3", "motions": ["tap"], "expressions": ["smile"]}
+        with (
+            mock.patch("bandori_models.model_manager._asset_request", return_value=summary) as request,
+            mock.patch.object(manager, "_read_model_json", side_effect=AssertionError("unexpected fallback")),
+        ):
+            self.assertEqual("moc3", manager.get_model_format("kasumi", "live_default"))
+            self.assertEqual(["tap"], manager.get_motion_names("kasumi", "live_default"))
+            self.assertEqual(["smile"], manager.get_expression_names("kasumi", "live_default"))
+            request.assert_called_with("model_metadata", path="kasumi/model.json")
+
     def test_motion_and_expression_names_share_model_json_read(self):
         manager = ModelManager(scan_models=False)
         manager._model_paths[("kasumi", "live_default")] = "kasumi.zst::live_default/model.json"

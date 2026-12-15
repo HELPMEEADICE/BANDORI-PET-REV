@@ -30,6 +30,9 @@ enum Request {
         path: PathBuf,
         metadata: VrmMetadata,
     },
+    ModelMetadata {
+        path: String,
+    },
     Presets,
     ResolvePreset {
         #[serde(default)]
@@ -166,6 +169,7 @@ fn dispatch(request: Request) -> Result<(Vec<u8>, Vec<u8>), CacheError> {
         Request::Scan { archive } => {
             return success(cache.scan_model_archive(Path::new(&archive))?, vec![]);
         }
+        Request::ModelMetadata { path } => return success(cache.metadata(&path)?, vec![]),
         Request::Clear => {
             cache.clear();
             return success((), vec![]);

@@ -574,11 +574,22 @@ class ModelManager:
             None,
         )
 
+    @staticmethod
+    def _native_metadata(path: str) -> dict | None:
+        try:
+            return _asset_request("model_metadata", path=str(path))
+        except (OSError, ValueError, KeyError, RuntimeError):
+            # Older libraries and loose source checkouts use the Python reader.
+            return None
+
     def _model_format_from_path(self, path: str) -> str:
         if str(path).lower().endswith(".vrm"):
             return MODEL_FORMAT_VRM
         if str(path).lower().endswith(".model3.json"):
             return MODEL_FORMAT_MOC3
+        metadata = self._native_metadata(path)
+        if metadata is not None:
+            return metadata["format"]
         try:
             data = self._read_model_json(path)
         except (json.JSONDecodeError, OSError, ValueError, KeyError, RuntimeError, UnicodeDecodeError):
@@ -662,6 +673,9 @@ class ModelManager:
         path = self.get_model_json_path(character, costume)
         if not path:
             return []
+        metadata = self._native_metadata(path)
+        if metadata is not None:
+            return metadata["motions"]
         try:
             data = self._read_model_json(path)
         except (json.JSONDecodeError, OSError, ValueError, KeyError, RuntimeError, UnicodeDecodeError):
@@ -677,6 +691,9 @@ class ModelManager:
         path = self.get_model_json_path(character, costume)
         if not path:
             return []
+        metadata = self._native_metadata(path)
+        if metadata is not None:
+            return metadata["expressions"]
         try:
             data = self._read_model_json(path)
         except (json.JSONDecodeError, OSError, ValueError, KeyError, RuntimeError, UnicodeDecodeError):

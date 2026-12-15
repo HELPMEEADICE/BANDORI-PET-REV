@@ -9,6 +9,7 @@ import pytest
 import zstandard
 
 from bandori_models import zst_model_archive as assets
+from bandori_models.native_assets import request
 
 
 def _virtual_path(archive, member):
@@ -35,6 +36,18 @@ def empty_native_cache():
     assets.clear_virtual_byte_cache()
     yield
     assets.clear_virtual_byte_cache()
+
+
+def test_metadata_refreshes_after_archive_replacement(tmp_path):
+    archive = tmp_path / "角色.zst"
+    member = "衣装/model.json"
+    path = _virtual_path(archive, member)
+    for motion in ("idle", "长动作名称"):
+        data = {"motions": {motion: []}, "expressions": [{"name": "笑顔"}]}
+        write_archive(archive, {member: json.dumps(data).encode()})
+        assert request("model_metadata", path=path) == {
+            "format": "moc", "motions": [motion], "expressions": ["笑顔"],
+        }
 
 
 def test_batch_binary_unicode_and_missing(tmp_path):

@@ -4,6 +4,7 @@ mod catalog;
 mod ffi;
 mod import;
 mod manifest;
+mod metadata;
 mod preset_bridge;
 mod resources;
 pub mod virtual_path;

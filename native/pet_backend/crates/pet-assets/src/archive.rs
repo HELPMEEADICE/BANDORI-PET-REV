@@ -61,6 +61,7 @@ struct IndexEntry {
 /// access (the C bridge uses one process-wide mutex); no Python byte cache exists.
 #[derive(Debug, Default)]
 pub struct ArchiveCache {
+    pub(crate) metadata: VecDeque<crate::metadata::Entry>,
     bytes: VecDeque<ByteEntry>,
     byte_size: usize,
     indexes: VecDeque<IndexEntry>,
@@ -80,6 +81,7 @@ pub(crate) fn open_archive(path: &Path) -> Result<Stream, CacheError> {
 
 impl ArchiveCache {
     pub fn clear(&mut self) {
+        self.metadata.clear();
         self.bytes.clear();
         self.byte_size = 0;
         self.indexes.clear();
