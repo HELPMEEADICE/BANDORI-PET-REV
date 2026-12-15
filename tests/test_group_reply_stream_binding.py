@@ -296,13 +296,23 @@ class GroupReplyStreamBindingTests(unittest.TestCase):
         self.assertEqual("character-a", harness._tts_characters[0])
         self.assertEqual([(0, "segment speech", "character-a")], harness.queued_tts)
 
+    def test_detach_during_tts_does_not_write_to_finished_stream(self):
+        harness = _ReplyStreamHarness()
+        stream = _stream(1, "character-a")
+        harness.activate(stream)
+        harness._enqueue_tts_text = lambda *_: harness._clear_active_reply_stream(stream)
+        harness._on_chunk_received(stream, "Hello", "")
+        self.assertIsNone(harness._stream_buffer_owner)
+        self.assertEqual("", harness._stream_buffer)
+
     def test_tts_registers_incremental_input_on_the_first_chunk(self):
         harness = _ReplyStreamHarness()
         bubble = _BubbleStub()
         stream = ReplyStreamBinding(1, "character-a", object(), bubble, origin="android:device")
         harness.activate(stream)
         harness._enqueue_tts_text = ChatWindow._enqueue_tts_text.__get__(harness)
-        harness._can_stream_tts_input = lambda: True
+        stream.stream_tts_input = True
+        harness._can_stream_tts_input = lambda: self.fail("Plugin RPC during chunk handling")
 
         harness._on_chunk_received(stream, "Hello ", "")
 

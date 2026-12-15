@@ -11,6 +11,7 @@ class ReplyStreamBinding:
     worker: Any | None
     bubble: Any | None
     origin: str = "desktop"
+    stream_tts_input: bool = False
 
     def owns(self, active_stream: object, worker: object, bubble: object) -> bool:
         """Return whether this binding still owns the active response target."""

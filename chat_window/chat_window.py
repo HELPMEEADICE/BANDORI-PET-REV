@@ -6621,6 +6621,11 @@ class ChatWindow(ChatWindowMixin, QWidget):
             self._current_bubble,
             origin=request_origin,
         )
+        # Plugin RPC runs a nested Qt event loop. Resolve it before the worker
+        # can emit another chunk or finish while the first chunk is pending.
+        reply_stream.stream_tts_input = self._tts_enabled() and self._can_stream_tts_input()
+        if not self._is_active_reply_stream(reply_stream):
+            return
         worker.chunk_received.connect(
             lambda text, reasoning, stream=reply_stream: self._on_chunk_received(stream, text, reasoning)
         )
@@ -6694,6 +6699,8 @@ class ChatWindow(ChatWindowMixin, QWidget):
                 self._current_response_actions,
             )
             self._enqueue_tts_text(tts_clean, stream.character)
+            if not self._is_active_reply_stream(stream):
+                return
 
         clean = strip_action_tags(text)
         if clean:
@@ -7055,7 +7062,8 @@ class ChatWindow(ChatWindowMixin, QWidget):
         if not self._tts_enabled():
             return
         self._tts_request_allowed = True
-        if text.strip() and not self._tts_text_buffer.strip() and self._can_stream_tts_input():
+        stream = getattr(self, "_active_reply_stream", None)
+        if text.strip() and not self._tts_text_buffer.strip() and stream and stream.stream_tts_input:
             text_input = TTSInput()
             text_input.append(self._tts_text_buffer + text)
             self._tts_input = text_input
