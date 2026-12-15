@@ -651,3 +651,26 @@ def test_large_import_stdout_split_utf8_commits_once_and_notifies_running_consum
         assert _apply_settings_line(SimpleNamespace(_cfg=saved, apply_runtime_settings=applied), update)
         assert applied.call_args.args == ({"llm_custom_system_prompt": prompt, "show_fps": True,
                                            "compact_ai_window_auto_hide_seconds": 600},)
+
+@pytest.mark.parametrize("allow", [False, True])
+def test_import_requires_explicit_receiver_consent(transfer, tmp_path, monkeypatch, allow):
+    t = transfer
+    assert t.owner.save(patch={"llm_api_key": "private-key"})
+    path = tmp_path / "receivers.json"
+    sections = {"llm": {"config": {
+        "llm_api_url": "https://primary.example/v1",
+        "llm_aux_api_url": "https://aux.example/v1",
+        "llm_api_profiles": [{"name": "local", "llm_api_url": "https://profile.example/<img>"}],
+    }}}
+    path.write_text(json.dumps({"format": DATA_PACKAGE_FORMAT, "sections": sections}), encoding="utf-8")
+    t.page._get_data_open_file_name = lambda *_: (str(path), "")
+    yes, no = QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No
+    confirm = Mock(side_effect=[yes, yes if allow else no])
+    monkeypatch.setattr(QMessageBox, "warning", confirm)
+    before = t.path.read_bytes()
+    t.page._import_data_package()
+    text = confirm.call_args.args[2]
+    assert confirm.call_count == 2 and confirm.call_args.args[-1] == no
+    assert "primary.example" in text and "aux.example" in text and "profile.example" in text
+    assert "<img>" not in text and "private-key" not in text
+    assert bool(t.commands) == allow and t.path.read_bytes() == before

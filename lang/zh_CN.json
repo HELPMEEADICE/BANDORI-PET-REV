@@ -1399,6 +1399,7 @@
   "SettingsWindow.data_export_failed_title": "导出失败",
   "SettingsWindow.data_export_success_content": "已导出 {count} 个配置类别。",
   "SettingsWindow.data_export_success_title": "导出成功",
+  "SettingsWindow.data_import_receivers": "导入后，以下服务可能收到本机已保存的密钥或令牌。屏幕感知开启时，模型服务还可能收到截图。是否信任这些接收方并允许发送？",
   "SettingsWindow.data_import_confirm_content": "导入会覆盖当前配置。是否继续？",
   "SettingsWindow.data_import_confirm_title": "确认导入",
   "SettingsWindow.data_import_dialog": "导入配置",

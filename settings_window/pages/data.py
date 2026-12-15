@@ -1,3 +1,4 @@
+import html
 import sqlite3
 import uuid
 from dataclasses import dataclass
@@ -644,7 +645,39 @@ class DataManagementPageMixin:
         )
         if reply != QMessageBox.StandardButton.Yes:
             return
+        if not self._confirm_import_receivers(job.patch):
+            return
         self._start_data_import(job)
+
+    def _confirm_import_receivers(self, patch):
+        # Check every imported destination, including inactive profiles. An
+        # empty auxiliary key can inherit the primary key at request time.
+        fields = ("llm_api_url", "llm_aux_api_url", "asr_api_url", "napcat_ws_url", "tts_api_url")
+        receivers = {}
+        for source in (patch, *patch.get("llm_api_profiles", [])):
+            for key in fields:
+                url = str(source.get(key) or "").strip()
+                if url:
+                    receivers.setdefault(url, set()).add(key)
+        if patch.get("screen_awareness_enabled") or "screen_awareness_model_mode" in patch or (
+            "llm_aux_api_url" in patch and not patch["llm_aux_api_url"].strip()
+        ):
+            for key in fields[:2]:
+                url = str(patch.get(key, self._cfg.get(key)) or "").strip()
+                if url:
+                    receivers.setdefault(url, set()).add(key)
+        if not receivers and not patch.get("screen_awareness_enabled"):
+            return True
+        # Escape untrusted rich text and make invisible/bidi characters visible.
+        lines = [f"{', '.join(sorted(keys))} — {html.escape(ascii(url))}" for url, keys in receivers.items()]
+        message = html.escape(_tr("SettingsWindow.data_import_receivers"))
+        reply = QMessageBox.warning(
+            self, _tr("SettingsWindow.data_import_confirm_title"),
+            "<p>" + message + "</p>" + "<br>".join(lines),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        return reply == QMessageBox.StandardButton.Yes
 
     def _prepare_data_import(self, sections):
         patch, selected, relationship = {}, set(), None

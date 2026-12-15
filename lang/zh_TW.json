@@ -1399,6 +1399,7 @@
   "SettingsWindow.data_export_failed_title": "匯出失敗",
   "SettingsWindow.data_export_success_content": "已匯出 {count} 個設定類別。",
   "SettingsWindow.data_export_success_title": "匯出成功",
+  "SettingsWindow.data_import_receivers": "匯入後，以下服務可能收到本機已儲存的金鑰或權杖。開啟螢幕感知時，模型服務也可能收到螢幕截圖。是否信任這些接收方並允許傳送？",
   "SettingsWindow.data_import_confirm_content": "匯入會覆蓋目前設定。是否繼續？",
   "SettingsWindow.data_import_confirm_title": "確認匯入",
   "SettingsWindow.data_import_dialog": "匯入設定",

@@ -1399,6 +1399,7 @@
   "SettingsWindow.data_export_failed_title": "Export fehlgeschlagen",
   "SettingsWindow.data_export_success_content": "Exportierte {count}-Konfigurationskategorie(n).",
   "SettingsWindow.data_export_success_title": "Exportiert",
+  "SettingsWindow.data_import_receivers": "Nach dem Import können diese Dienste gespeicherte API-Schlüssel oder Tokens erhalten. Bei aktiver Bildschirmerkennung können Modelldienste auch Screenshots erhalten. Diesen Empfängern vertrauen und den Versand erlauben?",
   "SettingsWindow.data_import_confirm_content": "Beim Import werden die aktuellen Einstellungen überschrieben. Weitermachen?",
   "SettingsWindow.data_import_confirm_title": "Import bestätigen",
   "SettingsWindow.data_import_dialog": "Konfiguration importieren",

@@ -1399,6 +1399,7 @@
   "SettingsWindow.data_export_failed_title": "エクスポート失敗",
   "SettingsWindow.data_export_success_content": "{count} 個の設定カテゴリをエクスポートしました。",
   "SettingsWindow.data_export_success_title": "エクスポート成功",
+  "SettingsWindow.data_import_receivers": "インポート後、以下のサービスに保存済みの API キーやトークンが送信される場合があります。画面認識が有効な場合、モデルにスクリーンショットも送信されることがあります。これらの宛先を信頼し、送信を許可しますか？",
   "SettingsWindow.data_import_confirm_content": "インポートすると現在の設定が上書きされます。続行しますか？",
   "SettingsWindow.data_import_confirm_title": "インポート確認",
   "SettingsWindow.data_import_dialog": "設定をインポート",

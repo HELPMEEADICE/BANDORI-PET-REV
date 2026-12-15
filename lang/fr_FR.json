@@ -1399,6 +1399,7 @@
   "SettingsWindow.data_export_failed_title": "Échec de l'exportation",
   "SettingsWindow.data_export_success_content": "Catégorie(s) de configuration {count} exportée(s).",
   "SettingsWindow.data_export_success_title": "Exporté",
+  "SettingsWindow.data_import_receivers": "Après importation, ces services pourront recevoir les clés API ou jetons enregistrés. Si la détection d’écran est activée, les modèles pourront aussi recevoir des captures. Faire confiance à ces destinataires et autoriser l’envoi ?",
   "SettingsWindow.data_import_confirm_content": "L'importation écrasera les paramètres actuels. Continuer?",
   "SettingsWindow.data_import_confirm_title": "Confirmer l'importation",
   "SettingsWindow.data_import_dialog": "Importer la configuration",

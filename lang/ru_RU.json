@@ -1399,6 +1399,7 @@
   "SettingsWindow.data_export_failed_title": "Ошибка экспорта",
   "SettingsWindow.data_export_success_content": "Экспортированы категории конфигурации {count}.",
   "SettingsWindow.data_export_success_title": "Экспортировано",
+  "SettingsWindow.data_import_receivers": "После импорта эти сервисы могут получить сохранённые ключи API или токены. При включённом анализе экрана модели также могут получать снимки экрана. Доверять этим получателям и разрешить отправку?",
   "SettingsWindow.data_import_confirm_content": "Импорт перезапишет текущие настройки. Продолжать?",
   "SettingsWindow.data_import_confirm_title": "Подтвердить импорт",
   "SettingsWindow.data_import_dialog": "Импортировать конфигурацию",

@@ -1399,6 +1399,7 @@
   "SettingsWindow.data_export_failed_title": "Export Failed",
   "SettingsWindow.data_export_success_content": "Exported {count} config category(ies).",
   "SettingsWindow.data_export_success_title": "Exported",
+  "SettingsWindow.data_import_receivers": "After import, these services may receive saved API keys or tokens. Model services may also receive screenshots when screen awareness is enabled. Trust these recipients and allow sending?",
   "SettingsWindow.data_import_confirm_content": "Import will overwrite current settings. Continue?",
   "SettingsWindow.data_import_confirm_title": "Confirm Import",
   "SettingsWindow.data_import_dialog": "Import Config",
