@@ -6,6 +6,7 @@ from PySide6.QtGui import QAction
 
 from settings_window.constants import *
 from settings_window.images import read_scaled_image
+from settings_window.motion import InteractionAnimation, can_animate
 
 
 class PortraitLabel(QLabel):
@@ -547,10 +548,8 @@ class ModelListItem(QWidget):
         super().__init__(parent)
         self._character = character
         self._current = current
-        self._selection_anim = None
-        self._animated_bg = None
+        self._interaction = InteractionAnimation(self, current)
         self.setObjectName("ModelListItem")
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
         layout = QHBoxLayout(self)
@@ -579,18 +578,30 @@ class ModelListItem(QWidget):
         self.setFixedHeight(50)
         self._apply_theme()
         connect_theme_changed_weak(self, "_apply_theme")
-        if self._current:
-            QTimer.singleShot(0, self._play_selected_animation)
 
     def set_current(self, current: bool, animate: bool = False):
-        current = bool(current)
-        if self._current == current:
+        if self._current != current:
+            self._current = current
+            self._interaction.set_selected(current, animate)
+
+    def paintEvent(self, event):
+        levels = self._interaction.levels
+        if levels.isNull():
             return
-        self._current = current
-        self._animated_bg = None
-        self._apply_theme()
-        if current and animate:
-            self._play_selected_animation()
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setOpacity(levels.y())
+            painter.setBrush(self._selected_bg)
+            painter.drawRoundedRect(self.rect(), 8, 8)
+            painter.setOpacity(levels.x())
+            painter.setBrush(self._hover_bg)
+            painter.drawRoundedRect(self.rect(), 8, 8)
+            if levels.y():
+                painter.setOpacity(levels.y())
+                painter.setBrush(self._marker)
+                height = 24 * levels.y()
+                painter.drawRoundedRect(QRectF(0, (self.height() - height) / 2, 3, height), 1.5, 1.5)
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
@@ -599,20 +610,17 @@ class ModelListItem(QWidget):
 
     def _apply_theme(self):
         dark = isDarkTheme()
-        selected_bg = self._selected_color(dark)
-        bg = self._qss_color(self._animated_bg) if self._animated_bg else self._qss_color(selected_bg) if self._current else "transparent"
-        hover = BANDORI_PRIMARY_SOFT_DARK_HOVER if dark else BANDORI_PRIMARY_SOFT_HOVER
+        self._selected_bg = QColor(BANDORI_PRIMARY_SOFT_DARK if dark else BANDORI_PRIMARY_SOFT)
+        self._hover_bg = QColor(BANDORI_PRIMARY_SOFT_DARK_HOVER if dark else BANDORI_PRIMARY_SOFT_HOVER)
+        self._marker = QColor(accent_color(dark))
         if self.parentWidget() and self.parentWidget().property("revue"):
-            hover = "#364468" if dark else "#d7e1ff"
+            self._selected_bg = QColor("#43405a" if dark else "#ffeed5")
+            self._hover_bg = QColor("#364468" if dark else "#d7e1ff")
+            self._marker = QColor("#ffbd57" if dark else "#b52739")
         text = "#f7f7fb" if dark else "#1f2328"
         muted = "#9aa5bd" if dark else "#657089"
         danger = "#ff6b6b" if dark else "#c42b1c"
         self.setStyleSheet(f"""
-            #ModelListItem {{
-                background: {bg};
-                border-radius: 8px;
-            }}
-            #ModelListItem:hover {{ background: {hover}; }}
             QLabel {{ color: {muted}; font-size: 11px; }}
             BodyLabel {{ color: {text}; font-size: 13px; }}
             QToolButton {{
@@ -624,38 +632,6 @@ class ModelListItem(QWidget):
             }}
             QToolButton:hover {{ background: {'#4a2730' if dark else '#fde7e9'}; }}
         """)
-
-    @staticmethod
-    def _qss_color(color: QColor) -> str:
-        return f"rgba({color.red()}, {color.green()}, {color.blue()}, {color.alpha()})"
-
-    def _selected_color(self, dark):
-        if self.parentWidget() and self.parentWidget().property("revue"):
-            return QColor("#43405a" if dark else "#ffeed5")
-        return QColor(BANDORI_PRIMARY_SOFT_DARK if dark else BANDORI_PRIMARY_SOFT)
-
-    def _play_selected_animation(self):
-        end = self._selected_color(isDarkTheme())
-        start = QColor(end)
-        start.setAlpha(0)
-
-        anim = QVariantAnimation(self)
-        anim.setDuration(220)
-        anim.setStartValue(start)
-        anim.setEndValue(end)
-        anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        anim.valueChanged.connect(self._on_selected_anim_value)
-        anim.finished.connect(self._on_selected_anim_finished)
-        self._selection_anim = anim
-        anim.start()
-
-    def _on_selected_anim_value(self, value):
-        self._animated_bg = value
-        self._apply_theme()
-
-    def _on_selected_anim_finished(self):
-        self._animated_bg = None
-        self._apply_theme()
 
 
 class AddModelListItem(QPushButton):
@@ -714,6 +690,40 @@ class FullHitToolButton(QToolButton):
         return self.rect().contains(pos)
 
 
+class FavoriteButton(FullHitToolButton):
+    """Pulse the painted heart without resizing the button or changing layout."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self._pulse = None
+        self.setCheckable(True)
+        self.clicked.connect(self._play_pulse)
+
+    def _play_pulse(self, checked):
+        if not can_animate(self):
+            return
+        if self._pulse is None:
+            self._pulse = QVariantAnimation(self)
+            self._pulse.setDuration(200)
+            self._pulse.setStartValue(0)
+            self._pulse.setEndValue(0)
+            self._pulse.valueChanged.connect(self.update)
+        self._pulse.stop()
+        self._pulse.setKeyValueAt(0.35, 5 if checked else -4)
+        self._pulse.start()
+
+    def initStyleOption(self, option):
+        super().initStyleOption(option)
+        if self._pulse is not None:
+            delta = self._pulse.currentValue()
+            option.iconSize += QSize(delta, delta)
+
+    def hideEvent(self, event):
+        if self._pulse is not None:
+            self._pulse.setCurrentTime(self._pulse.duration())
+        super().hideEvent(event)
+
+
 class CharacterCard(CardWidget):
     char_selected = Signal(str)
     favorite_toggled = Signal(str, bool)
@@ -730,8 +740,7 @@ class CharacterCard(CardWidget):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
         self._status_dot = RoleplayStatusDot(roleplay_status, self)
-        self._favorite_btn = FullHitToolButton(self)
-        self._favorite_btn.setCheckable(True)
+        self._favorite_btn = FavoriteButton(self)
         self._favorite_btn.setChecked(self._favorite)
         self._favorite_btn.setFixedSize(28, 28)
         self._favorite_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -778,23 +787,6 @@ class CharacterCard(CardWidget):
         connect_theme_changed_weak(self, "_update_count_label_style")
         connect_theme_changed_weak(self, "_update_favorite_style")
         self._update_favorite_style()
-
-    def animate_in(self, delay_ms: int = 0):
-        if self._disabled_for_existing:
-            return
-        effect = QGraphicsOpacityEffect(self)
-        effect.setOpacity(0.0)
-        self.setGraphicsEffect(effect)
-        anim = QPropertyAnimation(effect, b"opacity", self)
-        anim.setDuration(300)
-        anim.setStartValue(0.0)
-        anim.setEndValue(1.0)
-        anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        anim.finished.connect(lambda: self.setGraphicsEffect(None))
-        if delay_ms > 0:
-            QTimer.singleShot(delay_ms, anim.start)
-        else:
-            anim.start()
 
     @staticmethod
     def _count_label_style():
@@ -922,21 +914,6 @@ class BandCard(CardWidget):
         self.clicked.connect(self._on_card_clicked)
         connect_theme_changed_weak(self, "_update_count_label_style")
 
-    def animate_in(self, delay_ms: int = 0):
-        effect = QGraphicsOpacityEffect(self)
-        effect.setOpacity(0.0)
-        self.setGraphicsEffect(effect)
-        anim = QPropertyAnimation(effect, b"opacity", self)
-        anim.setDuration(300)
-        anim.setStartValue(0.0)
-        anim.setEndValue(1.0)
-        anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        anim.finished.connect(lambda: self.setGraphicsEffect(None))
-        if delay_ms > 0:
-            QTimer.singleShot(delay_ms, anim.start)
-        else:
-            anim.start()
-
     @staticmethod
     def _count_label_style():
         return f"color: {'#999999' if isDarkTheme() else '#888888'};"
@@ -984,8 +961,7 @@ class CostumeItem(QPushButton):
         self._preview_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._preview_btn.setFixedSize(28, 28)
         self._preview_btn.clicked.connect(lambda checked=False: self.preview_toggled.emit(self, self._costume_id))
-        self._favorite_btn = FullHitToolButton(self)
-        self._favorite_btn.setCheckable(True)
+        self._favorite_btn = FavoriteButton(self)
         self._favorite_btn.setChecked(self._favorite)
         self._favorite_btn.setToolTip(_tr("SettingsWindow.favorite_costume_tooltip"))
         self._favorite_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -996,21 +972,6 @@ class CostumeItem(QPushButton):
         self._favorite_btn.raise_()
         self._update_stylesheet()
         connect_theme_changed_weak(self, "_update_stylesheet")
-
-    def animate_in(self, delay_ms: int = 0):
-        effect = QGraphicsOpacityEffect(self)
-        effect.setOpacity(0.0)
-        self.setGraphicsEffect(effect)
-        anim = QPropertyAnimation(effect, b"opacity", self)
-        anim.setDuration(250)
-        anim.setStartValue(0.0)
-        anim.setEndValue(1.0)
-        anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        anim.finished.connect(lambda: self.setGraphicsEffect(None))
-        if delay_ms > 0:
-            QTimer.singleShot(delay_ms, anim.start)
-        else:
-            anim.start()
 
     def _update_stylesheet(self):
         dark = isDarkTheme()
@@ -1232,7 +1193,9 @@ class NavButton(QPushButton):
         self._fluent_icon = icon if hasattr(icon, "icon") else None
         self._fallback_icon = icon if isinstance(icon, QIcon) else QIcon()
         self._accent = QColor(accent if QColor(accent).isValid() else BANDORI_PRIMARY)
-        self._hovered = False
+        self._interaction = InteractionAnimation(self)
+        self.toggled.connect(self._interaction.set_selected)
+        self._icon_cache = {}
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFixedHeight(46)
         self.setText(text)
@@ -1241,16 +1204,6 @@ class NavButton(QPushButton):
         self._update_stylesheet()
         connect_theme_changed_weak(self, "_update_stylesheet")
         self.clicked.connect(lambda: self.nav_activated.emit(self._nav_key))
-
-    def enterEvent(self, event):
-        self._hovered = True
-        self.update()
-        super().enterEvent(event)
-
-    def leaveEvent(self, event):
-        self._hovered = False
-        self.update()
-        super().leaveEvent(event)
 
     def _update_stylesheet(self):
         self.setStyleSheet("QPushButton { border: none; background: transparent; }")
@@ -1288,37 +1241,49 @@ class NavButton(QPushButton):
             checked_text = QColor(accent)
             muted_text = QColor("#4f5968")
 
+        hover = self._interaction.levels.x()
+        selection = self._interaction.levels.y()
         rect = QRectF(self.rect()).adjusted(2, 1, -2, -1)
-        painter.setPen(QPen(checked_border if checked else border, 1))
-        painter.setBrush(QBrush(checked_bg if checked else hover_bg if self._hovered else bg))
+        painter.setPen(QPen(self._mix_color(border, checked_border, selection), 1))
+        painter.setBrush(self._mix_color(self._mix_color(bg, hover_bg, hover), checked_bg, selection))
         painter.drawRoundedRect(rect, 9, 9)
 
-        plate_rect = QRectF(12, (self.height() - 28) / 2, 28, 28)
+        painter.save()
+        painter.translate(26, self.height() / 2 - 2 * hover)
+        scale = 0.90 if self.isDown() else 1 + 0.08 * hover + 0.32 * selection * (1 - selection)
+        painter.scale(scale, scale)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         plate = QColor(accent)
-        plate.setAlpha(236 if checked else 38 if not dark else 52)
+        base_alpha = 52 if dark else 38
+        plate.setAlpha(round(base_alpha + (236 - base_alpha) * selection))
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QBrush(plate))
-        painter.drawRoundedRect(plate_rect, 8, 8)
+        painter.setBrush(plate)
+        painter.drawRoundedRect(QRectF(-14, -14, 28, 28), 8, 8)
 
-        icon_color = QColor("#ffffff") if checked else QColor(accent)
-        icon_rect = QRect(
-            int(plate_rect.x() + 5),
-            int(plate_rect.y() + 5),
-            18,
-            18,
-        )
+        highlighted = selection >= 0.5
+        icon_color = QColor("#ffffff") if highlighted else accent
+        icon_rect = QRect(-9, -9, 18, 18)
         if self._custom_icon == "avatar":
             self._paint_avatar_icon(painter, QRectF(icon_rect), icon_color)
         elif self._fluent_icon is not None:
-            self._fluent_icon.icon(color=icon_color).paint(painter, icon_rect)
+            # FluentIcon.icon() reads and recolors the SVG. Rasterize once per
+            # state, including the screen scale and active collection color.
+            dpr = self.devicePixelRatioF()
+            key = (icon_color.rgba(), dpr, dark)
+            cached = self._icon_cache.get(highlighted)
+            if cached is None or cached[0] != key:
+                pixmap = self._fluent_icon.icon(color=icon_color).pixmap(QSize(18, 18), dpr)
+                self._icon_cache[highlighted] = (key, pixmap)
+            painter.drawPixmap(icon_rect, self._icon_cache[highlighted][1])
         else:
             self._fallback_icon.paint(painter, icon_rect)
+        painter.restore()
 
         font = QFont(self.font())
         font.setPointSize(10)
         font.setWeight(QFont.Weight.DemiBold if checked else QFont.Weight.Medium)
         painter.setFont(font)
-        painter.setPen(checked_text if checked else muted_text if self._hovered else text)
+        painter.setPen(self._mix_color(self._mix_color(text, muted_text, hover), checked_text, selection))
         text_rect = QRect(50, 0, max(1, self.width() - 58), self.height())
         label = painter.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, text_rect.width())
         painter.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, label)
@@ -1331,6 +1296,7 @@ class NavButton(QPushButton):
             int(base.red() * inv + overlay.red() * amount),
             int(base.green() * inv + overlay.green() * amount),
             int(base.blue() * inv + overlay.blue() * amount),
+            int(base.alpha() * inv + overlay.alpha() * amount),
         )
 
     @staticmethod

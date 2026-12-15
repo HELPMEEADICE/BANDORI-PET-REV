@@ -1,4 +1,5 @@
 from settings_window.constants import *
+from settings_window.motion import stagger_in
 from settings_window.widgets import *
 from settings_window.workers import *
 from bandori_core.process_utils import clamp_int
@@ -1482,7 +1483,7 @@ class LLMPageMixin:
                 item.widget().deleteLater()
 
         dark = isDarkTheme()
-        for idx, model_name in enumerate(models):
+        for model_name in models:
             btn = QPushButton(model_name, list_widget)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.setFixedHeight(34)
@@ -1502,7 +1503,7 @@ class LLMPageMixin:
             """)
             btn.clicked.connect(lambda checked, mn=model_name: self._set_fetched_model_id(mn))
             list_layout.addWidget(btn)
-            QTimer.singleShot(idx * 30, lambda b=btn: self._animate_button_in(b))
+        stagger_in(list_layout.itemAt(i).widget() for i in range(list_layout.count()))
         list_layout.addStretch()
 
         label.show()
