@@ -1,5 +1,8 @@
 from datetime import datetime, timedelta
 import unittest
+from unittest.mock import patch
+
+from bandori_core import proactive_care_policy as care
 
 from bandori_core.proactive_care_policy import (
     CARE_DESKTOP_STATES,
@@ -10,6 +13,39 @@ from bandori_core.proactive_care_policy import (
 
 
 class ProactiveCarePolicyTest(unittest.TestCase):
+    @unittest.skipUnless(care._native, "requires native care policy")
+    def test_native_matches_python(self):
+        now = datetime(2026, 6, 9, 23, 59, 45, 1234)
+
+        def results():
+            policy = normalize_proactive_care_policy({
+                "global_cooldown_minutes": "35",
+                "quiet_hours_enabled": "yes",
+                "state_rules": {
+                    "gaming": {"mode": " Silent ", "allow_lifestyle_reminders": 0},
+                    "web": {"cooldown_multiplier": "nan", "allow_screen_awareness": "no"},
+                    "unknown": None,
+                },
+            })
+            policy = mark_proactive_care_result(policy, kind="screen_awareness", now=now)
+            yield mark_proactive_care_result(policy, kind="other", skip_reason="🙃" * 200)
+            for state in CARE_DESKTOP_STATES:
+                desktop = {"state": state}
+                for quiet in (True, False):
+                    policy["quiet_hours_enabled"] = quiet
+                    yield care.screen_eligible_at(policy, now, desktop, now)
+                    for kind in ("screen_awareness", "proactive_companion"):
+                        for subkind in ("water", "bedtime"):
+                            for bypass in (True, False):
+                                yield evaluate_proactive_care(
+                                    policy, kind=kind, proactive_kind=subkind,
+                                    desktop_state=desktop, now=now, bypass=bypass,
+                                )
+
+        native = list(results())
+        with patch.object(care, "_native", None):
+            self.assertEqual(native, list(results()))
+
     def test_global_cooldown_tolerates_infinite_config_value(self):
         policy = normalize_proactive_care_policy({
             "global_cooldown_minutes": float("inf"),
