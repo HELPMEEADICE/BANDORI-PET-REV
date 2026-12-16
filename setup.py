@@ -349,6 +349,7 @@ class BuildMacWithResourceLinks(bdist_mac):
     def _link_root_resource_files(self):
         for filename in (
             "logo.ico",
+            "chat.ico",
             "band.json",
             "outfit.json",
             "revue_starlight_outfit.json",
@@ -544,6 +545,7 @@ def _mac_iconfile() -> str | None:
 
 include_files = [
     include_if_exists("logo.ico"),
+    include_if_exists("chat.ico"),
     include_if_exists("band.json"),
     include_if_exists("outfit.json"),
     include_if_exists("revue_starlight_band.json"),

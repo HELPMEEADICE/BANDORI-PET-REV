@@ -19,6 +19,7 @@ configure_frozen_runtime_paths()
 configure_native_wayland()
 
 BASE_DIR = str(app_base_dir())
+CHAT_ICON_PATH = os.path.join(BASE_DIR, "chat.ico")
 os.environ.setdefault("QT_ENABLE_HIGHDPI_SCALING", "1")
 os.environ.setdefault("QT_SCALE_FACTOR_ROUNDING_POLICY", "PassThrough")
 
@@ -136,8 +137,7 @@ def focus_chat_window(window, character: str = ""):
 
 
 def _apply_app_icon(app: QApplication) -> QIcon:
-    icon_path = app_icon_path()
-    icon = QIcon(icon_path) if os.path.exists(icon_path) else QIcon()
+    icon = QIcon(CHAT_ICON_PATH if os.path.isfile(CHAT_ICON_PATH) else app_icon_path())
     if not icon.isNull():
         app.setWindowIcon(icon)
     return icon
@@ -152,8 +152,10 @@ def main():
     set_language(lang)
 
     app_user_model_id = f"{APP_NAME}.Chat"
-    if not ensure_taskbar_icon_identity(app_user_model_id, "BandoriPet Chat", BASE_DIR):
-        app_user_model_id = APP_NAME
+    ensure_taskbar_icon_identity(
+        app_user_model_id, "BandoriPet Chat", BASE_DIR, icon_path=CHAT_ICON_PATH
+    )
+    # Keep chat separate from the tray app even if Windows cannot update the shortcut.
     set_windows_app_user_model_id(app_user_model_id)
     try:
         QApplication.setHighDpiScaleFactorRoundingPolicy(
@@ -183,7 +185,7 @@ def main():
     app.setApplicationDisplayName("BandoriPet Chat")
     app.setOrganizationName(APP_NAME)
     app.setQuitOnLastWindowClosed(False)
-    _apply_app_icon(app)
+    chat_icon = _apply_app_icon(app)
 
     apply_app_theme(cfg.get("dark_theme", False))
 
@@ -210,6 +212,7 @@ def main():
         group_characters=characters if len(characters) > 1 else None,
         start_private_chat=args.start_private_chat,
     )
+    window.setWindowIcon(chat_icon)
     window.action_triggered.connect(window.emit_action_for_ipc)
     window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
     window.closed.connect(app.quit)

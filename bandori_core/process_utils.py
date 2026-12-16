@@ -311,13 +311,16 @@ def ensure_windows_app_user_model_shortcut(
     target_path: str = "",
     arguments: str = "",
     working_dir: str = "",
+    refresh_icon: bool = False,
 ) -> bool:
     if sys.platform != "win32" or not app_id:
         return False
     programs = Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs"
     shortcut_path = programs / f"{_safe_shortcut_name(name)}.lnk"
+    existing = False
     try:
-        if shortcut_path.is_file() and shortcut_path.stat().st_size > 0:
+        existing = shortcut_path.is_file() and shortcut_path.stat().st_size > 0
+        if existing and not refresh_icon:
             return True
     except OSError:
         pass
@@ -349,6 +352,17 @@ def ensure_windows_app_user_model_shortcut(
                 pythoncom.CLSCTX_INPROC_SERVER,
                 shell.IID_IShellLink,
             )
+            persist = link.QueryInterface(pythoncom.IID_IPersistFile)
+            if existing:
+                persist.Load(str(shortcut_path))
+                current, index = link.GetIconLocation()
+                if os.path.normcase(current) != os.path.normcase(icon_path) or index != 0:
+                    link.SetIconLocation(str(icon_path), 0)
+                    persist.Save(str(shortcut_path), 0)
+                    from win32com.shell import shellcon
+
+                    shell.SHChangeNotify(shellcon.SHCNE_UPDATEITEM, shellcon.SHCNF_PATHW, str(shortcut_path), None)
+                return True
             link.SetPath(str(target_path))
             link.SetArguments(str(arguments or ""))
             link.SetWorkingDirectory(str(working_dir or ""))
@@ -359,7 +373,6 @@ def ensure_windows_app_user_model_shortcut(
             store.SetValue(pscon.PKEY_AppUserModel_ID, propsys.PROPVARIANTType(str(app_id)))
             store.Commit()
 
-            persist = link.QueryInterface(pythoncom.IID_IPersistFile)
             persist.Save(str(shortcut_path), 0)
         finally:
             pythoncom.CoUninitialize()
@@ -629,12 +642,14 @@ def app_icon_path(base_dir: str | None = None) -> str:
     return ""
 
 
-def ensure_taskbar_icon_identity(app_id: str, display_name: str, base_dir: str | None = None) -> bool:
+def ensure_taskbar_icon_identity(
+    app_id: str, display_name: str, base_dir: str | None = None, *, icon_path: str = ""
+) -> bool:
     if sys.platform != "win32":
         return True
     if base_dir is None:
         base_dir = str(app_base_dir())
-    icon_path = app_icon_path(base_dir)
+    custom_icon = os.path.isfile(icon_path)
     target_path = sys.executable
     arguments = ""
     if getattr(sys, "frozen", False):
@@ -646,8 +661,9 @@ def ensure_taskbar_icon_identity(app_id: str, display_name: str, base_dir: str |
     return ensure_windows_app_user_model_shortcut(
         app_id,
         display_name,
-        icon_path,
+        icon_path if custom_icon else app_icon_path(base_dir),
         target_path=target_path,
         arguments=arguments,
         working_dir=base_dir,
+        refresh_icon=custom_icon,
     )

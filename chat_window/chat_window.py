@@ -21,7 +21,6 @@ from qfluentwidgets import Action, BodyLabel, StrongBodyLabel, FluentIcon, Progr
 from qfluentwidgets.common.config import qconfig
 from bandori_core.process_utils import app_data_dir
 from bandori_models.collections_data import revue_theme_enabled
-from bandori_ui.collection_icon import collection_icon
 from bandori_services.network_worker import CancelableNetworkWorker
 from bandori_services.public_network import open_public_url
 from bandori_core.app_theme import (
@@ -631,9 +630,8 @@ class ChatWindow(ChatWindowMixin, QWidget):
             self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, False)
             return
         self.setWindowFlags(
-            Qt.WindowType.FramelessWindowHint
-            | Qt.WindowType.WindowStaysOnTopHint
-            | Qt.WindowType.Tool
+            Qt.WindowType.Window
+            | Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.NoDropShadowWindowHint
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
@@ -910,7 +908,7 @@ class ChatWindow(ChatWindowMixin, QWidget):
         super().showEvent(event)
         self._apply_windows_11_border_fix()
         if macos_patch is not None and not self._normal_window_mode:
-            QTimer.singleShot(0, lambda: macos_patch.apply_floating_tool_window_polish(self))
+            QTimer.singleShot(0, lambda: macos_patch.set_window_no_shadow(self))
         self._schedule_visible_message_relayout()
         if not hasattr(self, '_entrance_done'):
             self._entrance_done = True
@@ -5460,7 +5458,6 @@ class ChatWindow(ChatWindowMixin, QWidget):
                 self._refresh_group_list()
 
     def _apply_collection_brand(self, revue: bool):
-        self.setWindowIcon(collection_icon(revue))
         self._input.setPlaceholderText(_tr(
             "ChatWindow.revue_input_placeholder" if revue else "ChatWindow.input_placeholder"
         ))
