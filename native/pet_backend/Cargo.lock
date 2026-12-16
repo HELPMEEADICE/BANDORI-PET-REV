@@ -1700,6 +1700,7 @@ name = "pet-db-python"
 version = "0.1.0"
 dependencies = [
  "pet-db",
+ "pet-memory",
  "pyo3",
  "pyo3-build-config",
  "serde_json",
@@ -1754,6 +1755,13 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tracing",
+]
+
+[[package]]
+name = "pet-memory"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]
