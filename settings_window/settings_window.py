@@ -659,6 +659,7 @@ class SettingsWindow(
             self._retire_settings_worker(getattr(self, attr, None))
             setattr(self, attr, None)
         self._detail_image_pixmap_cache.clear()
+        self._detail_image.hide()
         self._detail_image.clear()
         self._dispose_live2d_preview()
         super().hideEvent(event)
@@ -673,7 +674,7 @@ class SettingsWindow(
         anim.setStartValue(0.0)
         anim.setEndValue(1.0)
         anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        anim.finished.connect(self._refresh_visible_model_detail_image)
+        anim.finished.connect(self._reveal_detail_portrait, Qt.ConnectionType.QueuedConnection)
         anim.start()
 
     def _retire_settings_worker(self, worker):
@@ -2078,6 +2079,11 @@ class SettingsWindow(
         self._detail_image = PortraitLabel(self._detail_card)
         self._detail_image.setFixedSize(self._detail_card.width() - card_h_margin * 2, 260)
         self._detail_image.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        # Keep the card layout stable until the first portrait is ready.
+        policy = self._detail_image.sizePolicy()
+        policy.setRetainSizeWhenHidden(True)
+        self._detail_image.setSizePolicy(policy)
+        self._detail_image.hide()
         card_layout.addWidget(self._detail_image, 0, Qt.AlignmentFlag.AlignHCenter)
 
         self._detail_name = TitleLabel("", self._detail_card)
@@ -2376,8 +2382,6 @@ class SettingsWindow(
         self._set_model_detail_metadata_loading()
         self._queue_model_detail_metadata_load(item)
 
-        self._detail_image.clear()
-        self._detail_image.setText(display)
         self._portrait_retry_available = True
         self._queue_model_detail_image_load(character)
 
@@ -2436,6 +2440,8 @@ class SettingsWindow(
             self._show_model_detail_pixmap(character, pixmap)
             return
 
+        self._detail_image.hide()
+        self._detail_image.clear()
         worker = ModelDetailImageWorker(
             self._model_manager, character, parent=self,
             image_size=self._detail_image_decode_size(),
@@ -2448,18 +2454,13 @@ class SettingsWindow(
         worker.start()
 
     def _refresh_visible_model_detail_image(self):
-        if not self.isVisible() or self._current_page != "characters" or self._selecting_model:
+        if not self._model_detail_widget.isVisible():
             return
         item = self._selected_model_item()
         if not item:
             return
         character = item["character"]
-        pixmap = self._detail_image_pixmap_cache.get(character)
-        if pixmap is not None and not pixmap.isNull():
-            # Reapply after the entrance fade as well: a portrait delivered
-            # during the first native-window paint must reach the final frame.
-            self._show_model_detail_pixmap(character, pixmap)
-        elif self._model_detail_image_worker is None:
+        if self._model_detail_image_worker is None and self._detail_image.pixmap().isNull():
             self._queue_model_detail_image_load(character)
 
     def _on_model_detail_image_loaded(self, request_id: int, worker, result: dict):
@@ -2476,6 +2477,7 @@ class SettingsWindow(
             self._portrait_retry_available = False
             QTimer.singleShot(180, self, lambda: self._refresh_visible_model_detail_image()
                               if request_id == self._model_detail_image_request_id else None)
+            return
         self._cache_detail_character_pixmap(character, pixmap)
         self._show_model_detail_pixmap(character, pixmap)
 
@@ -2502,6 +2504,16 @@ class SettingsWindow(
             self._detail_image.setPixmap(scaled)
         else:
             self._detail_image.setText(self._model_manager.get_display_name(character))
+        self._reveal_detail_portrait()
+
+    def _reveal_detail_portrait(self):
+        # Decode and entrance can finish in either order. Show the populated
+        # child once, so its first paint invalidates the card at full opacity.
+        if not self._model_detail_widget.isVisible() or self.windowOpacity() < 1.0:
+            return
+        if self._detail_image.pixmap().isNull() and not self._detail_image.text():
+            return
+        self._detail_image.show()
 
     def _set_model_detail_metadata_loading(self):
         loading_text = _tr("SettingsWindow.loading", default="加载中...")

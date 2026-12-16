@@ -5,6 +5,8 @@ import time
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
+from PySide6.QtGui import QImage
+
 from settings_window.constants import *
 from bandori_models.collections_data import is_revue, model_package_path
 from bandori_live2d.click_motion_presets import (
@@ -244,13 +246,18 @@ class ModelDetailImageWorker(QThread):
         self._image_size = image_size or QSize(400, 260)
 
     def run(self):
-        path = self._model_manager.get_character_image_path(self._character)
-        if self.isInterruptionRequested():
-            return
-        data = self._model_manager.get_character_image_data(self._character)
-        if self.isInterruptionRequested():
-            return
-        image = read_scaled_image(path, data, self._image_size)
+        try:
+            path = self._model_manager.get_character_image_path(self._character)
+            if self.isInterruptionRequested():
+                return
+            data = self._model_manager.get_character_image_data(self._character)
+            if self.isInterruptionRequested():
+                return
+            image = read_scaled_image(path, data, self._image_size)
+        except (OSError, ValueError, KeyError, RuntimeError) as exc:
+            # Deliver a failed read through the same retry path as a bad PNG.
+            print(f"Failed to load portrait for {self._character}: {exc}", file=sys.stderr)
+            image = QImage()
         if self.isInterruptionRequested():
             return
         self.image_loaded.emit({

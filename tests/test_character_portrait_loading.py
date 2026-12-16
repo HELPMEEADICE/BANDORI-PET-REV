@@ -7,7 +7,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import QSize
+from PySide6.QtCore import QEvent, QObject, QSize
 from PySide6.QtGui import QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel, QSystemTrayIcon
@@ -152,21 +152,28 @@ def test_successful_detail_decode_is_cached_without_rereading_archive(portrait_a
     app.processEvents()
 
 
-def test_late_portrait_decode_failure_retries_without_switching_pages(portrait_archive):
+@pytest.mark.parametrize("first_read,recovers", [(b"broken", True), (OSError("busy"), True), (b"", False)])
+def test_late_portrait_failure_retries_without_switching_pages(portrait_archive, first_read, recovers):
     app = QApplication.instance() or QApplication([])
     archive, expected = portrait_archive
     with patch.object(model_manager, "model_search_dirs", return_value=[archive.parent]):
         manager = ModelManager()
     window = SettingsWindow(manager, "tomorin", "casual", show_launch=False)
     try:
-        with patch.object(manager, "get_character_image_data", side_effect=[b"broken", expected]) as read:
+        results = [first_read, expected if recovers else b""]
+        with patch.object(manager, "get_character_image_data", side_effect=results) as read:
             window.show()
             # Keep giving the Python image worker a chance to run even after
             # the entrance animation stops waking the Qt event loop.
             deadline = time.monotonic() + 0.9
             while time.monotonic() < deadline:
                 QTest.qWait(10)
-            assert not window._detail_image.pixmap().isNull()
+            assert window._detail_image.isVisible()
+            if recovers:
+                assert not window._detail_image.pixmap().isNull()
+            else:
+                assert window._detail_image.text() == manager.get_display_name("tomorin")
+                assert "tomorin" not in window._detail_image_pixmap_cache
             assert read.call_count == 2
     finally:
         window.close()
@@ -180,8 +187,11 @@ def test_first_tray_open_paints_portrait_without_changing_pages(portrait_archive
     app = QApplication.instance() or QApplication([])
     archive, _ = portrait_archive
     second_archive = archive.with_name("soyorin.zst")
-    second_image = QImage(48, 96, QImage.Format.Format_ARGB32)
-    second_image.fill(0xFFAA8855)
+    # Match the indexed PNGs with transparent backgrounds in the model packs.
+    second_image = QImage(48, 96, QImage.Format.Format_Indexed8)
+    second_image.setColorTable([0, 0xFFAA8855])
+    second_image.fill(1)
+    second_image.setPixel(0, 0, 0)
     second_portrait = archive.with_name("second.png")
     assert second_image.save(str(second_portrait))
     write_archive(second_archive, {
@@ -210,6 +220,16 @@ def test_first_tray_open_paints_portrait_without_changing_pages(portrait_archive
     with patch.object(manager, "get_character_image_data", side_effect=delayed_image) as image_reads:
         window = SettingsWindow(manager, current_char=selected_character, current_costume="casual",
                                 show_launch=False, keep_alive_on_close=True, config_manager=cfg)
+        shows = []
+
+        class PortraitObserver(QObject):
+            def eventFilter(self, label, event):
+                if event.type() == QEvent.Type.Show:
+                    shows.append((window.windowOpacity(), not label.pixmap().isNull()))
+                return False
+
+        observer = PortraitObserver(window)
+        window._detail_image.installEventFilter(observer)
         tray = QSystemTrayIcon()
         tray.activated.connect(lambda reason: window.showNormal()
                                if reason == QSystemTrayIcon.ActivationReason.Trigger else None)
@@ -233,13 +253,32 @@ def test_first_tray_open_paints_portrait_without_changing_pages(portrait_archive
             def assert_portrait_painted():
                 assert window._selected_list_character == selected_character
                 label = window._detail_image
+                wait_until(label.isVisible)
                 assert not label.pixmap().isNull()
                 assert label.text() == ""
                 center = label.mapTo(window, label.rect().center())
                 expected_color = ["#5588aa", "#aa8855"][selected_index]
-                assert window.grab().toImage().pixelColor(center).name() == expected_color
+                # QWidget.grab() repaints the tree, masking a stale first frame.
+                # The offscreen platform can read the existing backing store.
+                if app.platformName() == "offscreen":
+                    def displayed():
+                        frame = window.screen().grabWindow(window.winId())
+                        point = center * frame.devicePixelRatio()
+                        return frame.toImage().pixelColor(point).name() == expected_color
+
+                    wait_until(displayed)
+                else:
+                    frame = window.grab()
+                    point = center * frame.devicePixelRatio()
+                    assert frame.toImage().pixelColor(point).name() == expected_color
+                assert shows == [(1.0, True)]
+                shows.clear()
 
             assert_portrait_painted()
+            window._on_nav_selected("behavior")
+            window._on_nav_selected("characters")
+            assert_portrait_painted()
+            assert image_reads.call_count == 1
             # Closing to the tray releases image resources; the next tray open
             # must restore the portrait as well.
             window.close()
