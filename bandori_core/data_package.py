@@ -13,6 +13,14 @@ except ImportError:
     _pet_update = None
 
 
+try:
+    from bandori_core import _pet_config as _bundle
+    if not hasattr(_bundle, "import_fields"):
+        _bundle = None
+except ImportError:
+    _bundle = None
+
+
 DATA_PACKAGE_FORMAT = "bandori_pet_settings_bundle"
 DATA_PACKAGE_VERSION = 1
 
@@ -37,7 +45,7 @@ BUILTIN_LLM_API_PROFILE_NAMES = {
     for profile in BUILTIN_LLM_API_PROFILES
 }
 
-SECRET_CONFIG_KEYS = {
+SECRET_CONFIG_KEYS = set(_bundle.PACKAGE_SECRET_KEYS) if _bundle else {
     "llm_api_key",
     "llm_aux_api_key",
     "asr_api_key",
@@ -251,6 +259,8 @@ IMPORT_CONFIG_KEYS = frozenset(key for keys in DATA_CONFIG_KEYS.values() for key
 
 
 def public_profiles(profiles):
+    if _bundle:
+        return _bundle.public_profiles(profiles, BUILTIN_LLM_API_PROFILE_NAMES, None)
     result = []
     for profile in profiles if isinstance(profiles, list) else ():
         if not isinstance(profile, dict):
@@ -328,6 +338,11 @@ def save_data_package(path, payload):
 
 
 def import_fields(values, keys):
+    if _bundle:
+        patch = _bundle.import_fields(values, keys, DEFAULTS, BUILTIN_LLM_API_PROFILE_NAMES)
+        for field, value in patch.items():
+            _validate_import_numbers(value, field, _U64_MAX)
+        return patch
     patch = {k: _typed_value(k, values[k]) for k in keys if k in values and k not in SECRET_CONFIG_KEYS}
     if "llm_api_profiles" in patch:
         raw = patch.pop("llm_api_profiles")
@@ -348,6 +363,8 @@ def import_fields(values, keys):
 
 
 def _merge_import_profiles(current, imported):
+    if _bundle:
+        return _bundle.merge_import_profiles(normalized_llm_profiles(current), imported)
     previous = {p["name"]: p for p in normalized_llm_profiles(current)}
     merged = []
     for profile in imported:
@@ -361,3 +378,30 @@ def commit_import_patch(cfg, patch):
 
     options = {"merge_profiles": _merge_import_profiles} if "llm_api_profiles" in patch else {}
     return commit_settings_patch(cfg, patch, **options)
+
+
+def package_sections(payload, selected_category):
+    if _bundle:
+        return _bundle.package_sections(
+            payload, selected_category, DATA_EXPORT_ORDER, DATA_PACKAGE_FORMAT, DATA_PACKAGE_VERSION
+        )
+    if not isinstance(payload, dict):
+        raise ValueError("settings package must be a JSON object")
+    if payload.get("format") != DATA_PACKAGE_FORMAT:
+        raise ValueError("unsupported settings package format")
+    version = payload.get("version", DATA_PACKAGE_VERSION)
+    if type(version) is not int or version != DATA_PACKAGE_VERSION:
+        raise ValueError("unsupported settings package version")
+    if selected_category != DATA_CATEGORY_ALL and selected_category not in DATA_EXPORT_ORDER:
+        return {}
+    sections = payload.get("sections", {})
+    if not isinstance(sections, dict):
+        raise ValueError("settings package sections must be a JSON object")
+    if selected_category == DATA_CATEGORY_ALL:
+        return {
+            key: value
+            for key, value in sections.items()
+            if key in DATA_EXPORT_ORDER and isinstance(value, dict)
+        }
+    section = sections.get(selected_category)
+    return {selected_category: section} if isinstance(section, dict) else {}

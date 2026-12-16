@@ -3,7 +3,7 @@ import sqlite3
 import uuid
 from dataclasses import dataclass
 
-from bandori_core.data_package import import_fields, public_profiles, save_data_package, validate_relationship_numbers
+from bandori_core.data_package import import_fields, package_sections, public_profiles, save_data_package, validate_relationship_numbers
 from settings_window.constants import *
 from settings_window.widgets import *
 from settings_window.workers import *
@@ -849,22 +849,7 @@ class DataManagementPageMixin:
 
 
     def _extract_data_package_sections(self, payload, selected_category: str) -> dict:
-        if not isinstance(payload, dict):
-            raise ValueError("settings package must be a JSON object")
-        if payload.get("format") != DATA_PACKAGE_FORMAT:
-            raise ValueError("unsupported settings package format")
-        sections = payload.get("sections", {})
-        if not isinstance(sections, dict):
-            raise ValueError("settings package sections must be a JSON object")
-        if selected_category == DATA_CATEGORY_ALL:
-            return {
-                key: value
-                for key, value in sections.items()
-                if key in DATA_EXPORT_ORDER and isinstance(value, dict)
-            }
-        section = sections.get(selected_category)
-        return {selected_category: section} if isinstance(section, dict) else {}
-
+        return package_sections(payload, selected_category)
 
     def _reset_cached_database_managers(self):
         for attr in ("_memory_db", "_stats_db", "_history_db"):

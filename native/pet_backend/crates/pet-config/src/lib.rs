@@ -8,6 +8,7 @@ mod app_store;
 mod click;
 mod config;
 pub mod normalize;
+pub mod package;
 mod patch;
 pub mod paths;
 mod presets;

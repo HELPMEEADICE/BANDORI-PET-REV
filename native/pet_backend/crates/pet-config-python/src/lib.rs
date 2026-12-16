@@ -1,4 +1,5 @@
 mod normalize;
+mod package;
 use std::path::PathBuf;
 
 use pet_config::{merge_app_document, AppConfigSnapshots, AppConfigTransaction};
@@ -114,5 +115,13 @@ fn _pet_config(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(normalize::mcp, module)?)?;
     module.add_function(wrap_pyfunction!(normalize::screen, module)?)?;
     module.add_function(wrap_pyfunction!(normalize::actions, module)?)?;
+    module.add_function(wrap_pyfunction!(package::package_sections, module)?)?;
+    module.add(
+        "PACKAGE_SECRET_KEYS",
+        pet_config::package::SECRET_KEYS.to_vec(),
+    )?;
+    module.add_function(wrap_pyfunction!(package::public_profiles, module)?)?;
+    module.add_function(wrap_pyfunction!(package::import_fields, module)?)?;
+    module.add_function(wrap_pyfunction!(package::merge_import_profiles, module)?)?;
     module.add_function(wrap_pyfunction!(save, module)?)
 }
