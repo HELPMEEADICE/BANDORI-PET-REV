@@ -45,3 +45,14 @@ def test_native_memory_result_and_interaction():
     assert result["outdated"] == ["Old name"]
     assert mood_from_intensity(98) == "happy"
     assert analyze_interaction("谢谢", ["[WINK]"])["trust_delta"] == 3
+
+
+def test_non_text_model_values_are_not_saved_or_used_for_deletion():
+    from bandori_core.relationship_memory import parse_memory_result
+
+    result = parse_memory_result(json.dumps({
+        "memories": [{"content": True}, {"content": 1.8}, {"content": ["abc"]}],
+        "outdated": [True, 1.8, {"content": ["abc"]}],
+    }))
+    assert result["memories"] == []
+    assert result["outdated"] == []
