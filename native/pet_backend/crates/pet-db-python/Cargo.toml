@@ -12,6 +12,7 @@ test = false
 doctest = false
 
 [dependencies]
+pet-memory = { path = "../pet-memory" }
 pet-db = { path = "../pet-db" }
 serde_json.workspace = true
 pyo3 = { version = "0.29", features = ["abi3-py310", "generate-import-lib"] }

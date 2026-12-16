@@ -68,8 +68,8 @@ from bandori_core.relationship_memory import (
     build_memory_extraction_messages,
     build_relationship_context,
     format_character_status,
-    parse_relationship_analysis_response,
-    store_extracted_memories,
+    parse_memory_result,
+    store_memory_result,
     user_key_from_config,
 )
 from bandori_core.action_bus import publish_emotion_behavior, publish_lip_sync
@@ -1956,18 +1956,19 @@ class CompactAIWindow(ChatWindowMixin, SingleShotTTSCallbacksMixin, QWidget):
         if source is None:
             return
         character, user_key, source_message_id, fallback_analysis = source
-        relationship_analysis = parse_relationship_analysis_response(content) or fallback_analysis
+        result = parse_memory_result(content)
+        relationship_analysis = result["relationship"] or fallback_analysis
         self._apply_relationship_analysis(
             character,
             user_key,
             relationship_analysis,
             "compact_chat_model",
         )
-        store_extracted_memories(
+        store_memory_result(
             self._db,
             character,
             user_key,
-            content,
+            result,
             source_message_id=source_message_id,
         )
 

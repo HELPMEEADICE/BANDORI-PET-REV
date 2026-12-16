@@ -1,4 +1,3 @@
-import json
 import re
 
 from bandori_core.i18n_manager import tr as _tr
@@ -29,21 +28,6 @@ MOOD_LABELS = {
     "surprised": "惊讶",
     "tired": "疲惫",
 }
-
-_MOOD_INTENSITY_MAP = [
-    (10, "angry"),
-    (25, "annoyed"),
-    (35, "hurt"),
-    (45, "sad"),
-    (55, "concerned"),
-    (65, "tired"),
-    (75, "calm"),
-    (85, "thoughtful"),
-    (92, "soft"),
-    (97, "shy"),
-    (99, "happy"),
-    (100, "excited"),
-]
 
 MEMORY_KIND_LABELS = {
     "manual": "手动记忆",
@@ -117,49 +101,6 @@ MEMORY_EXTRACTOR_SYSTEM_PROMPT = (
     "\"kind\":\"relationship\",\"content\":\"和用户约好周末一起看演唱会直播\",\"importance\":70}]."
 )
 
-_POSITIVE_TERMS = (
-    "谢谢",
-    "感谢",
-    "辛苦了",
-    "喜欢你",
-    "爱你",
-    "想你",
-    "可爱",
-    "真好",
-    "好棒",
-    "厉害",
-    "开心",
-    "高兴",
-    "抱抱",
-)
-_STRONG_AFFECTION_TERMS = ("喜欢你", "爱你", "最喜欢你", "想你", "抱抱")
-_THANKS_TERMS = ("谢谢", "感谢", "辛苦了", "帮大忙")
-_DISTRESS_TERMS = ("难过", "伤心", "痛苦", "害怕", "焦虑", "压力", "好累", "累死", "孤独", "失眠", "不开心")
-_NEGATIVE_DIRECT_TERMS = ("讨厌你", "烦死你", "闭嘴", "滚", "笨蛋", "没用", "失望", "生气了")
-_APOLOGY_TERMS = ("对不起", "抱歉", "不好意思", "我错了")
-
-_ACTION_MOOD = {
-    "smile": "happy",
-    "gattsu": "excited",
-    "jaan": "excited",
-    "wink": "happy",
-    "kandou": "soft",
-    "sad": "sad",
-    "cry": "sad",
-    "angry": "annoyed",
-    "pui": "annoyed",
-    "thinking": "thoughtful",
-    "nf": "thoughtful",
-    "nnf": "thoughtful",
-    "eeto": "thoughtful",
-    "odoodo": "thoughtful",
-    "shame": "shy",
-    "surprised": "surprised",
-    "scared": "surprised",
-    "sleep": "tired",
-}
-
-
 def user_key_from_config(config_manager) -> str:
     if not config_manager:
         return DEFAULT_USER_KEY
@@ -205,11 +146,9 @@ def mood_label(mood: str) -> str:
 
 
 def mood_from_intensity(value: int) -> str:
-    value = max(0, min(100, value))
-    for threshold, mood_key in _MOOD_INTENSITY_MAP:
-        if value <= threshold:
-            return mood_key
-    return "calm"
+    from bandori_core import _pet_db
+
+    return _pet_db.mood_from_intensity(value)
 
 
 def affection_label(value: int) -> str:
@@ -224,17 +163,6 @@ def affection_label(value: int) -> str:
     if value >= 25:
         return _tr("Relationship.affection_distant", "疏离")
     return _tr("Relationship.affection_tense", "紧张")
-
-
-def _contains_any(text: str, terms: tuple[str, ...]) -> bool:
-    return any(term in text for term in terms)
-
-
-def _trim_text(value: str, limit: int = 180) -> str:
-    value = re.sub(r"\s+", " ", str(value or "")).strip(" ：:，,。. ")
-    if len(value) > limit:
-        value = value[:limit].rstrip() + "..."
-    return value
 
 
 def _format_memory_lines(memories: list[dict] | None, limit: int = 12) -> str:
@@ -274,118 +202,22 @@ def build_memory_extraction_messages(
     ]
 
 
-def _json_object_from_text(text: str) -> dict:
-    source = str(text or "").strip()
-    if not source:
-        return {}
-    try:
-        data = json.loads(source)
-    except (TypeError, ValueError):
-        data = {}
-        decoder = json.JSONDecoder()
-        for match in re.finditer(r"\{", source):
-            try:
-                candidate, _end = decoder.raw_decode(source[match.start():])
-            except (TypeError, ValueError):
-                continue
-            if isinstance(candidate, dict):
-                data = candidate
-                break
-    return data if isinstance(data, dict) else {}
+def parse_memory_result(text: str) -> dict:
+    from bandori_core import _pet_db
+
+    return _pet_db.extract_memory(str(text or ""))
 
 
 def parse_relationship_analysis_response(text: str) -> dict:
-    data = _json_object_from_text(text)
-    if "relationship" not in data:
-        return {}
-    relationship = data.get("relationship", {})
-    if not isinstance(relationship, dict):
-        return {}
-    mood = str(relationship.get("mood", "") or "").strip()
-    if mood not in MOOD_LABELS:
-        mood = "calm"
-
-    def bounded_int(key: str, default: int, low: int, high: int) -> int:
-        try:
-            value = int(relationship.get(key, default))
-        except (TypeError, ValueError):
-            value = default
-        return max(low, min(high, value))
-
-    return {
-        "affection_delta": bounded_int("affection_delta", 0, -5, 5),
-        "trust_delta": bounded_int("trust_delta", 0, -5, 5),
-        "familiarity_delta": bounded_int("familiarity_delta", 1, 0, 3),
-        "mood": mood,
-        "mood_intensity": bounded_int("mood_intensity", 24, 0, 100),
-        "reason": _trim_text(relationship.get("reason", "模型互动分析"), 100) or "模型互动分析",
-    }
-
-
-def _scope_for(scope: str, kind: str) -> str:
-    value = str(scope or "").strip().lower()
-    if value in ("user", "global", "profile", "shared"):
-        return "user"
-    if value in ("relationship", "character", "local", "char"):
-        return "relationship"
-    # Derive from the memory kind when the model did not give an explicit scope.
-    return "user" if kind in ("profile", "preference") else "relationship"
+    return parse_memory_result(text)["relationship"]
 
 
 def parse_memory_extraction_response(text: str) -> list[dict]:
-    data = _json_object_from_text(text)
-
-    memories = []
-    seen = set()
-    for item in data.get("memories", []):
-        if not isinstance(item, dict):
-            continue
-        kind = str(item.get("kind", "note") or "note").strip()
-        if kind not in MEMORY_KIND_LABELS:
-            kind = "note"
-        content = _trim_text(item.get("content", ""), 180)
-        if len(content) < 3 or content in seen:
-            continue
-        seen.add(content)
-        try:
-            importance = int(item.get("importance", 60))
-        except (TypeError, ValueError):
-            importance = 60
-        memories.append({
-            "scope": _scope_for(item.get("scope", ""), kind),
-            "kind": kind,
-            "content": content,
-            "importance": max(1, min(100, importance)),
-        })
-        if len(memories) >= 6:
-            break
-    return memories
-
-
-def _normalize_memory_match_key(text: str) -> str:
-    return re.sub(r"\s+", "", str(text or "")).strip().lower()
+    return parse_memory_result(text)["memories"]
 
 
 def parse_memory_supersede_response(text: str) -> list[str]:
-    """Existing memory contents the model flagged as outdated/replaced."""
-    data = _json_object_from_text(text)
-    raw = data.get("outdated")
-    if raw is None:
-        raw = data.get("superseded") or data.get("remove") or []
-    results = []
-    seen = set()
-    for item in raw if isinstance(raw, list) else []:
-        if isinstance(item, dict):
-            item = item.get("content", "")
-        content = re.sub(r"\s+", " ", str(item or "")).strip()
-        key = _normalize_memory_match_key(content)
-        if len(content) < 3 or key in seen:
-            continue
-        seen.add(key)
-        results.append(content)
-        if len(results) >= 6:
-            break
-    return results
+    return parse_memory_result(text)["outdated"]
 
 
 def store_extracted_memories(
@@ -399,8 +231,23 @@ def store_extracted_memories(
 ) -> None:
     """Persist memories from an extractor response, routing by scope and
     removing any existing lines the model marked as outdated."""
-    memories = parse_memory_extraction_response(response_text)
-    outdated = parse_memory_supersede_response(response_text)
+    store_memory_result(
+        db, character, user_key, parse_memory_result(response_text),
+        source_message_id=source_message_id,
+        source_group_message_id=source_group_message_id,
+    )
+
+
+def store_memory_result(
+    db,
+    character: str,
+    user_key: str,
+    result: dict,
+    *,
+    source_message_id: int | None = None,
+    source_group_message_id: int | None = None,
+) -> None:
+    memories, outdated = result["memories"], result["outdated"]
 
     if memories or outdated:
         db.apply_memory_extraction(
@@ -410,77 +257,10 @@ def store_extracted_memories(
         )
 
 
-def _mood_from_actions(actions: list[str]) -> str:
-    for action in reversed(actions or []):
-        key = str(action or "").strip().lower().strip("[]")
-        if key in _ACTION_MOOD:
-            return _ACTION_MOOD[key]
-    return ""
-
-
 def analyze_interaction(user_text: str, actions: list[str] | None = None) -> dict:
-    text = str(user_text or "")
-    affection_delta = 0
-    trust_delta = 0
-    familiarity_delta = 1 if text.strip() else 0
-    mood = _mood_from_actions(actions or [])
-    mood_intensity = None
-    reasons = []
+    from bandori_core import _pet_db
 
-    if _contains_any(text, _STRONG_AFFECTION_TERMS):
-        affection_delta += 5
-        trust_delta += 2
-        mood = "shy" if not mood else mood
-        mood_intensity = 70
-        reasons.append("用户表达了亲近感")
-    elif _contains_any(text, _POSITIVE_TERMS):
-        affection_delta += 2
-        trust_delta += 1
-        mood = "happy" if not mood else mood
-        mood_intensity = 55
-        reasons.append("用户语气积极")
-
-    if _contains_any(text, _THANKS_TERMS):
-        affection_delta += 1
-        trust_delta += 2
-        mood = "soft" if not mood else mood
-        mood_intensity = max(mood_intensity or 0, 45) or None
-        reasons.append("用户表达感谢")
-
-    if _contains_any(text, _DISTRESS_TERMS):
-        trust_delta += 1
-        mood = "concerned"
-        mood_intensity = 65
-        reasons.append("用户表达了压力或低落")
-
-    if _contains_any(text, _NEGATIVE_DIRECT_TERMS):
-        affection_delta -= 5
-        trust_delta -= 3
-        mood = "hurt"
-        mood_intensity = 70
-        reasons.append("用户语气伤人")
-
-    if _contains_any(text, _APOLOGY_TERMS):
-        affection_delta += 1
-        trust_delta += 2
-        mood = "soft" if mood in {"hurt", "annoyed", "angry", ""} else mood
-        mood_intensity = max(mood_intensity or 0, 45) or None
-        reasons.append("用户表达歉意")
-
-    if not mood:
-        mood = "calm"
-    if mood_intensity is None:
-        mood_intensity = 35 if reasons else 24
-
-    return {
-        "affection_delta": affection_delta,
-        "trust_delta": trust_delta,
-        "familiarity_delta": familiarity_delta,
-        "mood": mood,
-        "mood_intensity": mood_intensity,
-        "reason": "；".join(reasons) or "普通互动",
-        "memories": [],
-    }
+    return _pet_db.analyze_interaction(str(user_text or ""), [str(a or "") for a in actions or []])
 
 
 def build_relationship_context(db, character: str, user_key: str, display_name: str = "") -> str:

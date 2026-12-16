@@ -134,8 +134,8 @@ from bandori_core.relationship_memory import (
     build_memory_extraction_messages,
     build_relationship_context,
     format_character_status,
-    parse_relationship_analysis_response,
-    store_extracted_memories,
+    parse_memory_result,
+    store_memory_result,
 )
 from bandori_core.action_bus import publish_action, publish_emotion_behavior, publish_lip_sync, publish_user_poke
 
@@ -4733,18 +4733,19 @@ class ChatWindow(ChatWindowMixin, QWidget):
         self._forget_memory_worker(worker)
         if generation != self._memory_generation:
             return
-        relationship_analysis = parse_relationship_analysis_response(content) or fallback_analysis
+        result = parse_memory_result(content)
+        relationship_analysis = result["relationship"] or fallback_analysis
         self._apply_relationship_analysis(
             character,
             user_key,
             relationship_analysis,
             "chat_model",
         )
-        store_extracted_memories(
+        store_memory_result(
             self._db,
             character,
             user_key,
-            content,
+            result,
             source_message_id=source_message_id,
             source_group_message_id=source_group_message_id,
         )

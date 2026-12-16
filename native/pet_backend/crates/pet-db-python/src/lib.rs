@@ -301,10 +301,28 @@ impl NativeDatabase {
     }
 }
 
+#[pyfunction]
+fn extract_memory(py: Python<'_>, text: String) -> PyResult<Py<PyAny>> {
+    to_python(py, py.detach(|| pet_memory::extract(&text)))
+}
+
+#[pyfunction]
+fn analyze_interaction(py: Python<'_>, text: String, actions: Vec<String>) -> PyResult<Py<PyAny>> {
+    to_python(py, py.detach(|| pet_memory::analyze(&text, &actions)))
+}
+
+#[pyfunction]
+fn mood_from_intensity(value: f64) -> &'static str {
+    pet_memory::mood(value)
+}
+
 #[pymodule]
 fn _pet_db(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("BACKEND", "rust-pet-db")?;
     m.add("SQLITE_VERSION", pet_db::sqlite_version())?;
+    m.add_function(wrap_pyfunction!(extract_memory, m)?)?;
+    m.add_function(wrap_pyfunction!(analyze_interaction, m)?)?;
+    m.add_function(wrap_pyfunction!(mood_from_intensity, m)?)?;
     m.add_class::<NativeDatabase>()?;
     Ok(())
 }
