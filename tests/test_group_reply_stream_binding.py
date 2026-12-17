@@ -55,6 +55,8 @@ class _InputStub:
 
 
 class _ReplyStreamHarness:
+    _is_group_chat = False
+    _sanitize_group_assistant_reply = ChatWindow._sanitize_group_assistant_reply
     _is_active_reply_stream = ChatWindow._is_active_reply_stream
     _clear_active_reply_stream = ChatWindow._clear_active_reply_stream
     _on_chunk_received = ChatWindow._on_chunk_received
@@ -322,6 +324,32 @@ class GroupReplyStreamBindingTests(unittest.TestCase):
         harness._on_chunk_received(stream, "Hello", "")
         self.assertIsNone(harness._stream_buffer_owner)
         self.assertEqual("", harness._stream_buffer)
+
+    def test_group_tts_removes_labels_before_translation_and_streaming(self):
+        for streaming in (False, True):
+            for reply, expected in (
+                ("【香澄】\n有咲，早！", "有咲，早！"),
+                ("[香澄] 早！", "早！"),
+                ("香澄 ： 早！", "早！"),
+                ("香澄:早！", "早！"),
+                ("香澄今天来吗？", "香澄今天来吗？"),
+                ("香澄", "香澄"),
+                ("【香澄】", ""),
+            ):
+                with self.subTest(streaming=streaming, reply=reply):
+                    harness = _ReplyStreamHarness()
+                    harness._is_group_chat = True
+                    harness._group_characters = ["a", "b"]
+                    harness._model_manager = SimpleNamespace(get_display_name={"a": "香澄", "b": "有咲"}.__getitem__)
+                    stream = _stream(1, "a")
+                    stream.stream_tts_input = streaming
+                    harness.activate(stream)
+                    for chunk in reply:
+                        ChatWindow._enqueue_tts_text(harness, chunk, "a")
+                    harness._flush_tts_text("a")
+                    spoken = [item.wait_for_text() for _, item, _ in harness._tts_queue]
+                    spoken.extend(text for _, text, _ in harness.queued_tts)
+                    self.assertEqual([expected] if expected else [], spoken)
 
     def test_tts_registers_incremental_input_on_the_first_chunk(self):
         harness = _ReplyStreamHarness()

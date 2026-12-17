@@ -79,6 +79,25 @@ from .chat_window_base import ChatWindowMixin
 _TTS_AVAILABLE = True
 
 
+def _group_label_pattern(names):
+    name_pattern = "|".join(re.escape(name) for name in sorted(names, key=len, reverse=True))
+    return re.compile(
+        rf"(?m)^[ \t]*(?:【(?P<fw>{name_pattern})】|\[(?P<sq>{name_pattern})\]|(?P<plain>{name_pattern})\s*[：:])\s*"
+    )
+
+
+def _group_tts_start(text: str, names: list[str]) -> str | None:
+    """Hold a possible speaker label until the next chunk disambiguates it."""
+    start = text.lstrip()
+    for name in names:
+        if name.startswith(start) or start.rstrip() == name:
+            return None
+        if f"【{name}】".startswith(start) or f"[{name}]".startswith(start):
+            return None
+    match = _group_label_pattern(names).match(start) if names else None
+    return start[match.end():] if match else text
+
+
 def _stream_flush_batch_size(backlog: int) -> int:
     """Keep the typing effect while preventing a large stream backlog."""
     backlog = max(0, int(backlog))
@@ -3840,10 +3859,7 @@ class ChatWindow(ChatWindowMixin, QWidget):
         }
         if not names:
             return text.strip()
-        name_pattern = "|".join(re.escape(name) for name in sorted(names, key=len, reverse=True))
-        label_re = re.compile(
-            rf"(?m)^[ \t]*(?:【(?P<fw>{name_pattern})】|\[(?P<sq>{name_pattern})\]|(?P<plain>{name_pattern})\s*[：:])\s*"
-        )
+        label_re = _group_label_pattern(names)
         matches = list(label_re.finditer(text))
         if not matches:
             return text.strip()
@@ -7064,9 +7080,17 @@ class ChatWindow(ChatWindowMixin, QWidget):
             return
         self._tts_request_allowed = True
         stream = getattr(self, "_active_reply_stream", None)
-        if text.strip() and not self._tts_text_buffer.strip() and stream and stream.stream_tts_input:
+        if text.strip() and stream and stream.stream_tts_input:
+            initial = self._tts_text_buffer + text
+            if self._is_group_chat:
+                names = [self._model_manager.get_display_name(c) for c in self._group_characters]
+                speech = _group_tts_start(initial, names)
+                if not speech:
+                    self._tts_text_buffer = initial
+                    return
+                initial = speech
             text_input = TTSInput()
-            text_input.append(self._tts_text_buffer + text)
+            text_input.append(initial)
             self._tts_input = text_input
             self._tts_text_buffer = ""
             sequence = self._register_tts_sequence(character, self._current_bubble)
@@ -7095,6 +7119,8 @@ class ChatWindow(ChatWindowMixin, QWidget):
             return
         text = self._clean_tts_payload(flush_tts_sentence(self._tts_text_buffer))
         self._tts_text_buffer = ""
+        if self._is_group_chat:
+            text = self._sanitize_group_assistant_reply(character, text)
         if text:
             target_bubble = bubble if bubble is not None else self._current_bubble
             sequence = self._register_tts_sequence(character, target_bubble)
