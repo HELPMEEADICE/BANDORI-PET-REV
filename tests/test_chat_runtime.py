@@ -34,6 +34,18 @@ class ChatRuntimeLockTests(unittest.TestCase):
                     lock.unlock()
                 self.assertFalse(chat_runtime.chat_window_is_active())
 
+    def test_compact_database_owner_is_also_detected(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "test-chat.lock"
+            with patch.object(chat_runtime, "chat_lock_path", return_value=path):
+                lock = QLockFile(str(path.with_suffix(".compact.lock")))
+                self.assertTrue(lock.tryLock(0))
+                try:
+                    self.assertTrue(chat_runtime.chat_window_is_active())
+                finally:
+                    lock.unlock()
+                self.assertFalse(chat_runtime.chat_window_is_active())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -228,28 +228,50 @@ class CompactProxy:
         self.timer = QTimer(child)
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(lambda: self.expire("timeout"))
+        self.idle = QTimer(child)
+        self.idle.setSingleShot(True)
+        self.idle.setInterval(500)
+        self.idle.timeout.connect(self.release_if_unused)
+
+    def release_if_unused(self):
+        if (not self.visible and not self.screen_busy() and not self.pending
+                and not self.services.cfg.get("compact_ai_window_enabled", False)
+                and self.services._overlays.get(self.char) is self):
+            self.services._overlays.pop(self.char)
+            self.close()
 
     def send(self, command, **data):
         return self.child.post(kind="compact", character=self.char, command=command, data=data)
 
-    def position(self, x, y, w, h):
+    def position(self, x, y, w, h, *, screen=None):
         instance = self.services.roles.get(self.char, {}).get("instance", "")
         command = "open" if self.instance != instance else "position"
         if command == "open":
             self.expire("changed")
-        if self.send(command, instance=instance, x=x, y=y, w=w, h=h, visible=self.visible):
+        geometry = {}
+        if screen is not None:
+            geometry = {
+                "origin": [screen.geometry().x(), screen.geometry().y()],
+                "bounds": list(screen.availableGeometry().getRect()),
+                "scale": screen.devicePixelRatio(),
+            }
+        if self.send(command, instance=instance, x=x, y=y, w=w, h=h, visible=self.visible, **geometry):
             self.instance = instance
 
     def receive(self, command, data):
         if self.services._overlays.get(self.char) is not self:
             return
         if command == "state":
+            if "instance" in data and data["instance"] != self.instance:
+                return
             old = self.busy, self.draft
             self.visible = bool(data.get("visible"))
             self.busy = bool(data.get("busy"))
             self.draft = bool(data.get("draft"))
             if (self.busy, self.draft) != old:
                 self.services.screen_conditions_changed.emit()
+            if not self.visible:
+                self.idle.start()
         elif command == "receipt" and self.pending:
             ctx, future = self.pending
             if data.get("request") != ctx["request"]:
@@ -271,6 +293,8 @@ class CompactProxy:
                         "character": self.char, "user_key": ctx["user_key"], "conv_id": conv,
                     }))
             future.set_result(code)
+            if not self.visible:
+                self.idle.start()
 
     def present_screen(self, ctx, text, position):
         if self.pending or self.screen_busy():
@@ -333,6 +357,7 @@ class CompactProxy:
         else:
             self.visible = False
             self.send("hide")
+            self.idle.start()
 
     def reset_position_offset(self):
         self.send("reset_position")
@@ -348,5 +373,6 @@ class CompactProxy:
         self.send("close")
         self.child.proxies.pop(self.char, None)
         self.timer.deleteLater()
+        self.idle.deleteLater()
         if not self.child.proxies:
             self.child.runtime.children.retire(self.child.process)

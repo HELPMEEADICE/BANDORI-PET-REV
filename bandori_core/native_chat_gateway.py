@@ -235,12 +235,12 @@ class Gateway(QObject):
             _fail(future, "METHOD_NOT_FOUND")
             return
         if method == "chat.send":
-            text = str(params.get("text", "") or "").strip()
-            if not text or len(text.encode("utf-8")) > 16 * 1024:
+            text = params.get("text")
+            if not isinstance(text, str) or not text.strip() or len(text.encode("utf-8", "surrogatepass")) > 16 * 1024:
                 _fail(future, "INVALID_TEXT")
                 return
             # Never forward a device-provided origin, attachment or tool list.
-            params = {"text": text}
+            params = {"text": text.strip()}
         forwarded = self._send(
             "android:" + client.device_id, "state.get" if hello else method,
             {**params, "_profile": client.profile_key},
@@ -273,7 +273,7 @@ class Gateway(QObject):
             self._last_stream = ""
 
     def _sync_state(self):
-        if self._polling or not self.server:
+        if self._polling or not self.server or not self._timer.isActive():
             return
         profile = self.active_profile_key
         self._polling = True

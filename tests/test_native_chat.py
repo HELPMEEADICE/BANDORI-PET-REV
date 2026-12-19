@@ -162,6 +162,30 @@ def test_plugin_actions_and_cancellation(gateway, monkeypatch):
     dispatch.assert_called_once_with("chat.message.before", {"text": "original"})
 
 
+def test_android_state_requests_only_run_with_live_subscribers(gateway):
+    sent = gateway.child.sent
+    gateway._sync_state()
+    assert not sent
+    events = []
+    gateway.event_ready.connect(lambda *args: events.append(args))
+    gateway._clients(1)
+    gateway._sync_state()
+    gateway._sync_state()
+    assert len(sent) == 1 and sent[0]["method"] == "state.get"
+    state = {"messages": [{"content": "private"}], "streamingText": "ok"}
+    gateway.receive({"kind": "response", "id": sent[0]["id"], "result": state})
+    assert [e[0] for e in events] == ["state.changed", "generation.delta"]
+    gateway._sync_state()
+    gateway.receive({"kind": "response", "id": sent[1]["id"], "result": state})
+    assert len(events) == 2
+    gateway._sync_state()
+    gateway._clients(0)
+    gateway.receive({"kind": "response", "id": sent[-1]["id"], "result": {"streamingText": "late"}})
+    gateway._sync_state()
+    assert not gateway._timer.isActive() and gateway._last_state is None
+    assert len(sent) == 3 and len(events) == 2
+
+
 def wait_until(predicate, timeout_ms=4000):
     end = time.monotonic() + timeout_ms / 1000
     while not predicate() and time.monotonic() < end:

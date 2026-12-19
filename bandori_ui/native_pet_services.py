@@ -326,7 +326,11 @@ class NativePetServices(QObject):
             x, y = ox + round((x - ox) / scale), oy + round((y - oy) / scale)
             w, h = round(w / scale), round(h / scale)
         if isinstance(overlay, native_chat.CompactProxy):
-            overlay.position(x, y, w, h)
+            app = QGuiApplication.instance()
+            screen = None
+            if isinstance(app, QGuiApplication):
+                screen = app.screenAt(QRect(x, y, w, h).center()) or app.primaryScreen()
+            overlay.position(x, y, w, h, screen=screen)
             return
         default = QPoint(x + w // 2 - overlay.width() // 2, y - overlay.height() - 8)
         overlay.place_near_pet(QRect(x, y, w, h), default)
