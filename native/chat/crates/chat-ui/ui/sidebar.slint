@@ -9,6 +9,17 @@ export component Sidebar inherits Rectangle {
     in property <length> radius;
     callback action(string, int);
     private property <color> tint: Palette.dark ? #151923 : #f8fafd;
+    // The indicator belongs to the scroll content, independent of each row.
+    // New rows (including after expanding the sidebar) establish their position
+    // immediately. Only an in-place selection change should slide the bar.
+    private property <length> indicator-top: -1px;
+    private property <bool> slide: false;
+    function mark-row(top: length, motion: bool) {
+        if root.indicator-top != top + 14px {
+            root.slide = motion && root.indicator-top >= 0px;
+            root.indicator-top = top + 14px;
+        }
+    }
     MessagePanel {
         width: parent.width; height: parent.height;
         paper: transparent; fill: root.tint; radius: 0px; thickness: 0px;
@@ -26,6 +37,9 @@ export component Sidebar inherits Rectangle {
         x: 12px; width: parent.width - 22px; y: subtitle.y + subtitle.height + 10px;
         height: parent.height - self.y - 59px;
         content-width: self.width; content-height: max(self.height, column.preferred-height);
+        changed content-height => {
+            self.content-y = clamp(self.content-y, self.height - self.content-height, 0px);
+        }
         column := VerticalLayout {
             x: 0px; y: 0px;
             width: scroll.width - 2px; height: self.preferred-height;
@@ -33,6 +47,10 @@ export component Sidebar inherits Rectangle {
             for item[i] in root.entries : Rectangle {
                 Marker { name: "GroupChatListRow"; active: !item.heading; }
                 height: item.heading ? 26px : 64px;
+                private property <bool> current: item.selected && !item.heading;
+                init => { if self.current { root.mark-row(self.y, false); } }
+                changed y => { if self.current { root.mark-row(self.y, false); } }
+                changed current => { if self.current { root.mark-row(self.y, true); } }
                 if item.heading : Label {
                     x: 11px; y: 8px; height: 15px; width: parent.width - 22px;
                     text: item.title; paper: root.tint; ink: Palette.icon; font-size: 11px; font-weight: 700;
@@ -44,11 +62,6 @@ export component Sidebar inherits Rectangle {
                         x: -1px; y: -1px; width: parent.width + 2px; height: parent.height + 2px;
                         inset: 1px; radius: 8px; paper: root.tint; fill: parent.fill;
                         edge: item.selected ? (Palette.dark ? #343d52 : #d9e3f3) : transparent;
-                    }
-                    if item.selected: Rectangle {
-                        Marker { name: "GroupListCurrentIndicator"; }
-                        width: 3px; height: 36px; x: 0; y: 13px;
-                        RoundedFill { radius: 1px; fill: Palette.accent; paper: Palette.dark ? #252c3d : #fff; }
                     }
                     Avatar {
                         x: 9px; y: 14px; initials: item.initials; picture: item.avatar;
@@ -72,6 +85,18 @@ export component Sidebar inherits Rectangle {
                         pointer-event(e) => { if e.button == PointerEventButton.right && e.kind == PointerEventKind.down { root.action("sidebar-menu", i); } }
                     }
                 }
+            }
+        }
+        if root.indicator-top >= 0px && root.entries.length > 0: Rectangle {
+            Marker { name: "GroupListCurrentIndicator"; }
+            x: 1px; y: root.indicator-top; width: 3px; height: 36px;
+            animate y {
+                duration: root.slide ? 180ms : 0ms;
+                easing: cubic-bezier(0.333333, 1, 0.666667, 1);
+            }
+            RoundedFill {
+                radius: 1px; fill: Palette.accent;
+                paper: parent.y == root.indicator-top ? (Palette.dark ? #252c3d : #fff) : transparent;
             }
         }
     }
