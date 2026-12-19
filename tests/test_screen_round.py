@@ -406,50 +406,66 @@ def test_native_bubble_waits_for_display_receipt_before_speech(pipeline, receipt
     assert scheduler._speak_tts_text.called == accepted
 
 
-@pytest.mark.parametrize("receipt", ["changed", "history_failed"])
-def test_real_bubble_receipt_controls_success_dedupe_and_speech(pipeline, tmp_path, monkeypatch, receipt):
+def test_screen_reply_rechecks_tail_after_another_writer_commits(tmp_path):
     from contextlib import closing
-    from bandori_chat import compact_ai_window as compact
     from bandori_core.database_manager import DatabaseManager
+
+    path = tmp_path / "receipt.db"
+    with closing(DatabaseManager(path)) as db, closing(DatabaseManager(path)) as writer:
+        conv = db.create_conversation("a", "fixture", "user")
+        tail = db.add_message(conv, "user", "existing tail")
+        current = writer.add_message(conv, "user", "new tail")
+        assert not db.add_screen_assistant(conv, "a", "user", tail, "withdrawn")
+        assert not db.add_screen_assistant(conv, "a", "other", current, "wrong profile")
+        assert db.add_screen_assistant(conv, "a", "user", current, "presented")
+        assert [m["content"] for m in writer.get_messages(conv)] == ["existing tail", "new tail", "presented"]
+
+
+@pytest.mark.parametrize("receipt", ["changed", "history_failed"])
+def test_compact_receipt_controls_success_dedupe_and_speech(pipeline, receipt):
+    from bandori_core.native_chat import Child, CompactProxy
     from bandori_ui.native_pet_services import NativePetServices
 
     scheduler, cfg, control, services, _, _, _, _, complete = pipeline
-    path = tmp_path / "receipt.db"
-    db = DatabaseManager(path)
-    monkeypatch.setattr(compact, "DatabaseManager", lambda: db)
-    win = compact.CompactAIWindow("a", Mock(), cfg)
-    try:
-        conv = db.create_conversation("a", "fixture", win._chat_user_key)
-        db.add_message(conv, "user", "existing tail")
-        scheduler._db.get_last_conversation.side_effect = db.get_last_conversation
-        services._ensure_overlay.return_value = win
-        services.present_screen.side_effect = lambda ctx, text: NativePetServices.present_screen(services, ctx, text)
-        control.answer = "fixture sentence"
-        with closing(DatabaseManager(path)) as writer, monkeypatch.context() as p:
-            if receipt == "changed":
-                # A second handle commits after the window read its nonempty tail, before native compare-and-insert.
-                services._position_overlay.side_effect = lambda *_: writer.add_message(conv, "user", "new tail")
-            else:
-                p.setattr(db, "add_screen_assistant", Mock(side_effect=OSError("fixture unavailable")))
-            assert scheduler.trigger_screen_awareness_now() and complete() == receipt
-        visible = receipt == "history_failed"
-        assert win.isVisible() == visible
-        assert win._output.toPlainText() == (control.answer if visible else "")
-        assert [m["content"] for m in db.get_messages(conv)] == (["existing tail"] if visible else ["existing tail", "new tail"])
-        policy = cfg.get("proactive_care_policy")
-        assert bool(policy["last_care_at"]) == bool(policy["last_screen_awareness_at"]) == visible
-        assert scheduler._speak_tts_text.call_count == int(visible)
+    child = Child(None, compact=True)
+    child.runtime = SimpleNamespace(services=services)
+    proxy = CompactProxy(child, "a")
+    services._overlays = {"a": proxy}
+    services._ensure_overlay.return_value = proxy
+    services.present_screen.side_effect = lambda ctx, text: NativePetServices.present_screen(services, ctx, text)
+    control.answer = "fixture sentence"
+    responses = iter((receipt, "presented"))
+    requests = []
 
-        # Same generated sentence: suppress a real presentation, not a withdrawn one.
-        services._position_overlay.side_effect = None
-        assert scheduler.trigger_screen_awareness_now() and complete() == ("duplicate" if visible else "presented")
-        scheduler._speak_tts_text.assert_called_once_with(control.answer, "a")
-        if not visible:
-            assert db.get_messages(conv, limit=1)[0]["content"] == control.answer
-    finally:
-        win.close()
-        win.deleteLater()
+    def deliver(**frame):
+        if frame["command"] == "present":
+            request = frame["data"]
+            requests.append(request)
+            reply = {"request": request["request"], "conv_id": request["conv_id"], "code": next(responses)}
+            QTimer.singleShot(0, child, lambda: proxy.receive("receipt", reply))
+        return True
 
+    child.post = deliver
+    assert scheduler.trigger_screen_awareness_now() and complete() == receipt
+    assert requests[0]["text"] == control.answer and requests[0]["conv_id"] == 19
+    visible = receipt == "history_failed"
+    policy = cfg.get("proactive_care_policy")
+    assert bool(policy["last_care_at"]) == bool(policy["last_screen_awareness_at"]) == visible
+    assert scheduler._speak_tts_text.call_count == int(visible)
+    services.broadcast.assert_not_called()
+
+    # The same sentence is suppressed only if it was actually presented.
+    assert scheduler.trigger_screen_awareness_now() and complete() == ("duplicate" if visible else "presented")
+    scheduler._speak_tts_text.assert_called_once_with(control.answer, "a")
+    if visible:
+        assert len(requests) == 1
+        services.broadcast.assert_not_called()
+    else:
+        assert len(requests) == 2 and requests[0]["request"] != requests[1]["request"]
+        services.broadcast.assert_called_once()
+        kind, raw = services.broadcast.call_args.args[0].split("\t", 1)
+        assert kind == "SCREEN_HISTORY"
+        assert json.loads(raw) == {"character": "a", "user_key": requests[1]["user_key"], "conv_id": 19}
 
 
 def test_duplicate_and_notification_receipts(pipeline):

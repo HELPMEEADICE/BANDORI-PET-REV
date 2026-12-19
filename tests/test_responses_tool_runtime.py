@@ -2,7 +2,6 @@ import json
 import io
 import unittest
 import urllib.error
-from pathlib import Path
 from unittest.mock import ANY, patch
 
 from bandori_llm.llm_manager import (
@@ -481,17 +480,27 @@ class ResponsesToolRuntimeTests(unittest.TestCase):
             ANY,
         )
 
-    def test_chat_surfaces_do_not_fallback_when_local_tools_are_enabled(self):
-        root = Path(__file__).resolve().parents[1]
-        full_chat = (root / "chat_window" / "chat_window.py").read_text(encoding="utf-8")
-        compact_chat = (root / "bandori_chat/compact_ai_window.py").read_text(encoding="utf-8")
-        old_condition = (
-            "self._use_responses_api(api_url) and not web_search "
-            "and not web_fetch and not use_reminder_tools"
+    def test_responses_reports_tool_rejection_without_retrying(self):
+        url = "https://example.com/v1/responses"
+        worker = ResponsesStreamWorker(
+            url, "key", "model", [{"role": "user", "content": "hello"}],
+            web_search=True,
+            tool_config={"llm_web_fetch_enabled": True},
         )
+        errors = []
+        worker.error.connect(errors.append)
+        failure = urllib.error.HTTPError(
+            url, 400, "bad request", {}, io.BytesIO(b'{"error":{"message":"tools unsupported"}}'),
+        )
+        with patch.object(worker, "_open_response", side_effect=failure) as send:
+            worker.run()
 
-        self.assertNotIn(old_condition, full_chat)
-        self.assertNotIn(old_condition, compact_chat)
+        send.assert_called_once()
+        request = send.call_args.args[0]
+        self.assertEqual(url, request.full_url)
+        names = {item["name"] for item in json.loads(request.data)["tools"]}
+        self.assertTrue({"web_search", "web_fetch", "create_alarm"}.issubset(names))
+        self.assertEqual(["HTTP 400: tools unsupported"], errors)
 
 
 if __name__ == "__main__":
