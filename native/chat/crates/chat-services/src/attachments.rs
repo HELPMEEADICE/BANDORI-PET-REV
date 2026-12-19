@@ -9,6 +9,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub(crate) mod remote;
+
 const MAX_BYTES: u64 = 25 * 1024 * 1024;
 const INLINE_BYTES: u64 = 256 * 1024;
 

@@ -2,9 +2,13 @@
 //! pin the connection and never follow an unchecked redirect.
 use crate::{config::string, model::network_error, Result};
 use regex::Regex;
-use reqwest::{Client, Url};
+use reqwest::{dns, Client, Response, Url};
 use serde_json::{json, Value};
-use std::{net::IpAddr, time::Duration};
+use std::{
+    net::{IpAddr, SocketAddr},
+    sync::Arc,
+    time::Duration,
+};
 
 fn public(ip: IpAddr) -> bool {
     match ip {
@@ -19,6 +23,7 @@ fn public(ip: IpAddr) -> bool {
                 || a >= 240
                 || (a == 100 && (64..=127).contains(&b))
                 || (a == 192 && b == 0 && c == 0)
+                || (a == 192 && b == 88 && c == 99)
                 || (a == 198 && (18..=19).contains(&b)))
         }
         IpAddr::V6(v6) => {
@@ -33,7 +38,7 @@ fn public(ip: IpAddr) -> bool {
     }
 }
 
-async fn read(url: Url) -> Result<String> {
+fn target(url: &Url) -> Result<(&str, u16)> {
     if !matches!(url.scheme(), "http" | "https")
         || !url.username().is_empty()
         || url.password().is_some()
@@ -44,24 +49,84 @@ async fn read(url: Url) -> Result<String> {
         .host_str()
         .ok_or("缺少网页域名")?
         .trim_matches(['[', ']']);
-    let port = url.port_or_known_default().ok_or("无效端口")?;
-    let addrs = tokio::net::lookup_host((host, port))
-        .await
-        .map_err(|e| e.to_string())?
-        .collect::<Vec<_>>();
+    let port = url
+        .port_or_known_default()
+        .filter(|&p| p != 0)
+        .ok_or("无效端口")?;
+    Ok((host, port))
+}
+
+fn check_addresses(addrs: &[SocketAddr]) -> Result<()> {
     if addrs.is_empty() || addrs.iter().any(|a| !public(a.ip())) {
         return Err("无法访问非公开网络地址".into());
     }
-    let client=Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
-        .resolve_to_addrs(host,&addrs).timeout(Duration::from_secs(12))
-        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36")
-        .build().map_err(network_error)?;
-    let mut response = client
+    Ok(())
+}
+
+/// A new client serves exactly one hop. No second DNS lookup, even on retry.
+struct Pinned(Vec<SocketAddr>);
+
+impl dns::Resolve for Pinned {
+    fn resolve(&self, _: dns::Name) -> dns::Resolving {
+        let addresses = self.0.clone();
+        Box::pin(async move { Ok(Box::new(addresses.into_iter()) as dns::Addrs) })
+    }
+}
+
+pub(crate) async fn public_get(url: Url, accept: &'static str) -> Result<Response> {
+    let (host, port) = target(&url)?;
+    let addrs = tokio::net::lookup_host((host, port))
+        .await
+        .map_err(|_| "无法解析公开网络地址")?
+        .collect::<Vec<_>>();
+    check_addresses(&addrs)?;
+    pinned_get(url, addrs, accept).await
+}
+
+async fn pinned_get(url: Url, addrs: Vec<SocketAddr>, accept: &'static str) -> Result<Response> {
+    let client = Client::builder()
+        .no_proxy()
+        .no_gzip()
+        .no_brotli()
+        .no_deflate()
+        .no_zstd()
+        .redirect(reqwest::redirect::Policy::none())
+        .dns_resolver(Arc::new(Pinned(addrs)))
+        .timeout(Duration::from_secs(12))
+        .user_agent(concat!(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ",
+            "AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36"
+        ))
+        .build()
+        .map_err(network_error)?;
+    client
         .get(url)
+        .header(reqwest::header::ACCEPT, accept)
+        .header(reqwest::header::ACCEPT_ENCODING, "identity")
         .send()
         .await
         .and_then(|r| r.error_for_status())
-        .map_err(network_error)?;
+        .map_err(network_error)
+}
+
+#[cfg(test)]
+pub(crate) async fn fixture_image(url: Url) -> Result<Response> {
+    if url.host_str() == Some("images.invalid") {
+        let (_, port) = target(&url)?;
+        return pinned_get(
+            url,
+            vec![SocketAddr::from(([127, 0, 0, 1], port))],
+            "image/*",
+        )
+        .await;
+    }
+    let (host, _) = target(&url)?;
+    assert!(host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback()));
+    public_get(url, "image/*").await
+}
+
+async fn read(url: Url) -> Result<String> {
+    let mut response = public_get(url, "*/*").await?;
     if response.status().is_redirection() {
         return Err("目标网页发生重定向，请使用最终网址".into());
     }
@@ -175,6 +240,27 @@ fn parse_results(html: &str, base: &Url, max: usize) -> Result<Vec<Value>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn disallows_ambiguous_hosts_and_mixed_public_private_answers() {
+        for raw in [
+            "ftp://example.org/image",
+            "http://a:b@example.org/",
+            "http://example.org:0/",
+        ] {
+            assert!(target(&Url::parse(raw).unwrap()).is_err());
+        }
+        let public = "93.184.216.34:443".parse().unwrap();
+        assert!(check_addresses(&[]).is_err());
+        assert!(check_addresses(&[public]).is_ok());
+        for blocked in [
+            "127.0.0.1:443",
+            "224.0.0.1:443",
+            "[::ffff:127.0.0.1]:443",
+            "[::1]:443",
+        ] {
+            assert!(check_addresses(&[public, blocked.parse().unwrap()]).is_err());
+        }
+    }
     #[test]
     fn resolves_search_anchors_without_following_tracking_urls() {
         let base = Url::parse("https://www.bing.com/search").unwrap();
