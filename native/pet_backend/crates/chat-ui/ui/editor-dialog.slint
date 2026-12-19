@@ -39,6 +39,16 @@ export component EditorDialog inherits Rectangle {
     }
     background: #0000004c;
     TouchArea {}
+    // The Slint software backend ignores drop-shadow-blur. Model the Fluent
+    // 50px shadow as translucent contours offset 10px below the editor.
+    for spread in [-9, -8, -7, -6, -5, -4, -3, -2, -1, 0, 1, 1, 2, 3, 4, 5, 6,
+        7, 8, 10, 11, 14, 16, 20, 23, 27, 44]: Rectangle {
+        x: box.x - spread * 1px; y: box.y + 10px - spread * 1px;
+        width: box.width + spread * 2px; height: box.height + spread * 2px;
+        border-radius: 9px + max(0px,spread * 0.8px);
+        border-width: 12px + max(0px,spread * 1px);
+        border-color: #00000001;
+    }
     box := Rectangle {
         Marker { name: "centerWidget"; }
         x: round((root.width - self.width) / 2px) * 1px;
@@ -48,7 +58,6 @@ export component EditorDialog inherits Rectangle {
         background: Palette.dark ? #2b2b2b : white;
         border-color: Palette.dark ? #393939 : #999;
         border-radius: 9px; border-width: 1px;
-        drop-shadow-blur: 50px; drop-shadow-offset-y: 10px; drop-shadow-color: #00000030;
         Label {
             x: 25px; y: 25px; height: 19px; width: parent.width - 50px;
             text: root.title; color: Palette.dark ? white : black;

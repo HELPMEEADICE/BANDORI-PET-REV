@@ -217,8 +217,11 @@ export component ChatWindow inherits Window {
         if root.drop-active: Rectangle {
             Marker { name: "ChatAttachmentDropOverlay"; }
             x: root.left + 10px; y: 10px; width: root.content - 20px; height: root.height - 20px;
-            background: Palette.dark ? rgba(9, 13, 24, 0.804) : rgba(239, 246, 253, 0.863);
+            // Two translucent fills compensate for integer truncation in the
+            // software renderer, retaining Qt's combined alpha of 205 / 220.
+            background: Palette.dark ? #0b11112f : #f4f4f72e;
             border-radius: 18px;
+            Rectangle { border-radius: 18px; background: Palette.dark ? #080e18c2 : #eff6fed4; }
             for far in [false,true]: Rectangle {
                 background: transparent;
                 for i in floor((parent.width - 32px)/12px): Rectangle {
