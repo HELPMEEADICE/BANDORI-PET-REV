@@ -76,9 +76,7 @@ class BuildExeWithEmptyModels(build_exe):
                 obsolete.unlink()
         manifest = BASE_DIR / "native" / "pet_backend" / "Cargo.toml"
         rust_args = ["cargo", "build", "--release", "--locked", "--manifest-path", str(manifest), "-p", "bandori-pet-native", "-p", "pet-assets"]
-        native_output = manifest.parent / "target"
-        if RUST_CHAT:
-            rust_args.extend(["-p", "bandori-chat"])
+        native_output = BASE_DIR / (os.environ.get("CARGO_TARGET_DIR") or manifest.parent / "target")
         if sys.platform == "darwin":
             rust_arch = "aarch64" if release_arch_name() == "ARM64" else "x86_64"
             rust_target = rust_arch + "-apple-darwin"
@@ -86,7 +84,11 @@ class BuildExeWithEmptyModels(build_exe):
                 subprocess.run(["rustup", "target", "add", rust_target], check=True)
             rust_args.extend(["--target", rust_target])
             native_output /= rust_target
-        subprocess.run(rust_args, check=True)
+        subprocess.run(rust_args, cwd=BASE_DIR, check=True)
+        chat_binary = None
+        if RUST_CHAT:
+            from installer.native_chat import build_chat
+            chat_binary = build_chat(BASE_DIR)
         # Explicit build step: match this interpreter's architecture, then make
         # cx_Freeze discover the extension as an actual imported native module.
         from tools.build_ipc import build as build_ipc
@@ -134,8 +136,8 @@ class BuildExeWithEmptyModels(build_exe):
         native_binary = native_output / "release" / native_name
         shutil.copy2(native_binary, build_dir / native_name)
         marker = build_dir / "rust-chat-v1.marker"
-        if RUST_CHAT:
-            shutil.copy2(native_output / "release" / "bandori-chat.exe", build_dir / "chat_process.exe")
+        if chat_binary is not None:
+            shutil.copy2(chat_binary, build_dir / "chat_process.exe")
             marker.write_text("chat-host v1\n", encoding="ascii")
         else:
             marker.unlink(missing_ok=True)

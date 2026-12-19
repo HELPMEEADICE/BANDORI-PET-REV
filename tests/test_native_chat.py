@@ -26,6 +26,51 @@ def application():
     yield app
 
 
+@pytest.mark.parametrize(("platform", "name"), [("win32", "bandori-chat.exe"), ("linux", "bandori-chat")])
+def test_source_discovery_ignores_obsolete_pet_workspace(tmp_path, monkeypatch, platform, name):
+    monkeypatch.setattr(sys, "frozen", False, raising=False)
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.delenv("BANDORI_RUST_CHAT_EXE", raising=False)
+    monkeypatch.delenv("CARGO_TARGET_DIR", raising=False)
+    for profile in ("release", "debug"):
+        stale = tmp_path / "native" / "pet_backend" / "target" / profile / name
+        stale.parent.mkdir(parents=True)
+        stale.touch()
+    with pytest.raises(FileNotFoundError, match="native/chat/Cargo.toml"):
+        native_chat.executable(tmp_path)
+    for profile in ("debug", "release"):
+        current = tmp_path / "native" / "chat" / "target" / profile / name
+        current.parent.mkdir(parents=True)
+        current.touch()
+        assert native_chat.executable(tmp_path) == current.resolve()
+
+
+@pytest.mark.parametrize("relative", [True, False])
+def test_cargo_target_and_explicit_binary_are_authoritative(tmp_path, monkeypatch, relative):
+    monkeypatch.setattr(sys, "frozen", False, raising=False)
+    monkeypatch.delenv("BANDORI_RUST_CHAT_EXE", raising=False)
+    monkeypatch.chdir(tmp_path)
+    root = tmp_path / "source"
+    target = tmp_path / "另一个构建 目录"
+    name = "bandori-chat.exe" if sys.platform == "win32" else "bandori-chat"
+    default = root / "native" / "chat" / "target" / "release" / name
+    default.parent.mkdir(parents=True)
+    default.touch()
+    monkeypatch.setenv("CARGO_TARGET_DIR", target.name if relative else str(target))
+    with pytest.raises(FileNotFoundError):
+        native_chat.executable(root)
+    custom = target / "debug" / name
+    custom.parent.mkdir(parents=True)
+    custom.touch()
+    assert native_chat.executable(root) == custom.resolve()
+    override = tmp_path / "override.exe"
+    monkeypatch.setenv("BANDORI_RUST_CHAT_EXE", str(override))
+    with pytest.raises(FileNotFoundError, match="BANDORI_RUST_CHAT_EXE"):
+        native_chat.executable(root)
+    override.touch()
+    assert native_chat.executable(root) == override.resolve()
+
+
 def test_source_modes_use_different_locks_and_same_executable(tmp_path, monkeypatch):
     from bandori_chat import chat_runtime
     from bandori_core import mapped_memory
@@ -50,10 +95,16 @@ def test_packaging_does_not_launch_the_old_python_executable(tmp_path, monkeypat
     legacy = tmp_path / "chat_process.exe"
     legacy.touch()
     monkeypatch.setattr(sys, "frozen", True, raising=False)
+    override = tmp_path / "override.exe"
+    override.touch()
+    monkeypatch.setenv("BANDORI_RUST_CHAT_EXE", str(override))
     with pytest.raises(FileNotFoundError):
         native_chat.executable(tmp_path)
     (tmp_path / native_chat.PACKAGED_MARKER).touch()
     assert native_chat.executable(tmp_path) == legacy
+    legacy.unlink()
+    with pytest.raises(FileNotFoundError, match="Missing packaged"):
+        native_chat.executable(tmp_path)
 
 
 class TestChild(QObject):

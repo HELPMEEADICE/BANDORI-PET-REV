@@ -31,18 +31,25 @@ def executable(base_dir):
     if getattr(sys, "frozen", False):
         if not (root / PACKAGED_MARKER).is_file():
             raise FileNotFoundError("This package was built without BANDORI_RUST_CHAT=1")
-        choices = [root / "chat_process.exe"]
-    else:
-        name = "bandori-chat.exe" if sys.platform == "win32" else "bandori-chat"
-        target = root / "native" / "pet_backend" / "target"
-        override = os.environ.get("BANDORI_RUST_CHAT_EXE")
-        choices = [Path(override)] if override else [target / profile / name for profile in ("release", "debug")]
-    for candidate in choices:
+        packaged = root / "chat_process.exe"
+        if not packaged.is_file():
+            raise FileNotFoundError(f"Missing packaged Rust chat executable: {packaged}")
+        return packaged.resolve()
+    override = os.environ.get("BANDORI_RUST_CHAT_EXE")
+    if override:
+        if not Path(override).is_file():
+            raise FileNotFoundError(f"Missing BANDORI_RUST_CHAT_EXE: {override}")
+        return Path(override).resolve()
+    name = "bandori-chat.exe" if sys.platform == "win32" else "bandori-chat"
+    # Relative CARGO_TARGET_DIR follows the caller's working directory, like Cargo.
+    target = Path(os.environ.get("CARGO_TARGET_DIR") or root / "native" / "chat" / "target")
+    for profile in ("release", "debug"):
+        candidate = target / profile / name
         if candidate.is_file():
             return candidate.resolve()
     raise FileNotFoundError(
-        "Missing Rust chat executable. Run cargo build --locked "
-        "--manifest-path native/pet_backend/Cargo.toml -p bandori-chat"
+        f"Missing Rust chat executable in {target}. Run cargo build --locked "
+        "--manifest-path native/chat/Cargo.toml -p bandori-chat"
     )
 
 

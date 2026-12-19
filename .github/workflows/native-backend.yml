@@ -9,6 +9,41 @@ permissions:
   contents: read
 
 jobs:
+  native-chat:
+    name: Rust chat / Windows
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      PYTHONUTF8: "1"
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+      - name: Install stable Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+          rustup default stable
+      - name: Check chat formatting
+        run: cargo fmt --manifest-path native/chat/Cargo.toml --all -- --check
+      - name: Lint chat targets
+        run: cargo clippy --manifest-path native/chat/Cargo.toml --workspace --all-targets --locked --no-deps -- -D warnings
+      - name: Build both modes of the chat executable
+        run: cargo build --manifest-path native/chat/Cargo.toml -p bandori-chat --locked
+      - name: Test chat components
+        run: cargo test --manifest-path native/chat/Cargo.toml --workspace --all-targets --locked
+      - name: Build the desktop controller IPC binding
+        run: |
+          python -m pip install pytest PySide6 packaging platformdirs
+          python tools/build_ipc.py --debug
+      - name: Exercise chat discovery, packaging and the isolated two-process protocol
+        env:
+          BANDORI_CHAT_TEST_EXE: native/chat/target/debug/bandori-chat.exe
+        run: python -m pytest tests/test_native_chat.py tests/test_native_chat_package.py tests/test_native_chat_processes.py -q
   database-python-abi:
     name: Database ABI / Python ${{ matrix.python-version }}
     runs-on: ubuntu-24.04
