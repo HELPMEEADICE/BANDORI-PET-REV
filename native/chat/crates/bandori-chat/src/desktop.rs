@@ -34,6 +34,7 @@ mod dialogs;
 mod plugin_tools;
 mod popup;
 mod remote;
+mod sidebar;
 mod stream;
 #[cfg(all(test, windows))]
 mod windows_tests;
@@ -371,19 +372,18 @@ impl Desktop {
     }
     fn sidebar(&mut self) -> Result {
         let v = &self.view;
-        let mut chats = vec![];
-        let mut seen = std::collections::HashSet::from([self.active.key()]);
-        for c in v.svc.private_conversations()? {
-            if seen.insert(c.key()) {
-                chats.push(c)
-            }
+        let mut title = v.title(&self.active);
+        if self.active.is_group() {
+            title = v.tr("group_chat_named").replace("{members}", &title);
         }
-        chats.extend(
-            v.svc
-                .group_chats()?
-                .into_iter()
-                .filter(|c| c.key() != self.active.key()),
-        );
+        self.ui.set_initial(initial(&title));
+        self.ui.set_name(title.into());
+        self.ui.set_portrait(v.portrait(&self.active));
+        // Switching an existing row leaves the model, scroll offset and all
+        // row positions intact. Rebuild on new history, edits or settings.
+        if sidebar::select(&self.sidebar, &self.ui.get_sidebar_items(), &self.active) {
+            return Ok(());
+        }
         let mut current = self.active.clone();
         if let Some(m) = self.messages.last() {
             current.title = m
@@ -402,13 +402,12 @@ impl Desktop {
                 .as_array()
                 .is_some_and(|p| p.contains(&json!(c.key())))
         };
-        chats.sort_by_key(|c| {
-            (
-                c.is_group(),
-                !pinned(c),
-                std::cmp::Reverse(c.updated_at.clone()),
-            )
-        });
+        let chats = sidebar::ordered(
+            v.svc.private_conversations()?,
+            v.svc.group_chats()?,
+            current,
+            pinned,
+        );
         let mut entries = vec![];
         self.sidebar.clear();
         for group in [false, true] {
@@ -449,13 +448,6 @@ impl Desktop {
                 self.sidebar.push(Some(c.clone()));
             }
         }
-        let mut title = v.title(&self.active);
-        if self.active.is_group() {
-            title = v.tr("group_chat_named").replace("{members}", &title);
-        }
-        self.ui.set_initial(initial(&title));
-        self.ui.set_name(title.into());
-        self.ui.set_portrait(v.portrait(&self.active));
         self.ui.set_sidebar_items(model(entries));
         Ok(())
     }
