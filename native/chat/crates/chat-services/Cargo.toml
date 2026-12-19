@@ -3,6 +3,8 @@ name = "chat-services"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+authors.workspace = true
+repository.workspace = true
 rust-version.workspace = true
 description = "Native conversation, attachment, prompt and streaming services for the chat and compact windows"
 

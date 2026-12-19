@@ -3,7 +3,9 @@ name = "bandori-chat"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-rust-version = "1.92"
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 chat-ui = { path = "../chat-ui" }

@@ -3,7 +3,9 @@ name = "chat-ui"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-rust-version = "1.92"
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 slint = { version = "=1.18.1", default-features = false, features = ["std", "compat-1-18", "backend-winit", "renderer-software", "software-renderer-path", "renderer-femtovg", "unstable-winit-030", "raw-window-handle-06"] }
