@@ -1,5 +1,6 @@
 import { Label, Palette } from "common.slint";
 import { Marker } from "landmark.slint";
+import { DialogPaint } from "dialog-paint.slint";
 
 component DialogButton inherits Rectangle {
     in property <bool> primary;
@@ -39,16 +40,13 @@ export component EditorDialog inherits Rectangle {
     }
     background: #0000004c;
     TouchArea {}
-    // The Slint software backend ignores drop-shadow-blur. Model the Fluent
-    // 50px shadow as translucent contours offset 10px below the editor.
-    // QGraphicsDropShadowEffect uses device pixels even when the UI scales.
-    for spread in [-9, -8, -7, -6, -5, -4, -3, -2, -1, 0, 1, 1, 2, 3, 4, 5, 6,
-        7, 8, 10, 11, 14, 16, 20, 23, 27, 44]: Rectangle {
-        x: box.x - spread * 1phx; y: box.y + 10phx - spread * 1phx;
-        width: box.width + spread * 2phx; height: box.height + spread * 2phx;
-        border-radius: 9px + max(0phx,spread * 0.8phx);
-        border-width: 12phx + max(0phx,spread * 1phx);
-        border-color: #00000001;
+    // The blurred edge has a physical radius and a logical offset.
+    Image {
+        source: DialogPaint.shadow(round(box.width / 1phx), round(box.height / 1phx), 1px / 1phx);
+        x: round(box.x / 1phx) * 1phx - 60phx;
+        y: round(box.y / 1phx) * 1phx + 10px - 60phx;
+        width: self.source.width * 1phx; height: self.source.height * 1phx;
+        image-rendering: pixelated;
     }
     box := Rectangle {
         Marker { name: "centerWidget"; }
@@ -57,8 +55,8 @@ export component EditorDialog inherits Rectangle {
         width: min(root.width - 24px, root.multiline ? 520px : 380px);
         height: min(root.height - 24px, description.height + (root.multiline ? 366px : 207px));
         background: Palette.dark ? #2b2b2b : white;
-        border-color: Palette.dark ? #393939 : #999;
-        border-radius: 9px; border-width: 1px;
+        border-color: Palette.dark ? #3a3a3a : #90908e;
+        border-radius: 10px; border-width: 1px;
         Label {
             x: 25px; y: 25px; height: 19px; width: parent.width - 50px;
             text: root.title; color: Palette.dark ? white : black;
@@ -127,7 +125,7 @@ export component EditorDialog inherits Rectangle {
             x: 1px; y: parent.height - 82px; width: parent.width - 2px; height: 81px;
             background: Palette.dark ? #202020 : #f3f3f3;
             border-bottom-left-radius: 8px; border-bottom-right-radius: 8px;
-            Rectangle { y: 0px; height: 1px; background: Palette.dark ? #1e1e1e : #e5e5e5; }
+            Rectangle { y: 0px; height: 1px; background: Palette.dark ? #1d1d1d : #e5e5e5; }
             DialogButton {
                 x: 24px; y: 25px; width: (footer.width - 60px) / 2;
                 primary: true; caption: root.confirm; clicked => { root.submitted(); }
