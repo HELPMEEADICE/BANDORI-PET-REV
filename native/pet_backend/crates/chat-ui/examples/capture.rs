@@ -85,6 +85,7 @@ fn conversation(chat: &ChatWindow, name: &str) {
     chat.set_files(entries(if name == "attachment" {
         vec![ListEntry {
             title: "附件.png".into(),
+            initials: "image".into(),
             avatar: sample(),
             ..Default::default()
         }]
@@ -270,6 +271,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let chat = ChatWindow::new()?;
     let mini = CompactWindow::new()?;
     let surface = PopupSurface::new()?;
+    chat_ui::install_chat(&chat);
+    chat_ui::install_compact(&mini);
+    chat_ui::install_popup(&surface);
     chat.global::<Palette>().set_dark(dark);
     surface.global::<Palette>().set_dark(dark);
     chat.on_tr(tr.clone());

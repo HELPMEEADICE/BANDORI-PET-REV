@@ -104,6 +104,7 @@ impl Desktop {
             },
         )?;
         let ui = ChatWindow::new().map_err(|e| e.to_string())?;
+        chat_ui::install_chat(&ui);
         let rows = Rc::new(VecModel::default());
         ui.set_messages(rows.clone().into());
         let (tx, inputs) = mpsc::channel::<Input>();

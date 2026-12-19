@@ -1,9 +1,12 @@
 import { Label, Palette, IconButton, ChatLine, ListEntry, Avatar } from "common.slint";
 import { Sidebar } from "sidebar.slint";
+import { MessagePanel } from "panel.slint";
 import { Bubble } from "messages.slint";
 import { Overlay } from "overlay.slint";
 import { Marker } from "landmark.slint";
 export { Palette, ChatLine, ListEntry }
+export { TextSpec, TextPaint, ControlPaint } from "common.slint";
+export { PanelPaint } from "panel.slint";
 export component ChatWindow inherits Window {
     in-out property <bool> collapsed;
     in-out property <float> ratio: 0.28;
@@ -12,6 +15,7 @@ export component ChatWindow inherits Window {
     in property <bool> mic-enabled;
     in property <bool> recording;
     in property <bool> drop-active;
+    pure callback paint-drop(int, int, float, bool, color, int, float, float) -> image;
     in property <bool> pinned;
     in property <string> name;
     in property <string> initial;
@@ -75,7 +79,7 @@ export component ChatWindow inherits Window {
                 Avatar {
                     Marker { name: "TitleAvatar"; }
                     x: 14px; y: 12px; picture: root.portrait; initials: root.initial;
-                    background: root.portrait.width > 0 ? transparent : #6264a7;
+                    fill: root.portrait.width > 0 ? transparent : #6264a7;
                     TouchArea { mouse-cursor: pointer; clicked => { root.action("avatar",0,""); } double-clicked => { root.action("poke", -1, ""); } }
                 }
                 // At 96 DPI the fallback font needs slightly different Latin tracking.
@@ -83,13 +87,13 @@ export component ChatWindow inherits Window {
                     subtitle.preferred-width + (1phx < 1px ? 0px : 4px))/1px) * 1px);
                 name-label := Label {
                     x: 58px; y: 0px; height: 29px; width: bar.text-width;
-                    text: root.name; font-size: 14px; font-weight: 600; overflow: elide;
+                    paper: Palette.surface; ink: Palette.icon; text: root.name; font-size: 14px; font-weight: 600; overflow: elide;
                     letter-spacing: 1phx < 1px ? 0px : -0.08px;
                     Marker { name: "ChatTitle"; }
                 }
                 subtitle := Label {
                     x: 58px; y: 29px; height: 29px; width: bar.text-width;
-                    text: root.tr("subtitle"); color: Palette.ink; font-size: 11px; overflow: elide;
+                    text: root.tr("subtitle"); paper: Palette.surface; ink: Palette.icon; font-size: 11px; overflow: elide;
                     Marker { name: "ChatSubtitle"; }
                 }
                 if root.framed: IconButton { x: parent.width - 126px; y: 13px; icon: root.pinned ? "unpin" : "pin"; primary: root.pinned; clicked => { root.action("pin",0,""); } }
@@ -131,18 +135,32 @@ export component ChatWindow inherits Window {
             footer := Rectangle {
                 Marker { name: "InputArea"; }
                 x: 0px; y: root.height - self.height; width: root.content; height: root.compose-height + 44px;
-                background: Palette.dark ? #131720 : #eef3fb;
-                border-bottom-right-radius: root.roundness; border-bottom-left-radius: root.collapsed ? root.roundness : 0px;
-                Rectangle { x: 26px; y: 13px; width: 7px; height: 7px; border-radius: 3px; background: #e4004f; }
-                Label {
-                    x: 39px; y: 8px; width: parent.width - 65px; height: 18px; text: root.status; overflow: elide; font-size: 11px; color: Palette.muted;
+                property <color> paper: Palette.dark ? #131720 : #eef3fb;
+                MessagePanel {
+                    width: parent.width; height: parent.height;
+                    paper: Palette.base; fill: footer.paper; thickness: 0px;
+                    radius: 0px; bottom-right: root.roundness; bottom-left: root.collapsed ? root.roundness : 0px;
+                }
+                Rectangle { x: 26px; y: 13px; width: 7px; height: 7px; border-radius: 3px; background: root.busy ? #6264a7 : #e4004f; }
+                Rectangle {
+                    x: 39px; y: 8px; width: parent.width - 65px; height: 18px; clip: true;
                     Marker { name: "SlidingStatusLabel"; }
+                    Label {
+                        // Centre the 15px line box of the 8pt status label.
+                        x: 0; y: (parent.height - self.height) / 2; width: parent.width; height: 15px;
+                        text: root.status; vertical-alignment: top; overflow: elide; font-size: 11px;
+                        paper: footer.paper; ink: Palette.muted;
+                    }
                 }
                 composer := Rectangle {
                     Marker { name: "Composer"; }
                     x: 20px; y: 34px; width: parent.width - 40px; height: root.compose-height;
-                    background: Palette.input; border-radius: 20px;
-                    border-width: 1px; border-color: input.has-focus ? Palette.accent : Palette.border;
+                    MessagePanel {
+                        width: parent.width; height: parent.height;
+                        paper: footer.paper; fill: Palette.input; radius: 22px;
+                        thickness: root.drop-active ? 3px : input.has-focus ? 2px : 1px;
+                        edge: root.drop-active || input.has-focus ? Palette.accent : Palette.border;
+                    }
                     if root.files.length > 0: Flickable {
                         x: 12px; y: 8px; width: parent.width - 24px; height: 64px;
                         content-width: max(self.width, root.files.length * 70px); content-height: self.height;
@@ -176,11 +194,18 @@ export component ChatWindow inherits Window {
                             Marker { name: "ChatComposerTextEdit"; }
                             x: 3*controls.step + 2px; y: 2px; height: parent.height - 4px; clip: true;
                             width: max(24px, parent.width - self.x - controls.step - 34px * root.actions.length);
-                            if root.draft == "": Label { x: 7px; width: parent.width - 14px; text: root.tr("input_placeholder"); color: Palette.muted.transparentize(18%); font-size: 13px; overflow: clip; }
+                            // QTextEdit adds a four-pixel document margin to the
+                            // stylesheet's 9px 4px 5px 4px viewport padding.
+                            if root.draft == "": Label {
+                                x: 8px; y: 13px; width: parent.width - 16px; height: parent.height - 22px;
+                                text: root.tr("input_placeholder"); paper: Palette.input;
+                                ink: Palette.dark ? #888a90 : #8f9193; font-size: 13px;
+                                vertical-alignment: top; wrap: word-wrap; overflow: clip;
+                            }
                             input := TextInput {
-                                x: 7px; width: parent.width - 14px; y: 9px; height: parent.height - 14px;
+                                x: 8px; width: parent.width - 16px; y: 13px; height: parent.height - 22px;
                                 text <=> root.draft; font-size: 13px; single-line: false;
-                                color: Palette.ink; wrap: word-wrap; vertical-alignment: center;
+                                color: Palette.ink; wrap: word-wrap; vertical-alignment: top;
                                 selection-background-color: #6264a7;
                                 key-pressed(e) => {
                                     if root.suggestions.length > 0 && !e.modifiers.shift {
@@ -235,43 +260,50 @@ export component ChatWindow inherits Window {
         if root.drop-active: Rectangle {
             Marker { name: "ChatAttachmentDropOverlay"; }
             x: root.left + 10px; y: 10px; width: root.content - 20px; height: root.height - 20px;
-            // Two translucent fills compensate for integer truncation in the
-            // software renderer, retaining Qt's combined alpha of 205 / 220.
-            background: Palette.dark ? #0b11112f : #f4f4f72e;
-            border-radius: 18px;
-            Rectangle { border-radius: 18px; background: Palette.dark ? #080e18c2 : #eff6fed4; }
-            for far in [false,true]: Rectangle {
-                background: transparent;
-                for i in floor((parent.width - 32px)/12px): Rectangle {
-                    x: 16px + 12px * i; y: far ? parent.height - 2px : 0px;
-                    width: 8px; height: 2px; background: Palette.accent;
-                }
-                for j in floor((parent.height - 32px)/12px): Rectangle {
-                    x: far ? parent.width - 2px : 0px; y: 16px + 12px * j;
-                    width: 2px; height: 8px; background: Palette.accent;
-                }
+            // CSS background extends to the centre of the two-pixel border.
+            // These fills preserve its effective alpha on the integer renderer.
+            Rectangle {
+                x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px;
+                background: Palette.dark ? #0b11112f : #f4f4f72e; border-radius: 17px;
+                Rectangle { border-radius: 17px; background: Palette.dark ? #080e18c2 : #eff6fed4; }
             }
-            for corner in [0,1,2,3]: Path {
-                x: mod(corner,2) == 1 ? parent.width - 18px : 0px;
-                y: corner >= 2 ? parent.height - 18px : 0px;
-                width: 18px; height: 18px; viewbox-width: 18; viewbox-height: 18;
-                stroke: Palette.accent; stroke-width: 2px;
-                commands: corner == 0 ? "M1 18 Q1 1 18 1" : corner == 1 ? "M0 1 Q17 1 17 18" :
-                    corner == 2 ? "M1 0 Q1 17 18 17" : "M0 17 Q17 17 17 0";
+            Image {
+                source: root.paint-drop(round(parent.width / 1px), round(parent.height / 1px), 1px / 1phx,
+                    Palette.dark, Palette.accent, 0, parent.absolute-position.x / 1px, parent.absolute-position.y / 1px);
+                x: 0; y: 0; width: self.source.width * 1phx; height: self.source.height * 1phx; image-rendering: pixelated;
             }
             Rectangle {
                 Marker { name: "ChatAttachmentDropCard"; }
                 x: floor((parent.width - self.width) / 2px) * 1px;
-                width: 182px; height: 190px; border-radius: 18px;
-                background: Palette.dark ? rgba(23, 31, 45, 0.949) : rgba(255, 255, 255, 0.961);
-                border-color: Palette.accent; border-width: 1px;
-                Rectangle {
-                    width: 50px; height: 50px; y: 25px; border-radius: 25px; background: Palette.accent;
-                    Label { text: "+"; color: white; font-size: 29px; horizontal-alignment: center; }
+                y: floor((parent.height - self.height) / 2px) * 1px;
+                width: min(430px, parent.width - 72px, max(120px, drop-title.preferred-width) + 62px);
+                height: 190px;
+                Image {
+                    source: root.paint-drop(round(parent.width / 1px), round(parent.height / 1px), 1px / 1phx,
+                        Palette.dark, Palette.accent, 1, parent.absolute-position.x / 1px, parent.absolute-position.y / 1px);
+                    x: 0; y: 0; width: self.source.width * 1phx; height: self.source.height * 1phx; image-rendering: pixelated;
                 }
-                Label { y: 91px; height: 24px; text: root.tr("attach_drop_overlay_title"); font-weight: 600; font-size: 16px; horizontal-alignment: center; }
-                Label { y: 131px; width: 120px; height: 34px; text: root.tr("attach_drop_overlay_description"); wrap: word-wrap;
-                    color: Palette.dark ? #aeb8ca : #647089; horizontal-alignment: center; }
+                Rectangle {
+                    Marker { name: "ChatAttachmentDropBadge"; }
+                    width: 50px; height: 50px; y: 25px;
+                    Image {
+                        source: root.paint-drop(round(parent.width / 1px), round(parent.height / 1px), 1px / 1phx,
+                            Palette.dark, Palette.accent, 2, parent.absolute-position.x / 1px, parent.absolute-position.y / 1px);
+                        x: 0; y: 0; width: self.source.width * 1phx; height: self.source.height * 1phx; image-rendering: pixelated;
+                    }
+                }
+                drop-title := Label {
+                    Marker { name: "ChatAttachmentDropTitle"; }
+                    x: 31px; y: 84px; width: parent.width - 62px; height: 36px;
+                    text: root.tr("attach_drop_overlay_title"); font-weight: 600; font-size: 16px; horizontal-alignment: center;
+                    paper: Palette.dark ? #151d2b : #feffff; ink: Palette.dark ? white : black;
+                }
+                Label {
+                    Marker { name: "ChatAttachmentDropDescription"; }
+                    x: 31px; y: 129px; width: parent.width - 62px; height: 36px;
+                    text: root.tr("attach_drop_overlay_description"); wrap: word-wrap; horizontal-alignment: center;
+                    paper: drop-title.paper; ink: drop-title.ink;
+                }
             }
         }
     }
@@ -296,5 +328,5 @@ export component ChatWindow inherits Window {
     }
 }
 export { CompactWindow } from "compact.slint";
-export { PopupSurface } from "overlay.slint";
+export { PopupSurface, DialogPaint } from "overlay.slint";
 export { LandmarkProbe } from "landmark.slint";

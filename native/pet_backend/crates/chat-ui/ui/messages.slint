@@ -1,5 +1,6 @@
 import { Palette, ChatLine, Label, Avatar } from "common.slint";
 import { Marker } from "landmark.slint";
+import { MessagePanel } from "panel.slint";
 export component Bubble inherits Rectangle {
     in property <ChatLine> line;
     in property <string> thinking;
@@ -14,7 +15,8 @@ export component Bubble inherits Rectangle {
         Avatar {
             x: 1px; y: 1px; width: 26px;
             picture: root.line.avatar; initials: root.line.initials;
-            background: root.line.avatar.width > 0 ? transparent : root.line.color;
+            fill: root.line.avatar.width > 0 ? transparent : root.line.color;
+            paper: Palette.base;
         }
         TouchArea { double-clicked => { root.action("poke",0); } }
     }
@@ -22,7 +24,7 @@ export component Bubble inherits Rectangle {
         x: root.line.mine ? 56px : 52px; width: root.width - 108px; height: 18px; y: 4px;
         text: root.line.author + (root.line.time == "" ? "" : " - " + root.line.time);
         horizontal-alignment: root.line.mine ? right : left;
-        color: Palette.muted; font-size: 11px;
+        ink: Palette.muted; paper: Palette.base; font-size: 11px;
     }
     measure := Text { visible: false; font-size: 13px; text: root.line.body; }
     card := Rectangle {
@@ -32,10 +34,13 @@ export component Bubble inherits Rectangle {
             root.line.editing ? 312px : root.line.reasoning != "" ? 110px : 0px,
             root.line.files.length > 0 ? 224px : 0px, root.line.sources.length > 0 ? 120px : 0px));
         height: contents.preferred-height + 18px;
-        background: root.line.mine ? (Palette.dark ? #3a1826 : #fff0f5) : (Palette.dark ? #1b1f29 : #fff);
-        border-width: 1px; border-color: Palette.dark ? #39415a : #e4e7ef;
-        border-top-left-radius: root.line.mine ? 16px : 6px; border-top-right-radius: root.line.mine ? 6px : 16px;
-        border-bottom-left-radius: 16px; border-bottom-right-radius: 16px;
+        panel := MessagePanel {
+            width: parent.width; height: parent.height;
+            paper: Palette.base;
+            fill: root.line.mine ? (Palette.dark ? #3a1826 : #fff0f5) : (Palette.dark ? #1b1f29 : #fff);
+            edge: Palette.dark ? #39415a : #e4e7ef;
+            top-left: root.line.mine ? 18px : 6px; top-right: root.line.mine ? 6px : 18px;
+        }
         TouchArea {
             enabled: !root.line.editing;
             pointer-event(e) => { if e.button == PointerEventButton.right && e.kind == PointerEventKind.down { root.action("message-menu",0); } }
@@ -44,8 +49,12 @@ export component Bubble inherits Rectangle {
             x: 12px; y: 9px; width: parent.width - 24px; height: self.preferred-height; spacing: 4px;
             if root.line.reasoning != "": Rectangle {
                 Marker { name: "RoundedPanel"; }
-                background: Palette.dark ? #22283a : #f1f5ff; border-radius: 6px;
-                border-width: 1px; border-color: Palette.dark ? #353e5c : #dae4ff;
+                MessagePanel {
+                    width: parent.width; height: parent.height;
+                    paper: panel.fill; radius: 9px;
+                    fill: Palette.dark ? #22283a : #f1f5ff;
+                    edge: Palette.dark ? #31394e : #d9e3f6;
+                }
                 height: 32px + (root.expanded ? max(17px,reason.preferred-height) + 4px : 0px);
                 Rectangle { x: 8px; y: 7px; width: 3px; height: parent.height - 14px; background: #6264a7; }
                 Rectangle {
@@ -53,13 +62,13 @@ export component Bubble inherits Rectangle {
                     Marker { name: "ReasoningHeader"; }
                     Path { x: 1px; y: 1px; width: 16px; height: 16px; fill: #5865ac;
                         commands: root.expanded ? "M0 4 L16 4 L8 12 Z" : "M4 0 L12 8 L4 16 Z"; viewbox-width: 16; viewbox-height: 16; }
-                    Label { x: 22px; y: 0px; height: parent.height; width: parent.width - 22px; text: root.thinking; color: Palette.dark ? #bac7ff : #5865ac; font-weight: 600; }
+                    Label { x: 22px; y: 0px; height: parent.height; width: parent.width - 22px; text: root.thinking; paper: Palette.dark ? #22283a : #f1f5ff; ink: Palette.dark ? #bac7ff : #5865ac; font-weight: 600; }
                     TouchArea { mouse-cursor: pointer; clicked => { root.expanded = !root.expanded; } }
                 }
                 reason := Label {
                     Marker { name: "FluentContextLabel"; active: root.expanded; }
                     x: 19px; y: 28px; visible: root.expanded; width: parent.width - 28px;
-                    height: max(18px, self.preferred-height); wrap: word-wrap; color: Palette.muted; text: root.line.reasoning;
+                    height: max(18px, self.preferred-height); wrap: word-wrap; ink: Palette.muted; paper: Palette.dark ? #22283a : #f1f5ff; text: root.line.reasoning;
                 }
             }
             for file[j] in root.line.files: Rectangle {
@@ -98,9 +107,14 @@ export component Bubble inherits Rectangle {
                 // Qt rounds each line before adding the two-pixel label margin.
                 property <length> line-height: 1phx < 1px ? 18px : 17px;
                 height: max(body.preferred-height, max(1,round(body.preferred-height / 17.5px)) * self.line-height + 2px);
+                if !body.has-focus: Label {
+                    x: 0; y: 0; width: parent.width; height: parent.height;
+                    text: body.text; font-size: 13px; wrap: word-wrap; vertical-alignment: top;
+                    paper: panel.fill; ink: Palette.dark ? #f7f7fb : #1f2328;
+                }
                 body := TextInput {
                     text: root.line.body == "" && root.line.streaming ? "•••" : root.line.body;
-                    color: Palette.dark ? #f7f7fb : #1f2328;
+                    color: self.has-focus ? (Palette.dark ? #f7f7fb : #1f2328) : transparent;
                     read-only: true; single-line: false; wrap: word-wrap;
                     font-size: 13px; vertical-alignment: top; selection-background-color: #6264a7;
                 }

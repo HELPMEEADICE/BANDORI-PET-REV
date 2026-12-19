@@ -15,6 +15,7 @@ impl Desktop {
             return Err("No parent window".into());
         }
         let surface = PopupSurface::new().map_err(|e| e.to_string())?;
+        chat_ui::install_popup(&surface);
         let parent = self.ui.window();
         let monitor = parent
             .with_winit_window(|w| w.current_monitor())

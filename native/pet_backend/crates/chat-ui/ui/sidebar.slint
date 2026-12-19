@@ -1,4 +1,4 @@
-import { Label, Palette, IconButton, ListEntry, Avatar } from "common.slint";
+import { Label, Palette, IconButton, ListEntry, Avatar, RoundedFill } from "common.slint";
 import { Marker } from "landmark.slint";
 export component Sidebar inherits Rectangle {
     in property <[ListEntry]> entries;
@@ -12,12 +12,12 @@ export component Sidebar inherits Rectangle {
     border-bottom-left-radius: radius;
     clip: true;
     Marker { name: "GroupSidebar"; }
-    Label { x: 12px; y: 12px; width: parent.width - 58px; height: 28px; text: root.title; font-size: 14px; font-weight: 700; }
+    Label { x: 12px; y: 12px; width: parent.width - 58px; height: 28px; text: root.title; paper: root.background; ink: Palette.icon; font-size: 14px; font-weight: 700; }
     IconButton { x: parent.width - 38px; y: 12px; width: 28px; flat: true; icon: "back"; clicked => { root.action("collapse", 0); } }
     subtitle := Label {
         x: 12px; y: 50px; width: parent.width - 22px; height: max(30px, self.preferred-height);
         vertical-alignment: top;
-        text: root.hint; font-size: 11px; color: Palette.muted; wrap: word-wrap;
+        text: root.hint; font-size: 11px; paper: root.background; ink: Palette.icon; wrap: word-wrap;
     }
     scroll := Flickable {
         x: 12px; width: parent.width - 22px; y: subtitle.y + subtitle.height + 10px;
@@ -31,11 +31,12 @@ export component Sidebar inherits Rectangle {
                 Marker { name: "GroupChatListRow"; active: !item.heading; }
                 height: item.heading ? 26px : 64px;
                 if item.heading : Label {
-                    x: 8px; y: 8px; height: 15px; width: parent.width - 16px;
-                    text: item.title; color: Palette.muted; font-size: 11px; font-weight: 700;
+                    x: 11px; y: 8px; height: 15px; width: parent.width - 22px;
+                    text: item.title; paper: root.background; ink: Palette.icon; font-size: 11px; font-weight: 700;
                 }
                 if !item.heading: Rectangle {
                     x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px;
+                    property <color> fill: hit.has-hover ? Palette.hover : item.selected ? (Palette.dark ? #252c3d : #fff) : root.background;
                     border-radius: 9px; border-width: 1px;
                     border-color: item.selected ? (Palette.dark ? #343d52 : #d9e3f3) : transparent;
                     background: hit.has-hover ? Palette.hover : item.selected ? (Palette.dark ? #252c3d : #fff) : transparent;
@@ -45,15 +46,18 @@ export component Sidebar inherits Rectangle {
                     }
                     Avatar {
                         x: 9px; y: 14px; initials: item.initials; picture: item.avatar;
-                        background: item.selected ? Palette.accent : Palette.dark ? #2d3444 : #edf2f9;
+                        fill: item.selected ? Palette.accent : Palette.dark ? #2d3444 : #edf2f9;
+                        paper: parent.fill;
                         ink: item.selected ? white : Palette.dark ? #dce4f7 : #4f5d74;
                     }
-                    Label { x: 52px; y: 7px; width: badge.x - 61px; height: 23px; text: item.title; overflow: elide; font-weight: 600; }
-                    Label { x: 52px; y: 32px; width: badge.x - 61px; height: 23px; text: item.detail; overflow: elide; font-size: 11px; color: Palette.muted; }
+                    Label { x: 52px; y: 7px; width: badge.x - 61px; height: 23px; text: item.title; paper: parent.fill; overflow: elide; font-weight: 600; }
+                    Label { x: 52px; y: 32px; width: badge.x - 61px; height: 23px; text: item.detail; paper: parent.fill; overflow: elide; font-size: 11px; ink: Palette.muted; }
                     badge := Rectangle {
                         x: parent.width - self.width - 9px; y: 22px; height: 18px; width: 37px;
-                        border-radius: 8px; background: Palette.dark ? #303849 : #eaf0fb;
-                        Label { text: item.badge; font-size: 9px; horizontal-alignment: center; color: Palette.dark ? #cfd8ec : #5c6a84; }
+                        property <color> tint: Palette.dark ? #303849 : #eaf0fb;
+                        property <color> base: parent.fill;
+                        RoundedFill { fill: badge.tint; paper: badge.base; radius: 8px; }
+                        Label { x: 0px; y: 0px; width: parent.width; height: parent.height; text: item.badge; font-size: 10px; horizontal-alignment: center; paper: badge.tint; ink: Palette.dark ? #cfd8ec : #5c6a84; }
                     }
                     if item.pinned: Label { x: badge.x; y: 2px; width: 37px; height: 18px; text: "◆"; color: #a15c00; horizontal-alignment: center; }
                     hit := TouchArea {
@@ -76,7 +80,7 @@ export component Sidebar inherits Rectangle {
         background: create.has-hover ? Palette.hover : Palette.dark ? #252c3a : #fff;
         border-radius: 8px; border-color: Palette.dark ? #242a37 : #e6ebf3; border-width: 1px;
         Label { x: 13px; width: 20px; text: "＋"; font-size: 17px; }
-        caption := Label { x: 33px; width: parent.width - 38px; text: root.new-chat; font-weight: 700; overflow: elide; }
+        caption := Label { x: 33px; width: parent.width - 38px; text: root.new-chat; paper: parent.background; font-weight: 700; overflow: elide; }
         create := TouchArea { mouse-cursor: pointer; clicked => { root.action("picker", 0); } }
     }
 }

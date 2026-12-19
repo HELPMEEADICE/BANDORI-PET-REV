@@ -37,7 +37,26 @@ pub fn item(s: impl Into<SharedString>) -> ListEntry {
 pub fn file(v: &Value) -> ListEntry {
     let mut r = item(string(&v["name"]));
     if v["type"] == "image" {
+        r.initials = "image".into();
         r.avatar = Image::load_from_path(Path::new(string(&v["path"]))).unwrap_or_default();
+    } else {
+        let ext = Path::new(string(&v["name"]))
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default();
+        let major = string(&v["mime"])
+            .split('/')
+            .next()
+            .unwrap_or_default()
+            .trim();
+        r.badge = if !ext.is_empty() {
+            ext.to_uppercase().chars().take(12).collect::<String>()
+        } else if !major.is_empty() {
+            major.to_uppercase()
+        } else {
+            "FILE".into()
+        }
+        .into();
     }
     r.detail = string(&v["path"]).into();
     r

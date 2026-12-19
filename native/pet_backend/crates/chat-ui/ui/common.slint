@@ -21,10 +21,55 @@ export struct ChatLine {
     reasoning: string, avatar: image, color: color, streaming: bool, editing: bool, reasoning-open: bool,
     files: [ListEntry], sources: [string],
 }
+export struct TextSpec {
+    value: string, paper: color, ink: color, size: float, scale: float, weight: int,
+    w: int, h: int, dx: float, dy: float, align: int, top: bool, elide: bool, multiline: bool,
+}
+export global TextPaint {
+    pure callback raster(TextSpec) -> image;
+}
 export component Label inherits Text {
-    color: Palette.ink;
+    // Keep Slint's text item for sizing, accessibility and complex-script fallback.
+    in property <color> paper: transparent;
+    in property <color> ink: Palette.ink;
+    private property <image> glyphs: root.paper.alpha == 0 || root.text == "" ? @image-url("") :
+        TextPaint.raster({
+            value: root.text, paper: root.paper, ink: root.ink,
+            size: root.font-size / 1px, scale: 1px / 1phx, weight: root.font-weight,
+            w: round(root.width / 1phx), h: round(root.height / 1phx),
+            dx: root.absolute-position.x / 1phx - round(root.absolute-position.x / 1phx),
+            dy: root.absolute-position.y / 1phx - round(root.absolute-position.y / 1phx),
+            align: root.horizontal-alignment == right ? 2 : root.horizontal-alignment == center ? 1 : 0,
+            top: root.vertical-alignment == top, elide: root.overflow == elide,
+            multiline: root.wrap == word-wrap,
+        });
+    color: root.glyphs.width > 0 ? transparent : root.ink;
+    if root.glyphs.width > 0: Image {
+        x: 0; y: 0; width: root.glyphs.width * 1phx; height: root.glyphs.height * 1phx;
+        source: root.glyphs; image-rendering: pixelated;
+    }
     font-size: 12px;
     vertical-alignment: center;
+}
+export global ControlPaint {
+    pure callback fill(float,float,float,float,float,color,color) -> image;
+    pure callback icon(string,int,color,color) -> image;
+}
+export component RoundedFill inherits Rectangle {
+    in property <color> fill;
+    in property <color> paper;
+    in property <length> radius: self.height/2;
+    preferred-width: 0px; preferred-height: 0px;
+    private property <float> left: self.absolute-position.x / 1phx;
+    private property <float> top: self.absolute-position.y / 1phx;
+    private property <image> shape: ControlPaint.fill(root.width / 1phx, root.height / 1phx,
+        left - round(left), top - round(top), radius / 1phx, paper, fill);
+    border-radius: radius;
+    background: shape.width > 0 ? transparent : fill;
+    if root.shape.width > 0: Image {
+        source: root.shape; image-rendering: pixelated;
+        x: 0; y: 0; width: self.source.width * 1phx; height: self.source.height * 1phx;
+    }
 }
 export component Avatar inherits Rectangle {
     in property <image> picture;
@@ -32,10 +77,13 @@ export component Avatar inherits Rectangle {
     in property <color> ink: #fff;
     width: 34px; height: self.width;
     border-radius: self.width / 2;
-    background: #6264a7;
+    in property <color> fill: #6264a7;
+    in property <color> paper: Palette.surface;
+    RoundedFill { fill: root.fill; paper: root.paper; }
     if root.picture.width > 0 : Image { source: root.picture; image-fit: cover; }
     if root.picture.width == 0 : Label {
-        text: root.initials; color: root.ink;
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        text: root.initials; ink: root.ink; paper: root.fill;
         horizontal-alignment: center; font-weight: 700;
     }
 }
@@ -49,31 +97,21 @@ export component IconButton inherits Rectangle {
     callback clicked();
     width: 32px; height: self.width;
     border-radius: flat ? 6px : self.width / 2;
-    background: !enabled ? (Palette.dark ? #252932 : #e6ebf3) :
+    private property <color> fill: !enabled ? (Palette.dark ? #252932 : #e6ebf3) :
         primary ? (touch.pressed ? Palette.accent.darker(18%) : touch.has-hover ? Palette.accent.brighter(12%) : Palette.accent) :
         touch.pressed ? (Palette.dark ? #222835 : #d6deef) :
         touch.has-hover ? (Palette.dark ? #343b4d : #e1e8f6) : flat ? transparent : Palette.chrome;
-    animate background { duration: 80ms; }
-    private property <color> fg: !enabled ? #888 : Palette.icon;
-    if root.icon != "clip" && root.icon != "stop": Image {
-        width: root.glyph-size; height: self.width;
-        colorize: root.enabled ? root.fg : (Palette.dark ? #aaa : #606060);
-        source: root.icon == "add" ? @image-url("../icons/Add.svg")
-            : root.icon == "close" ? @image-url("../icons/Close.svg")
-            : root.icon == "menu" ? @image-url("../icons/Menu.svg")
-            : root.icon == "send" ? @image-url("../icons/Send.svg")
-            : root.icon == "mic" ? @image-url("../icons/Microphone.svg")
-            : root.icon == "edit" ? @image-url("../icons/Edit.svg")
-            : root.icon == "pin" ? @image-url("../icons/Pin.svg")
-            : root.icon == "unpin" ? @image-url("../icons/Unpin.svg")
-            : @image-url("../icons/CareLeftSolid.svg");
+    animate fill { duration: 80ms; }
+    RoundedFill {
+        fill: root.fill; radius: root.border-radius;
+        paper: root.flat ? transparent : root.width > 32px ? Palette.input : Palette.surface;
     }
-    if root.icon == "clip": Path {
-        width: root.glyph-size; height: self.width;
-        x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
-        viewbox-width: 48; viewbox-height: 48; stroke-width: 1.8px;
-        stroke: Palette.dark ? #eef2ff : #34405a;
-        commands: "M29 15V31C29 37 25 41 19 41C13 41 9 37 9 31V18C9 10 15 5 22 5C30 5 35 11 35 18V31C35 41 28 46 19 46C10 46 3 40 3 31V19";
+    private property <color> fg: !enabled ? (Palette.dark ? #fefefe : #5d5d5d) :
+        icon == "clip" ? (Palette.dark ? #eef2ff : #34405a) : Palette.icon;
+    if root.icon != "stop": Image {
+        source: ControlPaint.icon(root.icon, round(root.glyph-size / 1phx), root.fg, root.fill);
+        x: (parent.width - root.glyph-size)/2; y: (parent.height - root.glyph-size)/2;
+        width: self.source.width * 1phx; height: self.source.height * 1phx; image-rendering: pixelated;
     }
     if root.icon == "stop": Rectangle {
         width: 14px; height: 14px; border-radius: 3px; background: root.fg;
