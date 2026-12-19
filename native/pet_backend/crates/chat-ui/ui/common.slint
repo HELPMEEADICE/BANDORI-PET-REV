@@ -55,28 +55,28 @@ export component IconButton inherits Rectangle {
         touch.has-hover ? (Palette.dark ? #343b4d : #e1e8f6) : flat ? transparent : Palette.chrome;
     animate background { duration: 80ms; }
     private property <color> fg: !enabled ? #888 : Palette.icon;
-    if root.icon == "back": Path {
-        width: root.glyph-size * 0.75; height: root.glyph-size;
-        x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
-        viewbox-width: 12; viewbox-height: 16; fill: root.fg;
-        commands: "M 8 1 Q 12 -1 12 3 L 12 13 Q 12 17 8 15 L 1 10 Q -1 8 1 6 Z";
+    if root.icon != "clip" && root.icon != "stop": Image {
+        width: root.glyph-size; height: self.width;
+        colorize: root.enabled ? root.fg : (Palette.dark ? #aaa : #606060);
+        source: root.icon == "add" ? @image-url("../icons/Add.svg")
+            : root.icon == "close" ? @image-url("../icons/Close.svg")
+            : root.icon == "menu" ? @image-url("../icons/Menu.svg")
+            : root.icon == "send" ? @image-url("../icons/Send.svg")
+            : root.icon == "mic" ? @image-url("../icons/Microphone.svg")
+            : root.icon == "edit" ? @image-url("../icons/Edit.svg")
+            : root.icon == "pin" ? @image-url("../icons/Pin.svg")
+            : root.icon == "unpin" ? @image-url("../icons/Unpin.svg")
+            : @image-url("../icons/CareLeftSolid.svg");
     }
-    if root.icon != "back": Path {
+    if root.icon == "clip": Path {
         width: root.glyph-size; height: self.width;
         x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
-        viewbox-width: 24; viewbox-height: 24;
-        stroke: root.icon == "clip" ? (Palette.dark ? #eef2ff : #34405a) : root.fg;
-        stroke-width: root.icon == "clip" ? 1.8px : 1.3px;
-        commands: root.icon == "add" ? "M1 12H23M12 1V23" :
-            root.icon == "close" ? "M2 2L22 22M2 22L22 2" :
-            root.icon == "menu" ? "M0 5H24M0 12H24M0 19H24" :
-            root.icon == "send" ? "M1 1L23 12L1 23L5 12ZM5 12H22" :
-            root.icon == "mic" ? "M8 5a4 4 0 1 1 8 0v7a4 4 0 1 1 -8 0ZM4 12a8 8 0 0 0 16 0M12 20V24" :
-            root.icon == "edit" ? "M1 23L3 16L17 2Q19 0 21 2L22 3Q24 5 22 7L8 21ZM15 4L20 9" :
-            root.icon == "clip" ? "M5 9V15A7 7 0 0 0 19 15V7A5 5 0 0 0 9 7V15A3 3 0 0 0 15 15V8" :
-            root.icon == "pin" ? "M14 2L22 10L18 10L12 16L12 21L3 12L8 12L14 6ZM7 17L1 23" :
-            root.icon == "stop" ? "M6 6H18V18H6Z" : "";
-        fill: root.icon == "stop" ? root.fg : transparent;
+        viewbox-width: 48; viewbox-height: 48; stroke-width: 1.8px;
+        stroke: Palette.dark ? #eef2ff : #34405a;
+        commands: "M29 15V31C29 37 25 41 19 41C13 41 9 37 9 31V18C9 10 15 5 22 5C30 5 35 11 35 18V31C35 41 28 46 19 46C10 46 3 40 3 31V19";
+    }
+    if root.icon == "stop": Rectangle {
+        width: 14px; height: 14px; border-radius: 3px; background: root.fg;
     }
     touch := TouchArea {
         enabled: root.enabled;

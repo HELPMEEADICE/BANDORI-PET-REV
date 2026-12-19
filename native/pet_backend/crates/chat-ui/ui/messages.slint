@@ -42,7 +42,7 @@ export component Bubble inherits Rectangle {
                 Rectangle { x: 8px; y: 7px; width: 3px; height: parent.height - 14px; background: #6264a7; }
                 Path { x: 20px; y: 8px; width: 16px; height: 16px; fill: #5865ac;
                     commands: root.expanded ? "M0 4 L16 4 L8 12 Z" : "M4 0 L12 8 L4 16 Z"; viewbox-width: 16; viewbox-height: 16; }
-                Label { x: 41px; height: 32px; width: parent.width - 45px; text: root.thinking; color: Palette.dark ? #bac7ff : #5865ac; font-weight: 600; }
+                Label { x: 41px; y: 0px; height: 32px; width: parent.width - 45px; text: root.thinking; color: Palette.dark ? #bac7ff : #5865ac; font-weight: 600; }
                 reason := Label { x: 19px; y: 28px; visible: root.expanded; width: parent.width - 24px; height: self.preferred-height; wrap: word-wrap; color: Palette.muted; text: root.line.reasoning; }
                 TouchArea { clicked => { root.expanded = !root.expanded; } }
             }
@@ -59,7 +59,7 @@ export component Bubble inherits Rectangle {
                     x: 0px; y: 0px; width: parent.width - 34px; height: parent.height;
                     background: Palette.surface; border-width: 1px; border-color: Palette.accent; border-radius: 7px;
                     editor := TextInput {
-                        x: 10px; y: 10px; width: parent.width - 20px; height: parent.height - 20px;
+                        x: 10px; y: 11px; width: parent.width - 26px; height: parent.height - 22px;
                         wrap: word-wrap; color: Palette.ink; font-size: 13px; text: root.line.body;
                         single-line: false; vertical-alignment: top;
                         key-pressed(e) => {

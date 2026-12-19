@@ -70,7 +70,7 @@ export component ChatWindow inherits Window {
             }
             Label { x: 58px; y: 0px; height: 29px; width: parent.width - 194px; text: root.name; font-size: 14px; font-weight: 600; overflow: elide; }
             Label { x: 58px; y: 29px; height: 29px; width: parent.width - 194px; text: root.tr("subtitle"); color: Palette.ink; font-size: 11px; overflow: elide; }
-            if root.framed: IconButton { x: parent.width - 126px; y: 13px; icon: "pin"; primary: root.pinned; clicked => { root.action("pin",0,""); } }
+            if root.framed: IconButton { x: parent.width - 126px; y: 13px; icon: root.pinned ? "unpin" : "pin"; primary: root.pinned; clicked => { root.action("pin",0,""); } }
             IconButton { x: parent.width - (root.framed ? 84px : 126px); y: 13px; icon: root.collapsed ? "menu" : "back"; clicked => { root.action("collapse",0,""); } }
             IconButton { x: parent.width - (root.framed ? 42px : 84px); y: 13px; icon: "add"; clicked => { root.action("new",0,""); } }
             if !root.framed: IconButton { x: parent.width - 42px; y: 13px; icon: "close"; clicked => { root.action("close",0,""); } }
@@ -115,27 +115,38 @@ export component ChatWindow inherits Window {
                 border-width: 1px; border-color: input.has-focus ? Palette.accent : Palette.border;
                 if root.files.length > 0: Flickable {
                     x: 12px; y: 8px; width: parent.width - 24px; height: 64px;
-                    content-width: max(self.width, root.files.length * 138px); content-height: self.height;
+                    content-width: max(self.width, root.files.length * 70px); content-height: self.height;
                     for file[i] in root.files: Rectangle {
-                        x: i * 138px; width: 132px; height: 62px; background: Palette.hover; border-radius: 9px;
-                        if file.avatar.width > 0 : Image { source: file.avatar; image-fit: contain; }
-                        if file.avatar.width == 0: Label { x: 6px; width: 98px; text: file.title; overflow: elide; }
-                        IconButton { x: 103px; y: 4px; width: 24px; icon: "close"; glyph-size: 10px; clicked => { root.action("detach",i,""); } }
+                        x: i * 70px; y: 0px; width: 64px; height: 64px;
+                        border-color: Palette.border; border-width: 1px; background: Palette.hover; border-radius: 11px;
+                        Rectangle {
+                            width: 62px; height: 62px; border-radius: 10px; clip: true;
+                            if file.avatar.width > 0 : Image { width: 62px; height: 62px; source: file.avatar; image-fit: cover; }
+                            if file.avatar.width == 0: Label { x: 3px; width: 56px; text: file.title; overflow: elide; }
+                        }
+                        Rectangle {
+                            x: 41px; y: 3px; width: 20px; height: 20px; border-radius: 10px;
+                            background: remove.has-hover ? Palette.accent : #222;
+                            border-width: 1px; border-color: white;
+                            Image { width: 9px; height: 9px; source: @image-url("../icons/Close.svg"); colorize: white; }
+                            remove := TouchArea { mouse-cursor: pointer; clicked => { root.action("detach",i,""); } }
+                        }
                     }
                 }
                 controls := Rectangle {
-                    x: 14px; y: root.files.length == 0 ? 8px : 78px;
-                    width: parent.width - 26px; height: parent.height - self.y - 8px;
+                    x: 12px; y: root.files.length == 0 ? 8px : 78px;
+                    width: parent.width - 24px; height: parent.height - self.y - 8px;
                     property <length> cy: (self.height - 46px)/2;
                     property <length> step: min(56px, (self.width - 80px) / 4);
-                    IconButton { x: 0px; y: controls.cy; width: 46px; glyph-size: 22px; icon: "clip"; clicked => { root.action("attach",0,""); } }
-                    IconButton { x: controls.step; y: controls.cy; width: 46px; glyph-size: 22px; icon: root.recording ? "stop" : "mic"; enabled: root.mic-enabled; clicked => { root.action("voice",0,""); } }
-                    IconButton { x: 2*controls.step; y: controls.cy; width: 46px; glyph-size: 22px; icon: "edit"; clicked => { root.action("background",0,""); } }
+                    IconButton { x: 2px; y: controls.cy; width: 46px; glyph-size: 22px; icon: "clip"; clicked => { root.action("attach",0,""); } }
+                    IconButton { x: 2px + controls.step; y: controls.cy; width: 46px; glyph-size: 22px; icon: root.recording ? "stop" : "mic"; enabled: root.mic-enabled; clicked => { root.action("voice",0,""); } }
+                    IconButton { x: 2px + 2*controls.step; y: controls.cy; width: 46px; glyph-size: 22px; icon: "edit"; clicked => { root.action("background",0,""); } }
                     entry := Rectangle {
-                        x: 3*controls.step + 8px; y: 0px; height: parent.height; clip: true;
-                        width: max(24px, parent.width - self.x - controls.step - 8px - 34px * root.actions.length);
-                        if root.draft == "": Label { x: 0px; width: parent.width; text: root.tr("input_placeholder"); color: Palette.muted.transparentize(18%); font-size: 13px; overflow: elide; }
+                        x: 3*controls.step + 2px; y: 2px; height: parent.height - 4px; clip: true;
+                        width: max(24px, parent.width - self.x - controls.step - 34px * root.actions.length);
+                        if root.draft == "": Label { x: 7px; width: parent.width - 14px; text: root.tr("input_placeholder"); color: Palette.muted.transparentize(18%); font-size: 13px; overflow: clip; }
                         input := TextInput {
+                            x: 7px; width: parent.width - 14px; y: 9px; height: parent.height - 14px;
                             text <=> root.draft; font-size: 13px; single-line: false;
                             color: Palette.ink; wrap: word-wrap; vertical-alignment: center;
                             selection-background-color: #6264a7;
@@ -170,8 +181,39 @@ export component ChatWindow inherits Window {
         }
         if root.drop-active: Rectangle {
             x: root.left + 10px; y: 10px; width: root.content - 20px; height: root.height - 20px;
-            background: Palette.surface.transparentize(12%); border-width: 2px; border-color: Palette.accent; border-radius: 16px;
-            Label { text: "+"; color: Palette.accent; font-size: 42px; horizontal-alignment: center; }
+            background: Palette.dark ? rgba(8, 13, 22, 0.804) : rgba(238, 244, 253, 0.863);
+            border-radius: 18px;
+            for far in [false,true]: Rectangle {
+                background: transparent;
+                for i in floor((parent.width - 32px)/12px): Rectangle {
+                    x: 16px + 12px * i; y: far ? parent.height - 2px : 0px;
+                    width: 8px; height: 2px; background: Palette.accent;
+                }
+                for j in floor((parent.height - 32px)/12px): Rectangle {
+                    x: far ? parent.width - 2px : 0px; y: 16px + 12px * j;
+                    width: 2px; height: 8px; background: Palette.accent;
+                }
+            }
+            for corner in [0,1,2,3]: Path {
+                x: mod(corner,2) == 1 ? parent.width - 18px : 0px;
+                y: corner >= 2 ? parent.height - 18px : 0px;
+                width: 18px; height: 18px; viewbox-width: 18; viewbox-height: 18;
+                stroke: Palette.accent; stroke-width: 2px;
+                commands: corner == 0 ? "M1 18 Q1 1 18 1" : corner == 1 ? "M0 1 Q17 1 17 18" :
+                    corner == 2 ? "M1 0 Q1 17 18 17" : "M0 17 Q17 17 17 0";
+            }
+            Rectangle {
+                width: 182px; height: 190px; border-radius: 18px;
+                background: Palette.dark ? rgba(22, 30, 44, 0.949) : rgba(255, 255, 255, 0.961);
+                border-color: Palette.accent; border-width: 1px;
+                Rectangle {
+                    width: 50px; height: 50px; y: 25px; border-radius: 25px; background: Palette.accent;
+                    Label { text: "+"; color: white; font-size: 29px; horizontal-alignment: center; }
+                }
+                Label { y: 91px; height: 24px; text: root.tr("attach_drop_overlay_title"); font-weight: 600; font-size: 16px; horizontal-alignment: center; }
+                Label { y: 131px; width: 120px; height: 34px; text: root.tr("attach_drop_overlay_description"); wrap: word-wrap;
+                    color: Palette.dark ? #aeb8ca : #647089; horizontal-alignment: center; }
+            }
         }
     }
     if root.popup != "": Overlay {
@@ -184,3 +226,4 @@ export component ChatWindow inherits Window {
 }
 export { CompactWindow } from "compact.slint";
 export { PopupSurface } from "overlay.slint";
+export { LandmarkProbe } from "landmark.slint";
