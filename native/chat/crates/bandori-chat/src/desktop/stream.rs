@@ -29,9 +29,32 @@ impl Desktop {
         if let Some((cancel, _)) = &self.reply {
             cancel.cancel()
         }
+        if self.speaker.is_some() {
+            self.stop_audio();
+        }
+    }
+    fn playback_active(&self, playing: bool) {
+        let key = self
+            .speaker
+            .as_ref()
+            .filter(|_| playing)
+            .map(|s| s.message.clone())
+            .unwrap_or_default();
+        self.ui.set_playing_message(key);
+    }
+    // Hand the highlight over to the saved bubble even if the audio queue
+    // started before SQLite assigned an ID. A pending or idle job stays dark.
+    pub(super) fn bind_saved_speech(&mut self, saved: &Message) {
+        if let Some(speaker) = self.speaker.as_mut() {
+            let playing = self.ui.get_playing_message() == speaker.message;
+            speaker.message = speech_key(saved, false);
+            if playing {
+                self.ui.set_playing_message(speaker.message.clone());
+            }
+        }
     }
     fn lips(&mut self, level: f32, form: f32) {
-        if let Some(c) = &self.speaker {
+        if let Some(c) = self.speaker.as_ref().map(|s| &s.character) {
             if !c.contains(['\n', '\t', '\r']) {
                 let _ = self.host.send(&format!("LIP\t{c}\t{level:.3}\t{form:.3}"));
             }
@@ -39,14 +62,18 @@ impl Desktop {
     }
     fn next_speech(&mut self) {
         if self.voice.is_none() {
-            if let Some((name, text)) = self.speech_queue.pop_front() {
-                self.voice = Some(self.view.svc.speak(&name, &text));
-                self.speaker = Some(name);
+            if let Some((speaker, text)) = self.speech_queue.pop_front() {
+                self.voice = Some(self.view.svc.speak(&speaker.character, &text));
+                self.speaker = Some(speaker);
             }
         }
     }
     fn read_aloud(&self) -> bool {
         flag(&self.view.cfg, "tts_enabled")
+            && !self
+                .reply
+                .as_ref()
+                .is_some_and(|(cancel, _)| cancel.is_cancelled())
             && !self
                 .sender
                 .computer
@@ -57,6 +84,7 @@ impl Desktop {
             && (!self.remote || self.view.cfg["companion_tts_routing"] == "both")
     }
     pub(super) fn stop_audio(&mut self) {
+        self.playback_active(false);
         self.lips(0., 0.);
         self.speaker = None;
         self.speech_input = None;
@@ -248,7 +276,10 @@ impl Desktop {
                     if self.voice.is_none() {
                         if let Some(m) = &self.partial {
                             let (input, playback) = self.view.svc.speak_stream(&m.character);
-                            self.speaker = Some(m.character.clone());
+                            self.speaker = Some(Speaker {
+                                character: m.character.clone(),
+                                message: speech_key(m, true),
+                            });
                             self.voice = Some(playback);
                             input.append(&m.content);
                             self.speech_input = Some(input);
@@ -286,10 +317,16 @@ impl Desktop {
                     let _=self.host.notify_plugin("chat.message.received",json!({"text":m.content,"character":m.character,"group":self.active.is_group()}));
                 }
                 if let Some(input) = self.speech_input.take() {
+                    self.bind_saved_speech(&m);
                     input.finish(&m.content);
                 } else if self.read_aloud() {
-                    self.speech_queue
-                        .push_back((m.character.clone(), m.content.clone()));
+                    self.speech_queue.push_back((
+                        Speaker {
+                            character: m.character.clone(),
+                            message: speech_key(&m, false),
+                        },
+                        m.content.clone(),
+                    ));
                     self.next_speech();
                 }
                 self.rows.push(self.view.line(&m, false));
@@ -337,29 +374,39 @@ impl Desktop {
             }
         }
         while let Some((_, rx)) = &self.voice {
-            match rx.try_recv() {
+            let event = match rx.try_recv() {
                 Err(TryRecvError::Empty) => break,
-                Ok(VoiceEvent::Transcribed(s)) => {
-                    self.ui
-                        .set_draft(format!("{}{s}", self.ui.get_draft()).into());
-                    self.ui.set_status(self.view.tr("asr_inserted").into());
-                    self.ui.invoke_focus_editor();
-                }
-                Ok(VoiceEvent::Mouth { open, form, .. }) => self.lips(open, form),
-                Ok(VoiceEvent::Recording | VoiceEvent::Playing) => {}
-                end => {
-                    if let Ok(VoiceEvent::Error(e)) = end {
-                        self.ui.set_status(e.into())
-                    }
-                    self.ui.set_recording(false);
-                    self.lips(0., 0.);
-                    self.speaker = None;
-                    self.voice = None;
-                    self.next_speech();
-                }
-            }
+                Err(TryRecvError::Disconnected) => VoiceEvent::Cancelled,
+                Ok(event) => event,
+            };
+            self.voice_event(event);
         }
         Ok(())
+    }
+    pub(super) fn voice_event(&mut self, event: VoiceEvent) {
+        match event {
+            VoiceEvent::Transcribed(s) => {
+                self.ui
+                    .set_draft(format!("{}{s}", self.ui.get_draft()).into());
+                self.ui.set_status(self.view.tr("asr_inserted").into());
+                self.ui.invoke_focus_editor();
+            }
+            VoiceEvent::Mouth { open, form, .. } => self.lips(open, form),
+            VoiceEvent::Recording => {}
+            VoiceEvent::Playing => self.playback_active(true),
+            VoiceEvent::PlaybackIdle => self.playback_active(false),
+            end => {
+                if let VoiceEvent::Error(e) = end {
+                    self.ui.set_status(e.into())
+                }
+                self.ui.set_recording(false);
+                self.playback_active(false);
+                self.lips(0., 0.);
+                self.speaker = None;
+                self.voice = None;
+                self.next_speech();
+            }
+        }
     }
 }
 

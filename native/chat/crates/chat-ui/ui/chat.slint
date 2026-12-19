@@ -27,6 +27,7 @@ export component ChatWindow inherits Window {
     in property <[ListEntry]> files;
     in property <[ListEntry]> actions;
     in property <[ChatLine]> messages;
+    in property <string> playing-message;
     in property <string> status;
     in property <string> popup;
     in property <string> popup-kind;
@@ -126,6 +127,7 @@ export component ChatWindow inherits Window {
                         width: view.width; height: self.preferred-height; spacing: 4px;
                         padding-top: 14px; padding-bottom: 14px;
                         for line[i] in root.messages : Bubble {
+                            playing: root.playing-message != "" && line.speech-key == root.playing-message;
                             line: line; thinking: root.tr("reasoning_title"); receiving: root.tr("streaming");
                             action(kind,j) => { root.action(kind,i,"" + j); }
                             edit(value) => { root.action("edit-commit",i,value); }

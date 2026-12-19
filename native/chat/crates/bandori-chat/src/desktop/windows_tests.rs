@@ -63,6 +63,7 @@ fn exercise(mut app: Desktop, first: Conversation, dir: &Path) -> Result {
     ui.set_scroll_position(0.);
     app.poll()?;
     assert_eq!(ui.get_messages().row_count(), 35);
+    exercise_speech_border(&mut app);
     // A right click on selectable message text must reach the message menu.
     app.poll()?;
     ui.set_scroll_position(0.);
@@ -172,6 +173,46 @@ fn exercise(mut app: Desktop, first: Conversation, dir: &Path) -> Result {
     crate::compact::exercise_compact(&app.view, &mut app.host)?;
     exercise_editor_lifetime(&mut app)?;
     Ok(())
+}
+
+fn exercise_speech_border(app: &mut Desktop) {
+    // Feed device events without starting PortAudio or a synthesis server.
+    // Adjacent replies are from the same character. The highlight belongs
+    // to the message itself, and follows it if history pages are prepended.
+    let saved = app.messages[1].clone();
+    let target = speech_key(&saved, false);
+    let current = || Speaker {
+        character: saved.character.clone(),
+        message: speech_key(&saved, true),
+    };
+    assert_ne!(app.rows.row_data(0).unwrap().speech_key, target);
+    assert_eq!(app.rows.row_data(1).unwrap().speech_key, target);
+    app.speaker = Some(current());
+    assert!(app.ui.get_playing_message().is_empty());
+    app.voice_event(VoiceEvent::Playing);
+    assert_eq!(app.ui.get_playing_message(), speech_key(&saved, true));
+    app.bind_saved_speech(&saved);
+    assert_eq!(app.ui.get_playing_message(), target);
+    app.voice_event(VoiceEvent::PlaybackIdle);
+    assert!(app.ui.get_playing_message().is_empty());
+    app.voice_event(VoiceEvent::Playing);
+    assert_eq!(app.ui.get_playing_message(), target);
+    app.voice_event(VoiceEvent::Done);
+    assert!(app.ui.get_playing_message().is_empty());
+    for terminal in [VoiceEvent::Error("test".into()), VoiceEvent::Cancelled] {
+        app.speaker = Some(current());
+        app.bind_saved_speech(&saved);
+        assert!(app.ui.get_playing_message().is_empty());
+        app.voice_event(VoiceEvent::Playing);
+        assert_eq!(app.ui.get_playing_message(), target);
+        app.voice_event(terminal);
+        assert!(app.ui.get_playing_message().is_empty());
+    }
+    app.speaker = Some(current());
+    app.voice_event(VoiceEvent::Playing);
+    app.stop_audio();
+    assert!(app.ui.get_playing_message().is_empty());
+    app.ui.set_status(app.view.ready());
 }
 
 fn exercise_editor_lifetime(app: &mut Desktop) -> Result {

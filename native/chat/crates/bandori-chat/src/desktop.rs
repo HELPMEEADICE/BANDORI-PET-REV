@@ -1,6 +1,6 @@
 use crate::{
     flag,
-    presentation::{file, initial, item, model, sources, ViewData},
+    presentation::{file, initial, item, model, sources, speech_key, ViewData},
     string, Result,
 };
 use chat_core::{Draft, Drafts, Target, PAGE_SIZE};
@@ -42,6 +42,11 @@ use dialogs::Dialog;
 
 type Input = (String, i32, String);
 type Job<T> = (CancelToken, Receiver<T>);
+
+struct Speaker {
+    character: String,
+    message: slint::SharedString,
+}
 
 // Host events are processed before queued Slint actions. Stamp each action
 // when it is emitted, so changing the target or reopening the editor cannot
@@ -112,8 +117,8 @@ pub struct Desktop {
     reply: Option<Job<ReplyEvent>>,
     voice: Option<Job<VoiceEvent>>,
     speech_input: Option<chat_services::SpeechInput>,
-    speaker: Option<String>,
-    speech_queue: std::collections::VecDeque<(String, String)>,
+    speaker: Option<Speaker>,
+    speech_queue: std::collections::VecDeque<(Speaker, String)>,
     partial: Option<Message>,
     submitted: Option<Draft>,
     remote: bool,

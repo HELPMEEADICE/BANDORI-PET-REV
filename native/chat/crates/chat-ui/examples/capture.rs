@@ -36,6 +36,9 @@ const SCENES: &[(&str, &str)] = &[
 // Keep interaction probes independent of the fixed legacy comparison matrix.
 const INTERACTIONS: &[(&str, &str)] = &[
     ("messages", "ChatWindow"),
+    ("speech-start", "ChatWindow"),
+    ("speech-playing", "ChatWindow"),
+    ("speech-ended", "ChatWindow"),
     ("sent-click", "ChatWindow"),
     ("received-click", "ChatWindow"),
     ("received-selection", "ChatWindow"),
@@ -152,6 +155,7 @@ fn conversation(chat: &ChatWindow, name: &str) {
             author: "户山香澄".into(),
             initials: "户".into(),
             body: REPLY.into(),
+            speech_key: "2".into(),
             color: Color::from_rgb_u8(98, 100, 167),
             time: "14:05".into(),
             ..Default::default()
@@ -473,6 +477,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return;
             };
             match kind {
+                "ChatWindow" if next == "speech-start" => chat.set_playing_message("2".into()),
+                "ChatWindow" if next == "speech-playing" => {}
+                "ChatWindow" if next == "speech-ended" => chat.set_playing_message("".into()),
                 "ChatWindow" if next.starts_with("sidebar-") => {}
                 "ChatWindow" => conversation(&chat, next),
                 "CompactAIWindow" => {

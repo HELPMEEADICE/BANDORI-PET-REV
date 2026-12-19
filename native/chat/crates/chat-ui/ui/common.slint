@@ -19,6 +19,7 @@ export struct ListEntry {
 export struct ChatLine {
     mine: bool, author: string, initials: string, time: string, body: string,
     reasoning: string, avatar: image, color: color, streaming: bool, editing: bool, reasoning-open: bool,
+    speech-key: string,
     files: [ListEntry], sources: [string],
 }
 export struct TextSpec {

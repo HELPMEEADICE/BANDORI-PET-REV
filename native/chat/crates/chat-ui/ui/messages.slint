@@ -5,6 +5,7 @@ export component Bubble inherits Rectangle {
     in property <ChatLine> line;
     in property <string> thinking;
     in property <string> receiving;
+    in property <bool> playing;
     callback action(string,int);
     callback edit(string);
     property <bool> expanded: root.line.reasoning-open;
@@ -44,6 +45,7 @@ export component Bubble inherits Rectangle {
             root.line.files.length > 0 ? 224px : 0px, root.line.sources.length > 0 ? 120px : 0px));
         height: contents.preferred-height + 18px;
         panel := MessagePanel {
+            playing: root.playing;
             width: parent.width; height: parent.height;
             paper: Palette.base;
             fill: root.line.mine ? (Palette.dark ? #3a1826 : #fff0f5) : (Palette.dark ? #1b1f29 : #fff);

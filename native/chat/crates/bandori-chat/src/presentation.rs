@@ -109,6 +109,18 @@ impl Labels {
         self.0[full].as_str().unwrap_or(key)
     }
 }
+// Use the persisted 64-bit identity rather than a row number, character or
+// truncated Slint int. Each desktop has at most one unfinished reply.
+pub fn speech_key(message: &Message, streaming: bool) -> SharedString {
+    if streaming {
+        "stream".into()
+    } else if message.id > 0 {
+        message.id.to_string().into()
+    } else {
+        SharedString::default()
+    }
+}
+
 pub struct ViewData {
     pub args: Args,
     pub cfg: Value,
@@ -284,6 +296,7 @@ impl ViewData {
             time: m.created_at.get(11..16).unwrap_or("").into(),
             reasoning: m.reasoning.as_str().into(),
             streaming,
+            speech_key: speech_key(m, streaming),
             files: model(m.attachments.iter().map(file).collect()),
             sources: model(
                 sources(m)

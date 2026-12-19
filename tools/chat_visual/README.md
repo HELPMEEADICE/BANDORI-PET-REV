@@ -67,6 +67,8 @@ python tools/chat_visual/capture.py --slint native/chat/target/debug/examples/ca
 
 默认输出至 `test-results/chat-visual/interactions`。对每种缩放和主题，检查 `sent-click`、`received-click` 与 `messages` 的文字区域逐像素相同，`received-selection` 有选区高亮，`streaming` 的状态文字保持在一行。用 `sidebar-down` 和 `sidebar-up` 的实际粉条位置检查移动过程，`sidebar-arrived` 和 `sidebar-returned` 检查动画结束时的落点。中间帧受事件循环调度影响，坐标探针读取时动画可能还没开始，不能拿中间帧位置作固定基准。检查 `message-menu` 和 `sidebar-menu` 的图标、分组及文字。
 
+语音场景只模拟播放事件，不会访问音频设备。`speech-start` 和 `speech-playing` 应在同一条回复的圆角边缘显示不同强度的粉色波纹，正文与其他消息始终保持不变。`speech-ended` 应与 `messages` 逐像素一致。
+
 ## 透明边缘诊断
 
 Windows 主进程、迷你进程和采集程序都通过 `chat-ui` 的安装函数绑定同一套绘制回调。纯色底上的中英文标签使用 DirectWrite，半透明底上的文字使用单通道覆盖率。缺少目标字体、复杂文字或不支持的尺寸会交回 Slint 绘制。窗口仍通过 Slint 负责事件分发、键盘选择和输入法。
