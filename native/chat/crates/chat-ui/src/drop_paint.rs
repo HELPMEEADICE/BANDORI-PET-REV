@@ -3,7 +3,23 @@
 use crate::compact_paint::raster::{Path, Point as P, Surface};
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 
+// A software-rendered Slint solid truncates both premultiplied terms.
+// Factor the rounded source-over transfer into two such integer operations.
+// The first layer carries the half-step into the second division. This
+// matches the target for every possible opaque destination channel.
+fn tint_layers(dark: bool) -> [[u8; 4]; 2] {
+    if dark {
+        [[4, 4, 4, 155], [12, 20, 36, 128]]
+    } else {
+        [[238, 238, 251, 185], [240, 252, 255, 129]]
+    }
+}
+
 pub(crate) fn install(window: &crate::ChatWindow) {
+    window.on_drop_tint(|dark, upper| {
+        let [r, g, b, a] = tint_layers(dark)[upper as usize];
+        slint::Color::from_argb_u8(a, r, g, b)
+    });
     window.on_paint_drop(|width, height, dpi, dark, accent, part, x, y| {
         let scale = f64::from(dpi);
         let w = f64::from(width);
@@ -188,6 +204,22 @@ fn frame(canvas: &mut Surface, p: P, w: f64, h: f64, ink: [u8; 4]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tint_transfer_matches_all_opaque_channel_values() {
+        for (dark, tint) in [(true, [8, 13, 22, 205]), (false, [238, 244, 253, 220])] {
+            for channel in 0..=255 {
+                let mut out = [channel; 3];
+                for layer in tint_layers(dark) {
+                    let a = u16::from(layer[3]);
+                    for (dst, src) in out.iter_mut().zip(layer) {
+                        *dst = (u16::from(src) * a / 255 + u16::from(*dst) * (255 - a) / 255) as u8;
+                    }
+                }
+                assert_eq!(out, over([channel; 3], tint));
+            }
+        }
+    }
 
     #[test]
     fn frame_dash_period_is_measured_in_logical_pixels() {

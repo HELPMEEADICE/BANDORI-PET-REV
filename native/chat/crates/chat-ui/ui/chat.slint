@@ -16,6 +16,7 @@ export component ChatWindow inherits Window {
     in property <bool> mic-enabled;
     in property <bool> recording;
     in property <bool> drop-active;
+    pure callback drop-tint(bool, bool) -> color;
     pure callback paint-drop(int, int, float, bool, color, int, float, float) -> image;
     in property <bool> pinned;
     in property <string> name;
@@ -386,8 +387,8 @@ export component ChatWindow inherits Window {
                 y: ceil((ay + 1px) / 1phx) * 1phx - ay;
                 width: floor((ax + parent.width - 1px) / 1phx) * 1phx - ax - self.x;
                 height: floor((ay + parent.height - 1px) / 1phx) * 1phx - ay - self.y;
-                background: Palette.dark ? #0b11112f : #f4f4f72e; border-radius: 17px;
-                Rectangle { border-radius: 17px; background: Palette.dark ? #080e18c2 : #eff6fed4; }
+                background: root.drop-tint(Palette.dark, false); border-radius: 17px;
+                Rectangle { border-radius: 17px; background: root.drop-tint(Palette.dark, true); }
             }
             Image {
                 source: root.paint-drop(round(parent.width / 1px), round(parent.height / 1px), 1px / 1phx,
