@@ -3,7 +3,8 @@
 use crate::{
     config::string,
     model::{client, network_error, runtime},
-    CancelToken, ChatService, Result,
+    realtime::{self, Qwen, Source},
+    CancelToken, ChatService, Result, SpeechInput,
 };
 use libloading::Library;
 use pet_audio::{DevicePlayback, PlaybackPacket, SndFileApi};
@@ -24,6 +25,7 @@ pub enum VoiceEvent {
     Recording,
     Transcribed(String),
     Playing,
+    Mouth { level: f32, open: f32, form: f32 },
     Done,
     Cancelled,
     Error(String),
@@ -204,6 +206,15 @@ async fn ensure_local_asr(root: &Path, url: &reqwest::Url) -> Result<()> {
         .filter(|&id| id > 0)
         .unwrap_or_else(std::process::id);
     let mut cmd = std::process::Command::new(python);
+    for (key, default) in [
+        ("ASR_MODEL", "Systran/faster-whisper-small"),
+        ("ASR_DEVICE", "cpu"),
+        ("ASR_COMPUTE_TYPE", "int8"),
+    ] {
+        if std::env::var_os(key).is_none() {
+            cmd.env(key, default);
+        }
+    }
     cmd.current_dir(&dir)
         .arg(script)
         .stdin(Stdio::null())
@@ -237,20 +248,30 @@ impl ChatService {
         self.voice(None)
     }
     pub fn speak(&self, character: &str, text: &str) -> (CancelToken, Receiver<VoiceEvent>) {
-        self.voice(Some((character.to_string(), text.to_string())))
+        let (input, job) = self.speak_stream(character);
+        input.finish(text);
+        job
     }
-    fn voice(&self, speech: Option<(String, String)>) -> (CancelToken, Receiver<VoiceEvent>) {
+    pub fn speak_stream(
+        &self,
+        character: &str,
+    ) -> (SpeechInput, (CancelToken, Receiver<VoiceEvent>)) {
+        let (input, source) = realtime::input();
+        (input, self.voice(Some((character.into(), source))))
+    }
+    fn voice(&self, speech: Option<(String, Source)>) -> (CancelToken, Receiver<VoiceEvent>) {
         let (tx, rx) = mpsc::channel();
         let token = CancelToken::new();
         let cancel = token.clone();
         let svc = self.clone();
         std::thread::spawn(move || {
+            let playback = speech.is_some();
             let result = runtime().and_then(|rt| {
                 rt.block_on(async {
                     let cfg = svc.settings()?;
                     let task = async {
                         if let Some((character, text)) = speech {
-                            svc.play_voice(&cfg, &character, &text, &tx).await
+                            svc.play_voice(&cfg, &character, text, &tx).await
                         } else {
                             svc.transcribe(&cfg, &tx, &cancel).await
                         }
@@ -258,6 +279,13 @@ impl ChatService {
                     tokio::select! {biased;_=cancel.cancelled()=>Ok(()), result=task=>result}
                 })
             });
+            if playback {
+                let _ = tx.send(VoiceEvent::Mouth {
+                    level: 0.,
+                    open: 0.,
+                    form: 0.,
+                });
+            }
             let _ = tx.send(if cancel.is_cancelled() {
                 VoiceEvent::Cancelled
             } else if let Err(e) = result {
@@ -341,11 +369,11 @@ impl ChatService {
             .json::<Value>()
             .await
             .map_err(network_error)?;
-        let text = string(&result["text"]);
+        let text = transcription(&result);
         if text.is_empty() {
             return Err("未识别到语音".into());
         }
-        let _ = tx.send(VoiceEvent::Transcribed(text.into()));
+        let _ = tx.send(VoiceEvent::Transcribed(text));
         Ok(())
     }
 
@@ -367,7 +395,8 @@ impl ChatService {
                 let task=async {
                     let client=client()?;
                     let text=Self::spoken_text(&client,&cfg,&text).await?;
-                    let wav=synthesize(&client,&svc.inner.assets,&cfg,&character,&text,None::<fn(PlaybackPacket)->Result<()>>).await?;
+                    let backend=probe(&client,&cfg,&character).await;
+                    let wav=synthesize(&client,&svc.inner.assets,&cfg,&character,&text,backend.as_ref(),None::<fn(PlaybackPacket)->Result<()>>).await?;
                     svc.settings()?;
                     wav.ok_or_else(||"语音服务未返回 WAV 文件".to_owned())
                 };
@@ -407,46 +436,141 @@ impl ChatService {
         &self,
         cfg: &Value,
         character: &str,
-        text: &str,
+        source: Source,
         tx: &Sender<VoiceEvent>,
     ) -> Result<()> {
-        let client = client()?;
-        let text = Self::spoken_text(&client, cfg, text).await?;
+        // Keep device work and lip-sync sampling on the worker thread. The
+        // interval also advances while HTTP/WS waits for the next packet.
+        let player = std::cell::RefCell::new(DevicePlayback::default());
+        let mut ticks = tokio::time::interval(Duration::from_millis(33));
+        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let sample = || -> Result<()> {
+            let player = player.borrow();
+            if player.layout().is_some() {
+                let (level, pose, _) = player.tick()?;
+                let _ = tx.send(VoiceEvent::Mouth {
+                    level,
+                    open: pose.open,
+                    form: pose.form,
+                });
+            }
+            Ok(())
+        };
+        let mut lip_text = String::new();
         let language = field(cfg, "tts_language", "Chinese");
         let assets = &self.inner.assets;
-        let mut player = DevicePlayback::default();
         let mut started = false;
-        synthesize(
-            &client,
-            assets,
-            cfg,
-            character,
-            &text,
-            Some(|packet: PlaybackPacket| {
-                let device = portaudio(assets)?;
-                if player
-                    .layout()
-                    .is_some_and(|layout| layout != packet.layout())
-                {
-                    player.reset()
-                }
-                // SAFETY: The globally initialized PortAudio library owns the
-                // device for the duration of playback. Drop resets pending buffers.
-                unsafe { player.enqueue(packet, Some((&text, language, started)), Some(device))? };
-                if !started {
-                    let _ = tx.send(VoiceEvent::Playing);
-                    started = true;
-                }
-                Ok(())
-            }),
-        )
-        .await?;
-        while !player.is_idle() {
-            player.tick()?;
-            tokio::time::sleep(Duration::from_millis(15)).await;
+        let task = deliver(assets, cfg, character, source, |packet, text| {
+            let mut player = player.borrow_mut();
+            if player
+                .layout()
+                .is_some_and(|layout| layout != packet.layout())
+            {
+                player.reset();
+                lip_text.clear();
+            }
+            let lip_sync = if text == lip_text {
+                None
+            } else {
+                let append = !lip_text.is_empty() && text.starts_with(&lip_text);
+                let delta = if append {
+                    &text[lip_text.len()..]
+                } else {
+                    text
+                };
+                lip_text = text.to_owned();
+                Some((delta, language, append))
+            };
+            let device = portaudio(assets)?;
+            // SAFETY: PortAudio remains initialized until the process exits.
+            unsafe { player.enqueue(packet, lip_sync, Some(device))? };
+            if !started {
+                let _ = tx.send(VoiceEvent::Playing);
+                started = true;
+            }
+            Ok(())
+        });
+        tokio::pin!(task);
+        loop {
+            tokio::select! {
+                result=&mut task=>{result?;break}
+                _=ticks.tick()=>sample()?,
+            }
+        }
+        while !player.borrow().is_idle() {
+            ticks.tick().await;
+            sample()?;
         }
         Ok(())
     }
+}
+
+async fn probe(client: &reqwest::Client, cfg: &Value, character: &str) -> Option<Qwen> {
+    if cfg["tts_preset"] == "irodori" {
+        return None;
+    }
+    let base = field(cfg, "tts_api_url", "http://127.0.0.1:9880").trim_end_matches('/');
+    let name = field(cfg, "tts_reference_character", character);
+    Qwen::probe(client, base, name).await
+}
+
+async fn deliver(
+    assets: &Path,
+    cfg: &Value,
+    character: &str,
+    mut source: Source,
+    mut play: impl FnMut(PlaybackPacket, &str) -> Result<()>,
+) -> Result<()> {
+    let client = client()?;
+    let language = field(cfg, "tts_language", "Chinese");
+    let translated = cfg["tts_translate_to_selected_language"] != false
+        && !matches!(language, "Chinese" | "zh" | "中文");
+    let backend = probe(&client, cfg, character).await;
+    if let Some(qwen) = backend
+        .as_ref()
+        .filter(|q| q.continuous && cfg["tts_streaming"] != false && !translated)
+    {
+        let base = field(cfg, "tts_api_url", "http://127.0.0.1:9880").trim_end_matches('/');
+        let mut committed = false;
+        let streamed = qwen
+            .stream(base, language, &mut source, |packet, text| {
+                committed = true;
+                play(packet, text)
+            })
+            .await;
+        if committed {
+            return streamed;
+        }
+    }
+    let text = ChatService::spoken_text(&client, cfg, source.full_text().await?).await?;
+    synthesize(
+        &client,
+        assets,
+        cfg,
+        character,
+        &text,
+        backend.as_ref(),
+        Some(|packet| play(packet, &text)),
+    )
+    .await?;
+    Ok(())
+}
+
+fn transcription(result: &Value) -> String {
+    for key in ["text", "transcript", "result"] {
+        let value = string(&result[key]);
+        if !value.is_empty() {
+            return value.to_owned();
+        }
+    }
+    result["segments"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s["text"].as_str())
+        .collect::<String>()
+        .trim()
+        .into()
 }
 
 fn clean_speech(text: &str) -> String {
@@ -463,6 +587,7 @@ async fn synthesize(
     cfg: &Value,
     character: &str,
     text: &str,
+    backend: Option<&Qwen>,
     mut play: Option<impl FnMut(PlaybackPacket) -> Result<()>>,
 ) -> Result<Option<Vec<u8>>> {
     let base = field(cfg, "tts_api_url", "http://127.0.0.1:9880").trim_end_matches('/');
@@ -472,37 +597,11 @@ async fn synthesize(
     }
     let irodori = cfg["tts_preset"] == "irodori";
     let language = field(cfg, "tts_language", "Chinese");
-    let mut health = Value::Null;
-    if !irodori {
-        if let Ok(resp) = client
-            .get(format!("{base}/healthz"))
-            .timeout(Duration::from_secs(2))
-            .send()
-            .await
-        {
-            health = resp.json::<Value>().await.unwrap_or_default();
-        }
-    }
-    let qwen = health["model"].is_string() && health["default_voice"].is_string();
-    let (url, mut body) = if qwen {
-        let mut voice = string(&health["default_voice"]).to_string();
-        if let Ok(resp) = client
-            .get(format!("{base}/v1/voices"))
-            .timeout(Duration::from_secs(2))
-            .send()
-            .await
-        {
-            let list = resp.json::<Value>().await.unwrap_or_default();
-            for item in list["data"].as_array().into_iter().flatten() {
-                if item["voice"] == name || item["speaker_name"] == name {
-                    voice = string(&item["voice"]).into();
-                    break;
-                }
-            }
-        }
+    let qwen = backend.is_some();
+    let (url, mut body) = if let Some(server) = backend {
         (
             format!("{base}/v1/audio/speech"),
-            json!({"model":health["model"],"voice":voice,"language_type":language,"text":text}),
+            json!({"model":server.model,"voice":server.voice,"language_type":language,"text":text}),
         )
     } else {
         let root = assets.join(if name.starts_with("rs_") {
@@ -685,7 +784,6 @@ fn read_packets(
     eof: bool,
     emit: &mut impl FnMut(PlaybackPacket) -> Result<()>,
 ) -> Result<()> {
-    use base64::{engine::general_purpose::STANDARD, Engine};
     let mut rest = data.as_slice();
     while !rest.is_empty() {
         if qwen {
@@ -702,11 +800,7 @@ fn read_packets(
             let item: Value = serde_json::from_slice(line).map_err(|_| "无效 Qwen 流式音频")?;
             let b64 = string(&item["output"]["audio"]["data"]);
             if !b64.is_empty() {
-                let pcm = STANDARD.decode(b64).map_err(|_| "无效 PCM 数据")?;
-                if pcm.len() % 2 != 0 {
-                    return Err("PCM 样本不完整".into());
-                }
-                emit(PlaybackPacket::pcm16(&pcm, 24000, 1)?)?;
+                emit(realtime::pcm(b64)?)?;
             }
         } else {
             let Some(header) = rest.get(..4) else { break };
@@ -734,6 +828,14 @@ mod tests {
 
     #[test]
     fn asr_paths_and_speech_cleanup() {
+        assert_eq!(
+            transcription(&json!({"text":"","transcript":" 测试 "})),
+            "测试"
+        );
+        assert_eq!(
+            transcription(&json!({"segments":[{"text":"hello"},{"text":" world"}]})),
+            "hello world"
+        );
         for suffix in ["", "/", "/v1", "/v1/audio/", "/v1/audio/transcriptions"] {
             let url = asr_url(&format!("127.0.0.1:8000{suffix}")).unwrap();
             assert_eq!(
@@ -771,5 +873,155 @@ mod tests {
                 read_packets(Path::new("."), &mut frame, false, true, &mut |_| Ok(())).is_err()
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod realtime_tests {
+    use super::*;
+    use futures_util::{SinkExt, StreamExt};
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+        net::TcpListener,
+        time::timeout,
+    };
+    use tokio_tungstenite::{accept_async, tungstenite::Message};
+
+    async fn http(listener: &TcpListener, path: &str, body: Value) -> Value {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut reader = BufReader::new(socket);
+        let mut line = String::new();
+        reader.read_line(&mut line).await.unwrap();
+        assert_eq!(line.split_whitespace().nth(1), Some(path));
+        let mut size = 0;
+        loop {
+            line.clear();
+            reader.read_line(&mut line).await.unwrap();
+            if line.trim().is_empty() {
+                break;
+            }
+            if let Some(len) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                size = len.trim().parse::<usize>().unwrap();
+            }
+        }
+        let mut request = vec![0; size];
+        reader.read_exact(&mut request).await.unwrap();
+        let body = body.to_string();
+        let reply=format!("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",body.len());
+        reader.get_mut().write_all(reply.as_bytes()).await.unwrap();
+        if size == 0 {
+            Value::Null
+        } else {
+            serde_json::from_slice(&request).unwrap()
+        }
+    }
+
+    async fn probe_requests(listener: &TcpListener) {
+        http(listener,"/healthz",json!({"model":"voice","default_voice":"default","capabilities":{"continuous_text_to_audio":true}})).await;
+        http(
+            listener,
+            "/v1/voices",
+            json!({"data":[
+                {"voice":"unsupported","speaker_name":"a","supported_models":["wrong"]},
+                {"voice":"selected","speaker_name":"a","supported_models":["voice"]}
+            ]}),
+        )
+        .await;
+    }
+
+    fn wire(value: Value) -> Message {
+        Message::Text(value.to_string().into())
+    }
+    fn event(message: Message) -> Value {
+        serde_json::from_str(message.to_text().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn websocket_accepts_incremental_input_splits_unicode_and_delivers_pcm() {
+        runtime().unwrap().block_on(async{
+            let listener=TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let cfg=json!({"tts_api_url":format!("http://{}",listener.local_addr().unwrap())});
+            let (input,rx)=realtime::input();
+            input.append("开头");
+            let server=tokio::spawn(async move{
+                probe_requests(&listener).await;
+                let mut lengths=Vec::new();
+                for session in 0..2{
+                    let (socket,_)=listener.accept().await.unwrap();
+                    let mut ws=accept_async(socket).await.unwrap();
+                    ws.send(wire(json!({"type":"session.created","session":{"capabilities":{"continuous_text_to_audio":true}}}))).await.unwrap();
+                    let opts=event(ws.next().await.unwrap().unwrap());
+                    assert_eq!(opts["session"]["voice"],"selected");
+                    ws.send(wire(json!({"type":"session.updated","session":opts["session"]}))).await.unwrap();
+                    let mut text=String::new();
+                    loop{
+                        let received=event(ws.next().await.unwrap().unwrap());
+                        if received["type"]=="session.finish"{break}
+                        assert_eq!(received["type"],"input_text_buffer.append");
+                        text.push_str(received["text"].as_str().unwrap());
+                        if session==0 && text=="开头"{
+                            input.append(&"猫".repeat(4095));
+                            input.finish(&format!("开头{}","猫".repeat(4095)));
+                        }
+                    }
+                    lengths.push(text.chars().count());
+                    ws.send(wire(json!({"type":"response.audio.delta","delta":"AQIDBA=="}))).await.unwrap();
+                    ws.send(wire(json!({"type":"session.finished"}))).await.unwrap();
+                }
+                assert_eq!(lengths,[4096,1]);
+            });
+            let mut packets=vec![];
+            let test=deliver(Path::new("."),&cfg,"a",rx,|packet,text|{
+                assert_eq!(packet.layout(),(24000,1));
+                packets.push(text.chars().count());
+                Ok(())
+            });
+            timeout(Duration::from_secs(6),test).await.unwrap().unwrap();
+            server.await.unwrap();
+            assert_eq!(packets,[4096,4097]);
+        });
+    }
+
+    #[test]
+    fn unsupported_websocket_reuses_clean_final_text_for_http() {
+        runtime().unwrap().block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let cfg = json!({"tts_api_url":format!("http://{}",listener.local_addr().unwrap())});
+            let server = tokio::spawn(async move {
+                probe_requests(&listener).await;
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut ws = accept_async(socket).await.unwrap();
+                ws.send(wire(
+                    json!({"type":"session.created","session":{"capabilities":{}}}),
+                ))
+                .await
+                .unwrap();
+                drop(ws);
+                let payload = http(
+                    &listener,
+                    "/v1/audio/speech",
+                    json!({"output":{"audio":{"data":"AQIDBA=="}}}),
+                )
+                .await;
+                assert_eq!(payload["text"], "最终");
+                assert_eq!(payload["voice"], "selected");
+                assert_eq!(payload["stream"], true);
+            });
+            let (input, rx) = realtime::input();
+            input.append("临时");
+            input.finish("最终[smile]");
+            let mut received = 0;
+            let test = deliver(Path::new("."), &cfg, "a", rx, |_, text| {
+                assert_eq!(text, "最终");
+                received += 1;
+                Ok(())
+            });
+            timeout(Duration::from_secs(6), test)
+                .await
+                .unwrap()
+                .unwrap();
+            server.await.unwrap();
+            assert_eq!(received, 1);
+        });
     }
 }

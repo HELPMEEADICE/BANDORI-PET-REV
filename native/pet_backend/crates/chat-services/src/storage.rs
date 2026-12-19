@@ -174,6 +174,39 @@ impl ChatService {
         Ok(result)
     }
 
+    /// All private summaries for the active profile in companion wire format.
+    /// The gateway applies its character filter and page limit after this query.
+    pub fn companion_conversations(&self) -> Result<Vec<Value>> {
+        fn epoch(value: &Value) -> i64 {
+            chrono::NaiveDateTime::parse_from_str(string(value), "%Y-%m-%d %H:%M:%S")
+                .ok()
+                .and_then(|time| time.and_local_timezone(Local).earliest())
+                .map_or(0, |time| time.timestamp_millis())
+        }
+        self.settings()?;
+        let rows=self.inner.db.with_connection(|db|{
+            pet_db::value::query(db,
+                "SELECT c.id,c.character,c.title,c.created_at,latest.created_at AS last_message_at,
+                    substr(latest.content,1,96) AS preview,
+                    (SELECT substr(first.content,1,32) FROM messages first
+                     WHERE first.conversation_id=c.id AND first.role='user' ORDER BY first.id LIMIT 1) AS first_user
+                 FROM conversations c LEFT JOIN messages latest
+                   ON latest.id=(SELECT MAX(m.id) FROM messages m WHERE m.conversation_id=c.id)
+                 WHERE c.user_key=? AND (latest.id IS NOT NULL OR c.temporary_background!='')
+                 ORDER BY COALESCE(latest.created_at,c.created_at) DESC,c.id DESC",
+                 &[json!(self.user_key())])
+        }).map_err(|e|e.to_string())?;
+        Ok(rows.into_iter().map(|row|{
+            let title=string(&row["title"]);
+            let title=if title.is_empty(){row["first_user"].as_str().unwrap_or_default().replace('\n'," ")}else{title.into()};
+            json!({
+                "id":row["id"].to_string(),"characterId":string(&row["character"]),
+                "title":title,"preview":row["preview"].as_str().unwrap_or_default().replace('\n'," "),
+                "createdAt":epoch(&row["created_at"]),"updatedAt":epoch(&row["last_message_at"])
+            })
+        }).collect())
+    }
+
     pub fn conversations(&self, input: &[String]) -> Result<Vec<Conversation>> {
         let members = members(input)?;
         let mut args = json!({"user_key":self.user_key()});
@@ -231,11 +264,20 @@ impl ChatService {
     }
 
     pub fn delete_conversation(&self, conv: &Conversation) -> Result<()> {
+        let args = self.args(conv)?;
+        let removed = self.call(
+            conv.op(
+                "get_conversation_attachment_payloads",
+                "get_group_conversation_attachment_payloads",
+            ),
+            &args,
+        )?;
         self.call(
             conv.op("delete_conversation", "delete_group_conversation"),
-            &self.args(conv)?,
-        )
-        .map(drop)
+            &args,
+        )?;
+        self.release_attachments(&removed);
+        Ok(())
     }
 
     /// Remove every thread and temporary background for this user's group in
@@ -248,11 +290,15 @@ impl ChatService {
             return Err("无效群聊".into());
         }
         let key = conv.key();
-        self.inner.db.with_connection(|db|pet_db::Database::transaction(db,true,|tx|{
+        let removed=self.inner.db.with_connection(|db|pet_db::Database::transaction(db,true,|tx|{
+            let mut query=tx.prepare("SELECT attachments_json FROM group_messages WHERE group_key=? AND user_key=? AND attachments_json!=''")?;
+            let payloads=query.query_map((&key,self.user_key()),|row|row.get::<_,String>(0))?.collect::<std::result::Result<Vec<_>,_>>()?;
             tx.execute("DELETE FROM group_messages WHERE group_key=?1 AND user_key=?2",(&key,self.user_key()))?;
             tx.execute("DELETE FROM group_conversation_backgrounds WHERE group_key=?1 AND user_key=?2",(&key,self.user_key()))?;
-            Ok(())
-        })).map_err(|e|e.to_string())
+            Ok(json!(payloads))
+        })).map_err(|e|e.to_string())?;
+        self.release_attachments(&removed);
+        Ok(())
     }
 
     pub fn background(&self, conv: &Conversation) -> Result<String> {
@@ -480,8 +526,9 @@ impl ChatService {
     pub fn delete_message(&self, conv: &Conversation, id: i64) -> Result<()> {
         let mut args = self.args(conv)?;
         args["message_id"] = json!(id);
-        self.call(conv.op("delete_message", "delete_group_message"), &args)
-            .map(drop)
+        let removed = self.call(conv.op("delete_message", "delete_group_message"), &args)?;
+        self.release_attachments(&removed);
+        Ok(())
     }
 
     pub fn delete_from(&self, conv: &Conversation, id: i64, include_selected: bool) -> Result<()> {
@@ -489,10 +536,11 @@ impl ChatService {
         let mut args = self.args(conv)?;
         args["message_id"] = json!(id);
         args["include_selected"] = json!(include_selected);
-        self.call(
+        let removed = self.call(
             conv.op("delete_messages_from", "delete_group_messages_from"),
             &args,
-        )
-        .map(drop)
+        )?;
+        self.release_attachments(&removed);
+        Ok(())
     }
 }

@@ -727,7 +727,15 @@ fn companion_retry_never_inherits_native_connector_authorization() {
     assert!(requests.recv().unwrap().1["tools"]
         .to_string()
         .contains("fake_connector"));
-    let result = events(svc.retry_remote(&conv, first).1);
+    assert!(
+        matches!(events(svc.retry_remote(&conv,first).1).last(),Some(ReplyEvent::Error(e)) if e=="NOT_RETRYABLE")
+    );
+    let unanswered = user(&svc, &conv, "请继续");
+    assert!(
+        matches!(events(svc.retry_remote(&conv,first).1).last(),Some(ReplyEvent::Error(e)) if e=="NOT_RETRYABLE")
+    );
+    let result = events(svc.retry_remote(&conv, unanswered.id).1);
+    assert_eq!(svc.history(&conv, None, 10).unwrap().len(), 4);
     assert!(
         matches!(result.last(), Some(ReplyEvent::Done)),
         "{result:?}"
@@ -764,4 +772,150 @@ fn companion_speech_streams_wav_to_caller_without_audio_device() {
         wav
     );
     worker.join().unwrap();
+}
+
+#[test]
+fn only_unreferenced_managed_copies_from_deleted_rows_are_removed() {
+    let (tmp, svc) = setup(json!({"user_name":"甲"}));
+    let config = tmp.path().join("second.json");
+    fs::write(&config, r#"{"user_name":"乙"}"#).unwrap();
+    let other = ChatService::open(&config, &tmp.path().join("data.db"), tmp.path()).unwrap();
+    let source = tmp.path().join("original.png");
+    fs::write(&source, b"demo").unwrap();
+    let copy = || svc.import_attachment(&source).unwrap();
+    let exists = |item: &Value| std::path::Path::new(item["path"].as_str().unwrap()).exists();
+    let pending = copy();
+    let avatar = copy();
+    svc.update_preferences(&json!({"chat_avatar_paths":{"a":avatar["path"]}}))
+        .unwrap();
+    let shared = copy();
+    let single = copy();
+    let unrelated = tmp.path().join("chat_attachments").join("unrelated.png");
+    fs::write(&unrelated, b"demo").unwrap();
+    let conv = private(&svc);
+    let g = group(&other);
+    let insert = |svc: &ChatService, target: &Conversation, attachments| {
+        svc.insert(
+            target,
+            Message {
+                role: "user".into(),
+                content: "附件".into(),
+                attachments,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    insert(
+        &svc,
+        &conv,
+        vec![
+            avatar.clone(),
+            shared.clone(),
+            single.clone(),
+            json!({"type":"image","path":unrelated}),
+            json!({"type":"image","path":source}),
+        ],
+    );
+    insert(&other, &g, vec![shared.clone()]);
+    svc.delete_conversation(&conv).unwrap();
+    assert!(!exists(&single));
+    for item in [&shared, &pending, &avatar] {
+        assert!(exists(item));
+    }
+    assert!(source.exists() && unrelated.exists());
+    other.delete_group(&g).unwrap();
+    assert!(!exists(&shared));
+    for conv in [private(&svc), group(&svc)] {
+        let a = copy();
+        let b = copy();
+        let c = copy();
+        let first = insert(&svc, &conv, vec![a.clone()]);
+        let second = insert(&svc, &conv, vec![b.clone()]);
+        insert(&svc, &conv, vec![c.clone()]);
+        svc.delete_message(&conv, first.id).unwrap();
+        assert!(!exists(&a) && exists(&b) && exists(&c));
+        svc.delete_from(&conv, second.id, false).unwrap();
+        assert!(exists(&b) && !exists(&c));
+        svc.delete_conversation(&conv).unwrap();
+        assert!(!exists(&b));
+    }
+    assert!(exists(&pending) && exists(&avatar) && source.exists() && unrelated.exists());
+}
+
+#[test]
+fn speech_cancellation_resets_mouth_and_drops_blocked_probe() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (_tmp, svc) = setup(json!({"tts_api_url":url}));
+    let (input, (token, rx)) = svc.speak_stream("a");
+    input.append("测试");
+    let (mut socket, _) = listener.accept().unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let mut request = [0; 1024];
+    assert!(socket.read(&mut request).unwrap() > 0);
+    token.cancel();
+    assert!(matches!(
+        rx.recv_timeout(Duration::from_secs(1)),
+        Ok(crate::VoiceEvent::Mouth {
+            level: 0.,
+            open: 0.,
+            form: 0.
+        })
+    ));
+    assert!(matches!(
+        rx.recv_timeout(Duration::from_secs(1)),
+        Ok(crate::VoiceEvent::Cancelled)
+    ));
+}
+
+#[test]
+fn companion_summaries_keep_title_preview_and_local_timestamps_distinct() {
+    use chrono::TimeZone;
+    let (tmp, svc) = setup(json!({"user_name":"one"}));
+    let cfg = tmp.path().join("other.json");
+    fs::write(&cfg, r#"{"user_name":"two"}"#).unwrap();
+    let other = ChatService::open(&cfg, &tmp.path().join("data.db"), tmp.path()).unwrap();
+    user(&other, &private(&other), "unrelated");
+    user(&svc, &group(&svc), "群聊");
+    let a = private(&svc);
+    let b = private(&svc);
+    user(&svc, &a, &format!("首行\n{}", "甲".repeat(45)));
+    let reply = svc
+        .save_external_reply(&a, &format!("末条\n{}", "乙".repeat(110)))
+        .unwrap();
+    user(&svc, &b, "第二条");
+    svc.inner
+        .db
+        .with_connection(|db| {
+            db.execute(
+                "UPDATE conversations SET title=' 我的标题 ' WHERE id=?",
+                (&b.id,),
+            )?;
+            db.execute(
+                "UPDATE conversations SET created_at='2024-01-15 09:10:20' WHERE id=?",
+                (&a.id,),
+            )?;
+            db.execute(
+                "UPDATE messages SET created_at='2024-01-15 11:10:20' WHERE id=?",
+                (reply.id,),
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let rows = svc.companion_conversations().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["title"], "我的标题");
+    assert_eq!(rows[0]["preview"], "第二条");
+    let start = chrono::Local
+        .with_ymd_and_hms(2024, 1, 15, 9, 10, 20)
+        .unwrap()
+        .timestamp_millis();
+    assert_eq!(
+        rows[1],
+        json!({"id":a.id,"characterId":"a","title":format!("首行 {}","甲".repeat(29)),
+        "preview":format!("末条 {}","乙".repeat(93)),"createdAt":start,"updatedAt":start+7200000})
+    );
 }

@@ -22,6 +22,8 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 serde.workspace = true
 serde_json.workspace = true
 tokio = { version = "1", features = ["rt", "macros", "sync", "time", "net", "io-util", "process"] }
+tokio-tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink","std"] }
 
 [dev-dependencies]
 tempfile.workspace = true

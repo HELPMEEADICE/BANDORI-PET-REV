@@ -5,6 +5,7 @@ mod commands;
 mod config;
 mod model;
 mod prompt;
+mod realtime;
 mod storage;
 mod stream;
 #[cfg(test)]
@@ -19,6 +20,7 @@ use serde_json::Value;
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 pub use model::CancelToken;
+pub use realtime::SpeechInput;
 pub use voice::VoiceEvent;
 
 pub type Result<T> = std::result::Result<T, String>;

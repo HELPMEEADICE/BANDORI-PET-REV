@@ -398,7 +398,17 @@ impl ChatService {
             )?;
             Message::default()
         } else {
-            let user = self.save_input(conv, input)?;
+            // A companion may resume an unanswered user turn. It cannot
+            // truncate history even if another window writes during dispatch.
+            let user = match (source, input) {
+                (Source::Companion, Input::Retry(id, None)) => self
+                    .history(conv, None, 1)?
+                    .pop()
+                    .filter(|m| m.id == id && m.role == "user")
+                    .ok_or("NOT_RETRYABLE")?,
+                (Source::Companion, Input::Retry(..)) => return Err("NOT_RETRYABLE".into()),
+                (_, input) => self.save_input(conv, input)?,
+            };
             emit(tx, ReplyEvent::UserSaved(user.clone()))?;
             user
         };
