@@ -5,9 +5,11 @@ plugin supervisor continues to check permissions. Only bounded, explicitly
 routed requests are sent to the native process over a private child pipe.
 """
 import base64
+from collections import Counter
 from concurrent.futures import Future
 from dataclasses import dataclass, field
 import logging
+import re
 import time
 import uuid
 
@@ -16,6 +18,7 @@ from PySide6.QtCore import QEventLoop, QObject, QTimer, Signal, Slot
 from bandori_companion.companion_controller import CompanionController, CompanionProtocolError, PROTOCOL_VERSION
 from bandori_core.relationship_memory import user_key_from_config
 from plugin_system.bridge import PluginComponentBridge
+from plugin_system.registry import permission_allowed
 
 _SERVICES = {
     "chat.info": "chat.read",
@@ -30,6 +33,10 @@ _REMOTE_METHODS = {
 _TIMEOUT_MS = 3500
 _MAX_PENDING = 64
 _MAX_AUDIO = 16 * 1024 * 1024
+_BUILTIN_TOOLS = {
+    "web_search", "web_fetch", "continue_conversation", "create_alarm",
+    "start_pomodoro", "poke_user",
+}
 
 
 @dataclass
@@ -70,6 +77,7 @@ class Gateway(QObject):
         self.sequence = 0
         self.buttons = {}
         self.commands = []
+        self.tools = {}
         self._last_state = None
         self._last_stream = ""
         self._polling = False
@@ -176,6 +184,74 @@ class Gateway(QObject):
             self.child.post(kind="contributions", items=items, hooks=available)
         except Exception:
             logging.exception("Could not update managed chat actions")
+        self.tools = {}
+        try:
+            tools = self._managed_tools()
+        except Exception:
+            logging.warning("Could not fetch managed chat tools")
+            tools = {}
+        if self.child.post(kind="tools", items=list(tools.values())):
+            self.tools = tools
+        elif tools:
+            self.child.post(kind="tools", items=[])
+
+    def _managed_tools(self):
+        if not self.plugins.available:
+            return {}
+        registrations = self.plugins.contributions("tools")
+        if not registrations:
+            return {}
+        allowed = {
+            p["id"] for p in self.plugins.plugin_admin("list", timeout_ms=2000)
+            if p.get("enabled") and p.get("execution") == "managed"
+            and permission_allowed(p.get("granted_permissions"), "llm.tools")
+        }
+        # invoke_contribution resolves an ID across all plugins. An ambiguous
+        # registration must never be advertised, even if one owner is disabled.
+        counts = Counter(c.get("id") for c in registrations)
+        seen = set(_BUILTIN_TOOLS)
+        tools = {}
+        for item in registrations:
+            key, plugin, spec = item.get("id"), item.get("plugin_id"), item.get("spec")
+            if (not isinstance(key, str) or not key or counts[key] != 1 or plugin not in allowed
+                    or not isinstance(spec, dict)):
+                continue
+            name = str(spec.get("name") or "").strip()
+            if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name) or name in seen or name.startswith("mcp__"):
+                continue
+            seen.add(name)
+            params = spec.get("parameters")
+            tools[key] = {"id": key, "plugin_id": plugin, "spec": {
+                "name": name, "description": str(spec.get("description") or ""),
+                "parameters": params if isinstance(params, dict) else {"type": "object", "properties": {}},
+            }}
+        return tools
+
+    def _tool_call(self, msg):
+        request, key, args = msg.get("request"), msg.get("id"), msg.get("arguments")
+        if type(request) is not int or not 0 <= request < 1 << 64:
+            return
+        advertised = self.tools.get(key) if isinstance(key, str) else None
+
+        def current():
+            return (not self.closed and self.plugins.available
+                    and msg.get("user_key") == self.active_profile_key == user_key_from_config(self.config)
+                    and self.tools.get(key) is advertised)
+
+        try:
+            # Supervisor RPC runs a nested Qt event loop. Check profile and
+            # registration on both sides of each call, including disconnects.
+            if (advertised and msg.get("plugin_id") == advertised["plugin_id"]
+                    and isinstance(args, dict) and current()
+                    and self._managed_tools().get(key) == advertised and current()):
+                result = self.plugins.invoke_contribution("tools", key, args)
+                if current() and self.child.post(kind="tool_result", request=request, result=result):
+                    return
+        except Exception:
+            # A plugin exception can contain tokens and other sensitive data.
+            pass
+        if not self.closed:
+            self.child.post(kind="tool_result", request=request, error="TOOL_UNAVAILABLE")
 
     def receive(self, msg):
         if self.closed:
@@ -191,7 +267,7 @@ class Gateway(QObject):
                     future.set_result(msg.get("result"))
         elif kind == "audio":
             self._audio_frame(msg)
-        elif kind in ("action", "before", "notify"):
+        elif kind in ("action", "before", "notify", "tool_call"):
             # Keep QProcess readyRead non-reentrant during nested plugin RPC.
             QTimer.singleShot(0, self, lambda: self._plugin_event(msg))
 
@@ -283,6 +359,9 @@ class Gateway(QObject):
         if self.closed:
             return
         kind = msg["kind"]
+        if kind == "tool_call":
+            self._tool_call(msg)
+            return
         try:
             if kind == "before" and isinstance(msg.get("payload"), dict):
                 self._before(msg)

@@ -184,9 +184,9 @@ def test_plugin_actions_and_cancellation(gateway, monkeypatch):
 ])
 def test_managed_command_after_hook_uses_original_identity(gateway, trigger, reply, expected):
     bridge = gateway.plugins = Mock(available=True)
-    bridge.contributions.side_effect = [[], [{"id": "p.id", "spec": {"name": "say", "triggers": "!say"}}]]
+    bridge.contributions.side_effect = [[], [{"id": "p.id", "spec": {"name": "say", "triggers": "!say"}}], []]
     gateway._contributions()
-    assert gateway.child.sent[-1] == {"kind": "contributions", "items": [], "hooks": True}
+    assert gateway.child.sent[-2] == {"kind": "contributions", "items": [], "hooks": True}
     bridge.dispatch_event.return_value = {"payload": {
         "text": f" {trigger} 你好 ", "attachments": [], "character": "forged", "group": False,
     }}
@@ -200,7 +200,7 @@ def test_managed_command_after_hook_uses_original_identity(gateway, trigger, rep
     assert gateway.child.sent[-1]["payload"]["_command_reply"] == expected
     bridge.available = False
     gateway._contributions()
-    assert not gateway.child.sent[-1]["hooks"] and not gateway.commands
+    assert not gateway.child.sent[-2]["hooks"] and not gateway.commands
 
 
 @pytest.mark.parametrize("text,files,cancel", [
@@ -214,6 +214,82 @@ def test_command_skips_partial_matches_attachments_and_cancelled_hooks(gateway, 
     bridge.invoke_contribution.assert_not_called()
     assert "_command_reply" not in gateway.child.sent[-1].get("payload", {})
     assert gateway.child.sent[-1]["cancelled"] is cancel
+
+
+@pytest.fixture()
+def tool_gateway(gateway):
+    bridge = gateway.plugins = Mock(available=True)
+    bridge.plugin_admin.return_value = [
+        {"id": name, "execution": "native" if name == "legacy" else "managed",
+         "enabled": name != "off", "granted_permissions": {"llm": {"tools": name != "denied"}}}
+        for name in ("p", "legacy", "off", "denied")
+    ]
+    bridge.tools = [
+        {"id": key, "plugin_id": owner, "spec": {"name": name, "parameters": 42, "private": "omit"}}
+        for key, owner, name in (
+            ("p.id", "p", " weather "), ("overlap", "p", "weather"), ("bad", "p", "a b"),
+            ("reserved", "p", "poke_user"), ("mcp", "p", "mcp__a__echo"),
+            ("double", "p", "one"), ("double", "legacy", "two"),
+            ("off", "off", "disabled"), ("legacy", "legacy", "legacy"), ("denied", "denied", "denied"),
+        )
+    ]
+    bridge.contributions.side_effect = lambda kind, *args: bridge.tools if kind == "tools" else []
+    gateway._contributions()
+    assert gateway.child.sent[-1] == {"kind": "tools", "items": [{
+        "id": "p.id", "plugin_id": "p", "spec": {
+            "name": "weather", "description": "", "parameters": {"type": "object", "properties": {}},
+        },
+    }]}
+    return gateway, dict(kind="tool_call", request=19, id="p.id", plugin_id="p",
+                         user_key="u", arguments={"city": "上海"})
+
+
+def test_managed_tool_result_is_correlated_and_disconnect_revokes_access(tool_gateway, application):
+    gateway, call = tool_gateway
+    bridge = gateway.plugins
+    bridge.invoke_contribution.return_value = {"temperature": 20}
+    gateway.receive(call)
+    application.processEvents()
+    bridge.invoke_contribution.assert_called_once_with("tools", "p.id", {"city": "上海"})
+    assert gateway.child.sent[-1] == dict(kind="tool_result", request=19, result={"temperature": 20})
+    bridge.available = False
+    gateway._contributions()
+    assert gateway.child.sent[-1] == dict(kind="tools", items=[])
+    gateway._plugin_event(call)
+    assert gateway.child.sent[-1] == dict(kind="tool_result", request=19, error="TOOL_UNAVAILABLE")
+    assert bridge.invoke_contribution.call_count == 1
+
+
+@pytest.mark.parametrize("failure", [
+    "unknown", "plugin", "args", "profile", "removed", "permission", "replaced", "during", "error",
+])
+def test_managed_tool_rechecks_authorization_and_never_returns_sensitive_errors(tool_gateway, failure):
+    gateway, call = tool_gateway
+    bridge = gateway.plugins
+    if failure == "unknown":
+        call["id"] = "bad"
+    elif failure == "plugin":
+        call["plugin_id"] = "another"
+    elif failure == "args":
+        call["arguments"] = []
+    elif failure == "profile":
+        call["user_key"] = "old"
+    elif failure == "removed":
+        bridge.tools.clear()
+    elif failure == "permission":
+        bridge.plugin_admin.return_value[0]["granted_permissions"] = {}
+    elif failure == "replaced":
+        bridge.tools[0]["spec"]["name"] = "different"
+    elif failure == "during":
+        def change_profile(*args):
+            gateway.config["user_name"] = "new"
+            return "secret"
+        bridge.invoke_contribution.side_effect = change_profile
+    elif failure == "error":
+        bridge.invoke_contribution.side_effect = RuntimeError("private key")
+    gateway._plugin_event(call)
+    assert gateway.child.sent[-1] == dict(kind="tool_result", request=19, error="TOOL_UNAVAILABLE")
+    assert bridge.invoke_contribution.call_count == int(failure in ("error", "during"))
 
 
 def test_android_state_requests_only_run_with_live_subscribers(gateway):

@@ -66,6 +66,11 @@ def model_fixture():
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
             data = {"choices": [{"delta": {"content": "<think>internal</think>收到啦[smile]"}}]}
+            if (any(t["function"]["name"] == "weather" for t in request.get("tools", []))
+                    and request["messages"][-1]["role"] != "tool"):
+                call = {"id": "tool-test", "index": 0, "type": "function",
+                        "function": {"name": "weather", "arguments": json.dumps({"city": "上海"})}}
+                data = {"choices": [{"delta": {"tool_calls": [call]}, "finish_reason": "tool_calls"}]}
             self.wfile.write(("data: " + json.dumps(data) + "\n\n").encode())
             self.wfile.flush()
             if finish.wait(TIMEOUT):
@@ -227,6 +232,8 @@ def test_dual_process_chat_and_compact(tmp_path, monkeypatch):
         assert chat.request("state.get", profile="two")["error"] == "PROFILE_UNAVAILABLE"
         assert chat.request("chat.message.local", text="private")["error"] == "METHOD_NOT_FOUND"
         assert chat.request("chat.new", characterId="unknown")["error"] == "INVALID_CHARACTER"
+        # Android cannot inherit a registered desktop tool, even when retrying.
+        chat.send(kind="tools", items=[{"id": "p.tool", "plugin_id": "p", "spec": {"name": "weather"}}])
         assert chat.request("chat.send", text="你好")["result"]["accepted"]
         path, body = requests.get(timeout=TIMEOUT)
         assert path == "/v1/chat/completions" and body["model"] == "offline"
@@ -241,6 +248,7 @@ def test_dual_process_chat_and_compact(tmp_path, monkeypatch):
         assert "tools" not in retry
         eventually(lambda: not chat.request("state.get")["result"]["isGenerating"])
         assert chat.request("chat.retry")["error"] == "NOT_RETRYABLE"
+        chat.send(kind="tools", items=[])
         chat.send(kind="contributions", items=[], hooks=True)
         chat.request("chat.send", source="plugin", text="discard", before={"cancelled": True})
         command = {"payload": {"text": "/say hello", "_command_reply": "local reply"}}
@@ -370,6 +378,7 @@ def test_real_controller_pipes_and_compact_future(tmp_path, monkeypatch):
     shutil.copy2(Path(EXE).resolve(strict=True), binary)
     monkeypatch.setenv("BANDORI_RUST_CHAT_EXE", str(binary))
     monkeypatch.setenv("SLINT_BACKEND", "winit-software")
+    monkeypatch.setenv("NO_PROXY", "*")
     monkeypatch.delenv("BANDORI_PLUGIN_RPC_NAME", raising=False)
     monkeypatch.delenv("BANDORI_PLUGIN_COMPONENT_TOKEN", raising=False)
     monkeypatch.setattr(chat_runtime, "chat_lock_path", lambda: tmp_path / "chat.lock")
@@ -377,11 +386,13 @@ def test_real_controller_pipes_and_compact_future(tmp_path, monkeypatch):
     monkeypatch.setattr(native_chat, "app_base_dir", lambda: tmp_path)
     monkeypatch.setattr(mapped_memory, "queue_file_path", lambda key: tmp_path / key)
     cfg = {"user_name": "guest", "screen_awareness_enabled": True, "companion_enabled": False}
-    (tmp_path / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
     services = Services(cfg)
     owner = OwnedProcesses(services)
     runtime = native_chat.RustChatRuntime(services, owner)
     with ExitStack() as stack:
+        url, requests, finish = stack.enter_context(model_fixture())
+        cfg.update(llm_api_url=url, llm_model_id="offline", llm_custom_system_prompt="test-only")
+        (tmp_path / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
         _, args = native_chat.program_and_args([])
         for key in ("--inbound", "--reliable-inbound", "--broadcast", "--control"):
             queue = NativeQueue.create(Path(args[args.index(key) + 1]), 64, 4096)
@@ -393,7 +404,7 @@ def test_real_controller_pipes_and_compact_future(tmp_path, monkeypatch):
             assert gateway.server is None and not gateway._timer.isActive()
             assert gateway._plugin_call("chat.info", {})["character"] == "a"
             bridge = gateway.plugins = Mock(available=True)
-            bridge.contributions.side_effect = [[], [{"id": "p.id", "spec": {"name": "local"}}]]
+            bridge.contributions.side_effect = [[], [{"id": "p.id", "spec": {"name": "local"}}], []]
             bridge.dispatch_event.return_value = {"payload": {"text": "/local 你好"}}
             bridge.invoke_contribution.return_value = {"message": "local-only"}
             gateway._contributions()
@@ -415,6 +426,28 @@ def test_real_controller_pipes_and_compact_future(tmp_path, monkeypatch):
             proxy.invalidate_screen_history()
             wait_for(lambda: runtime.compact is None)
             assert services._overlays == {}
+            assert requests.empty()
+            finish.set()
+            bridge.contributions.side_effect = lambda kind, *args: [
+                {"id": "p.tool", "plugin_id": "p", "spec": {"name": "weather"}},
+            ] if kind == "tools" else []
+            bridge.plugin_admin.return_value = [{
+                "id": "p", "execution": "managed", "enabled": True, "granted_permissions": {"llm": {"tools": True}},
+            }]
+            bridge.dispatch_event.return_value = {"payload": {}}
+            bridge.invoke_contribution.reset_mock()
+            bridge.invoke_contribution.return_value = {"temperature": 20}
+            gateway._contributions()
+            assert gateway._plugin_call("chat.send", {"text": "天气"})["ok"]
+            wait_for(lambda: requests.qsize() == 2)
+            bridge.invoke_contribution.assert_called_once_with("tools", "p.tool", {"city": "上海"})
+            initial, replay = requests.get_nowait()[1], requests.get_nowait()[1]
+            assert "p.tool" not in str(initial)
+            assert any(t["function"]["name"] == "weather" for t in initial["tools"])
+            result = replay["messages"][-1]
+            assert result["role"] == "tool" and result["tool_call_id"] == "tool-test"
+            assert json.loads(result["content"]) == {"temperature": 20}
+            wait_for(lambda: not gateway._plugin_call("chat.info", {})["busy"])
         finally:
             runtime.close()
             wait_for(lambda: runtime.chat is None and runtime.compact is None)
