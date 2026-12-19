@@ -17,6 +17,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from unittest.mock import Mock
 import wave
 
 import pytest
@@ -242,6 +243,9 @@ def test_dual_process_chat_and_compact(tmp_path, monkeypatch):
         assert chat.request("chat.retry")["error"] == "NOT_RETRYABLE"
         chat.send(kind="contributions", items=[], hooks=True)
         chat.request("chat.send", source="plugin", text="discard", before={"cancelled": True})
+        command = {"payload": {"text": "/say hello", "_command_reply": "local reply"}}
+        chat.request("chat.send", source="plugin", text="/say hello", before=command)
+        assert not chat.request("chat.info", source="plugin")["result"]["busy"]
         assert requests.empty()
         modified = {"payload": {"text": "已修改", "attachments": []}}
         chat.request("chat.send", source="plugin", text="original", before=modified)
@@ -388,6 +392,16 @@ def test_real_controller_pipes_and_compact_future(tmp_path, monkeypatch):
             gateway = runtime.chat.gateway
             assert gateway.server is None and not gateway._timer.isActive()
             assert gateway._plugin_call("chat.info", {})["character"] == "a"
+            bridge = gateway.plugins = Mock(available=True)
+            bridge.contributions.side_effect = [[], [{"id": "p.id", "spec": {"name": "local"}}]]
+            bridge.dispatch_event.return_value = {"payload": {"text": "/local 你好"}}
+            bridge.invoke_contribution.return_value = {"message": "local-only"}
+            gateway._contributions()
+            assert gateway._plugin_call("chat.send", {"text": "rewritten"})["ok"]
+            bridge.invoke_contribution.assert_called_once_with("commands", "p.id", {
+                "text": "/local 你好", "arguments": "你好", "character": "a", "group": False,
+            })
+            assert not gateway._plugin_call("chat.info", {})["busy"]
             proxy = services._overlays["a"] = runtime.overlay("a")
             ctx = dict(character="a", user_key="guest", request=7, instance="pet",
                        conv_id=None, deadline=time.monotonic() + TIMEOUT)

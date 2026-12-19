@@ -69,6 +69,7 @@ class Gateway(QObject):
         self.pending = {}
         self.sequence = 0
         self.buttons = {}
+        self.commands = []
         self._last_state = None
         self._last_stream = ""
         self._polling = False
@@ -167,9 +168,12 @@ class Gateway(QObject):
         if self.closed:
             return
         try:
-            items = self.plugins.contributions("ui", "chat_action") if self.plugins.available else []
+            available = self.plugins.available
+            items = self.plugins.contributions("ui", "chat_action") if available else []
+            self.commands = self.plugins.contributions("commands") if available else []
             self.buttons = {(str(i["plugin_id"]), str(i["id"])): i.get("spec", {}) for i in items}
-            self.child.post(kind="contributions", items=items, hooks=self.plugins.available)
+            # Commands can be the only contribution, without any action buttons.
+            self.child.post(kind="contributions", items=items, hooks=available)
         except Exception:
             logging.exception("Could not update managed chat actions")
 
@@ -221,15 +225,67 @@ class Gateway(QObject):
             "nativeSequence": audio.sequence, "nativeProfile": audio.profile,
         })
 
+    def _plugin_command(self, text, original):
+        for command in self.commands:
+            spec = command.get("spec") if isinstance(command, dict) else None
+            if not isinstance(spec, dict) or not command.get("id"):
+                continue
+            triggers = spec.get("triggers", [])
+            if isinstance(triggers, str):
+                triggers = [triggers]
+            elif not isinstance(triggers, list):
+                triggers = []
+            name = str(spec.get("name") or "").strip()
+            if name:
+                triggers = [*triggers, "/" + name]
+            match = next((t for t in triggers if isinstance(t, str) and t and
+                          (text == t or text.startswith(t + " "))), None)
+            if match is None:
+                continue
+            # Only the supervisor can resolve and authorize a command callback.
+            # Hooks can edit text, but cannot select another character or group.
+            try:
+                reply = self.plugins.invoke_contribution("commands", str(command["id"]), {
+                    "text": text, "arguments": text[len(match):].strip(),
+                    "character": original.get("character", ""), "group": bool(original.get("group")),
+                })
+            except Exception:
+                # A matched command must never fall through to a model request.
+                return "插件命令执行失败。"
+            if isinstance(reply, dict):
+                reply = reply.get("text", reply.get("message", ""))
+            return str(reply or "")
+        return None
+
+    def _before(self, msg):
+        original = msg["payload"]
+        result = self.plugins.dispatch_event("chat.message.before", original)
+        if result.get("cancelled"):
+            self.child.post(kind="before_result", id=msg.get("id"), cancelled=True)
+            return
+        patch = result.get("payload", {})
+        payload = dict(original)
+        payload.pop("_command_reply", None)
+        if isinstance(patch, dict):
+            if isinstance(patch.get("text"), str):
+                payload["text"] = patch["text"]
+            if isinstance(patch.get("attachments"), list):
+                payload["attachments"] = patch["attachments"]
+        text = str(payload.get("text") or "").strip()
+        if text and not payload.get("attachments"):
+            reply = self._plugin_command(text, original)
+            if reply is not None:
+                # The empty string also marks a handled command with no reply.
+                payload["_command_reply"] = reply
+        self.child.post(kind="before_result", id=msg.get("id"), cancelled=False, payload=payload)
+
     def _plugin_event(self, msg):
         if self.closed:
             return
         kind = msg["kind"]
         try:
             if kind == "before" and isinstance(msg.get("payload"), dict):
-                result = self.plugins.dispatch_event("chat.message.before", msg["payload"])
-                self.child.post(kind="before_result", id=msg.get("id"), cancelled=bool(result.get("cancelled")),
-                                payload=result.get("payload", msg["payload"]))
+                self._before(msg)
             elif kind == "action":
                 key = str(msg.get("plugin_id", "")), str(msg.get("component_id", ""))
                 if key not in self.buttons or not self.buttons[key].get("enabled", True):

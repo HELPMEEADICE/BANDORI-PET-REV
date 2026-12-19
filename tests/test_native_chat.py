@@ -163,6 +163,46 @@ def test_plugin_actions_and_cancellation(gateway, monkeypatch):
     dispatch.assert_called_once_with("chat.message.before", {"text": "original"})
 
 
+@pytest.mark.parametrize("trigger,reply,expected", [
+    ("!say", {"text": "OK"}, "OK"),
+    ("/say", {"message": "OK"}, "OK"),
+    ("!say", None, ""),
+    ("!say", RuntimeError("private path"), "插件命令执行失败。"),
+])
+def test_managed_command_after_hook_uses_original_identity(gateway, trigger, reply, expected):
+    bridge = gateway.plugins = Mock(available=True)
+    bridge.contributions.side_effect = [[], [{"id": "p.id", "spec": {"name": "say", "triggers": "!say"}}]]
+    gateway._contributions()
+    assert gateway.child.sent[-1] == {"kind": "contributions", "items": [], "hooks": True}
+    bridge.dispatch_event.return_value = {"payload": {
+        "text": f" {trigger} 你好 ", "attachments": [], "character": "forged", "group": False,
+    }}
+    bridge.invoke_contribution.side_effect = [reply]
+    gateway._plugin_event({"kind": "before", "id": 8, "payload": {
+        "text": "before hook", "attachments": [{"name": "removed"}], "character": "original", "group": True,
+    }})
+    bridge.invoke_contribution.assert_called_once_with("commands", "p.id", {
+        "text": f"{trigger} 你好", "arguments": "你好", "character": "original", "group": True,
+    })
+    assert gateway.child.sent[-1]["payload"]["_command_reply"] == expected
+    bridge.available = False
+    gateway._contributions()
+    assert not gateway.child.sent[-1]["hooks"] and not gateway.commands
+
+
+@pytest.mark.parametrize("text,files,cancel", [
+    ("/saymore", [], False), ("/say", [{"name": "file"}], False), ("/say", [], True),
+])
+def test_command_skips_partial_matches_attachments_and_cancelled_hooks(gateway, text, files, cancel):
+    gateway.commands = [{"id": "p.id", "spec": {"name": "say"}}]
+    bridge = gateway.plugins = Mock()
+    bridge.dispatch_event.return_value = {"cancelled": cancel, "payload": {"_command_reply": "forged"}}
+    gateway._plugin_event({"kind": "before", "id": 8, "payload": {"text": text, "attachments": files}})
+    bridge.invoke_contribution.assert_not_called()
+    assert "_command_reply" not in gateway.child.sent[-1].get("payload", {})
+    assert gateway.child.sent[-1]["cancelled"] is cancel
+
+
 def test_android_state_requests_only_run_with_live_subscribers(gateway):
     sent = gateway.child.sent
     gateway._sync_state()
