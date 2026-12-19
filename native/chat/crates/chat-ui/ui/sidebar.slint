@@ -7,6 +7,7 @@ export component Sidebar inherits Rectangle {
     in property <string> hint;
     in property <string> new-chat;
     in property <length> radius;
+    in-out property <length> offset <=> scroll.content-y;
     callback action(string, int);
     private property <color> tint: Palette.dark ? #151923 : #f8fafd;
     // The indicator belongs to the scroll content, independent of each row.

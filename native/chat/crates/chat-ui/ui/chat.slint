@@ -10,6 +10,7 @@ export { TextSpec, TextPaint } from "common.slint";
 export { PanelPaint } from "panel.slint";
 export component ChatWindow inherits Window {
     in-out property <bool> collapsed;
+    private property <length> sidebar-scroll;
     in-out property <float> ratio: 0.28;
     in property <bool> framed;
     in property <bool> busy;
@@ -66,6 +67,7 @@ export component ChatWindow inherits Window {
             paper: transparent; fill: Palette.base; edge: Palette.dark ? #242a37 : #d8deea; radius: root.roundness;
         }
         if !root.collapsed: Sidebar {
+            offset <=> root.sidebar-scroll;
             x: 0px; y: 0px; width: root.side-width; height: root.height; entries: root.sidebar-items;
             title: root.tr("chat_list"); hint: root.tr("chat_list_hint"); new-chat: root.tr("new_chat_picker");
             radius: root.roundness;

@@ -396,7 +396,6 @@ impl Desktop {
                 .collect();
             current.updated_at = m.created_at.clone();
         }
-        chats.push(current);
         let pinned = |c: &Conversation| {
             v.cfg["pinned_chat_keys"]
                 .as_array()
