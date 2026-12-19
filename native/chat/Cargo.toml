@@ -1,0 +1,55 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/bandori-chat",
+    "crates/chat-core",
+    "crates/chat-host",
+    "crates/chat-services",
+    "crates/chat-ui",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.92"
+license = "GPL-3.0-only"
+authors = ["BANDORI-PET contributors"]
+repository = "https://github.com/HELPMEEADICE/BANDORI-PET-REV"
+
+[workspace.dependencies]
+pet-ipc = { path = "../pet_backend/crates/pet-ipc" }
+pet-process = { path = "../pet_backend/crates/pet-process" }
+pet-assets = { path = "../pet_backend/crates/pet-assets" }
+pet-config = { path = "../pet_backend/crates/pet-config" }
+pet-db = { path = "../pet_backend/crates/pet-db" }
+pet-memory = { path = "../pet_backend/crates/pet-memory" }
+pet-scheduler = { path = "../pet_backend/crates/pet-scheduler" }
+pet-audio = { path = "../pet_backend/crates/pet-audio" }
+fs2 = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+libc = "0.2"
+tempfile = "3"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+x11rb = "0.13.2"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+panic = "abort"
+codegen-units = 1
+strip = "debuginfo"
+
+[profile.dev]
+debug = "line-tables-only"
+opt-level = 1
+
+[profile.dev.package."*"]
+debug = 0
+opt-level = 2

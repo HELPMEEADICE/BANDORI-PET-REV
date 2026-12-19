@@ -24,8 +24,8 @@ python -m pytest -q tests/test_chat_visual.py
 在 Windows 上运行下列命令。采集程序仅加载合成数据、仓库内置文案和纯色附件，使用 Winit 软件渲染器。每个窗口置于屏幕外，直接采集客户区。图片预览使用 2560 × 1540 物理像素工作区作为固定输入。与其他工作区采集的原版预览对比时会报告尺寸差异。
 
 ```powershell
-cargo build --offline --manifest-path native/pet_backend/Cargo.toml -p chat-ui --example capture
-python tools/chat_visual/capture.py --slint native/pet_backend/target/debug/examples/capture.exe
+cargo build --offline --locked --manifest-path native/chat/Cargo.toml -p chat-ui --example capture
+python tools/chat_visual/capture.py --slint native/chat/target/debug/examples/capture.exe
 ```
 
 候选图默认输出到 `test-results/chat-visual/slint/`，可用相同的 `--themes`、`--scales` 和 `--output` 参数。候选 JSON 仅记录已从 Slint 实例取得的物理坐标，尚未导出的子控件会在严格比较中列为缺失。

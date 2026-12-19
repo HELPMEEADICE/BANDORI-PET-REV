@@ -7,22 +7,22 @@
 在仓库根目录使用 PowerShell。主程序原有的 Python 环境和原生扩展仍需可用。
 
 ```powershell
-cargo build --locked --manifest-path native/pet_backend/Cargo.toml -p bandori-chat
+cargo build --locked --manifest-path native/chat/Cargo.toml -p bandori-chat
 $env:BANDORI_RUST_CHAT = "1"
-$env:BANDORI_RUST_CHAT_EXE = (Resolve-Path native/pet_backend/target/debug/bandori-chat.exe).Path
+$env:BANDORI_RUST_CHAT_EXE = (Resolve-Path native/chat/target/debug/bandori-chat.exe).Path
 python main.py
 ```
 
 也可以直接使用发布版，在仓库根目录构建并通过主程序启动。启动器会优先选择发布版。
 
 ```powershell
-cargo build --locked --release --manifest-path native/pet_backend/Cargo.toml -p bandori-chat
+cargo build --locked --release --manifest-path native/chat/Cargo.toml -p bandori-chat
 $env:BANDORI_RUST_CHAT = "1"
-$env:BANDORI_RUST_CHAT_EXE = (Resolve-Path native/pet_backend/target/release/bandori-chat.exe).Path
+$env:BANDORI_RUST_CHAT_EXE = (Resolve-Path native/chat/target/release/bandori-chat.exe).Path
 python main.py
 ```
 
-源码默认沿用原有入口。移除两个环境变量并重启即可切回。未指定可执行文件时，启动器依次检查 `target/release` 和 `target/debug`。显式启用后找不到程序会报错，不会自动改用 Python 窗口。
+源码默认沿用原有入口。移除两个环境变量并重启即可切回。未指定可执行文件时，启动器依次检查 `native/chat/target/release` 和 `native/chat/target/debug`，设置 `CARGO_TARGET_DIR` 时还会检查其指向的产物目录。显式启用后找不到程序会报错，不会自动改用 Python 窗口。
 
 使用现有 Windows 打包流程时，先设置 `BANDORI_RUST_CHAT=1`。构建脚本会把 Rust 发布程序放到 `chat_process.exe`，并写入 `rust-chat-v1.marker`。这种构建产物直接使用原生入口。旧版发布包不含标记，不能通过环境变量把旧版程序当作新版使用。
 
@@ -38,7 +38,9 @@ python main.py
 
 ## 原生模块
 
-| 路径（相对 `native/pet_backend/crates`） | 职责 |
+`native/chat` 有独立的 Cargo 工作区和锁文件。它通过路径依赖复用 `native/pet_backend` 的配置、数据库、资产、音频、记忆、调度、进程和 IPC 库。聊天构建不需要编译宠物渲染器，宠物后端的默认构建也不包含聊天程序。
+
+| 路径（相对 `native/chat/crates`） | 职责 |
 | --- | --- |
 | `bandori-chat` | 双模式入口、窗口生命周期、输入操作、消息渲染和异步结果分发 |
 | `chat-ui` | Slint 组件、图标、头像和离线截图示例 |
@@ -67,10 +69,10 @@ python main.py
 ## 隔离验证
 
 ```powershell
-cargo test --locked --manifest-path native/pet_backend/Cargo.toml -p chat-core -p chat-host -p chat-services -p chat-ui -p bandori-chat
-cargo test --locked --manifest-path native/pet_backend/Cargo.toml -p bandori-chat chat_window_interactions -- --ignored
+cargo test --locked --manifest-path native/chat/Cargo.toml -p chat-core -p chat-host -p chat-services -p chat-ui -p bandori-chat
+cargo test --locked --manifest-path native/chat/Cargo.toml -p bandori-chat chat_window_interactions -- --ignored
 python -m pytest -q tests/test_native_chat.py tests/test_chat_runtime.py tests/test_screen_round.py
-$env:BANDORI_CHAT_TEST_EXE = (Resolve-Path native/pet_backend/target/debug/bandori-chat.exe).Path
+$env:BANDORI_CHAT_TEST_EXE = (Resolve-Path native/chat/target/debug/bandori-chat.exe).Path
 python -m pytest -q tests/test_native_chat_processes.py
 ```
 

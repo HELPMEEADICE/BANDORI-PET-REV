@@ -7,11 +7,11 @@ rust-version.workspace = true
 description = "Native conversation, attachment, prompt and streaming services for the chat and compact windows"
 
 [dependencies]
-pet-db = { path = "../pet-db" }
-pet-config = { path = "../pet-config" }
-pet-memory = { path = "../pet-memory" }
-pet-scheduler = { path = "../pet-scheduler" }
-pet-audio = { path = "../pet-audio" }
+pet-db.workspace = true
+pet-config.workspace = true
+pet-memory.workspace = true
+pet-scheduler.workspace = true
+pet-audio.workspace = true
 base64 = "0.22"
 libloading = "0.8"
 mime_guess = "2"
