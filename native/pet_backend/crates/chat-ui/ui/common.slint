@@ -1,0 +1,96 @@
+export global Palette {
+    in-out property <bool> dark;
+    out property <color> ink: dark ? #f8f8fb : #1f2328;
+    out property <color> muted: dark ? #a9b0c3 : #657089;
+    out property <color> accent: dark ? #ff5f8f : #e4004f;
+    out property <color> surface: dark ? #151923 : #fff;
+    out property <color> base: dark ? #0f1117 : #f5f7fb;
+    out property <color> input: dark ? #181c25 : #fff;
+    out property <color> border: dark ? #303849 : #cfd8ec;
+    out property <color> hover: dark ? #2a3244 : #f3f7ff;
+    out property <color> icon: dark ? #fff : #000;
+    out property <color> chrome: dark ? #2a2f3b : #edf2fb;
+}
+
+export struct ListEntry {
+    title: string, detail: string, avatar: image, initials: string, badge: string,
+    selected: bool, heading: bool, pinned: bool, enabled: bool,
+}
+export struct ChatLine {
+    mine: bool, author: string, initials: string, time: string, body: string,
+    reasoning: string, avatar: image, color: color, streaming: bool,
+    files: [ListEntry], sources: [string],
+}
+export component Label inherits Text {
+    color: Palette.ink;
+    font-size: 12px;
+    vertical-alignment: center;
+}
+export component Avatar inherits Rectangle {
+    in property <image> picture;
+    in property <string> initials;
+    in property <color> ink: #fff;
+    width: 34px; height: self.width;
+    border-radius: self.width / 2;
+    background: #6264a7;
+    if root.picture.width > 0 : Image { source: root.picture; image-fit: cover; }
+    if root.picture.width == 0 : Label {
+        text: root.initials; color: root.ink;
+        horizontal-alignment: center; font-weight: 700;
+    }
+}
+export component IconButton inherits Rectangle {
+    in property <string> icon;
+    in property <string> hint;
+    in property <bool> primary;
+    in property <bool> flat;
+    in property <bool> enabled: true;
+    in property <length> glyph-size: 16px;
+    callback clicked();
+    width: 32px; height: self.width;
+    border-radius: flat ? 6px : self.width / 2;
+    background: !enabled ? (Palette.dark ? #252932 : #e6ebf3) :
+        primary ? (touch.pressed ? Palette.accent.darker(18%) : touch.has-hover ? Palette.accent.brighter(12%) : Palette.accent) :
+        touch.pressed ? (Palette.dark ? #222835 : #d6deef) :
+        touch.has-hover ? (Palette.dark ? #343b4d : #e1e8f6) : flat ? transparent : Palette.chrome;
+    animate background { duration: 80ms; }
+    private property <color> fg: !enabled ? #888 : Palette.icon;
+    if root.icon == "back": Path {
+        width: root.glyph-size * 0.75; height: root.glyph-size;
+        x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
+        viewbox-width: 12; viewbox-height: 16; fill: root.fg;
+        commands: "M 8 1 Q 12 -1 12 3 L 12 13 Q 12 17 8 15 L 1 10 Q -1 8 1 6 Z";
+    }
+    if root.icon != "back": Path {
+        width: root.glyph-size; height: self.width;
+        x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
+        viewbox-width: 24; viewbox-height: 24;
+        stroke: root.icon == "clip" ? (Palette.dark ? #eef2ff : #34405a) : root.fg;
+        stroke-width: root.icon == "clip" ? 1.8px : 1.3px;
+        commands: root.icon == "add" ? "M1 12H23M12 1V23" :
+            root.icon == "close" ? "M2 2L22 22M2 22L22 2" :
+            root.icon == "menu" ? "M0 5H24M0 12H24M0 19H24" :
+            root.icon == "send" ? "M1 1L23 12L1 23L5 12ZM5 12H22" :
+            root.icon == "mic" ? "M8 5a4 4 0 1 1 8 0v7a4 4 0 1 1 -8 0ZM4 12a8 8 0 0 0 16 0M12 20V24" :
+            root.icon == "edit" ? "M1 23L3 16L17 2Q19 0 21 2L22 3Q24 5 22 7L8 21ZM15 4L20 9" :
+            root.icon == "clip" ? "M5 9V15A7 7 0 0 0 19 15V7A5 5 0 0 0 9 7V15A3 3 0 0 0 15 15V8" :
+            root.icon == "pin" ? "M14 2L22 10L18 10L12 16L12 21L3 12L8 12L14 6ZM7 17L1 23" :
+            root.icon == "stop" ? "M6 6H18V18H6Z" : "";
+        fill: root.icon == "stop" ? root.fg : transparent;
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+export component FlatButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected;
+    callback clicked();
+    height: 34px;
+    background: selected ? Palette.accent : action.has-hover ? Palette.hover : Palette.input;
+    border-width: 1px; border-color: selected ? Palette.accent : Palette.border; border-radius: 7px;
+    Label { text: root.label; color: root.selected ? white : Palette.ink; horizontal-alignment: center; overflow: elide; }
+    action := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}

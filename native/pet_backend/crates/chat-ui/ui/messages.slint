@@ -1,0 +1,65 @@
+import { Palette, ChatLine, Label, Avatar } from "common.slint";
+export component Bubble inherits Rectangle {
+    in property <ChatLine> line;
+    in property <string> thinking;
+    callback action(string,int);
+    property <bool> expanded: false;
+    height: card.height + 32px;
+    Avatar {
+        x: root.line.mine ? root.width - 40px : 12px; y: 6px; width: 28px;
+        picture: root.line.avatar; initials: root.line.initials;
+        background: root.line.avatar.width > 0 ? transparent : root.line.color;
+        TouchArea { double-clicked => { root.action("poke",0); } }
+    }
+    Label {
+        x: root.line.mine ? 60px : 48px; width: root.width - 108px; height: 18px; y: 6px;
+        text: root.line.author + (root.line.time == "" ? "" : " - " + root.line.time);
+        horizontal-alignment: root.line.mine ? right : left;
+        color: Palette.muted; font-size: 11px;
+    }
+    measure := Text { visible: false; font-size: 13px; text: root.line.body; }
+    card := Rectangle {
+        x: root.line.mine ? root.width - self.width - 48px : 48px; y: 26px;
+        width: min(max(80px, root.width - 108px), max(36px, ceil(measure.preferred-width/1px)*1px + 24px,
+            root.line.reasoning != "" ? (root.expanded ? root.width - 108px : 110px) : 0px,
+            root.line.files.length > 0 ? 224px : 0px, root.line.sources.length > 0 ? 120px : 0px));
+        height: contents.preferred-height + 18px;
+        background: root.line.mine ? (Palette.dark ? #3a1826 : #fff0f5) : (Palette.dark ? #1b1f29 : #fff);
+        border-width: 1px; border-color: Palette.dark ? #39415a : #e4e7ef;
+        border-top-left-radius: root.line.mine ? 16px : 6px; border-top-right-radius: root.line.mine ? 6px : 16px;
+        border-bottom-left-radius: 16px; border-bottom-right-radius: 16px;
+        contents := VerticalLayout {
+            x: 12px; y: 9px; width: parent.width - 24px; height: self.preferred-height; spacing: 4px;
+            if root.line.reasoning != "": Rectangle {
+                background: Palette.dark ? #22283a : #f1f5ff; border-radius: 6px;
+                height: 30px + (root.expanded ? reason.preferred-height + 7px : 0px);
+                Rectangle { x: 7px; y: 6px; width: 3px; height: parent.height - 12px; background: #6264a7; }
+                Label { x: 16px; height: 30px; width: parent.width - 20px; text: (root.expanded ? "▾ " : "▸ ") + root.thinking; font-weight: 600; }
+                reason := Label { x: 16px; y: 30px; visible: root.expanded; width: parent.width - 24px; height: self.preferred-height; wrap: word-wrap; color: Palette.muted; text: root.line.reasoning; }
+                TouchArea { clicked => { root.expanded = !root.expanded; } }
+            }
+            for file[j] in root.line.files: Rectangle {
+                height: file.avatar.width > 0 ? 145px : 36px; background: Palette.hover; border-radius: 6px;
+                if file.avatar.width > 0 : Image { source: file.avatar; image-fit: contain; }
+                if file.avatar.width == 0 : Label { text: file.title; overflow: elide; x: 6px; width: parent.width - 12px; }
+                TouchArea { mouse-cursor: pointer; clicked => { root.action("preview",j); } }
+            }
+            if root.line.body != "" || root.line.streaming: Rectangle {
+                height: max(19px, body.preferred-height);
+                body := TextInput {
+                    text: root.line.body == "" && root.line.streaming ? "•••" : root.line.body;
+                    color: Palette.dark ? #f7f7fb : #1f2328;
+                    read-only: true; single-line: false; wrap: word-wrap;
+                    font-size: 13px; vertical-alignment: top; selection-background-color: #6264a7;
+                }
+            }
+            for source[j] in root.line.sources: Label {
+                height: 20px; text: source; color: #6264a7; overflow: elide; font-size: 11px;
+                TouchArea { mouse-cursor: pointer; clicked => { root.action("source",j); } }
+            }
+        }
+        TouchArea {
+            pointer-event(e) => { if e.button == PointerEventButton.right && e.kind == PointerEventKind.down { root.action("message-menu",0); } }
+        }
+    }
+}

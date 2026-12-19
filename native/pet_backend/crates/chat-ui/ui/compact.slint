@@ -1,0 +1,94 @@
+// Manual input, passive screen reply and ephemeral reply are distinct presentations.
+export component CompactWindow inherits Window {
+    in property <string> name;
+    in property <string> answer;
+    in property <string> placeholder;
+    in-out property <string> draft;
+    in property <bool> busy;
+    in property <bool> speech;
+    in property <bool> passive;
+    in property <length> tail: 159px;
+    in property <color> accent: #e4004f;
+    in property <color> ink: #24242a;
+    in property <float> alpha: 0.44;
+    in property <length> text-size: 12px;
+    in property <float> fade: 1;
+    out property <bool> typing: input.has-focus;
+    out property <length> target-height: output-height + (root.speech ? 54px : 20px) + (root.passive ? 0px : 7px + input-height);
+    private property <length> font-size: speech ? max(16px, text-size) : text-size;
+    private property <length> input-height: max(36px, root.font-size + 24px, root.speech ? 40px : 38px);
+    private property <length> output-height: clamp(answer == "" ? input-height : measure.preferred-height + (speech ? 18px : 26px), speech ? 40px : 42px, 240px);
+    callback action(string,string);
+    public function focus-editor() { input.focus(); }
+    title: name; default-font-family: "Segoe UI"; no-frame: true; always-on-top: true;
+    background: transparent; preferred-width: 320px; min-width: 260px;
+    preferred-height: 107px; min-height: 80px;
+    measure := Text { visible: false; text: root.answer; font-size: root.font-size; width: root.width - 50px; wrap: word-wrap; }
+    Rectangle {
+        opacity: root.fade;
+        animate opacity { duration: 150ms; }
+        if !root.speech : Rectangle {
+            x: 4px; y: 4px; width: parent.width - 8px; height: parent.height - 8px;
+            border-radius: 16px;
+            background: root.accent.transparentize(1 - clamp(root.alpha + 0.2196,0.361,0.886));
+            border-color: root.accent.transparentize(1 - clamp(root.alpha + 0.282,0.337,0.855)); border-width: 1px;
+            drop-shadow-offset-y: 3px; drop-shadow-color: #0003;
+        }
+        if root.speech: Path {
+            width: root.width; height: root.height; viewbox-width: root.width/1px; viewbox-height: root.height/1px;
+            property <float> bottom: root.height/1px - 23;
+            property <float> right: root.width/1px - 6;
+            property <float> tip: clamp(root.tail / 1px, 52, self.right - 46);
+            stroke: #24242a; stroke-width: 1.8px; fill: white;
+            MoveTo { x: 34; y: 7; }
+            CubicTo { control-1-x: 6 + root.width/1px * 0.35; control-1-y: 3; control-2-x: parent.right - 28; control-2-y: 5; x: parent.right - 8; y: 24.6; }
+            CubicTo { control-1-x: parent.right + 1; control-1-y: 33; control-2-x: parent.right + 1; control-2-y: parent.bottom - 16.8; x: parent.right - 9; y: parent.bottom - 8; }
+            CubicTo { control-1-x: parent.right - 18; control-1-y: parent.bottom + 1; control-2-x: parent.tip + 26; control-2-y: parent.bottom + 1; x: parent.tip + 14; y: parent.bottom; }
+            LineTo { x: parent.tip; y: parent.bottom + 17; }
+            LineTo { x: parent.tip - 11; y: parent.bottom - 1; }
+            CubicTo { control-1-x: 34; control-1-y: parent.bottom + 3; control-2-x: 5; control-2-y: parent.bottom - 3; x: 6; y: 33; }
+            CubicTo { control-1-x: 6; control-1-y: 13; control-2-x: 14; control-2-y: 8; x: 34; y: 7; }
+            Close {}
+        }
+        TouchArea { pointer-event(e) => { if e.kind == PointerEventKind.down && !root.passive { root.action("drag",""); } } }
+        output := Rectangle {
+            x: root.speech ? 22px : 10px; y: root.speech ? 18px : 10px;
+            width: parent.width - self.x * 2; height: root.output-height; clip: true;
+            background: root.speech ? transparent : #00000022;
+            border-width: root.speech ? 0px : 1px; border-color: #ffffff2c; border-radius: 11px;
+            Flickable {
+                x: root.speech ? 0px : 15px; y: root.speech ? 0px : 13px; width: parent.width - 2*self.x; height: parent.height - self.y;
+                content-height: max(self.height, words.preferred-height); content-width: self.width;
+                changed content-height => { self.content-y = min(0px, self.height - self.content-height); }
+                words := TextInput {
+                    color: root.speech ? #24242a : root.ink; font-size: root.font-size;
+                    text: root.answer; read-only: true; single-line: false; wrap: word-wrap;
+                    y: 0px; height: self.preferred-height;
+                }
+            }
+            if root.passive : TouchArea { mouse-cursor: pointer; clicked => { root.action("reply",""); } }
+        }
+        Rectangle {
+            visible: !root.passive;
+            x: output.x; y: output.y + output.height + 7px; width: output.width; height: root.input-height;
+            border-width: 1px; border-radius: 11px; border-color: root.speech ? #d9dde3 : #ffffff2c;
+            background: root.speech ? #f4f5f7 : #0000002a;
+            if root.draft == "": Text { x: 14px; width: parent.width - 54px; text: root.placeholder; font-size: root.font-size; color: root.speech ? #808591 : root.ink.transparentize(25%); vertical-alignment: center; overflow: elide; }
+            input := TextInput {
+                x: 14px; width: parent.width - 58px; color: root.speech ? #24242a : root.ink;
+                text <=> root.draft; font-size: root.font-size; vertical-alignment: center; single-line: false; wrap: word-wrap;
+                key-pressed(e) => {
+                    if e.text == Key.Return && !e.modifiers.shift { root.action("send",self.text); return accept; }
+                    if e.text == Key.Escape { root.action("escape",""); return accept; }
+                    return reject;
+                }
+            }
+            Rectangle {
+                x: parent.width - self.width - 6px; y: 6px; width: parent.height - 10px; height: self.width;
+                border-radius: self.width / 2; background: root.speech ? #30343b : root.accent;
+                Text { text: root.busy ? "■" : "↑"; horizontal-alignment: center; vertical-alignment: center; color: white; font-weight: 700; font-size: 18px; }
+                TouchArea { mouse-cursor: pointer; clicked => { root.action(root.busy ? "stop" : "send",root.draft); } }
+            }
+        }
+    }
+}
