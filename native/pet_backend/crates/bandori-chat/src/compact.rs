@@ -854,7 +854,8 @@ impl Bubble {
         // When a native drag stalls the event loop, resume at the latest pose.
         while let Some((_, rx)) = &self.voice {
             match rx.try_recv() {
-                Ok(VoiceEvent::Mouth { level, form, .. }) => pose = Some((level, form)),
+                // The pet consumes the viseme's mouth opening, not the RMS meter.
+                Ok(VoiceEvent::Mouth { open, form, .. }) => pose = Some((open, form)),
                 Ok(VoiceEvent::Done | VoiceEvent::Cancelled | VoiceEvent::Error(_))
                 | Err(TryRecvError::Disconnected) => {
                     self.voice = None;
