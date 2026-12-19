@@ -1,4 +1,5 @@
 //! Renderer-independent paint primitives for Slint dialogs.
+use crate::compact_paint::{raster::Surface, skin::rounded};
 use crate::DialogPaint;
 use slint::{Color, Image, Rgba8Pixel, SharedPixelBuffer};
 
@@ -79,13 +80,37 @@ fn frame(style: Frame) -> Image {
     if !(1. ..=16384.).contains(&width)
         || !(1. ..=16384.).contains(&height)
         || width * height > 16_777_216.
-        || !(0. ..=16.).contains(&pen)
+        || !(0.5..=16.).contains(&pen)
     {
         return Image::default();
     }
     let radius = (radius + if centered { pen / 2. } else { 0. }).clamp(0., width.min(height) / 2.);
     let w = (width + dx).round().max(1.) as u32;
     let h = (height + dy).round().max(1.) as u32;
+    if !footer && edge == top && edge == bottom && width > pen && height > pen {
+        let scale = f64::from(pen);
+        let units = |pixels: f32| f64::from(pixels) / scale;
+        let path = rounded(
+            units(dx) + 0.5,
+            units(dy) + 0.5,
+            units(width) - 1.,
+            units(height) - 1.,
+            units(radius) - 0.5,
+        );
+        let color = |c: Color| [c.red(), c.green(), c.blue(), c.alpha()];
+        let mut surface = Surface::new(w as usize, h as usize, scale);
+        surface.fill(&path, 0., color(fill));
+        if centered {
+            surface.stroke(&path, 1., color(edge));
+        } else {
+            surface.frame(&path, color(edge));
+        }
+        return Image::from_rgba8_premultiplied(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
+            surface.pixels.as_flattened(),
+            w,
+            h,
+        ));
+    }
     let mut pixels = SharedPixelBuffer::<Rgba8Pixel>::new(w, h);
     let opaque = Rgba8Pixel {
         r: fill.red(),

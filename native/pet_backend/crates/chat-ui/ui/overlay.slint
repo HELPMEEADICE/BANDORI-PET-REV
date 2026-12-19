@@ -95,7 +95,8 @@ export component Overlay inherits Rectangle {
                         Marker { name: "SearchSourceUrl"; active: source.visible; }
                         x: 0px; y: title.height + 3px; width: parent.width;
                         height: max(15px, round(self.preferred-height / (self.font-size * 1.33)) * 15px);
-                        text: item.detail; wrap: word-wrap; font-size: round(10.667px / 1phx) * 1phx;
+                        // The widget font starts at 8 pt, rounded at the logical screen DPI.
+                        text: item.detail; wrap: word-wrap; font-size: 11px;
                         ink: Palette.dark ? #b8c0d4 : #657089; paper: source.panel-color;
                     }
                     TouchArea { mouse-cursor: pointer; clicked => { root.action("choice",i,""); } }

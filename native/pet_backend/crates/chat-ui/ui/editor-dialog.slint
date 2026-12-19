@@ -43,6 +43,7 @@ export component EditorDialog inherits Rectangle {
     changed multiline => {
         if root.multiline { field.clear-selection(); }
         else { field.select-all(); }
+        editor.engaged = false;
     }
     background: #0000004c;
     TouchArea {}
@@ -70,7 +71,7 @@ export component EditorDialog inherits Rectangle {
             paper: box.paper; radius: 10px; edge: Palette.dark ? #3a3a3a : #90908e;
         }
         Label {
-            x: 25px + box.shift-x; y: 25px + box.shift-y; height: 19px; width: parent.width - 50px;
+            x: 25px + box.shift-x; y: 25px; height: 19px; width: parent.width - 50px;
             text: root.title; ink: Palette.dark ? white : black; paper: box.paper;
             font-size: 14px; font-weight: 600; overflow: elide;
         }
@@ -78,7 +79,7 @@ export component EditorDialog inherits Rectangle {
             x: 25px + box.shift-x; y: 56px + box.shift-y; width: parent.width - 50px;
             height: max(root.multiline ? 38px : 19px, self.preferred-height);
             text: root.hint; ink: Palette.dark ? white : black; paper: box.paper; font-size: 14px;
-            wrap: word-wrap; vertical-alignment: top;
+            wrap: word-wrap; vertical-alignment: self.height > 19px ? center : top;
         }
         editor := Rectangle {
             Marker { name: "TemporaryBackgroundEdit"; active: root.multiline; }
@@ -87,6 +88,9 @@ export component EditorDialog inherits Rectangle {
             // Initial select-all should accept typing without painting an active edit stroke.
             private property <bool> engaged;
             private property <bool> highlight: engaged && field.has-focus;
+            // Before the first edit, use the same text rasterizer as the
+            // dialog labels. Keep Slint in control of the caret, IME and selection.
+            private property <bool> resting: root.multiline && !self.highlight && field.preedit-text == "";
             DialogFrame {
                 frame-width: parent.width; frame-height: parent.height;
                 radius: root.multiline ? 8px : 5px;
@@ -105,33 +109,44 @@ export component EditorDialog inherits Rectangle {
                 x: 13px; y: root.multiline ? 13px : 1px;
                 width: parent.width - 26px; height: parent.height - 2 * self.y;
                 content-width: self.width; content-height: max(self.height, field.preferred-height);
-                if root.value == "" && root.multiline: Label {
-                    x: 0px; y: 0px; width: view.width; height: view.height;
-                    text: root.placeholder; ink: Palette.muted; paper: Palette.input; font-size: 12px;
+                if root.multiline && field.preedit-text == "" && (editor.resting || root.value == ""): Label {
+                    x: 0px; y: 0px; width: view.width; height: view.content-height;
+                    text: root.value == "" ? root.placeholder : root.value;
+                    ink: root.value == "" ? Palette.muted : Palette.ink; paper: Palette.input; font-size: field.font-size;
                     wrap: word-wrap; vertical-alignment: top;
                 }
-                field := TextInput {
+                pointer := TouchArea {
                     x: 0px; y: 0px; width: view.width; height: view.content-height;
-                    text <=> root.value; color: root.multiline ? Palette.ink : Palette.dark ? white : black;
-                    font-size: root.multiline ? 12px : 14px;
-                    single-line: !root.multiline; wrap: root.multiline ? word-wrap : no-wrap;
-                    vertical-alignment: root.multiline ? top : center;
-                    selection-background-color: Palette.dark ? #ff79a1 : #ef0053;
-                    selection-foreground-color: black;
-                    page-height: view.height;
-                    init => { self.focus(); if !root.multiline { self.select-all(); } }
-                    edited => { editor.engaged = true; }
-                    key-pressed(e) => {
-                        editor.engaged = true;
-                        if e.text == Key.Escape { root.dismissed(); return accept; }
-                        if e.text == Key.Return && !root.multiline { root.submitted(); return accept; }
-                        return reject;
-                    }
-                    cursor-position-changed(caret) => {
-                        if caret.y + view.content-y < 0px {
-                            view.content-y = min(0px, -caret.y);
-                        } else if caret.y + view.content-y + 18px > view.height {
-                            view.content-y = max(view.height - view.content-height, view.height - caret.y - 18px);
+                    mouse-cursor: text;
+                    field := TextInput {
+                        x: 0px; y: 0px; width: view.width; height: view.content-height;
+                        text <=> root.value;
+                        color: editor.resting ? transparent : root.multiline ? Palette.ink : Palette.dark ? white : black;
+                        font-size: root.multiline ? 12px : 14px;
+                        single-line: !root.multiline; wrap: root.multiline ? word-wrap : no-wrap;
+                        vertical-alignment: root.multiline ? top : center;
+                        selection-background-color: Palette.dark ? #ff79a1 : #ef0053;
+                        selection-foreground-color: black;
+                        page-height: view.height;
+                        init => {
+                            self.focus();
+                            if !root.multiline { self.select-all(); }
+                            editor.engaged = false;
+                        }
+                        edited => { editor.engaged = true; }
+                        key-pressed(e) => {
+                            editor.engaged = true;
+                            if e.text == Key.Escape { root.dismissed(); return accept; }
+                            if e.text == Key.Return && !root.multiline { root.submitted(); return accept; }
+                            return reject;
+                        }
+                        cursor-position-changed(caret) => {
+                            if pointer.has-hover { editor.engaged = true; }
+                            if caret.y + view.content-y < 0px {
+                                view.content-y = min(0px, -caret.y);
+                            } else if caret.y + view.content-y + 18px > view.height {
+                                view.content-y = max(view.height - view.content-height, view.height - caret.y - 18px);
+                            }
                         }
                     }
                 }
