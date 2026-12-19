@@ -1,0 +1,27 @@
+[package]
+name = "chat-services"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Native conversation, attachment, prompt and streaming services for the chat and compact windows"
+
+[dependencies]
+pet-db = { path = "../pet-db" }
+pet-config = { path = "../pet-config" }
+pet-memory = { path = "../pet-memory" }
+pet-scheduler = { path = "../pet-scheduler" }
+pet-audio = { path = "../pet-audio" }
+base64 = "0.22"
+libloading = "0.8"
+mime_guess = "2"
+encoding_rs = "0.8"
+regex = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "multipart"] }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { version = "1", features = ["rt", "macros", "sync", "time", "net", "io-util", "process"] }
+
+[dev-dependencies]
+tempfile.workspace = true

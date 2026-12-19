@@ -1,0 +1,71 @@
+//! Non-UI services shared by the main chat and compact pet windows.
+//! The worker owns network I/O. Consumers drain a receiver on their own event loop.
+mod attachments;
+mod commands;
+mod config;
+mod model;
+mod prompt;
+mod storage;
+mod stream;
+#[cfg(test)]
+mod tests;
+mod tools;
+mod voice;
+mod web;
+
+use pet_db::Database;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
+
+pub use model::CancelToken;
+pub use voice::VoiceEvent;
+
+pub type Result<T> = std::result::Result<T, String>;
+
+#[derive(Clone)]
+pub struct ChatService {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    db: Database,
+    config: PathBuf,
+    assets: PathBuf,
+    attachments: PathBuf,
+    names: HashMap<String, String>,
+    user_key: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Conversation {
+    pub id: String,
+    pub members: Vec<String>,
+    pub title: String,
+    pub user_key: String,
+    pub updated_at: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Message {
+    pub id: i64,
+    pub role: String,
+    pub character: String,
+    pub content: String,
+    pub reasoning: String,
+    pub created_at: String,
+    pub attachments: Vec<Value>,
+    pub tool_trace: Value,
+}
+
+#[derive(Clone, Debug)]
+pub enum ReplyEvent {
+    Local { text: String, settings: Value },
+    UserSaved(Message),
+    Started { character: String },
+    Delta { text: String, reasoning: String },
+    AssistantSaved(Message),
+    Done,
+    Cancelled,
+    Error(String),
+}
