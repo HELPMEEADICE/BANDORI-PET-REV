@@ -160,8 +160,10 @@ pub(super) fn apply(action: Action<'_>) -> Result<()> {
             if let Action::Key(names) = action {
                 let keys = names
                     .iter()
-                    .map(|s| lookup(symbol(s)?, 0).ok_or("当前键盘布局不支持该按键"))
-                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                    .map(|s| {
+                        lookup(symbol(s)?, 0).ok_or_else(|| "当前键盘布局不支持该按键".to_owned())
+                    })
+                    .collect::<Result<Vec<_>>>()?;
                 chords.push(keys);
             } else if let Action::Text(text) = action {
                 for ch in text.chars() {

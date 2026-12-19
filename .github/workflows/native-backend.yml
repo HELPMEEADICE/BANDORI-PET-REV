@@ -9,6 +9,29 @@ permissions:
   contents: read
 
 jobs:
+  native-chat-check:
+    name: Rust chat / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: Install stable Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Install Linux font discovery headers
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y pkg-config libfontconfig1-dev
+      - name: Check platform-specific chat code and test targets
+        run: cargo +stable check --manifest-path native/chat/Cargo.toml --workspace --all-targets --locked
+
   native-chat:
     name: Rust chat / Windows
     runs-on: windows-2022

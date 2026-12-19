@@ -4,7 +4,7 @@
 
 ## 从源码启动
 
-主程序和设置页沿用 Python 环境及原生扩展，安装方法见[快速开始](../README.md)。在仓库根目录构建独立的聊天工作区，首次运行和更新聊天代码后都需要执行构建。以下是 Windows PowerShell 示例。
+主程序和设置页沿用 Python 环境及原生扩展，安装方法见[快速开始](../README.md)。在仓库根目录构建独立的聊天工作区，首次运行和更新聊天代码后都需要执行构建。Linux 源码构建需要 pkg-config 和 Fontconfig 开发文件，在 Ubuntu 上可以用 `sudo apt install pkg-config libfontconfig1-dev` 安装。以下是 Windows PowerShell 示例。
 
 ```powershell
 cargo build --release --locked --manifest-path native/chat/Cargo.toml -p bandori-chat
