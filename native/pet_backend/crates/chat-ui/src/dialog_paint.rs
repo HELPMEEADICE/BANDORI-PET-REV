@@ -161,19 +161,23 @@ fn smooth(line: &mut [u8], gain: i32) {
     line.iter_mut().rev().skip(1).for_each(apply);
 }
 
-fn mask(width: usize, height: usize, radius: f32) -> Vec<u8> {
+fn mask(width: usize, height: usize, radius: f32, right: f32, bottom: f32) -> Vec<u8> {
     let w = width.div_ceil(2) + BLUR;
     let h = height.div_ceil(2) + BLUR;
     let mut mask = vec![0; w * h];
     // Integrate the coverage of each two-by-two pixel block over the
     // rounded frame, avoiding any dependence on the contents of a dialog.
-    for y in (0..height).step_by(2) {
-        for x in (0..width).step_by(2) {
+    for y in (0..bottom.ceil() as usize).step_by(2) {
+        for x in (0..right.ceil() as usize).step_by(2) {
             let mut coverage = 0.;
-            for py in y..(y + 2).min(height) {
-                for px in x..(x + 2).min(width) {
-                    let dx = (radius - (px.min(width - 1 - px) as f32 + 0.5)).max(0.);
-                    let dy = (radius - (py.min(height - 1 - py) as f32 + 0.5)).max(0.);
+            for py in y..(y + 2) {
+                for px in x..(x + 2) {
+                    let inset = |i: usize, edge: f32| {
+                        let p = i as f32 + 0.5;
+                        (radius - p.min(edge - p)).max(0.)
+                    };
+                    let dx = inset(px, right);
+                    let dy = inset(py, bottom);
                     coverage += (radius + 0.5 - dx.hypot(dy)).clamp(0., 1.);
                 }
             }
@@ -199,32 +203,51 @@ fn mask(width: usize, height: usize, radius: f32) -> Vec<u8> {
     mask
 }
 
-fn shadow(width: i32, height: i32, scale: f32) -> Image {
-    let extent = |n: i32| i64::from(n) + (2 * BLUR) as i64;
-    if width <= 0 || height <= 0 || extent(width) * extent(height) > 16_777_216 {
+// Reconstruct pixel centres from a half-size image. With odd dimensions
+// the source and output grids are not exactly two pixels apart.
+fn samples(n: usize) -> Vec<(usize, usize, u32)> {
+    (0..n)
+        .map(|i| {
+            let num = ((2 * i + 1) * (n / 2)).saturating_sub(n);
+            let den = 2 * n;
+            let a = (num / den).min(n / 2 - 1);
+            (a, (a + 1).min(n / 2 - 1), ((num % den) * 256 / den) as u32)
+        })
+        .collect()
+}
+
+fn shadow(right: f32, bottom: f32, scale: f32) -> Image {
+    let extent = |n: f32| n + (2 * BLUR) as f32;
+    if !(1. ..=16384.).contains(&right)
+        || !(1. ..=16384.).contains(&bottom)
+        || extent(right) * extent(bottom) > 16_777_216.
+    {
         return Image::default();
     }
-    let (width, height) = (width as usize, height as usize);
-    let coverage = mask(width, height, 10. * scale);
+    let offset = 10. * scale;
+    let dy = offset - offset.round();
+    let (width, height) = (right.round() as usize, (bottom + dy).round() as usize);
+    // An unmatched trailing row includes the fractional shadow offset.
+    let bottom = if height % 2 != 0 { bottom + dy } else { bottom };
+    let coverage = mask(width, height, 10. * scale, right, bottom);
     let (w, h) = (width + BLUR * 2, height + BLUR * 2);
     let stride = w.div_ceil(2);
     let mut pixels = SharedPixelBuffer::<Rgba8Pixel>::new(w as u32, h as u32);
-    let neighbor = |i: usize, len: usize| {
-        if i % 2 == 0 {
-            (i / 2).saturating_sub(1)
-        } else {
-            ((i / 2) + 1).min(len - 1)
-        }
-    };
-    for (y, row) in pixels.make_mut_slice().chunks_exact_mut(w).enumerate() {
-        let y0 = y / 2 * stride;
-        let y1 = neighbor(y, h.div_ceil(2)) * stride;
-        for (x, out) in row.iter_mut().enumerate() {
-            let nx = neighbor(x, stride);
-            let sample = |start: usize| {
-                (3 * u32::from(coverage[start + x / 2]) + u32::from(coverage[start + nx])) / 4
+    let horiz = samples(w);
+    let mix = |a: u32, b: u32, f: u32| (a * (256 - f) + b * f) >> 8;
+    for ((y0, y1, fy), row) in samples(h)
+        .into_iter()
+        .zip(pixels.make_mut_slice().chunks_exact_mut(w))
+    {
+        for (&(x0, x1, fx), out) in horiz.iter().zip(row) {
+            let sample = |y: usize| {
+                mix(
+                    coverage[y * stride + x0].into(),
+                    coverage[y * stride + x1].into(),
+                    fx,
+                )
             };
-            let opacity = ((sample(y0) * 3 + sample(y1)) / 4 * OPACITY + 127) / 255;
+            let opacity = (mix(sample(y0), sample(y1), fy) * OPACITY + 127) / 255;
             // The software renderer rounds alpha over a mask upward, while
             // QPainter rounds to nearest. Convert between the two conventions.
             let delta = ((255 - MASK) * opacity + 127) / 255;
@@ -241,15 +264,15 @@ mod tests {
     fn shadow_fades_outside_the_frame() {
         let width = 276;
         let height = 145;
-        let alpha = mask(width, height, 10.);
+        let alpha = mask(width, height, 10., width as f32, height as f32);
         let w = width.div_ceil(2) + BLUR;
         let center = alpha.len() / w / 2 * w;
         let half = &alpha[center..center + w / 2];
         assert_eq!(half[0], 0);
         assert!(half.last().unwrap() > &240);
         assert!(half.windows(2).all(|p| p[1] >= p[0]));
-        assert_eq!(shadow(0, 32, 1.).size().width, 0);
-        assert_eq!(shadow(315, 127, 1.5).size().height, 247);
+        assert_eq!(shadow(0., 32., 1.).size().width, 0);
+        assert_eq!(shadow(315., 127., 1.5).size().height, 247);
     }
 
     #[test]
@@ -258,5 +281,15 @@ mod tests {
         assert_eq!(coverage(0., 0., 10., 1.25), 0.);
         assert_eq!(coverage(24., 16., 10., 1.25), 1.);
         assert!(coverage(4., 1., 10., 0.) > coverage(4., 1., 10., 0.75));
+    }
+
+    #[test]
+    fn odd_sizes_retain_fractional_edges_and_fit_the_original_grid() {
+        let axis = samples(121);
+        assert_eq!(axis.len(), 121);
+        assert_eq!(axis.first().unwrap().0, 0);
+        assert_eq!(axis.last().unwrap().1, 59);
+        assert_eq!(shadow(41., 64.5, 1.25).size().height, 184);
+        assert_ne!(mask(40, 64, 5., 40., 64.), mask(40, 64, 5., 40., 64.5));
     }
 }

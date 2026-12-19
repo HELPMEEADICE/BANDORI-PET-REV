@@ -48,7 +48,7 @@ export component EditorDialog inherits Rectangle {
     TouchArea {}
     // The blurred edge has a physical radius and a logical offset.
     Image {
-        source: DialogPaint.shadow(round(box.width / 1phx), round(box.height / 1phx), 1px / 1phx);
+        source: DialogPaint.shadow(box.width / 1phx, box.height / 1phx, 1px / 1phx);
         x: round(box.x / 1phx) * 1phx - 60phx;
         y: round(box.y / 1phx) * 1phx + 10px - 60phx;
         width: self.source.width * 1phx; height: self.source.height * 1phx;

@@ -1,7 +1,7 @@
 // Coordinates are physical pixels. The callback is supplied by the host,
 // independent of Slint's renderer and native window decoration settings.
 export global DialogPaint {
-    pure callback shadow(int, int, float) -> image;
+    pure callback shadow(float, float, float) -> image;
     pure callback frame(float, float, float, float, float, float, color, color, color, color, bool, bool) -> image;
 }
 
