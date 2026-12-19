@@ -30,6 +30,9 @@ impl Draft {
 pub struct Drafts(HashMap<Target, Draft>);
 
 impl Drafts {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
     pub fn save(&mut self, target: Target, draft: Draft) {
         if draft.empty() {
             self.0.remove(&target);

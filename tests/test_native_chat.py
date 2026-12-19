@@ -91,6 +91,19 @@ def screen_context():
                 deadline=time.monotonic() + 10, conv_id=13)
 
 
+def test_hidden_draft_survives_idle_release_without_blocking_passive_messages(overlay):
+    overlay.services.cfg = {}
+    overlay.close = Mock()
+    overlay.receive("state", {"visible": False, "draft": False, "parked": True})
+    assert not overlay.screen_busy()
+    overlay.release_if_unused()
+    overlay.close.assert_not_called()
+    overlay.receive("state", {"visible": False, "draft": False, "parked": False})
+    overlay.idle.stop()
+    overlay.release_if_unused()
+    overlay.close.assert_called_once_with()
+
+
 @pytest.mark.parametrize("code", ["presented", "history_failed", "changed", "timeout"])
 def test_receipt_requires_matching_request_and_writes_before_broadcast(overlay, code):
     future = overlay.present_screen(screen_context(), "thought", lambda: None)

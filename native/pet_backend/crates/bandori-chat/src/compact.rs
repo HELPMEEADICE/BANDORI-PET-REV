@@ -278,7 +278,7 @@ struct Bubble {
     turn: Option<Turn>,
     voice: Option<(CancelToken, Receiver<VoiceEvent>)>,
     lip_active: bool,
-    reported: Option<(bool, bool, bool)>,
+    reported: Option<(bool, bool, bool, bool)>,
 }
 
 impl Bubble {
@@ -432,6 +432,9 @@ impl Bubble {
 
     fn reveal(&mut self, view: &ViewData) -> Result {
         self.activity(view);
+        if self.mode == Mode::Manual {
+            self.restore();
+        }
         if !self.visible() {
             self.ui.show().map_err(|e| e.to_string())?;
             self.placement.dirty = true;
@@ -512,7 +515,9 @@ impl Bubble {
         self.ui.set_answer("".into());
         self.external_text.clear();
         self.target = next;
-        self.restore();
+        if self.visible() && self.mode == Mode::Manual {
+            self.restore();
+        }
         Ok(true)
     }
 
@@ -921,11 +926,16 @@ impl Bubble {
                 }
             }
         }
-        let state = (self.visible(), self.busy(), self.draft());
+        let state = (
+            self.visible(),
+            self.busy(),
+            self.draft(),
+            !self.drafts.is_empty(),
+        );
         if self.reported != Some(state) {
             let data = json!({
                 "visible": state.0, "busy": state.1,
-                "draft": state.2, "instance": self.instance,
+                "draft": state.2, "parked": state.3, "instance": self.instance,
             });
             if host.compact_reply(&self.character, "state", data).is_ok() {
                 self.reported = Some(state);
@@ -1278,14 +1288,24 @@ pub(crate) fn exercise_compact(parent: &ViewData, host: &mut Host) -> Result {
     invoke(&mut bubble, host, &view, "reply")?;
     assert!(!bubble.ui.get_passive() && bubble.ui.get_speech());
     bubble.ui.set_draft("未发送的草稿".into());
+    invoke(&mut bubble, host, &view, "escape")?;
+    assert!(!bubble.visible() && !bubble.draft() && !bubble.drafts.is_empty());
+    let repeat = json!({"instance":"pet", "request":2,"user_key":"first",
+        "conv_id":first.id.parse::<i64>().unwrap(),"text":"再次显示","expires_ms":now_ms()+5000});
+    assert_eq!(bubble.present(&view, &repeat)?, "presented");
+    assert!(!bubble.draft());
+    invoke(&mut bubble, host, &view, "reply")?;
+    assert_eq!(bubble.ui.get_draft(), "未发送的草稿");
+    assert!(bubble.drafts.is_empty());
     let next = view.svc.new_conversation(&["test".into()])?;
     view.svc.save_external_reply(&next, "其他对话")?;
     assert!(bubble.sync_target(&view)?);
     assert!(!bubble.draft() && !bubble.visible());
     view.svc.delete_conversation(&next)?;
     assert!(bubble.sync_target(&view)?);
-    assert_eq!(bubble.ui.get_draft(), "未发送的草稿");
+    assert!(!bubble.draft());
     bubble.reveal(&view)?;
+    assert_eq!(bubble.ui.get_draft(), "未发送的草稿");
     bubble.ui.set_draft("@记忆".into());
     invoke(&mut bubble, host, &view, "send")?;
     let deadline = Instant::now() + Duration::from_secs(2);
@@ -1295,7 +1315,7 @@ pub(crate) fn exercise_compact(parent: &ViewData, host: &mut Host) -> Result {
     }
     assert!(!bubble.ui.get_busy());
     assert!(bubble.ui.get_answer().contains("暂无明确记录"));
-    assert_eq!(view.svc.history(&first, None, 5)?.len(), 1);
+    assert_eq!(view.svc.history(&first, None, 5)?.len(), 2);
     bubble.ui.set_draft("第一位用户的私有内容".into());
     std::fs::write(&view.args.config, r#"{"user_name":"second"}"#).map_err(|e| e.to_string())?;
     view.svc = ChatService::open(&view.args.config, &view.args.db, &view.args.base_dir)?;

@@ -223,7 +223,7 @@ class CompactProxy:
         self.services = child.runtime.services
         self.char = character
         self.instance = None
-        self.visible = self.busy = self.draft = False
+        self.visible = self.busy = self.draft = self.parked = False
         self.pending = self.identity = None
         self.timer = QTimer(child)
         self.timer.setSingleShot(True)
@@ -234,7 +234,7 @@ class CompactProxy:
         self.idle.timeout.connect(self.release_if_unused)
 
     def release_if_unused(self):
-        if (not self.visible and not self.screen_busy() and not self.pending
+        if (not self.visible and not self.screen_busy() and not self.pending and not self.parked
                 and not self.services.cfg.get("compact_ai_window_enabled", False)
                 and self.services._overlays.get(self.char) is self):
             self.services._overlays.pop(self.char)
@@ -268,6 +268,9 @@ class CompactProxy:
             self.visible = bool(data.get("visible"))
             self.busy = bool(data.get("busy"))
             self.draft = bool(data.get("draft"))
+            # Only the Rust process owns the text. A hidden draft keeps it
+            # alive but must not block the next passive message.
+            self.parked = bool(data.get("parked"))
             if (self.busy, self.draft) != old:
                 self.services.screen_conditions_changed.emit()
             if not self.visible:
