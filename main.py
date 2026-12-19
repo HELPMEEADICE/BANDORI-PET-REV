@@ -1377,7 +1377,7 @@ def main():
         if children.shutting_down:
             return
         services = native_services_ref.get("services")
-        rust_chat = services.rust_chat if services else None
+        rust_chat = getattr(services, "rust_chat", None)
         if rust_chat and rust_chat.chat and not rust_chat.chat.retired:
             if show:
                 rust_chat.open_chat([])

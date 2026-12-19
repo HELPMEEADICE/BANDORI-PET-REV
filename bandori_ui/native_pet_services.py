@@ -216,8 +216,8 @@ class NativePetServices(QObject):
         if command == "SETTINGS":
             self._sync_music(data)
             from bandori_core.relationship_memory import user_key_from_config
-            if self.rust_chat:
-                self.rust_chat.sync_settings()
+            if rust_chat := getattr(self, "rust_chat", None):
+                rust_chat.sync_settings()
             for overlay in self._overlays.values():
                 if isinstance(overlay, native_chat.CompactProxy):
                     overlay.settings_changed(data, user_key_from_config(self.cfg))
@@ -234,12 +234,12 @@ class NativePetServices(QObject):
                         overlay.apply_compact_setting(data["compact_ai_window_enabled"])
             reset_position = bool(data.get("compact_ai_window_reset_position", False))
             for char, overlay in self._overlays.items():
-                if not self.rust_chat:
+                if not isinstance(overlay, native_chat.CompactProxy):
                     overlay.refresh_theme()
                 if reset_position:
                     overlay.reset_position_offset()
                     self._position_overlay(char, overlay)
-                if not self.rust_chat:
+                if not isinstance(overlay, native_chat.CompactProxy):
                     overlay.apply_auto_hide_setting()
             return
         char = str(data.get("character") or data.get("target_character") or "")
@@ -260,7 +260,7 @@ class NativePetServices(QObject):
             if bool(self.screen_instance(char)) != was_ready:
                 self.screen_conditions_changed.emit()
             overlay = self._overlays.get(char)
-            if overlay and (self.rust_chat or overlay.isVisible()):
+            if overlay and (isinstance(overlay, native_chat.CompactProxy) or overlay.isVisible()):
                 self._position_overlay(char, overlay)
             return
         if not self.cfg.get("compact_ai_window_enabled", False):
@@ -294,8 +294,8 @@ class NativePetServices(QObject):
 
     def _ensure_overlay(self, char):
         overlay = self._overlays.get(char)
-        if overlay is None and self.rust_chat:
-            overlay = self.rust_chat.overlay(char)
+        if overlay is None and (rust_chat := getattr(self, "rust_chat", None)):
+            overlay = rust_chat.overlay(char)
             self._overlays[char] = overlay
         if overlay is None:
             from bandori_chat.compact_ai_window import CompactAIWindow
@@ -425,8 +425,8 @@ class NativePetServices(QObject):
             "--pet-h", str(int(pos.get("h", 500))), "--group-characters", json.dumps(list(self.roles)),
             "--start-private-chat",
         ]
-        if self.rust_chat:
-            self.rust_chat.open_chat(args, focus=char)
+        if rust_chat := getattr(self, "rust_chat", None):
+            rust_chat.open_chat(args, focus=char)
             return
         program, args = process_program_and_args(str(app_base_dir()), "chat_process.py", args)
         process = QProcess(self._children)
@@ -553,8 +553,8 @@ class NativePetServices(QObject):
         self._music.close()
         for overlay in list(self._overlays.values()): overlay.close()
         self._overlays.clear()
-        if self.rust_chat:
-            self.rust_chat.close()
+        if rust_chat := getattr(self, "rust_chat", None):
+            rust_chat.close()
         if self._surface_controller is not None:
             self._surface_controller.close()
         for state in tuple(self._menus.values()):
