@@ -679,10 +679,13 @@ name = "chat-ui"
 version = "0.1.0"
 dependencies = [
  "image",
+ "kurbo",
  "pet-assets",
+ "roxmltree",
  "serde_json",
  "slint",
  "slint-build",
+ "svgtypes",
  "windows",
 ]
 

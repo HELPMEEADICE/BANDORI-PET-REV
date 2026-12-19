@@ -10,6 +10,9 @@ slint = { version = "=1.18.1", default-features = false, features = ["std", "com
 serde_json.workspace = true
 image = { workspace = true, features = ["webp"] }
 pet-assets.workspace = true
+kurbo = "0.13"
+roxmltree = "0.21"
+svgtypes = "0.16"
 
 [build-dependencies]
 slint-build = "=1.18.1"
