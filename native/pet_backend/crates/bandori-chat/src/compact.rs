@@ -8,7 +8,7 @@ use crate::{
 };
 use chat_core::{near_pet, Draft, Drafts, Target, Visibility};
 use chat_host::{Args, Event, Host};
-use chat_services::{CancelToken, ChatService, Conversation, ReplyEvent, VoiceEvent};
+use chat_services::{CancelToken, ChatService, Conversation, ReplyEvent, SpeechInput, VoiceEvent};
 use chat_ui::{
     slint::{
         self,
@@ -224,6 +224,12 @@ fn history(host: &mut Host, conv: &Conversation) {
     }
 }
 
+fn stream_speech(cfg: &Value) -> bool {
+    let needs_translation = cfg["tts_translate_to_selected_language"] != false
+        && !matches!(string(&cfg["tts_language"]), "" | "Chinese" | "zh" | "中文");
+    flag(cfg, "tts_enabled") && cfg["tts_streaming"] != false && !needs_translation
+}
+
 struct ScreenLine {
     request: u64,
     conv: Conversation,
@@ -238,6 +244,7 @@ struct Turn {
     events: Receiver<ReplyEvent>,
     submitted: String,
     output: String,
+    speech: Option<SpeechInput>,
 }
 
 enum Action {
@@ -270,6 +277,7 @@ struct Bubble {
     drafts: Drafts,
     turn: Option<Turn>,
     voice: Option<(CancelToken, Receiver<VoiceEvent>)>,
+    lip_active: bool,
     reported: Option<(bool, bool, bool)>,
 }
 
@@ -281,6 +289,9 @@ impl Bubble {
         generation: u64,
         tx: &Sender<Envelope>,
     ) -> Result<Self> {
+        if character.is_empty() || character.contains(['\t', '\r', '\n']) {
+            return Err("invalid compact character".into());
+        }
         let ui = CompactWindow::new().map_err(|e| e.to_string())?;
         let send = {
             let tx = tx.clone();
@@ -343,6 +354,7 @@ impl Bubble {
             drafts: Drafts::default(),
             turn: None,
             voice: None,
+            lip_active: false,
             reported: None,
         };
         bubble.theme(view);
@@ -628,10 +640,22 @@ impl Bubble {
         if let Some(turn) = self.turn.take() {
             turn.token.cancel();
         }
+        self.stop_audio();
+        self.ui.set_busy(false);
+    }
+    fn stop_audio(&mut self) {
         if let Some((token, _)) = self.voice.take() {
             token.cancel();
         }
-        self.ui.set_busy(false);
+        if let Some(turn) = self.turn.as_mut() {
+            turn.speech = None;
+        }
+    }
+    fn reset_lips(&mut self, host: &mut Host) {
+        if self.lip_active {
+            let _ = host.send(&format!("LIP\t{}\t0.000\t0.000", self.character));
+            self.lip_active = false;
+        }
     }
 
     fn submit(&mut self, view: &ViewData, host: &mut Host, draft: String) -> Result {
@@ -699,6 +723,7 @@ impl Bubble {
             }
         };
         self.stop();
+        self.reset_lips(host);
         self.speech_until = None;
         self.clear_at = None;
         self.external_until = None;
@@ -710,6 +735,7 @@ impl Bubble {
             events,
             submitted: draft,
             output: String::new(),
+            speech: None,
         });
         self.ui.set_draft("".into());
         self.ui.set_answer("...".into());
@@ -748,6 +774,17 @@ impl Bubble {
                 ReplyEvent::Delta { text, .. } => {
                     if !text.is_empty() {
                         turn.output.push_str(&text);
+                        if turn.speech.is_none()
+                            && stream_speech(&view.cfg)
+                            && !text.trim().is_empty()
+                        {
+                            let (input, job) = view.svc.speak_stream(&self.character);
+                            self.voice = Some(job);
+                            turn.speech = Some(input);
+                        }
+                        if let Some(input) = &turn.speech {
+                            input.append(&text);
+                        }
                         dirty = true;
                     }
                 }
@@ -768,11 +805,16 @@ impl Bubble {
                             let _ = host.send(&format!("ACTION\t{}\t{action}", self.character));
                         }
                     }
-                    if flag(&view.cfg, "tts_enabled") && !message.content.trim().is_empty() {
+                    if let Some(input) = turn.speech.take() {
+                        input.finish(&message.content);
+                    } else if flag(&view.cfg, "tts_enabled") && !message.content.trim().is_empty() {
                         self.voice = Some(view.svc.speak(&self.character, &message.content));
                     }
                 }
                 terminal => {
+                    if !matches!(terminal, ReplyEvent::Done) {
+                        self.stop_audio();
+                    }
                     match terminal {
                         ReplyEvent::Cancelled => self
                             .ui
@@ -799,15 +841,26 @@ impl Bubble {
 
     fn tick(&mut self, view: &ViewData, host: &mut Host) {
         self.drain_turn(view, host);
-        if let Some((_, rx)) = &self.voice {
+        let mut pose = None;
+        // When a native drag stalls the event loop, resume at the latest pose.
+        while let Some((_, rx)) = &self.voice {
             match rx.try_recv() {
+                Ok(VoiceEvent::Mouth { level, form, .. }) => pose = Some((level, form)),
                 Ok(VoiceEvent::Done | VoiceEvent::Cancelled | VoiceEvent::Error(_))
                 | Err(TryRecvError::Disconnected) => {
                     self.voice = None;
                     self.activity(view);
+                    break;
                 }
+                Err(TryRecvError::Empty) => break,
                 _ => {}
             }
+        }
+        if self.voice.is_none() {
+            self.reset_lips(host);
+        } else if let Some((level, form)) = pose {
+            let _ = host.send(&format!("LIP\t{}\t{level:.3}\t{form:.3}", self.character));
+            self.lip_active = true;
         }
         let now = Instant::now();
         if self.external_until.is_some_and(|t| now >= t) {
@@ -859,9 +912,14 @@ impl Bubble {
             }
         }
         let state = (self.visible(), self.busy(), self.draft());
-        if self.reported!=Some(state) && host.compact_reply(&self.character,"state",
-            json!({"visible":state.0,"busy":state.1,"draft":state.2,"instance":self.instance})).is_ok(){
-            self.reported=Some(state);
+        if self.reported != Some(state) {
+            let data = json!({
+                "visible": state.0, "busy": state.1,
+                "draft": state.2, "instance": self.instance,
+            });
+            if host.compact_reply(&self.character, "state", data).is_ok() {
+                self.reported = Some(state);
+            }
         }
     }
 
@@ -1030,6 +1088,9 @@ impl CompactHost {
         self.view.load_settings()?;
         self.view.svc = service;
         for b in self.roles.values_mut() {
+            if !flag(&self.view.cfg, "tts_enabled") {
+                b.stop_audio();
+            }
             if b.target.user != self.view.svc.user_key() {
                 b.park();
                 b.stop();
@@ -1057,15 +1118,17 @@ impl CompactHost {
                 data,
             } => {
                 if command == "close" {
-                    self.roles.remove(&character);
+                    if let Some(mut old) = self.roles.remove(&character) {
+                        old.reset_lips(&mut self.host);
+                    }
                     return Ok(());
                 }
                 if command == "open" {
                     let instance = string(&data["instance"]);
-                    if !self
+                    if self
                         .roles
                         .get(&character)
-                        .is_some_and(|b| b.instance == instance)
+                        .is_none_or(|b| b.instance != instance)
                     {
                         self.generation = self.generation.wrapping_add(1);
                         let bubble = Bubble::new(
@@ -1075,7 +1138,9 @@ impl CompactHost {
                             self.generation,
                             &self.tx,
                         )?;
-                        self.roles.insert(character.clone(), bubble);
+                        if let Some(mut old) = self.roles.insert(character.clone(), bubble) {
+                            old.reset_lips(&mut self.host);
+                        }
                     }
                 }
                 if let Some(b) = self.roles.get_mut(&character) {
@@ -1096,6 +1161,9 @@ impl CompactHost {
     pub fn tick(&mut self) {
         let events = self.host.poll();
         if events.contains(&Event::Shutdown) {
+            for bubble in self.roles.values_mut() {
+                bubble.reset_lips(&mut self.host);
+            }
             self.roles.clear();
             let _ = slint::quit_event_loop();
             return;
@@ -1110,10 +1178,25 @@ impl CompactHost {
                 data,
             } = &event
             {
-                if command=="present" && events.as_slice().iter().any(|later|matches!(later,
-                    Event::Compact{character:c,command:cmd,data:d} if c==character &&
-                    (cmd=="close" || cmd=="open" || (cmd=="invalidate" && (d["request"].is_null() || d["request"]==data["request"]))))){
-                    let _=self.host.compact_reply(character,"receipt",json!({"request":data["request"],"code":"changed"}));
+                if command == "present"
+                    && events.as_slice().iter().any(|later| {
+                        let Event::Compact {
+                            character: owner,
+                            command: next,
+                            data: next_data,
+                        } = later
+                        else {
+                            return false;
+                        };
+                        owner == character
+                            && (matches!(next.as_str(), "open" | "close")
+                                || (next == "invalidate"
+                                    && (next_data["request"].is_null()
+                                        || next_data["request"] == data["request"])))
+                    })
+                {
+                    let receipt = json!({"request":data["request"],"code":"changed"});
+                    let _ = self.host.compact_reply(character, "receipt", receipt);
                     continue;
                 }
             }
@@ -1147,6 +1230,21 @@ impl CompactHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn translated_or_disabled_voice_waits_for_full_reply() {
+        assert!(!stream_speech(&json!({})));
+        assert!(stream_speech(&json!({"tts_enabled":true})));
+        assert!(!stream_speech(
+            &json!({"tts_enabled":true, "tts_streaming":false})
+        ));
+        assert!(!stream_speech(
+            &json!({"tts_enabled":true, "tts_language":"Japanese"})
+        ));
+        assert!(stream_speech(
+            &json!({"tts_enabled":true, "tts_language":"Japanese",
+            "tts_translate_to_selected_language":false})
+        ));
+    }
     #[test]
     fn receipt_checks_identity_expiration_and_busy() {
         let mut data = json!({"text":"hello","instance":"pet1","user_key":"u","conv_id":null,"expires_ms":now_ms()+10_000});

@@ -20,6 +20,7 @@ pub struct Host {
 }
 
 struct Bus {
+    inbound: Queue,
     reliable: Queue,
     control: Queue,
     broadcast: Queue,
@@ -28,11 +29,12 @@ struct Bus {
 
 impl Bus {
     fn open(args: &Args) -> Result<Option<Self>> {
-        let [_, Some(reliable), Some(broadcast), Some(control)] = &args.queues else {
+        let [Some(inbound), Some(reliable), Some(broadcast), Some(control)] = &args.queues else {
             return Ok(None);
         };
         let attach = |path: &Path| Queue::attach(path, true).map_err(|e| e.to_string());
         Ok(Some(Self {
+            inbound: attach(inbound)?,
             reliable: attach(reliable)?,
             control: attach(control)?,
             broadcast: attach(broadcast)?,
@@ -45,13 +47,21 @@ impl Bus {
     }
 
     fn send(&mut self, line: &str) -> Result<()> {
+        // Lip poses are transient. Never let an animation burst evict a
+        // settings, interaction or shutdown receipt on the reliable ring.
+        let reliable = !line.starts_with("LIP\t");
         let msg = Envelope {
             sender: self.id.clone(),
             line: line.into(),
-            reliable: true,
+            reliable,
             ..Default::default()
         };
-        self.reliable
+        let queue = if reliable {
+            &mut self.reliable
+        } else {
+            &mut self.inbound
+        };
+        queue
             .publish(&serde_json::to_string(&msg).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())
     }
@@ -331,6 +341,12 @@ mod tests {
             .map(|s| serde_json::from_str::<Envelope>(s).unwrap().line)
             .collect::<Vec<_>>();
         assert_eq!(messages, ["REGISTER\tCHAT\ttest", "FOCUS_CHAT\ttest"]);
+        host.send("LIP\ttest\t0.430\t0.200").unwrap();
+        assert!(queues[1].read().unwrap().is_empty());
+        let poses = queues[0].read().unwrap();
+        let pose: Envelope = serde_json::from_str(&poses[0]).unwrap();
+        assert!(!pose.reliable);
+        assert_eq!(pose.line, "LIP\ttest\t0.430\t0.200");
         for line in [
             "FOCUS_CHAT\tnew",
             "SETTINGS\t[]",

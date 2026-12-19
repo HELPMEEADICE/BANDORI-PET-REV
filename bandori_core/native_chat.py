@@ -355,7 +355,8 @@ class CompactProxy:
             if not self.services.cfg.get("compact_ai_window_auto_hide", False):
                 self.show()
         else:
-            self.visible = False
+            # The active bubble can retain a draft or a task in reply mode.
+            # Wait for its state event before retiring the process.
             self.send("hide")
             self.idle.start()
 
