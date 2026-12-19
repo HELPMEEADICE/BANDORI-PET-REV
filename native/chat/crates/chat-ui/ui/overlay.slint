@@ -1,7 +1,7 @@
 import { Label, Palette, IconButton, ListEntry, Avatar, FlatButton } from "common.slint";
 import { EditorDialog } from "editor-dialog.slint";
 import { Marker } from "landmark.slint";
-import { MenuPanel, PickerMenu, HistoryMenu, SidebarMenu } from "popup-menu.slint";
+import { MenuPanel, PickerMenu, HistoryMenu, ContextActions } from "popup-menu.slint";
 export { DialogPaint } from "dialog-paint.slint";
 
 export component Overlay inherits Rectangle {
@@ -9,9 +9,9 @@ export component Overlay inherits Rectangle {
     in property <length> title-x;
     in property <bool> standalone;
     out property <length> panel-width: root.kind == "picker" ? picker.width :
-        root.kind == "history" ? history.width : root.kind == "sidebar-menu" ? sidebar.width : source.width;
+        root.kind == "history" ? history.width : root.context ? actions.width : source.width;
     out property <length> panel-height: root.kind == "picker" ? picker.height :
-        root.kind == "history" ? history.height : root.kind == "sidebar-menu" ? sidebar.height : source.height;
+        root.kind == "history" ? history.height : root.context ? actions.height : source.height;
     pure callback tr(string) -> string;
     in property <string> heading;
     in property <[ListEntry]> rows;
@@ -22,11 +22,12 @@ export component Overlay inherits Rectangle {
     callback action(string,int,string);
     private property <bool> editor: root.kind == "rename" || root.kind == "background";
     private property <bool> image-view: root.kind == "preview" || root.preview.width > 0;
-    private property <bool> menu: root.kind == "picker" || root.kind == "sidebar-menu"
+    private property <bool> context: root.kind == "message-menu" || root.kind == "sidebar-menu";
+    private property <bool> menu: root.kind == "picker" || root.context
         || root.kind == "source" || root.kind == "history";
     background: root.editor || root.menu || root.image-view ? transparent : #0003;
     TouchArea { clicked => { root.action("dismiss",0,""); } }
-    if !root.editor && !root.editing: FocusScope {
+    if !root.editor && !root.editing && !root.context: FocusScope {
         init => { self.focus(); }
         key-pressed(e) => {
             if e.text == Key.Escape { root.action("dismiss",0,""); return accept; }
@@ -62,12 +63,14 @@ export component Overlay inherits Rectangle {
         choice(i) => { root.action("choice", i, ""); }
         remove(i) => { root.action("remove", i, ""); }
     }
-    sidebar := SidebarMenu {
-        visible: root.kind == "sidebar-menu";
-        x: root.standalone ? 0px : max(12px, root.title-x - 154px);
+    actions := ContextActions {
+        visible: root.context;
+        message: root.kind == "message-menu";
+        x: root.standalone ? 0px : self.message ? (root.width - self.width) / 2 : max(12px, root.title-x - 154px);
         y: root.standalone ? 0px : (root.height - self.height) / 2;
         rows: self.visible ? root.rows : []; change-submenu: root.tr("avatar_change_menu");
         choice(i) => { root.action("choice", i, ""); }
+        dismiss => { root.action("dismiss", 0, ""); }
     }
     source := MenuPanel {
         visible: root.kind == "source";

@@ -60,8 +60,10 @@ impl Desktop {
         self.ui.set_confirm(self.view.tr(confirm).into());
         self.ui.set_choices(model(items));
         let title = self.view.tr(key).to_owned();
-        if matches!(kind, "picker" | "history" | "sidebar-menu" | "source")
-            && self.show_popup(kind, &title, Image::default()).is_ok()
+        if matches!(
+            kind,
+            "picker" | "history" | "message-menu" | "sidebar-menu" | "source"
+        ) && self.show_popup(kind, &title, Image::default()).is_ok()
         {
             return;
         }
@@ -227,6 +229,15 @@ impl Desktop {
         self.save(json!({"pinned_chat_keys":list}))
     }
     fn choice(&mut self, i: usize, remove: bool) -> Result {
+        if matches!(self.dialog, Dialog::Message(_) | Dialog::Sidebar(_))
+            && !self
+                .ui
+                .get_choices()
+                .row_data(i)
+                .is_some_and(|row| row.enabled)
+        {
+            return Ok(());
+        }
         let d = std::mem::replace(&mut self.dialog, Dialog::None);
         self.dismiss();
         match d {
@@ -301,12 +312,17 @@ impl Desktop {
                 self.picker(names, selected);
             }
             Dialog::Message(index) => {
+                if i == 0 {
+                    // An in-progress reply already has a visible row but no
+                    // persisted message yet. Copy its currently displayed text.
+                    if let Some(row) = self.rows.row_data(index) {
+                        return copy(&row.body);
+                    }
+                    return Ok(());
+                }
                 let Some(m) = self.messages.get(index) else {
                     return Ok(());
                 };
-                if i == 0 {
-                    return copy(&m.content);
-                }
                 self.idle()?;
                 if m.id == 0 {
                     return Ok(());
@@ -616,6 +632,7 @@ impl Desktop {
                             "delete_chat",
                         ]);
                         rows[2].enabled = c.is_group() || self.has_avatar(&c);
+                        rows[3].pinned = pinned;
                         self.open(
                             Dialog::Sidebar(c),
                             "sidebar-menu",
@@ -655,14 +672,31 @@ impl Desktop {
                 }
             }
             "message-menu" => {
-                let rows = self.labels(&[
+                let Some(line) = self.rows.row_data(i) else {
+                    return Ok(());
+                };
+                let mut rows = self.labels(&[
                     "Common.copy",
                     "message_edit",
                     "message_delete",
                     "message_rollback",
-                    "重新生成",
+                    "message_regenerate",
                 ]);
-                self.open(Dialog::Message(i), "source", "message_edit", rows, None, "");
+                rows[0].enabled = !line.body.is_empty();
+                let editable =
+                    self.reply.is_none() && self.messages.get(i).is_some_and(|m| m.id > 0);
+                for command in &mut rows[1..] {
+                    command.enabled = editable;
+                }
+                rows[4].enabled = editable && self.messages[..=i].iter().any(|m| m.role == "user");
+                self.open(
+                    Dialog::Message(i),
+                    "message-menu",
+                    "message_edit",
+                    rows,
+                    None,
+                    "",
+                );
             }
             "source" => {
                 if let Some(m) = self.messages.get(i) {

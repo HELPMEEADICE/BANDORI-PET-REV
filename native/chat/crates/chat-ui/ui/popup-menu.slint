@@ -30,8 +30,6 @@ component MenuRow inherits Rectangle {
     in property <string> icon;
     in property <string> title;
     in property <bool> active: true;
-    in property <bool> submenu;
-    in property <length> text-size: 13px;
     callback clicked();
     height: 34px; border-radius: 6px;
     background: hit.has-hover && root.active ? (Palette.dark ? #372432 : #fff0f5) : transparent;
@@ -41,13 +39,9 @@ component MenuRow inherits Rectangle {
         paper: root.background != transparent ? root.background : Palette.dark ? #1b1f29 : white;
     }
     Label {
-        x: 32px; width: parent.width - 50px; text: root.title; font-size: root.text-size;
+        x: 32px; width: parent.width - 50px; text: root.title; font-size: 13px;
         overflow: elide; ink: root.active ? (Palette.dark ? #f7f7fb : Palette.ink) : (Palette.dark ? #9aa5bd : Palette.muted);
         paper: root.background != transparent ? root.background : Palette.dark ? #1b1f29 : white;
-    }
-    if root.submenu: Path {
-        width: 6px; height: 12px; x: parent.width - 9px; y: 11px;
-        fill: Palette.ink; viewbox-width: 6; viewbox-height: 12; commands: "M0 0L6 6L0 12Z";
     }
     hit := TouchArea { enabled: root.active; mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
@@ -129,24 +123,123 @@ export component PickerMenu inherits MenuPanel {
     }
 }
 
-export component SidebarMenu inherits MenuPanel {
+// WinUI MenuFlyout's narrow (mouse/keyboard) layout. The 28 DIP highlight
+// has a 4,2 outer margin. Content starts at 11 DIP with a 28 DIP icon slot.
+// Microsoft.UI.Xaml/controls/dev/CommonStyles/MenuFlyout_themeresources.xaml
+export component ContextActions inherits MenuPanel {
     in property <[ListEntry]> rows;
+    in property <bool> message;
     in property <string> change-submenu;
     callback choice(int);
+    callback dismiss();
+    private property <bool> group: !root.message && root.rows.length > 1
+        && root.change-submenu != "" && root.rows[1].title == root.change-submenu;
+    private property <int> split: root.message ? 3 : 4;
+    private property <length> rule: root.rows.length > root.split ? 3px : 0px;
+    private property <int> current: -1;
+    private property <bool> keyboard;
+    private property <color> normal: Palette.dark ? white : #1b1b1b;
+    private property <color> disabled: Palette.dark ? #797979 : #9f9f9f;
+    // Use opaque fallback colors on both the native and software backends.
+    panel-color: Palette.dark ? #2c2c2c : #f9f9f9;
+    panel-edge: Palette.dark ? #232323 : #eaeaea;
     border-radius: 8px;
-    width: 222px; height: 14px + root.rows.length * 34px + (root.rows.length > 1 ? 9px : 0px);
-    if root.rows.length > 1: Rule {
-        // The native separator is a one-pixel pen centred on the menu rule.
-        x: 8.5px; width: parent.width - 19px; y: parent.height - 47.5px;
-        background: Palette.dark ? #12151b : #aaa;
-        if Palette.dark: Rectangle { x: 0px; y: 1px; height: 1px; background: #1f242f; }
+    width: clamp(measure.preferred-width + 60px, 176px, 420px);
+    height: 6px + root.rows.length * 32px + root.rule;
+    accessible-role: list;
+    measure := VerticalLayout {
+        visible: false;
+        for item[i] in root.rows: HorizontalLayout {
+            Text { text: item.title; font-size: 14px; font-weight: 400; }
+            Rectangle { width: root.submenu(i) ? 36px : 0px; }
+        }
     }
-    for item[i] in root.rows: MenuRow {
-        x: 7px; y: 7px + 34px * i + (i > 0 && i == root.rows.length - 1 ? 9px : 0px);
-        width: root.width - 14px; title: item.title; text-size: 12px; active: item.enabled;
-        submenu: (i == 1 || i == 2) && root.rows.length > 1 && root.rows[1].title == root.change-submenu;
-        icon: i == 0 ? "edit" : i == 1 ? "photo" : i == 2 ? "reset" : i == root.rows.length - 1 ? "delete" : "";
-        clicked => { root.choice(i); }
+    pure function submenu(index: int) -> bool {
+        return root.group && (index == 1 || index == 2);
+    }
+    pure function available(index: int) -> bool {
+        return index >= 0 && index < root.rows.length && root.rows[index].enabled;
+    }
+    pure function offset(index: int, step: int) -> int {
+        return mod(index + step + root.rows.length, max(1, root.rows.length));
+    }
+    // Both menus have five fixed commands. Skip unavailable commands without
+    // translating action indices or allowing an all-disabled menu to loop.
+    function move-to(first: int, step: int) {
+        root.keyboard = true;
+        root.current = first;
+        if !root.available(root.current) { root.current = root.offset(root.current, step); }
+        if !root.available(root.current) { root.current = root.offset(root.current, step); }
+        if !root.available(root.current) { root.current = root.offset(root.current, step); }
+        if !root.available(root.current) { root.current = root.offset(root.current, step); }
+        if !root.available(root.current) { root.current = -1; }
+    }
+    if root.visible: FocusScope {
+        init => { root.current = -1; root.keyboard = false; self.focus(); }
+        key-pressed(e) => {
+            if e.text == Key.Escape || e.text == Key.Tab { root.dismiss(); return accept; }
+            if e.text == Key.Home { root.move-to(0, 1); return accept; }
+            if e.text == Key.End { root.move-to(root.rows.length - 1, -1); return accept; }
+            if e.text == Key.DownArrow { root.move-to(root.offset(root.current, 1), 1); return accept; }
+            if e.text == Key.UpArrow { root.move-to(root.offset(max(0, root.current), -1), -1); return accept; }
+            if e.text == Key.Return || e.text == " " || (e.text == Key.RightArrow && root.submenu(root.current)) {
+                if root.available(root.current) { root.choice(root.current); }
+                return accept;
+            }
+            return reject;
+        }
+    }
+    if root.rule > 0px: Rectangle {
+        x: 1px; width: root.width - 2px; y: 4px + root.split * 32px;
+        height: 1px; background: Palette.dark ? #3d3d3d : #eaeaea;
+    }
+    for item[i] in root.rows: Rectangle {
+        x: 5px; y: 5px + 32px * i + (i >= root.split ? root.rule : 0px);
+        width: root.width - 10px; height: 28px;
+        accessible-role: button; accessible-label: item.title; accessible-enabled: item.enabled;
+        accessible-action-default => { if item.enabled { root.choice(i); } }
+        property <bool> active: item.enabled && root.current == i;
+        property <color> ink: item.enabled ? root.normal : root.disabled;
+        background: hit.pressed && hit.has-hover ? (Palette.dark ? #343434 : #f3f3f3)
+            : self.active ? (Palette.dark ? #383838 : #f0f0f0) : root.panel-color;
+        border-radius: 4px;
+        border-width: self.active && root.keyboard ? 2px : 0px;
+        border-color: root.normal;
+        if !root.message || i == 1 || i == 2: Glyph {
+            x: 11px; y: 6px; ink: parent.ink; paper: parent.background;
+            icon: root.message ? (i == 1 ? "edit" : "delete")
+                : i == 0 ? "edit" : i == 1 ? "photo" : i == 2 ? "reset"
+                : i == 3 ? (item.pinned ? "unpin" : "pin") : "delete";
+        }
+        if root.message && (i == 0 || i == 3 || i == 4): Path {
+            x: 11px; y: 6px; width: 16px; height: 16px;
+            viewbox-width: 16; viewbox-height: 16;
+            fill: transparent; stroke: parent.ink; stroke-width: 1px;
+            commands: i == 0
+                ? "M7 1.5H12Q14 1.5 14 3.5V9Q14 11 12 11H7Q5 11 5 9V3.5Q5 1.5 7 1.5Z M3 5Q2 5.5 2 7V12.5Q2 14.5 4 14.5H9Q10 14.5 11 13"
+                : i == 3 ? "M6.5 2.5L2 7L6.5 11.5 M2 7H9C12 7 14 9 14 12V14"
+                : "M14 2V6H10 M14 6C13 3.5 11 2 8 2C4.7 2 2 4.7 2 8C2 11.3 4.7 14 8 14C11 14 13.4 12 14 9";
+        }
+        Label {
+            x: 39px; width: parent.width - self.x - (root.submenu(i) ? 47px : 11px);
+            text: item.title; font-size: 14px; font-weight: 400; overflow: elide;
+            paper: parent.background; ink: parent.ink;
+        }
+        if root.submenu(i): Path {
+            x: parent.width - 23px; y: 8px; width: 12px; height: 12px;
+            viewbox-width: 12; viewbox-height: 12; fill: transparent;
+            stroke: item.enabled ? (Palette.dark ? #cfcfcf : #606060) : root.disabled;
+            stroke-width: 1px; commands: "M4 1.5L8.5 6L4 10.5";
+        }
+        hit := TouchArea {
+            enabled: item.enabled;
+            moved => { root.keyboard = false; root.current = i; }
+            changed has-hover => {
+                if self.has-hover { root.keyboard = false; root.current = i; }
+                else if !root.keyboard && root.current == i { root.current = -1; }
+            }
+            clicked => { root.choice(i); }
+        }
     }
 }
 
