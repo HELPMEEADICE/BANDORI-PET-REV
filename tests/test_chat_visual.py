@@ -56,7 +56,24 @@ def test_capture_matrix_uses_distinct_isolated_processes(monkeypatch, tmp_path):
     assert not any(Path(item[2]).exists() for item in calls)
 
 
-def test_worker_rejects_external_data_and_network(tmp_path):
+def test_slint_matrix_coordinates_renderer_scale_and_theme(monkeypatch, tmp_path):
+    binary = tmp_path / "capture.exe"
+    calls = []
+
+    def record(command, *, cwd, env, check):
+        assert check and command[0] == str(binary)
+        assert Path(cwd).is_dir() and cwd == env["BANDORI_PET_DATA_DIR"]
+        assert env["SLINT_BACKEND"] == "winit-software"
+        calls.append((Path(command[1]).name, command[2], env["SLINT_SCALE_FACTOR"]))
+
+    args = ["capture", "--slint", str(binary), "--themes", "dark", "--scales", "125"]
+    monkeypatch.setattr(sys, "argv", args)
+    monkeypatch.setattr(capture.subprocess, "run", record)
+    capture.main()
+    assert calls == [("125-dark", "dark", "1.25")]
+
+
+def test_worker_rejects_external_data_and_network():
     with pytest.raises(RuntimeError, match="Network access"):
         capture.offline("socket.connect", ())
     with pytest.raises(RuntimeError, match="outside the fixture"):
@@ -68,6 +85,8 @@ def test_identical_chat_passes_without_diff(scenes):
     expected, actual, out = scenes
     report = compare.compare(expected.parent, actual.parent, out)
     assert report["failed"] == 0 and report["total"] == 1
+    assert report["pixels"] == 20 and report["changed"] == 0
+    assert report["geometry_matched"] == report["geometry_checked"] == report["compared"] == 1
     assert not out.exists()
 
 
@@ -85,8 +104,11 @@ def test_geometry_must_be_identical_even_with_aa_allowance(scenes, change):
     else:
         metadata[change] = None
     path.write_text(json.dumps(metadata), encoding="utf-8")
-    assert compare.compare(expected, actual, out, aa_delta=8)["failed"] == 1
-    assert compare.compare(expected, actual, out, pixels_only=True)["failed"] == 0
+    strict = compare.compare(expected, actual, out, aa_delta=8)
+    assert strict["failed"] == strict["geometry_checked"] == 1
+    assert strict["changed"] == strict["geometry_matched"] == 0
+    diagnostic = compare.compare(expected, actual, out, pixels_only=True)
+    assert diagnostic["failed"] == diagnostic["geometry_checked"] == 0
 
 
 def test_missing_png_and_metadata_fail(scenes):

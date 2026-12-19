@@ -1,4 +1,5 @@
 import { Label, Palette, IconButton, ListEntry, Avatar } from "common.slint";
+import { Marker } from "landmark.slint";
 export component Sidebar inherits Rectangle {
     in property <[ListEntry]> entries;
     in property <string> title;
@@ -10,6 +11,7 @@ export component Sidebar inherits Rectangle {
     border-top-left-radius: radius;
     border-bottom-left-radius: radius;
     clip: true;
+    Marker { name: "GroupSidebar"; }
     Label { x: 12px; y: 12px; width: parent.width - 58px; height: 28px; text: root.title; font-size: 14px; font-weight: 700; }
     IconButton { x: parent.width - 38px; y: 12px; width: 28px; flat: true; icon: "back"; clicked => { root.action("collapse", 0); } }
     subtitle := Label {
@@ -26,6 +28,7 @@ export component Sidebar inherits Rectangle {
             width: scroll.width - 2px; height: self.preferred-height;
             padding-top: 2px; padding-bottom: 2px; spacing: 4px;
             for item[i] in root.entries : Rectangle {
+                Marker { name: "GroupChatListRow"; active: !item.heading; }
                 height: item.heading ? 26px : 64px;
                 if item.heading : Label {
                     x: 8px; y: 8px; height: 15px; width: parent.width - 16px;
@@ -36,7 +39,10 @@ export component Sidebar inherits Rectangle {
                     border-radius: 9px; border-width: 1px;
                     border-color: item.selected ? (Palette.dark ? #343d52 : #d9e3f3) : transparent;
                     background: hit.has-hover ? Palette.hover : item.selected ? (Palette.dark ? #252c3d : #fff) : transparent;
-                    if item.selected: Rectangle { width: 3px; height: 36px; x: 0; y: 13px; border-radius: 1.5px; background: Palette.accent; }
+                    if item.selected: Rectangle {
+                        Marker { name: "GroupListCurrentIndicator"; }
+                        width: 3px; height: 36px; x: 0; y: 13px; border-radius: 1.5px; background: Palette.accent;
+                    }
                     Avatar {
                         x: 9px; y: 14px; initials: item.initials; picture: item.avatar;
                         background: item.selected ? Palette.accent : Palette.dark ? #2d3444 : #edf2f9;
@@ -65,6 +71,7 @@ export component Sidebar inherits Rectangle {
         y: scroll.y - scroll.content-y * (scroll.height / scroll.content-height); background: Palette.muted.transparentize(48%);
     }
     Rectangle {
+        Marker { name: "NewChatPickerButton"; }
         x: 12px; y: parent.height - 49px; width: min(parent.width - 22px, max(103px, caption.preferred-width + 48px)); height: 37px;
         background: create.has-hover ? Palette.hover : Palette.dark ? #252c3a : #fff;
         border-radius: 8px; border-color: Palette.dark ? #242a37 : #e6ebf3; border-width: 1px;

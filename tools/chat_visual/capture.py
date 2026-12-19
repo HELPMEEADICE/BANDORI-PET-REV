@@ -1,4 +1,4 @@
-"""Capture the original chat widgets in fresh, offline Qt processes."""
+"""Capture original Qt widgets or Slint fixtures in fresh, offline processes."""
 
 import argparse
 import json
@@ -288,14 +288,18 @@ def render(output, theme, scale, qt_path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, default=ROOT / "test-results/chat-visual/qt")
-    parser.add_argument(
+    parser.add_argument("--output", type=Path)
+    runtime = parser.add_mutually_exclusive_group()
+    runtime.add_argument(
         "--qt-path", type=Path, help="Optional pip --target directory for the reference PySide6"
     )
+    runtime.add_argument("--slint", type=Path, help="Built chat-ui capture example executable")
     parser.add_argument("--scales", nargs="+", type=int, default=[100, 125, 150])
     parser.add_argument("--themes", nargs="+", choices=["light", "dark"], default=["light", "dark"])
     parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.output is None:
+        args.output = ROOT / "test-results/chat-visual" / ("slint" if args.slint else "qt")
     if args.worker:
         if Path.cwd() == ROOT or not Path.cwd().name.startswith("chat-visual-"):
             parser.error("Worker requires a temporary workspace")
@@ -305,6 +309,18 @@ def main():
         for theme in args.themes:
             out = args.output.resolve() / f"{scale}-{theme}"
             with tempfile.TemporaryDirectory(prefix="chat-visual-") as temp:
+                if args.slint:
+                    env = dict(
+                        os.environ,
+                        SLINT_BACKEND="winit-software",
+                        SLINT_SCALE_FACTOR=str(scale / 100),
+                        BANDORI_PET_DATA_DIR=temp,
+                    )
+                    subprocess.run(
+                        [str(args.slint.resolve()), str(out), theme], cwd=temp, env=env, check=True
+                    )
+                    print(out)
+                    continue
                 env = dict(
                     os.environ,
                     QT_QPA_PLATFORM="windows" if sys.platform == "win32" else "offscreen",

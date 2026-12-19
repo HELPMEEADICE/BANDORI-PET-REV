@@ -1,4 +1,5 @@
 import { Label, Palette } from "common.slint";
+import { Marker } from "landmark.slint";
 
 component DialogButton inherits Rectangle {
     in property <bool> primary;
@@ -32,9 +33,14 @@ export component EditorDialog inherits Rectangle {
     in-out property <string> value;
     callback submitted();
     callback dismissed();
+    changed multiline => {
+        if root.multiline { field.clear-selection(); }
+        else { field.select-all(); }
+    }
     background: #0000004c;
     TouchArea {}
     box := Rectangle {
+        Marker { name: "centerWidget"; }
         x: round((root.width - self.width) / 2px) * 1px;
         y: round((root.height - self.height) / 2px) * 1px;
         width: min(root.width - 24px, root.multiline ? 520px : 380px);
@@ -55,6 +61,7 @@ export component EditorDialog inherits Rectangle {
             wrap: word-wrap; vertical-alignment: top;
         }
         editor := Rectangle {
+            Marker { name: "TemporaryBackgroundEdit"; active: root.multiline; }
             x: 25px; y: description.y + description.height + 12px;
             width: parent.width - 50px; height: parent.height - self.y - 106px;
             background: root.multiline ? Palette.input : Palette.dark ? #373737 : white;

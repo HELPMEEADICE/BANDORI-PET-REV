@@ -86,6 +86,8 @@ def compare_image(reference, candidate, diff, *, aa_delta=0, pixels_only=False):
         Image.fromarray(mask).save(diff)
     return dict(
         passed=not errors and not failed.any(),
+        geometry_matches=None if pixels_only else not errors,
+        pixels=int(peak.size),
         errors=errors,
         changed=int(changed.sum()),
         rejected=int(failed.sum()),
@@ -120,10 +122,18 @@ def compare(reference, candidate, output, **options):
         except (OSError, ValueError, TypeError, AttributeError) as e:
             result = dict(passed=False, errors=[str(e)])
         results[name.as_posix()] = result
+    summary = {
+        field: sum(entry.get(field, 0) for entry in results.values())
+        for field in ("pixels", "changed", "rejected", "edge_candidates")
+    }
     return dict(
         options=options,
         total=len(pairs),
         failed=sum(not entry["passed"] for entry in results.values()),
+        compared=sum("pixels" in entry for entry in results.values()),
+        geometry_checked=sum(entry.get("geometry_matches") is not None for entry in results.values()),
+        geometry_matched=sum(entry.get("geometry_matches") is True for entry in results.values()),
+        **summary,
         results=results,
     )
 
@@ -150,7 +160,11 @@ def main():
         parser.error(str(exc))
     args.output.mkdir(exist_ok=True, parents=True)
     (args.output / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
-    print(f"{report['failed']}/{report['total']} failed, see {args.output / 'report.json'}")
+    print(
+        f"{report['failed']}/{report['total']} failed, {report['compared']} image pairs compared, "
+        f"{report['geometry_matched']}/{report['geometry_checked']} matching layouts, "
+        f"{report['changed']}/{report['pixels']} pixels differ, see {args.output / 'report.json'}"
+    )
     return int(bool(report["failed"]))
 
 

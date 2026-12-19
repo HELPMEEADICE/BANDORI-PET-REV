@@ -1,4 +1,5 @@
 import { Label, Palette, ListEntry } from "common.slint";
+import { Marker } from "landmark.slint";
 
 export component MenuPanel inherits Rectangle {
     background: Palette.dark ? #1b1f29 : #fff;
@@ -54,26 +55,29 @@ export component PickerMenu inherits MenuPanel {
     in property <string> confirm;
     callback choice(int);
     callback submitted();
-    width: 222px; height: 92px + min(360px, column.preferred-height);
+    // The legacy 13px label occupies 17 DIPs at 96 DPI and 18 at fractional scales.
+    private property <length> line-height: 1phx < 1px ? 18px : 17px;
+    width: 222px; height: 75px + line-height + min(360px, column.preferred-height);
     Label {
-        x: 13px; y: 11px; width: parent.width - 26px; height: 17px;
+        x: 13px; y: 11px; width: parent.width - 26px; height: root.line-height;
         text: root.heading; font-weight: 700; font-size: 13px; overflow: elide;
     }
     scroll := Flickable {
-        x: 13px; y: 36px; width: parent.width - 26px; height: parent.height - 92px;
+        x: 13px; y: 19px + root.line-height; width: parent.width - 26px; height: parent.height - self.y - 56px;
         content-width: self.width; content-height: max(self.height, column.preferred-height);
         column := VerticalLayout {
             x: 0px; y: 0px; width: scroll.width; height: self.preferred-height; spacing: 2px;
             for item[i] in root.rows: Rectangle {
                 // The first member of each band carries its label in badge.
                 // Keeping the label in this item preserves the caller's indices.
-                height: item.badge == "" ? 31px : 56px;
+                height: root.line-height + (item.badge == "" ? 14px : 39px);
                 if item.badge != "": Label {
                     x: 11px; y: 6px; width: parent.width - 19px; height: 15px;
                     text: item.badge; font-size: 11px; font-weight: 700; color: Palette.muted; overflow: elide;
                 }
                 Rectangle {
-                    x: 0px; y: parent.height - self.height; width: parent.width; height: 31px;
+                    Marker { name: "ChatPickerCheck"; active: root.visible; }
+                    x: 0px; y: parent.height - self.height; width: parent.width; height: root.line-height + 14px;
                     border-radius: 7px;
                     background: item.selected || touch.has-hover ? (Palette.dark ? #252c3a : #f3f7ff) : transparent;
                     Rectangle {
@@ -94,6 +98,7 @@ export component PickerMenu inherits MenuPanel {
         background: Palette.muted.transparentize(48%);
     }
     Rectangle {
+        Marker { name: "ChatPickerOpenButton"; active: root.visible; }
         x: 13px; y: parent.height - 48px; height: 35px;
         width: min(parent.width - 26px, max(101px, caption.preferred-width + 46px));
         border-radius: 8px;
@@ -172,6 +177,7 @@ export component HistoryMenu inherits MenuPanel {
         x: 9px; y: 148px; width: parent.width - 18px; height: parent.height - 209px;
         content-width: self.width; content-height: max(self.height, root.count * 48px);
         for item[i] in root.rows: Rectangle {
+            Marker { name: "ConversationHistoryRow"; active: root.visible && i >= 4; }
             x: 0px; y: (i - 4) * 48px; width: scroll.width; height: 48px; visible: i >= 4;
             Rectangle {
                 x: 1px; y: 2px; width: parent.width - 2px; height: 44px; border-radius: 8px;

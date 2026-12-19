@@ -1,5 +1,6 @@
 import { Label, Palette, IconButton, ListEntry, Avatar, FlatButton } from "common.slint";
 import { EditorDialog } from "editor-dialog.slint";
+import { Marker } from "landmark.slint";
 import { MenuPanel, PickerMenu, HistoryMenu, SidebarMenu } from "popup-menu.slint";
 
 export component Overlay inherits Rectangle {
@@ -70,7 +71,7 @@ export component Overlay inherits Rectangle {
         visible: root.kind == "source";
         x: root.standalone ? 0px : (root.width - self.width) / 2;
         y: root.standalone ? 0px : (root.height - self.height) / 2;
-        width: min(320px, max(104px, measure.preferred-width + 20px));
+        width: min(320px, max(1phx < 1px ? 99px : 104px, measure.preferred-width + 20px));
         height: min(root.standalone ? 440px : root.height - 20px, source-list.preferred-height + 16px);
         background: Palette.dark ? #242a38 : white;
         border-color: Palette.dark ? #3b4356 : #dce2ee;
@@ -87,8 +88,10 @@ export component Overlay inherits Rectangle {
                         text: item.title; font-size: 12px; font-weight: 700; wrap: word-wrap;
                     }
                     address := Label {
-                        x: 0px; y: title.height + 3px; width: parent.width; height: self.preferred-height;
-                        text: item.detail; wrap: word-wrap; font-size: 11px;
+                        Marker { name: "SearchSourceUrl"; active: source.visible; }
+                        x: 0px; y: title.height + 3px; width: parent.width;
+                        height: max(15px, round(self.preferred-height / (self.font-size * 1.33)) * 15px);
+                        text: item.detail; wrap: word-wrap; font-size: round(10.667px / 1phx) * 1phx;
                         color: Palette.dark ? #b8c0d4 : #657089;
                     }
                     TouchArea { mouse-cursor: pointer; clicked => { root.action("choice",i,""); } }
@@ -99,8 +102,15 @@ export component Overlay inherits Rectangle {
     if root.image-view: Rectangle {
         background: Palette.dark ? #151923 : #f7f9fc;
         if root.preview.width > 0: Image {
-            x: 14px; y: 14px; width: parent.width - 28px; height: parent.height - 28px;
-            source: root.preview; image-fit: contain;
+            // QSize.scaled() fits the bitmap in integer logical coordinates
+            // before QLabel centers it, including on fractional-DPI screens.
+            property <float> available-width: max(1, round(parent.width / 1px) - 28);
+            property <float> available-height: max(1, round(parent.height / 1px) - 28);
+            width: min(available-width, floor(available-height * root.preview.width / max(1,root.preview.height))) * 1px;
+            height: min(available-height, floor(available-width * root.preview.height / max(1,root.preview.width))) * 1px;
+            x: floor((round(parent.width / 1px) - self.width / 1px) / 2) * 1px;
+            y: floor((round(parent.height / 1px) - self.height / 1px) / 2) * 1px;
+            source: root.preview; image-fit: fill;
         }
         if root.preview.width == 0: Label {
             text: root.tr("image_preview_unavailable"); horizontal-alignment: center;
@@ -161,12 +171,14 @@ export component PopupSurface inherits Window {
     title: root.heading; default-font-family: "Segoe UI"; default-font-size: 12px;
     background: transparent; no-frame: root.kind != "preview";
     private property <bool> dialog: root.kind == "rename" || root.kind == "background";
-    private property <float> image-ratio: min(floor(work-width * 0.82 / 1px) / max(1, preview.width),
-        floor(work-height * 0.82 / 1px) / max(1, preview.height));
+    private property <float> max-image-width: floor(work-width * 0.82 / 1px);
+    private property <float> max-image-height: floor(work-height * 0.82 / 1px);
     out property <length> target-width: dialog ? work-width : root.kind != "preview" ? overlay.panel-width
-        : preview.width == 0 ? 420px : max(360px, floor(preview.width * image-ratio) * 1px + 24px);
+        : preview.width == 0 ? 420px : max(360px, min(max-image-width,
+            floor(max-image-height * preview.width / max(1,preview.height))) * 1px + 24px);
     out property <length> target-height: dialog ? work-height : root.kind != "preview" ? overlay.panel-height
-        : preview.width == 0 ? 260px : max(260px, floor(preview.height * image-ratio) * 1px + 24px);
+        : preview.width == 0 ? 260px : max(260px, min(max-image-height,
+            floor(max-image-width * preview.height / max(1,preview.width))) * 1px + 24px);
     preferred-width: target-width; preferred-height: target-height;
     overlay := Overlay {
         kind: root.kind; heading: root.heading; rows: root.rows; confirm: root.confirm;
