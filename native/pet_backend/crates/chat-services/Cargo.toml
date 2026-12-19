@@ -24,6 +24,17 @@ serde_json.workspace = true
 tokio = { version = "1", features = ["rt", "macros", "sync", "time", "net", "io-util", "process"] }
 tokio-tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink","std"] }
+arboard = { version = "3.6", default-features = false }
+image.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { workspace = true, features = ["xtest"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-graphics = { version = "0.23", features = ["highsierra"] }
 
 [dev-dependencies]
 tempfile.workspace = true

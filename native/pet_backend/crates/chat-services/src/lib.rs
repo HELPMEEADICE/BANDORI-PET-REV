@@ -2,6 +2,7 @@
 //! The worker owns network I/O. Consumers drain a receiver on their own event loop.
 mod attachments;
 mod commands;
+mod computer;
 mod config;
 mod model;
 mod prompt;

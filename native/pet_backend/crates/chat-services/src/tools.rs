@@ -283,6 +283,7 @@ pub(crate) struct Tools {
     pub sources: Vec<Value>,
     pub changes: Option<Value>,
     pub poke: Option<String>,
+    computer: Option<crate::computer::Session>,
     remaining: u64,
 }
 
@@ -433,6 +434,7 @@ impl Tools {
                         | "poke_user"
                 )
                 || name.starts_with("mcp__")
+                || name.starts_with("computer_")
                 || self.specs.iter().any(|prior| prior["name"] == name)
             {
                 continue;
@@ -446,6 +448,15 @@ impl Tools {
             self.specs.push(
                 json!({"name":name,"description":string(&spec["description"]),"parameters":schema}),
             );
+        }
+    }
+    pub fn bind_computer(&mut self, cfg: &Value) {
+        self.specs.extend(crate::computer::specs(cfg));
+        self.computer = Some(crate::computer::Session::new(cfg));
+    }
+    pub fn append_observation(&mut self, body: &mut Value, responses: bool) {
+        if let Some(computer) = &mut self.computer {
+            computer.append_observation(body, responses)
         }
     }
     pub fn empty(&self) -> bool {
@@ -480,6 +491,7 @@ impl Tools {
         svc: &ChatService,
         client: &Client,
         call: &Call,
+        cancel: &crate::CancelToken,
     ) -> Result<String> {
         let args: Value =
             serde_json::from_str(&call.arguments).map_err(|_| "工具参数不是合法 JSON")?;
@@ -489,6 +501,10 @@ impl Tools {
         let cfg = svc.settings()?;
         if !self.specs.iter().any(|s| s["name"] == call.name) {
             return Err("当前请求无权使用该工具".into());
+        }
+        if call.name.starts_with("computer_") {
+            let computer = self.computer.as_mut().ok_or("当前请求未获电脑操作权限")?;
+            return computer.run(svc, client, &call.name, &args, cancel).await;
         }
         match call.name.as_str() {
             "web_search" if cfg["llm_web_search_enabled"] == true => {

@@ -211,6 +211,7 @@ enum Input {
 
 #[derive(Copy, Clone, PartialEq)]
 enum Source {
+    Local,
     Desktop,
     Compact,
     Companion,
@@ -221,6 +222,12 @@ fn emit(tx: &Sender<ReplyEvent>, event: ReplyEvent) -> Result<()> {
 }
 
 impl ChatService {
+    /// Only the main editor's original, unmodified draft may grant a request
+    /// access to locally enabled computer tools. Host/IPC sends use send().
+    pub fn send_local(&self, conv: &Conversation, text: String, attachments: Vec<Value>) -> Reply {
+        self.start(conv, Input::Send(text, attachments), Source::Local)
+    }
+
     pub fn send(&self, conv: &Conversation, text: String, attachments: Vec<Value>) -> Reply {
         self.start(conv, Input::Send(text, attachments), Source::Desktop)
     }
@@ -418,6 +425,13 @@ impl ChatService {
             Some(user.clone())
         };
         let mut tool_cfg = cfg.clone();
+        let computer =
+            source == Source::Local && auto.is_none() && cfg["computer_use_enabled"] == true;
+        if computer {
+            // Keep desktop screenshots and observations out of third-party
+            // tool calls. Discovery itself can start external MCP programs.
+            tool_cfg["llm_mcp_enabled"] = json!(false);
+        }
         if conv.is_group() {
             tool_cfg["llm_auto_continue_enabled"] = json!(false);
         }
@@ -428,7 +442,9 @@ impl ChatService {
             endpoint.responses,
         )
         .await?;
-        if source == Source::Desktop {
+        if computer {
+            tools.bind_computer(&cfg);
+        } else if matches!(source, Source::Desktop | Source::Local) {
             tools.bind_desktop_plugins(self);
         }
         for text in tools.warnings.drain(..) {
@@ -476,6 +492,13 @@ impl ChatService {
                 )?;
                 let mut messages =
                     self.messages(&cfg, conv, &character, source == Source::Compact, user.id)?;
+                if computer {
+                    let system = string(&messages[0]["content"]);
+                    messages[0]["content"] = json!(format!(
+                        "{system}\n\n{}",
+                        crate::computer::instructions(&cfg)
+                    ));
+                }
                 if let Some(topic) = &auto {
                     messages.push(json!({"role":"user","content":format!("【自动聊天】当前话题：{topic}。请和其他角色自然展开对话，不要提及用户或观众。")}));
                 }
@@ -492,6 +515,7 @@ impl ChatService {
                 } else {
                     3
                 };
+                let max_tool_rounds = max_tool_rounds.max(if computer { 8 } else { 3 });
                 let mut tool_rounds = 0;
                 let mut out = loop {
                     let result = async {
@@ -574,7 +598,7 @@ impl ChatService {
                         {
                             return Err("会话已修改，已放弃工具调用".into());
                         }
-                        let result = tools.execute(self, &client, call).await;
+                        let result = tools.execute(self, &client, call, cancel).await;
                         if let Some(message) = tools.poke.take() {
                             emit(
                                 tx,
@@ -597,9 +621,13 @@ impl ChatService {
                                 },
                             )?;
                         }
-                        calls.push(
-                            json!({"name":call.name,"arguments":call.arguments,"result":content}),
-                        );
+                        if call.name.starts_with("computer_") {
+                            // The keyboard/clipboard payload, observations and
+                            // raw images are request-local, never chat history.
+                            calls.push(json!({"name":call.name}));
+                        } else {
+                            calls.push(json!({"name":call.name,"arguments":call.arguments,"result":content}));
+                        }
                         if split {
                             trace["tool_calls"] = json!(calls);
                             if !out.actions.is_empty() {
@@ -639,6 +667,7 @@ impl ChatService {
                             );
                         }
                     }
+                    tools.append_observation(&mut body, endpoint.responses);
                     tools.apply(&mut body, endpoint.responses);
                 };
                 if cancel.is_cancelled() {
