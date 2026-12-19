@@ -1114,6 +1114,19 @@ def main():
                         services.conversation_left(*old[1:])
                 screen_conditions_changed()
             return
+        if line.startswith("SCREEN_HISTORY\t"):
+            peer = ipc_ref["peers"].get(source_peer_id)
+            if not peer or peer["kind"] not in ("CHAT", "COMPACT"):
+                return
+            try:
+                payload = json.loads(line.partition("\t")[2])
+            except ValueError:
+                return
+            if (isinstance(payload, dict) and set(payload) == {"user_key", "character", "conv_id"}
+                    and isinstance(payload["user_key"], str) and isinstance(payload["character"], str)
+                    and type(payload["conv_id"]) is int):
+                broadcast_ipc_line(line, exclude_peer_id=source_peer_id)
+            return
         if line.startswith("NATIVE_EVENT\t"):
             if is_registered_pet_peer(source_peer_id):
                 try:
@@ -1363,6 +1376,12 @@ def main():
     def launch_chat_process(show=True):
         if children.shutting_down:
             return
+        services = native_services_ref.get("services")
+        rust_chat = services.rust_chat if services else None
+        if rust_chat and rust_chat.chat and not rust_chat.chat.retired:
+            if show:
+                rust_chat.open_chat([])
+            return
         existing = chat_process_ref.get("process")
         if existing is not None and existing.state() != QProcess.ProcessState.NotRunning:
             if show:
@@ -1404,7 +1423,6 @@ def main():
             pet_x = 100
             pet_y = 100
 
-        process = QProcess(app)
         chat_arguments = [
             "--character", current_char,
             "--pet-x", str(pet_x),
@@ -1415,6 +1433,10 @@ def main():
         ]
         if not show:
             chat_arguments.append("--headless")
+        if rust_chat:
+            rust_chat.open_chat(chat_arguments)
+            return
+        process = QProcess(app)
         program, arguments = process_program_and_args(BASE_DIR, "chat_process.py", chat_arguments)
         process.setProgram(program)
         process.setArguments(arguments)

@@ -2,6 +2,7 @@ import io
 import json
 import os
 import threading
+from concurrent.futures import Future
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from datetime import datetime, timedelta
@@ -376,6 +377,34 @@ def test_cancel_blocks_until_thread_finished(pipeline):
     assert not s.trigger_screen_awareness_now() and s.screen_status["code"] == "cancelling"
     assert complete() == "disabled" and not net
     svc.present_screen.assert_not_called()
+
+@pytest.mark.parametrize("receipt", ["presented", "history_failed", "changed", "timeout", "cancelled", "error"])
+def test_native_bubble_waits_for_display_receipt_before_speech(pipeline, receipt):
+    scheduler, _, _, services, _, _, _, _, _ = pipeline
+    future = Future()
+    services.present_screen.return_value = future
+    assert scheduler.trigger_screen_awareness_now()
+    loop = QEventLoop()
+    scheduler._screen_awareness_worker.finished.connect(loop.quit)
+    QTimer.singleShot(1500, loop, loop.quit)
+    loop.exec()
+    QApplication.processEvents()
+    assert scheduler._screen["receipt"] is future
+    assert scheduler.screen_status["code"] == "presenting"
+    assert not scheduler._speak_tts_text.called
+    if receipt == "cancelled":
+        scheduler._cancel_screen("cancelled")
+        assert future.cancelled()
+    elif receipt == "error":
+        future.set_exception(RuntimeError())
+    else:
+        future.set_result(receipt)
+    assert scheduler._screen is None
+    assert scheduler.screen_status["code"] == ("presentation_failed" if receipt == "error" else receipt)
+    accepted = receipt in ("presented", "history_failed")
+    assert bool(next(iter(scheduler._recent.values()))) == accepted
+    assert scheduler._speak_tts_text.called == accepted
+
 
 @pytest.mark.parametrize("receipt", ["changed", "history_failed"])
 def test_real_bubble_receipt_controls_success_dedupe_and_speech(pipeline, tmp_path, monkeypatch, receipt):

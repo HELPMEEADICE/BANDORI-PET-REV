@@ -21,6 +21,7 @@ from cx_Freeze.command.build_exe import build_exe
 
 
 BASE_DIR = Path(__file__).resolve().parent
+RUST_CHAT = sys.platform == "win32" and os.environ.get("BANDORI_RUST_CHAT") == "1"
 # Windows Installer database strings are not reliably installable when authored
 # as UTF-8 (65001). The bundled resources contain Chinese filenames, so use the
 # Simplified Chinese ANSI code page by default and allow CI to override it.
@@ -76,6 +77,8 @@ class BuildExeWithEmptyModels(build_exe):
         manifest = BASE_DIR / "native" / "pet_backend" / "Cargo.toml"
         rust_args = ["cargo", "build", "--release", "--locked", "--manifest-path", str(manifest), "-p", "bandori-pet-native", "-p", "pet-assets"]
         native_output = manifest.parent / "target"
+        if RUST_CHAT:
+            rust_args.extend(["-p", "bandori-chat"])
         if sys.platform == "darwin":
             rust_arch = "aarch64" if release_arch_name() == "ARM64" else "x86_64"
             rust_target = rust_arch + "-apple-darwin"
@@ -130,6 +133,12 @@ class BuildExeWithEmptyModels(build_exe):
         native_name = "bandori-pet-native" + (".exe" if sys.platform == "win32" else "")
         native_binary = native_output / "release" / native_name
         shutil.copy2(native_binary, build_dir / native_name)
+        marker = build_dir / "rust-chat-v1.marker"
+        if RUST_CHAT:
+            shutil.copy2(native_output / "release" / "bandori-chat.exe", build_dir / "chat_process.exe")
+            marker.write_text("chat-host v1\n", encoding="ascii")
+        else:
+            marker.unlink(missing_ok=True)
         assets_name = "pet_assets.dll" if sys.platform == "win32" else "libpet_assets.dylib" if sys.platform == "darwin" else "libpet_assets.so"
         shutil.copy2(native_output / "release" / assets_name, build_dir / assets_name)
         subprocess.run([sys.executable, str(BASE_DIR / "tools" / "smoke_frozen_ipc.py"),
@@ -648,7 +657,9 @@ executables = [
     Executable("pet_process.py", base=base, target_name=f"pet_process{_exec_suffix}", icon=icon),
     Executable("radial_menu_process.py", base=base, target_name=f"radial_menu_process{_exec_suffix}"),
     Executable("settings_process.py", base=base, target_name=f"settings_process{_exec_suffix}"),
-    Executable("chat_process.py", base=base, target_name=f"chat_process{_exec_suffix}"),
+    *([] if RUST_CHAT else [
+        Executable("chat_process.py", base=base, target_name=f"chat_process{_exec_suffix}"),
+    ]),
     Executable("plugin_worker.py", base=None, target_name=f"plugin_worker{_exec_suffix}"),
     Executable("bandori_ai_event.py", base=None, target_name=f"bandori-ai-event{_exec_suffix}"),
     Executable("bandori_codex_runner.py", base=None, target_name=f"bandori-codex-runner{_exec_suffix}"),

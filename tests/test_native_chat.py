@@ -1,0 +1,206 @@
+"""Offline checks for the opt-in Rust chat launcher and its private RPC pipe."""
+from concurrent.futures import Future
+import os
+import sys
+import time
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+from PySide6.QtCore import QCoreApplication, QEventLoop, QObject, QTimer
+from PySide6.QtWidgets import QApplication
+
+from bandori_companion.companion_controller import CompanionProtocolError
+from bandori_core import native_chat
+from bandori_core.native_chat_gateway import Gateway
+from bandori_core.owned_processes import OwnedProcesses
+from bandori_core.relationship_memory import user_key_from_config
+
+
+@pytest.fixture(scope="module", autouse=True)
+def application():
+    app = QCoreApplication.instance() or QApplication([])
+    yield app
+
+
+def test_source_modes_use_different_locks_and_same_executable(tmp_path, monkeypatch):
+    from bandori_chat import chat_runtime
+    from bandori_core import mapped_memory
+    exe = tmp_path / "测试.exe"
+    exe.touch()
+    monkeypatch.setenv("BANDORI_RUST_CHAT_EXE", str(exe))
+    monkeypatch.setattr(native_chat, "app_data_dir", lambda: tmp_path)
+    monkeypatch.setattr(native_chat, "app_base_dir", lambda: tmp_path)
+    monkeypatch.setattr(chat_runtime, "chat_lock_path", lambda: tmp_path / "main-chat.lock")
+    monkeypatch.setattr(mapped_memory, "queue_file_path", lambda key: tmp_path / str(key))
+    name, flags = native_chat.program_and_args(["--character", "a", "--headless"])
+    compact, args = native_chat.program_and_args([], compact=True)
+    assert name == compact == str(exe)
+    assert flags[0] == "--chat" and "--headless" in flags
+    assert args[0] == "--compact"
+    assert flags[flags.index("--lock") + 1] != args[args.index("--lock") + 1]
+    for option in ("--inbound", "--reliable-inbound", "--broadcast", "--control"):
+        assert flags[flags.index(option) + 1] == args[args.index(option) + 1]
+
+
+def test_packaging_does_not_launch_the_old_python_executable(tmp_path, monkeypatch):
+    legacy = tmp_path / "chat_process.exe"
+    legacy.touch()
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    with pytest.raises(FileNotFoundError):
+        native_chat.executable(tmp_path)
+    (tmp_path / native_chat.PACKAGED_MARKER).touch()
+    assert native_chat.executable(tmp_path) == legacy
+
+
+class TestChild(QObject):
+    __test__ = False
+
+    def __init__(self):
+        super().__init__()
+        self.sent = []
+
+    def post(self, **frame):
+        self.sent.append(frame)
+        return True
+
+
+@pytest.fixture()
+def overlay():
+    child = TestChild()
+    child.runtime = SimpleNamespace(services=SimpleNamespace(
+        roles={"a": {"instance": "pet"}},
+        screen_instance=Mock(return_value="pet"),
+        broadcast=Mock(),
+        screen_conditions_changed=Mock(),
+    ))
+    proxy = native_chat.CompactProxy(child, "a")
+    proxy.services._overlays = {"a": proxy}
+    proxy.position(-200, 5, 80, 140)
+    assert child.sent[-1]["command"] == "open"
+    proxy.position(-190, 5, 80, 140)
+    assert child.sent[-1]["command"] == "position"
+    return proxy
+
+
+def screen_context():
+    return dict(request=8, user_key="u", character="a", instance="pet",
+                deadline=time.monotonic() + 10, conv_id=13)
+
+
+@pytest.mark.parametrize("code", ["presented", "history_failed", "changed", "timeout"])
+def test_receipt_requires_matching_request_and_writes_before_broadcast(overlay, code):
+    future = overlay.present_screen(screen_context(), "thought", lambda: None)
+    assert isinstance(future, Future)
+    overlay.receive("receipt", {"request": 7, "code": "presented"})
+    assert not future.done()
+    overlay.receive("receipt", {"request": 8, "code": code, "conv_id": 13})
+    assert future.result() == code
+    overlay.receive("receipt", {"request": 8, "code": code, "conv_id": 13})
+    assert overlay.services.broadcast.call_count == int(code == "presented")
+
+
+def test_replaced_pet_and_cancelled_request_cannot_publish(overlay):
+    future = overlay.present_screen(screen_context(), "text", lambda: None)
+    overlay.services.screen_instance.return_value = "other"
+    overlay.receive("receipt", {"request": 8, "code": "presented"})
+    assert future.result() == "changed"
+    future = overlay.present_screen(screen_context(), "text", lambda: None)
+    future.cancel()
+    assert overlay.pending is None
+    assert overlay.child.sent[-1]["command"] == "invalidate"
+    overlay.services.broadcast.assert_not_called()
+
+
+@pytest.fixture()
+def gateway():
+    child = TestChild()
+    gate = Gateway(child, {"user_name": "u"})
+    gate.server = SimpleNamespace(config={})
+    assert gate.active_profile_key == user_key_from_config(gate.config)
+    yield gate
+    gate.server = None
+    gate.close()
+
+
+def test_remote_send_strips_attachments_source_and_tool_overrides(gateway):
+    client = SimpleNamespace(device_id="phone", profile_key="u")
+    params = {"text": "  hello  ", "_profile": "other", "mcp": True, "attachments": ["ignored"]}
+    result = gateway.submit(client, {"method": "chat.send", "params": params})
+    f = gateway.child.sent[-1]
+    assert f["source"] == "android:phone"
+    assert f["params"] == {"text": "hello", "_profile": "u"}
+    gateway.receive({"kind": "response", "id": f["id"], "result": {"accepted": True}})
+    assert result.result() == {"accepted": True}
+
+
+def test_profile_switch_during_query_and_disallowed_methods(gateway):
+    client = SimpleNamespace(device_id="phone", profile_key="u")
+    result = gateway.submit(client, {"method": "state.get"})
+    gateway.active_profile_key = "other"
+    gateway.receive({"kind": "response", "id": gateway.child.sent[-1]["id"], "result": {"private": 1}})
+    with pytest.raises(CompanionProtocolError, match="PROFILE_UNAVAILABLE"):
+        result.result()
+    assert not gateway.submit_hello(client).result()["profileAvailable"]
+    gateway.active_profile_key = "u"
+    with pytest.raises(CompanionProtocolError, match="METHOD_NOT_FOUND"):
+        gateway.submit(client, {"method": "chat.interrupt"}).result()
+    with pytest.raises(CompanionProtocolError, match="INVALID_TEXT"):
+        gateway.submit(client, {"method": "chat.send", "params": {"text": "字" * 6000}}).result()
+    assert len(gateway.child.sent) == 1
+
+
+def test_plugin_actions_and_cancellation(gateway, monkeypatch):
+    dispatch = Mock(return_value={"cancelled": True})
+    monkeypatch.setattr(gateway.plugins, "dispatch_event", dispatch)
+    gateway._plugin_event({"kind": "action", "plugin_id": "unregistered", "component_id": "button"})
+    dispatch.assert_not_called()
+    gateway._plugin_event({"kind": "before", "id": 3, "payload": {"text": "original"}})
+    assert gateway.child.sent[-1]["cancelled"]
+    dispatch.assert_called_once_with("chat.message.before", {"text": "original"})
+
+
+def wait_until(predicate, timeout_ms=4000):
+    end = time.monotonic() + timeout_ms / 1000
+    while not predicate() and time.monotonic() < end:
+        loop = QEventLoop()
+        QTimer.singleShot(10, loop.quit)
+        loop.exec()
+    assert predicate()
+
+
+def test_qprocess_handles_fragmented_frames_and_eof(tmp_path, monkeypatch):
+    # A child fixture verifies the parent path independently of the Slint renderer.
+    script = tmp_path / "pipe.py"
+    script.write_text(
+        "import json,os,sys\n"
+        "assert 'BANDORI_PLUGIN_COMPONENT_TOKEN' not in os.environ\n"
+        "print(json.dumps(dict(kind='ready',compact=True)),flush=True)\n"
+        "for line in sys.stdin.buffer:\n"
+        "    f=json.loads(line)\n"
+        "    if f['kind']=='shutdown': break\n"
+        "    if f['command']=='show':\n"
+        "        f.update(command='state',data=dict(visible=True,draft=True))\n"
+        "        print(json.dumps(f),flush=True)\n", encoding="utf-8")
+    services = QObject()
+    services.cfg = {}
+    services._overlays = {}
+    services.roles = {"a": {"instance": "pet"}}
+    services.screen_conditions_changed = Mock()
+    children = OwnedProcesses(services)
+    runtime = native_chat.RustChatRuntime(services, children)
+    monkeypatch.setattr(native_chat, "program_and_args", lambda *a, **kw: (sys.executable, [str(script)]))
+    monkeypatch.setenv("BANDORI_PLUGIN_COMPONENT_TOKEN", "not-a-real-secret")
+    proxy = runtime.overlay("a")
+    services._overlays["a"] = proxy
+    try:
+        proxy.position(10, 20, 100, 200)
+        proxy.show()
+        wait_until(lambda: proxy.draft)
+        assert proxy.screen_busy() and not proxy.screen_busy(protect_draft=False)
+    finally:
+        runtime.close()
+        wait_until(lambda: runtime.compact is None)
+    assert services._overlays == {}

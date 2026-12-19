@@ -5,6 +5,7 @@ import re
 import time
 import unicodedata
 from collections import deque
+from concurrent.futures import Future
 from datetime import timedelta
 from difflib import SequenceMatcher
 
@@ -165,6 +166,10 @@ class ScreenRoundMixin:
         if not self._screen or self._screen.get("cancel"):
             return
         self._screen["cancel"] = reason
+        receipt = self._screen.get("receipt")
+        if receipt is not None:
+            receipt.cancel()
+            return
         if self._screen_awareness_worker:
             self._status("cancelling")
             self._screen_awareness_worker.cancel()
@@ -330,6 +335,12 @@ class ScreenRoundMixin:
                 code, text = screen_text(worker.text)
                 if code == "generated":
                     code = self._present_screen(ctx, text)
+                    if isinstance(code, Future):
+                        # Rust confirms actual display via the UI-thread QProcess
+                        # pipe. Keep the round pending until that receipt arrives.
+                        ctx["receipt"] = code
+                        code.add_done_callback(lambda done: self._screen_receipt(ctx, text, done))
+                        return
             self._finish_screen(code)
         finally:
             delete_thread_when_stopped(worker)
@@ -356,14 +367,27 @@ class ScreenRoundMixin:
                     return code
         except Exception:
             return "presentation_failed"
-        recent.append(text)
+        self._accept_screen(ctx, text)
+        return code
+
+    def _screen_receipt(self, ctx, text, done):
+        if self._screen is not ctx:
+            return
+        code = ctx.get("cancel") or ("cancelled" if done.cancelled() else None)
+        if not code:
+            code = "presentation_failed" if done.exception() else done.result()
+        if code in ("presented", "history_failed"):
+            self._accept_screen(ctx, text)
+        self._finish_screen(code)
+
+    def _accept_screen(self, ctx, text):
+        self._recent[(ctx["user_key"], ctx["character"])].append(text)
         self._record_care_policy_success("screen_awareness", local_now())
         try:
             self._speak_tts_text(text, ctx["character"])
         except Exception:
             # Presentation already happened. Do not repeat it or drop its receipt.
             logging.getLogger(__name__).warning("Screen round %d: speech unavailable", ctx["request"])
-        return code
 
     def _finish_screen(self, code):
         self._screen_deadline.stop()

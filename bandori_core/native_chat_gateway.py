@@ -1,0 +1,300 @@
+"""Authenticated RPC adapters in the desktop process for one Rust chat generation.
+
+The existing TLS server owns credentials, pairing and device revocation. The
+plugin supervisor continues to check permissions. Only bounded, explicitly
+routed requests are sent to the native process over a private child pipe.
+"""
+from concurrent.futures import Future
+import logging
+import time
+
+from PySide6.QtCore import QEventLoop, QObject, QTimer, Signal, Slot
+
+from bandori_companion.companion_controller import CompanionController, CompanionProtocolError, PROTOCOL_VERSION
+from bandori_core.relationship_memory import user_key_from_config
+from plugin_system.bridge import PluginComponentBridge
+
+_SERVICES = {
+    "chat.info": "chat.read",
+    "chat.send": "chat.send",
+    "chat.message.local": "chat.write",
+    "chat.interrupt": "chat.control",
+}
+_REMOTE_METHODS = {
+    "state.get", "history.list", "history.messages", "chat.select", "chat.new",
+    "chat.send", "chat.stop",
+}
+_TIMEOUT_MS = 3500
+_MAX_PENDING = 64
+
+
+def _fail(future, code):
+    if not future.done():
+        future.set_exception(CompanionProtocolError(code))
+
+
+class Gateway(QObject):
+    request_received = Signal(object, object, object)
+    event_ready = Signal(str, object, object)
+    audio_ready = Signal(str, object)
+    client_count_changed = Signal(int)
+
+    def __init__(self, child, config):
+        super().__init__(child)
+        self.child = child
+        self.config = config
+        self.active_profile_key = user_key_from_config(config)
+        self.request_received.connect(self._android)
+        self.client_count_changed.connect(self._clients)
+        self.plugins = PluginComponentBridge("chat", self)
+        self.plugins.contributions_changed.connect(self._contributions)
+        self.plugins.connected_changed.connect(self._contributions)
+        self.server = None
+        self.port = None
+        self.closed = False
+        self.pending = {}
+        self.sequence = 0
+        self.buttons = {}
+        self._last_state = None
+        self._last_stream = ""
+        self._polling = False
+        self._timer = QTimer(self)
+        self._timer.setInterval(120)
+        self._timer.timeout.connect(self._sync_state)
+
+    def start(self):
+        for name, permission in _SERVICES.items():
+            self.plugins.register_service(name, lambda data, n=name: self._plugin_call(n, data),
+                                          permission=permission)
+        self.plugins.connect()
+        self.sync_settings()
+
+    def sync_settings(self):
+        if self.closed:
+            return
+        profile = user_key_from_config(self.config)
+        if self.active_profile_key != profile:
+            self.active_profile_key = profile
+            self._last_state = None
+            self._last_stream = ""
+            self.event_ready.emit("profile.changed", {"profileAvailable": False}, None)
+        enabled = bool(self.config.get("companion_enabled", False))
+        port = max(1024, min(65535, int(self.config.get("companion_port", 38474) or 38474)))
+        if self.server and (not enabled or port != self.port):
+            self._stop_server()
+        if self.server:
+            self.server.revalidate_clients()
+            self.event_ready.emit("capabilities.changed", self._capabilities(), None)
+        elif enabled:
+            from bandori_companion.companion_server import CompanionServer
+            from bandori_core.config_manager import ConfigManager
+            # The network thread must not reload or write the main UI's config snapshot.
+            self.server = CompanionServer(self, ConfigManager())
+            self.port = port
+            self.server.start()
+
+    def _stop_server(self):
+        if self.server:
+            server, self.server = self.server, None
+            self._timer.stop()
+            self.event_ready.disconnect(server.publish_event)
+            self.audio_ready.disconnect(server.publish_audio)
+            server.stop()
+
+    def close(self):
+        self.closed = True
+        self._timer.stop()
+        self.plugins.close()
+        for future in list(self.pending.values()):
+            _fail(future, "UNAVAILABLE")
+        self.pending.clear()
+        self._stop_server()
+
+    def _send(self, source, method, params):
+        future = Future()
+        if self.closed or len(self.pending) >= _MAX_PENDING:
+            _fail(future, "BUSY")
+            return future
+        self.sequence += 1
+        key = self.sequence
+        self.pending[key] = future
+        sent = self.child.post(kind="request", id=key, source=source, method=method,
+                               params=params, expires_ms=int(time.time() * 1000) + _TIMEOUT_MS)
+        if not sent:
+            self.pending.pop(key, None)
+            _fail(future, "UNAVAILABLE")
+        else:
+            QTimer.singleShot(_TIMEOUT_MS, self, lambda: self._timeout(key))
+        return future
+
+    def _timeout(self, key):
+        future = self.pending.pop(key, None)
+        if future is not None:
+            _fail(future, "TIMEOUT")
+
+    def _plugin_call(self, name, data):
+        if name not in _SERVICES:
+            raise ValueError("unknown chat service")
+        future = self._send("plugin", name, data if isinstance(data, dict) else {})
+        if not future.done():
+            loop = QEventLoop()
+            future.add_done_callback(lambda _: loop.quit())
+            loop.exec()
+        if not future.done():
+            raise RuntimeError("chat service disconnected")
+        return future.result()
+
+    def _contributions(self, *_):
+        if self.closed:
+            return
+        try:
+            items = self.plugins.contributions("ui", "chat_action") if self.plugins.available else []
+            self.buttons = {(str(i["plugin_id"]), str(i["id"])): i.get("spec", {}) for i in items}
+            self.child.post(kind="contributions", items=items, hooks=self.plugins.available)
+        except Exception:
+            logging.exception("Could not update managed chat actions")
+
+    def receive(self, msg):
+        if self.closed:
+            return
+        kind = msg.get("kind")
+        if kind == "response":
+            key = msg.get("id")
+            future = self.pending.pop(key, None) if type(key) is int else None
+            if future is not None and not future.done():
+                if msg.get("error"):
+                    _fail(future, str(msg["error"])[:100])
+                else:
+                    future.set_result(msg.get("result"))
+        elif kind in ("action", "before", "notify"):
+            # Keep QProcess readyRead non-reentrant during nested plugin RPC.
+            QTimer.singleShot(0, self, lambda: self._plugin_event(msg))
+
+    def _plugin_event(self, msg):
+        if self.closed:
+            return
+        kind = msg["kind"]
+        try:
+            if kind == "before" and isinstance(msg.get("payload"), dict):
+                result = self.plugins.dispatch_event("chat.message.before", msg["payload"])
+                self.child.post(kind="before_result", id=msg.get("id"), cancelled=bool(result.get("cancelled")),
+                                payload=result.get("payload", msg["payload"]))
+            elif kind == "action":
+                key = str(msg.get("plugin_id", "")), str(msg.get("component_id", ""))
+                if key not in self.buttons or not self.buttons[key].get("enabled", True):
+                    return
+                payload = {"plugin_id": key[0], "component_id": key[1], "character": msg.get("character", "")}
+                result = self.plugins.dispatch_event("chat.action.before", payload)
+                if not result.get("cancelled"):
+                    self.plugins.notify_event("chat.action", result.get("payload", payload))
+            elif kind == "notify" and msg.get("event") in {
+                "chat.message.sent", "chat.message.received", "llm.response.received",
+                "tts.audio.ready", "tts.playback.finished", "asr.result.received",
+            }:
+                self.plugins.notify_event(msg["event"], msg.get("payload"))
+        except Exception:
+            if kind == "before":
+                self.child.post(kind="before_result", id=msg.get("id"), cancelled=True)
+            logging.exception("Managed chat event failed")
+
+    def submit(self, client, request):
+        future = Future()
+        self.request_received.emit(client, request, future)
+        return future
+
+    def submit_hello(self, client):
+        return self.submit(client, {"method": "__session_hello__"})
+
+    def _capabilities(self):
+        caps = CompanionController._capabilities(self)
+        # Advertise only the remote features supported in this build.
+        caps.update(remoteChat="chat.send" in _REMOTE_METHODS and caps["remoteChat"],
+                    actions=False, memory=False, relationship=False, tts=False)
+        return caps
+
+    @Slot(object, object, object)
+    def _android(self, client, request, future):
+        if future.done():
+            return
+        if self.closed or not self.server:
+            _fail(future, "UNAVAILABLE")
+            return
+        method = request.get("method")
+        hello = method == "__session_hello__"
+        params = request.get("params", {})
+        if not isinstance(params, dict):
+            _fail(future, "INVALID_PARAMS")
+            return
+        if client.profile_key != self.active_profile_key:
+            if hello:
+                future.set_result(self._hello(False, CompanionController._unavailable_state()))
+            else:
+                _fail(future, "PROFILE_UNAVAILABLE")
+            return
+        if not hello and method not in _REMOTE_METHODS:
+            _fail(future, "METHOD_NOT_FOUND")
+            return
+        if method == "chat.send":
+            text = str(params.get("text", "") or "").strip()
+            if not text or len(text.encode("utf-8")) > 16 * 1024:
+                _fail(future, "INVALID_TEXT")
+                return
+            # Never forward a device-provided origin, attachment or tool list.
+            params = {"text": text}
+        forwarded = self._send(
+            "android:" + client.device_id, "state.get" if hello else method,
+            {**params, "_profile": client.profile_key},
+        )
+
+        def done(result):
+            if future.done():
+                return
+            if self.closed or client.profile_key != self.active_profile_key or not self.server:
+                _fail(future, "PROFILE_UNAVAILABLE")
+            elif result.exception():
+                future.set_exception(result.exception())
+            else:
+                future.set_result(self._hello(True, result.result()) if hello else result.result())
+
+        forwarded.add_done_callback(done)
+
+    def _hello(self, available, state):
+        return {"protocolVersion": PROTOCOL_VERSION, "profileAvailable": available,
+                "desktopInstanceId": self.server.config.get("companion_instance_id", ""),
+                "capabilities": self._capabilities(), "state": state}
+
+    @Slot(int)
+    def _clients(self, count):
+        if count and not self.closed and self.server:
+            self._timer.start()
+        else:
+            self._timer.stop()
+            self._last_state = None
+            self._last_stream = ""
+
+    def _sync_state(self):
+        if self._polling or not self.server:
+            return
+        profile = self.active_profile_key
+        self._polling = True
+        future = self._send("android:state", "state.get", {"_profile": profile})
+
+        def done(result):
+            self._polling = False
+            if (self.closed or result.exception() or profile != self.active_profile_key
+                    or not self._timer.isActive() or not isinstance(result.result(), dict)):
+                return
+            state = result.result()
+            stable = {k: v for k, v in state.items() if k != "streamingText"}
+            if stable != self._last_state:
+                self._last_state = stable
+                self.event_ready.emit("state.changed", state, None)
+            stream = state.get("streamingText", "")
+            if stream != self._last_stream:
+                self._last_stream = stream
+                self.event_ready.emit("generation.delta", {
+                    "conversationId": state.get("conversationId"), "text": stream,
+                    "isGenerating": state.get("isGenerating", False),
+                }, None)
+
+        future.add_done_callback(done)
