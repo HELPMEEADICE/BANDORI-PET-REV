@@ -32,7 +32,17 @@ impl Desktop {
                     &self.view.args.base_dir,
                 )?;
                 let changed = new.user_key() != self.view.svc.user_key();
+                let had_access = flag(&self.view.cfg, "computer_use_enabled");
+                if changed {
+                    // Revoke before any further fallible settings/asset loads.
+                    self.sender.invalidate();
+                    self.avatar_click = None;
+                }
                 self.view.load_settings()?;
+                if !changed && had_access != flag(&self.view.cfg, "computer_use_enabled") {
+                    // A send queued before enabling the feature has no grant.
+                    self.sender.invalidate();
+                }
                 self.view.svc = new;
                 self.settings();
                 if changed {
@@ -40,8 +50,10 @@ impl Desktop {
                     self.stop_audio();
                     self.companion = Default::default();
                     self.reply = None;
+                    self.sender.computer.replace(None);
                     self.partial = None;
                     self.submitted = None;
+                    self.remote = false;
                     self.ui.set_busy(false);
                     self.dismiss();
                     self.files.clear();

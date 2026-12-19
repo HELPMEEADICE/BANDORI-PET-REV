@@ -140,6 +140,56 @@ fn exercise(mut app: Desktop, first: Conversation, dir: &Path) -> Result {
         "configuration error must retain input"
     );
     crate::compact::exercise_compact(&app.view, &mut app.host)?;
-    ui.hide().map_err(|e| e.to_string())?;
+    exercise_editor_lifetime(&mut app)?;
+    Ok(())
+}
+
+fn exercise_editor_lifetime(app: &mut Desktop) -> Result {
+    // This fixture has no model endpoint. No network or input device is used.
+    let mut cfg = app.view.cfg.clone();
+    cfg["computer_use_enabled"] = json!(true);
+    cfg["companion_enabled"] = json!(true);
+    std::fs::write(&app.view.args.config, cfg.to_string()).unwrap();
+    app.event(Event::Settings)?;
+    let draft = || Draft {
+        body: "test".into(),
+        ..Default::default()
+    };
+
+    // A close from Slint must revoke access immediately, before poll drains
+    // any further host events. The companion process stays alive.
+    app.send(draft(), true)?;
+    let local = app.reply.as_ref().unwrap().0.clone();
+    app.ui.invoke_action("close".into(), 0, "".into());
+    assert!(local.is_cancelled());
+    app.poll()?;
+    assert!(!app.visible);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while app.reply.is_some() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+        app.poll()?;
+    }
+    app.idle()?;
+    app.show()?;
+
+    // A queued send for the old profile cannot replace the active user's
+    // input, and an in-flight local token must also be revoked on switch.
+    app.send(draft(), true)?;
+    let previous = app.reply.as_ref().unwrap().0.clone();
+    app.ui.invoke_action("send".into(), 0, "stale".into());
+    cfg["user_name"] = json!("other");
+    std::fs::write(&app.view.args.config, cfg.to_string()).unwrap();
+    app.event(Event::Settings)?;
+    assert!(previous.is_cancelled());
+    app.poll()?;
+    assert!(app.reply.is_none() && app.ui.get_draft().is_empty());
+
+    // A device-originated request does not inherit the old editor token.
+    let remote = app.view.svc.send_remote(&app.active, "device".into());
+    let token = remote.0.clone();
+    app.start(remote, None, true);
+    app.close(false)?;
+    assert!(!app.visible && !token.is_cancelled());
+    app.stop();
     Ok(())
 }

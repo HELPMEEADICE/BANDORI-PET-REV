@@ -7,7 +7,14 @@ fn local_submission(
     text: &str,
     files: &[serde_json::Value],
 ) -> bool {
-    from_editor && text == draft.body.trim() && files == draft.attachments
+    // Automatic group chat is not an editor-authorized computer request,
+    // even though the user starts it through this same text field.
+    let auto = files.is_empty()
+        && text
+            .strip_prefix(['@', '/'])
+            .and_then(|rest| rest.split_whitespace().next())
+            .is_some_and(|word| word.eq_ignore_ascii_case("auto") || word == "自动");
+    from_editor && !auto && text == draft.body.trim() && files == draft.attachments
 }
 
 impl Desktop {
@@ -40,6 +47,12 @@ impl Desktop {
     }
     fn read_aloud(&self) -> bool {
         flag(&self.view.cfg, "tts_enabled")
+            && !self
+                .sender
+                .computer
+                .borrow()
+                .as_ref()
+                .is_some_and(CancelToken::is_cancelled)
             && !self.ui.get_recording()
             && (!self.remote || self.view.cfg["companion_tts_routing"] == "both")
     }
@@ -68,6 +81,7 @@ impl Desktop {
         }
     }
     pub(super) fn start(&mut self, job: Job<ReplyEvent>, submitted: Option<Draft>, remote: bool) {
+        self.sender.computer.replace(None);
         self.stop_audio();
         self.ui.set_suggestions(model(vec![]));
         self.submitted = submitted;
@@ -80,7 +94,7 @@ impl Desktop {
             .set_status(self.view.tr("streaming_response_with_stop").into());
     }
     pub(super) fn send(&mut self, draft: Draft, from_editor: bool) -> Result {
-        if draft.empty() {
+        if draft.empty() || (from_editor && !self.visible) {
             return Ok(());
         }
         if self.reply.is_some()
@@ -134,12 +148,19 @@ impl Desktop {
         // Only a draft submitted here by the user can expose local computer tools.
         // Re-check after plugins have had a chance to change the outgoing payload.
         let service = self.desktop_service();
-        let job = if local_submission(&draft, from_editor, &text, &files) {
+        // If the setting is off, use the ordinary desktop path. A later
+        // settings change must not elevate an already submitted request.
+        let computer = local_submission(&draft, from_editor, &text, &files)
+            && flag(&self.view.cfg, "computer_use_enabled")
+            && flag(&service.settings()?, "computer_use_enabled");
+        let job = if computer {
             service.send_local(&self.active, text, files)
         } else {
             service.send(&self.active, text, files)
         };
+        let token = computer.then(|| job.0.clone());
         self.start(job, from_editor.then_some(draft), false);
+        self.sender.computer.replace(token);
         Ok(())
     }
     fn acknowledged(&mut self) {
@@ -282,6 +303,7 @@ impl Desktop {
                 self.clear_partial();
                 self.calls = None;
                 self.reply = None;
+                self.sender.computer.replace(None);
                 self.submitted = None;
                 self.remote = false;
                 self.ui.set_busy(false);
@@ -358,4 +380,11 @@ fn local_tools_require_unmodified_editor_input() {
         "local request",
         &[json!({"name":"b"})]
     ));
+    for command in ["@auto topic", "/AUTO on", "@自动 主题"] {
+        let automatic = Draft {
+            body: command.into(),
+            ..Default::default()
+        };
+        assert!(!local_submission(&automatic, true, command, &[]));
+    }
 }

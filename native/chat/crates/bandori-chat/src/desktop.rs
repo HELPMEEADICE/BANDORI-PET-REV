@@ -22,6 +22,7 @@ use chat_ui::{
 };
 use serde_json::{json, Value};
 use std::{
+    cell::{Cell, RefCell},
     path::Path,
     rc::Rc,
     sync::mpsc::{self, Receiver},
@@ -41,12 +42,56 @@ use dialogs::Dialog;
 type Input = (String, i32, String);
 type Job<T> = (CancelToken, Receiver<T>);
 
+// Host events are processed before queued Slint actions. Stamp each action
+// when it is emitted, so changing the target or reopening the editor cannot
+// deliver the previous window's draft or a stale message index.
+struct WindowInputs {
+    tx: mpsc::Sender<(u64, Input)>,
+    generation: Cell<u64>,
+    computer: RefCell<Option<CancelToken>>,
+}
+
+impl WindowInputs {
+    fn channel() -> (Rc<Self>, Receiver<(u64, Input)>) {
+        let (tx, rx) = mpsc::channel();
+        (
+            Rc::new(Self {
+                tx,
+                generation: Cell::default(),
+                computer: RefCell::default(),
+            }),
+            rx,
+        )
+    }
+
+    fn send(&self, action: Input) -> std::result::Result<(), mpsc::SendError<(u64, Input)>> {
+        // Cancel immediately from either close callback, even if saving
+        // geometry or draining the host queue takes a while.
+        if action.0 == "close" {
+            self.invalidate();
+        }
+        self.tx.send((self.generation.get(), action))
+    }
+
+    fn invalidate(&self) {
+        self.generation.set(self.generation.get().wrapping_add(1));
+        if let Some(token) = self.computer.borrow().as_ref() {
+            token.cancel();
+        }
+    }
+
+    fn accepts(&self, generation: u64, kind: &str, visible: bool) -> bool {
+        matches!(kind, "close" | "focus" | "theme")
+            || (visible && self.generation.get() == generation)
+    }
+}
+
 pub struct Desktop {
     ui: ChatWindow,
     view: ViewData,
     host: Host,
-    inputs: Receiver<Input>,
-    sender: mpsc::Sender<Input>,
+    inputs: Receiver<(u64, Input)>,
+    sender: Rc<WindowInputs>,
     cursor: Rc<std::cell::Cell<(i32, i32)>>,
     popup: Option<chat_ui::PopupSurface>,
     popup_generation: i32,
@@ -107,7 +152,7 @@ impl Desktop {
         chat_ui::install_chat(&ui);
         let rows = Rc::new(VecModel::default());
         ui.set_messages(rows.clone().into());
-        let (tx, inputs) = mpsc::channel::<Input>();
+        let (tx, inputs) = WindowInputs::channel();
         let weak = ui.as_weak();
         let output = tx.clone();
         ui.on_action(move |kind, i, text| {
@@ -256,6 +301,7 @@ impl Desktop {
             }
             self.ui.window().set_size(*size);
             self.ui.show().map_err(|e| e.to_string())?;
+            self.sender.invalidate();
             self.visible = true;
             self.theme();
             if let (Some(x), Some(y)) =
@@ -292,6 +338,11 @@ impl Desktop {
         Ok(())
     }
     fn close(&mut self, force: bool) -> Result {
+        self.sender.invalidate();
+        if self.sender.computer.borrow().is_some() {
+            self.stop_audio();
+        }
+        self.avatar_click = None;
         if let Some((_, origin)) = self.shake.take() {
             self.ui.window().set_position(origin)
         }
@@ -421,6 +472,8 @@ impl Desktop {
     fn switch(&mut self, c: Conversation) -> Result {
         self.idle()?;
         let messages = self.view.svc.history(&c, None, PAGE_SIZE)?;
+        self.sender.invalidate();
+        self.avatar_click = None;
         self.dismiss();
         self.stop_audio();
         self.drafts.save(target(&self.active), self.draft());
@@ -530,7 +583,10 @@ impl Desktop {
                 self.ui.set_status(e.into());
             }
         }
-        while let Ok((kind, i, text)) = self.inputs.try_recv() {
+        while let Ok((generation, (kind, i, text))) = self.inputs.try_recv() {
+            if !self.sender.accepts(generation, &kind, self.visible) {
+                continue;
+            }
             if let Err(e) = self.action(&kind, i, &text) {
                 self.ui.set_status(e.into())
             }
@@ -569,5 +625,41 @@ impl Desktop {
             ])
         ))?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod input_tests {
+    use super::*;
+
+    #[test]
+    fn queued_actions_do_not_cross_conversations_or_profiles() {
+        let (editor, queue) = WindowInputs::channel();
+        for kind in ["send", "drop", "edit-commit", "stop"] {
+            editor.send((kind.into(), 0, "old".into())).unwrap();
+        }
+        editor.invalidate();
+        for (generation, (kind, _, _)) in queue.try_iter() {
+            assert!(!editor.accepts(generation, &kind, true));
+        }
+        editor.send(("send".into(), 0, "current".into())).unwrap();
+        let (generation, (kind, _, _)) = queue.try_recv().unwrap();
+        assert!(editor.accepts(generation, &kind, true));
+        assert!(!editor.accepts(generation, &kind, false));
+    }
+
+    #[test]
+    fn close_invalidates_an_earlier_submit_before_the_next_poll() {
+        let (editor, queue) = WindowInputs::channel();
+        editor.send(("send".into(), 0, "old".into())).unwrap();
+        editor.send(("close".into(), 0, String::new())).unwrap();
+        let (old, (kind, _, _)) = queue.try_recv().unwrap();
+        assert!(!editor.accepts(old, &kind, true));
+        let (current, (kind, _, _)) = queue.try_recv().unwrap();
+        assert!(editor.accepts(current, &kind, false));
+        editor.send(("send".into(), 0, "hidden".into())).unwrap();
+        editor.invalidate();
+        let (hidden, (kind, _, _)) = queue.try_recv().unwrap();
+        assert!(!editor.accepts(hidden, &kind, true));
     }
 }
