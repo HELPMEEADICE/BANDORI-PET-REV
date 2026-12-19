@@ -1,0 +1,206 @@
+import { Label, Palette, ListEntry } from "common.slint";
+
+export component MenuPanel inherits Rectangle {
+    background: Palette.dark ? #1b1f29 : #fff;
+    border-width: 1px; border-radius: 10px;
+    border-color: Palette.dark ? #303849 : #d8deea;
+    TouchArea {}
+}
+
+component Glyph inherits Path {
+    in property <string> icon;
+    width: 16px; height: self.width;
+    viewbox-width: 16; viewbox-height: 16;
+    stroke: Palette.icon; stroke-width: icon == "check" ? 1.5px : 1px;
+    commands: icon == "add" ? "M1 8H15M8 1V15"
+        : icon == "check" ? "M1 8L6 13L15 3"
+        : icon == "edit" ? "M1 15L2 11L12 1Q13 0 14 1L15 2Q16 3 15 4L5 14ZM10 3L13 6"
+        : icon == "photo" ? "M3 0.5H13Q15.5 0.5 15.5 3V13Q15.5 15.5 13 15.5H3Q0.5 15.5 0.5 13V3Q0.5 0.5 3 0.5ZM1 14L7 8Q8 7 9 8L15 14M10 4.5a1.2 1.2 0 1 0 2.4 0a1.2 1.2 0 1 0 -2.4 0"
+        : icon == "history" ? "M1 0V5H6M1 5A7.5 7.5 0 1 1 0.5 8M8 3V8H12"
+        : icon == "reset" ? "M7 2L1 8L7 14M1 8H14"
+        : icon == "delete" ? "M0 3H16M5 3L6 1H10L11 3M2 3L3 15H13L14 3M6 6V12M10 6V12"
+        : "";
+}
+
+component MenuRow inherits Rectangle {
+    in property <string> icon;
+    in property <string> title;
+    in property <bool> active: true;
+    in property <bool> submenu;
+    in property <length> text-size: 13px;
+    callback clicked();
+    height: 34px; border-radius: 6px;
+    background: hit.has-hover && root.active ? (Palette.dark ? #372432 : #fff0f5) : transparent;
+    Glyph { x: 0px; y: 9px; icon: root.icon; opacity: root.active ? 1 : 0.6; }
+    Label {
+        x: 32px; width: parent.width - 50px; text: root.title; font-size: root.text-size;
+        overflow: elide; color: root.active ? Palette.ink : (Palette.dark ? #9aa5bd : Palette.muted);
+    }
+    if root.submenu: Path {
+        width: 6px; height: 12px; x: parent.width - 9px; y: 11px;
+        fill: Palette.ink; viewbox-width: 6; viewbox-height: 12; commands: "M0 0L6 6L0 12Z";
+    }
+    hit := TouchArea { enabled: root.active; mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+component Rule inherits Rectangle {
+    x: 13px; height: 1px;
+    background: Palette.dark ? #303849 : #d8deea;
+}
+
+export component PickerMenu inherits MenuPanel {
+    in property <string> heading;
+    in property <[ListEntry]> rows;
+    in property <string> confirm;
+    callback choice(int);
+    callback submitted();
+    width: 222px; height: 92px + min(360px, column.preferred-height);
+    Label {
+        x: 13px; y: 11px; width: parent.width - 26px; height: 17px;
+        text: root.heading; font-weight: 700; font-size: 13px; overflow: elide;
+    }
+    scroll := Flickable {
+        x: 13px; y: 36px; width: parent.width - 26px; height: parent.height - 92px;
+        content-width: self.width; content-height: max(self.height, column.preferred-height);
+        column := VerticalLayout {
+            x: 0px; y: 0px; width: scroll.width; height: self.preferred-height; spacing: 2px;
+            for item[i] in root.rows: Rectangle {
+                // The first member of each band carries its label in badge.
+                // Keeping the label in this item preserves the caller's indices.
+                height: item.badge == "" ? 31px : 56px;
+                if item.badge != "": Label {
+                    x: 11px; y: 6px; width: parent.width - 19px; height: 15px;
+                    text: item.badge; font-size: 11px; font-weight: 700; color: Palette.muted; overflow: elide;
+                }
+                Rectangle {
+                    x: 0px; y: parent.height - self.height; width: parent.width; height: 31px;
+                    border-radius: 7px;
+                    background: item.selected || touch.has-hover ? (Palette.dark ? #252c3a : #f3f7ff) : transparent;
+                    Rectangle {
+                        x: 8px; y: 7px; width: 16px; height: 16px;
+                        background: white; border-color: #333; border-width: 1px;
+                        if item.selected: Glyph { icon: "check"; x: 2px; y: 2px; width: 12px; stroke: #333; }
+                    }
+                    Label { x: 30px; width: parent.width - 38px; font-size: 13px; text: item.title; overflow: elide; }
+                    touch := TouchArea { mouse-cursor: pointer; clicked => { root.choice(i); } }
+                }
+            }
+        }
+    }
+    if scroll.content-height > scroll.height: Rectangle {
+        x: parent.width - 17px; width: 4px; border-radius: 2px;
+        height: scroll.height * (scroll.height / scroll.content-height);
+        y: scroll.y - scroll.content-y * (scroll.height / scroll.content-height);
+        background: Palette.muted.transparentize(48%);
+    }
+    Rectangle {
+        x: 13px; y: parent.height - 48px; height: 35px;
+        width: min(parent.width - 26px, max(101px, caption.preferred-width + 46px));
+        border-radius: 8px;
+        background: root.confirm == "" ? Palette.chrome : hit.pressed ? Palette.accent.darker(18%)
+            : hit.has-hover ? Palette.accent.brighter(12%) : Palette.accent;
+        Glyph { x: 14px; y: 9px; icon: "add"; }
+        caption := Label {
+            x: 32px; width: parent.width - 40px; text: root.confirm; overflow: elide;
+            color: white; font-size: 12px; font-weight: 700;
+        }
+        hit := TouchArea { enabled: root.confirm != ""; mouse-cursor: pointer; clicked => { root.submitted(); } }
+    }
+}
+
+export component SidebarMenu inherits MenuPanel {
+    in property <[ListEntry]> rows;
+    in property <string> change-submenu;
+    callback choice(int);
+    border-radius: 8px;
+    width: 222px; height: 14px + root.rows.length * 34px + (root.rows.length > 1 ? 9px : 0px);
+    if root.rows.length > 1: Rule {
+        x: 9px; width: parent.width - 19px; y: parent.height - 47px;
+        background: Palette.dark ? #12151b : #aaa;
+    }
+    for item[i] in root.rows: MenuRow {
+        x: 7px; y: 7px + 34px * i + (i > 0 && i == root.rows.length - 1 ? 9px : 0px);
+        width: root.width - 14px; title: item.title; text-size: 12px;
+        submenu: (i == 1 || i == 2) && root.rows.length > 1 && root.rows[1].title == root.change-submenu;
+        icon: i == 0 ? "edit" : i == 1 ? "photo" : i == 2 ? "reset" : i == root.rows.length - 1 ? "delete" : "";
+        clicked => { root.choice(i); }
+    }
+}
+
+export component HistoryMenu inherits MenuPanel {
+    in property <[ListEntry]> rows;
+    in property <string> title;
+    in property <string> empty-label;
+    callback choice(int);
+    callback remove(int);
+    // The actions precede conversation entries in the public choices model.
+    // Keep their original indices even when the rows are visually reordered.
+    private property <int> count: max(0, root.rows.length - 4);
+    in property <length> max-panel-height;
+    height: min(root.max-panel-height, 209px + (count > 10 ? 424px : max(1, count) * 48px));
+    for item[i] in root.rows: Rectangle {
+        x: 9px; y: i == 3 ? root.height - 44px : 9px + 35px * i;
+        width: root.width - 18px; height: 34px; visible: i < 4;
+        if i == 0 || i == 1 || i == 3: MenuRow {
+            x: 0px; y: 0px; width: parent.width;
+            title: item.title; icon: i == 0 ? "photo" : i == 1 ? "reset" : "add";
+            active: i != 1 || item.enabled;
+            clicked => { root.choice(i); }
+        }
+        if i == 2: Rectangle {
+            x: 0px; y: 17px; height: 34px; width: parent.width;
+            MenuRow { x: 0px; width: parent.width; icon: "history"; title: root.title; active: false; }
+            // The Rust menu exposes Rename as an additional action in this row.
+            Rectangle {
+                width: min(160px, parent.width / 2); x: parent.width - self.width;
+                y: 0px; height: 34px;
+                if hover.has-hover: Label {
+                    text: item.title; horizontal-alignment: right; color: Palette.accent; overflow: elide;
+                }
+                hover := TouchArea { mouse-cursor: pointer; clicked => { root.choice(i); } }
+            }
+        }
+    }
+    Rule { width: parent.width - 26px; y: 87px; }
+    Rule { width: parent.width - 26px; y: 139px; }
+    Rule { width: parent.width - 26px; y: parent.height - 53px; }
+    if root.count == 0: Label {
+        x: 41px; y: 148px; width: parent.width - 54px; height: 48px;
+        text: root.empty-label; color: Palette.muted;
+    }
+    scroll := Flickable {
+        x: 9px; y: 148px; width: parent.width - 18px; height: parent.height - 209px;
+        content-width: self.width; content-height: max(self.height, root.count * 48px);
+        for item[i] in root.rows: Rectangle {
+            x: 0px; y: (i - 4) * 48px; width: scroll.width; height: 48px; visible: i >= 4;
+            Rectangle {
+                x: 1px; y: 2px; width: parent.width - 2px; height: 44px; border-radius: 8px;
+                background: item.selected ? (hit.has-hover ? (Palette.dark ? #26324c : #e4eefc)
+                    : (Palette.dark ? #1f2940 : #edf4ff)) : hit.has-hover ? Palette.hover : transparent;
+            }
+            if item.selected: Rectangle { x: 1px; y: 12px; width: 3px; height: 24px; border-radius: 1px; background: Palette.accent; }
+            Rectangle {
+                x: 10px; y: 11px; width: 26px; height: 26px; border-radius: 13px;
+                background: item.selected ? Palette.accent : Palette.dark ? #252c3b : #eef3fb;
+                Glyph { x: 5px; y: 5px; icon: item.selected ? "check" : "history"; }
+            }
+            Label {
+                x: 46px; y: 6px; width: parent.width - 86px; height: 36px;
+                font-size: 13px; text: item.detail == "" ? item.title : item.detail + "  " + item.title; overflow: elide;
+            }
+            hit := TouchArea { mouse-cursor: pointer; clicked => { root.choice(i); } }
+            if item.badge != "": Rectangle {
+                x: parent.width - 30px; y: 10px; width: 28px; height: 28px; border-radius: 14px;
+                background: trash.has-hover ? (Palette.dark ? #3a2630 : #fde7e9) : transparent;
+                Glyph { x: 6px; y: 6px; width: 15px; icon: "delete"; }
+                trash := TouchArea { mouse-cursor: pointer; clicked => { root.remove(i); } }
+            }
+        }
+    }
+    if scroll.content-height > scroll.height: Rectangle {
+        x: parent.width - 7px; width: 4px; border-radius: 2px;
+        height: scroll.height * (scroll.height / scroll.content-height);
+        y: scroll.y - scroll.content-y * (scroll.height / scroll.content-height);
+        background: Palette.muted.transparentize(48%);
+    }
+}
