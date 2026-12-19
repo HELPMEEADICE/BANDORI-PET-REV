@@ -27,6 +27,7 @@ export struct TextSpec {
 }
 export global TextPaint {
     pure callback raster(TextSpec) -> image;
+    pure callback selection(TextSpec, color) -> image;
 }
 export component Label inherits Text {
     // Keep Slint's text item for sizing, accessibility and complex-script fallback.

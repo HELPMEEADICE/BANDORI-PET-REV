@@ -87,6 +87,11 @@ fn frame(style: Frame) -> Image {
     {
         return Image::default();
     }
+    // Slint computes shifts in logical f32 coordinates. Snap the edges
+    // to the same 26.6 grid as the path renderer before rounding the far
+    // boundary, to avoid losing the last row at half-pixel boundaries.
+    let grid = |v: f32| (v * 64.).round() / 64.;
+    let (width, height, dx, dy) = (grid(width), grid(height), grid(dx), grid(dy));
     let radius = (radius + if centered { pen / 2. } else { 0. }).clamp(0., width.min(height) / 2.);
     let w = (width + dx).round().max(1.) as u32;
     let h = (height + dy).round().max(1.) as u32;
@@ -321,6 +326,31 @@ mod tests {
         assert_eq!(coverage(0., 0., 10., 1.25), 0.);
         assert_eq!(coverage(24., 16., 10., 1.25), 1.);
         assert!(coverage(4., 1., 10., 0.) > coverage(4., 1., 10., 0.75));
+    }
+
+    #[test]
+    fn fractional_frame_includes_the_last_half_covered_pixel() {
+        let fill = Color::from_rgb_u8(255, 255, 255);
+        let edge = Color::from_rgb_u8(225, 225, 225);
+        let rendered = frame(Frame {
+            width: 80.25,
+            height: 35.25 + f32::EPSILON * 64.,
+            dx: 0.25,
+            dy: 0.25 - f32::EPSILON * 128.,
+            radius: 6.,
+            pen: 1.25,
+            fill,
+            edge,
+            top: edge,
+            bottom: Color::from_rgb_u8(150, 150, 150),
+            centered: false,
+            footer: false,
+        });
+        assert_eq!(rendered.size().width, 81);
+        assert_eq!(rendered.size().height, 36);
+        let pixels = rendered.to_rgba8_premultiplied().unwrap();
+        let alpha = pixels.as_slice()[35 * 81 + 40].a;
+        assert!(alpha > 0 && alpha < 255);
     }
 
     #[test]

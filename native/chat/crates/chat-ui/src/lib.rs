@@ -18,7 +18,10 @@ fn install_text(paint: TextPaint<'_>) {
     #[cfg(windows)]
     text::install(paint);
     #[cfg(not(windows))]
-    paint.on_raster(|_| slint::Image::default());
+    {
+        paint.on_raster(|_| slint::Image::default());
+        paint.on_selection(|_, _| slint::Image::default());
+    }
 }
 
 pub fn install_chat(window: &ChatWindow) {

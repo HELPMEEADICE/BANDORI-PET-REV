@@ -1,4 +1,4 @@
-import { Label, Palette } from "common.slint";
+import { Label, Palette, TextPaint } from "common.slint";
 import { Marker } from "landmark.slint";
 import { DialogPaint, DialogFrame } from "dialog-paint.slint";
 
@@ -20,7 +20,9 @@ component DialogButton inherits Rectangle {
     }
     Label {
         // Fluent buttons reserve 5px top and 6px bottom padding plus the outline.
-        x: 13px; y: 6px - root.panel-offset;
+        // Constrain the caption to the top padding when the offscreen
+        // panel is translated upwards by a fractional shadow offset.
+        x: 13px; y: 6px - max(0px, root.panel-offset);
         // Centre on the nearest whole pixel of the available client width.
         width: floor(round((parent.width - 26px) / 1phx) / 2) * 2phx; height: parent.height - 13px;
         text: root.caption; font-size: 14px; horizontal-alignment: center;
@@ -94,6 +96,21 @@ export component EditorDialog inherits Rectangle {
             // Before the first edit, use the same text rasterizer as the
             // dialog labels. Keep Slint in control of the caret, IME and selection.
             private property <bool> resting: root.multiline && !self.highlight && field.preedit-text == "";
+            private property <color> selection-color: Palette.dark ? #ff79a1 : #ef0053;
+            // Retain the fractional origin and a pixel of glyph overhang on
+            // both sides. The TextInput still owns the real select-all state.
+            private property <float> line-x: round(view.absolute-position.x / 1phx * 64) / 64;
+            private property <float> line-y: round(view.absolute-position.y / 1phx * 64) / 64;
+            private property <image> selection-layer: !root.multiline && root.value != ""
+                && !editor.engaged && field.has-focus && field.preedit-text == "" ?
+                TextPaint.selection({
+                    value: root.value, ink: black, paper: Palette.dark ? #373737 : white,
+                    size: field.font-size / 1px, scale: 1px / 1phx, weight: field.font-weight,
+                    w: round(view.width / 1phx) + 2, h: round(view.height / 1phx),
+                    dx: 1 + editor.line-x - floor(editor.line-x), dy: editor.line-y - floor(editor.line-y),
+                    align: 0, top: false, elide: false, multiline: false,
+                }, editor.selection-color) : @image-url("");
+            private property <bool> native-selection: editor.selection-layer.width > 0;
             DialogFrame {
                 frame-width: parent.width; frame-height: parent.height;
                 radius: root.multiline ? 8px : 5px;
@@ -107,6 +124,12 @@ export component EditorDialog inherits Rectangle {
                 x: 2px; width: parent.width - 4px; height: 2px;
                 y: parent.height - self.height; border-radius: 1px;
                 background: Palette.accent;
+            }
+            if editor.native-selection: Image {
+                x: view.x + (floor(editor.line-x) - editor.line-x - 1) * 1phx;
+                y: view.y + (floor(editor.line-y) - editor.line-y) * 1phx;
+                source: editor.selection-layer; image-rendering: pixelated;
+                width: self.source.width * 1phx; height: self.source.height * 1phx;
             }
             view := Flickable {
                 x: 13px; y: root.multiline ? 13px : 1px;
@@ -124,12 +147,13 @@ export component EditorDialog inherits Rectangle {
                     field := TextInput {
                         x: 0px; y: 0px; width: view.width; height: view.content-height;
                         text <=> root.value;
-                        color: editor.resting ? transparent : root.multiline ? Palette.ink : Palette.dark ? white : black;
+                        color: editor.resting || editor.native-selection ? transparent
+                            : root.multiline ? Palette.ink : Palette.dark ? white : black;
                         font-size: root.multiline ? 12px : 14px;
                         single-line: !root.multiline; wrap: root.multiline ? word-wrap : no-wrap;
                         vertical-alignment: root.multiline ? top : center;
-                        selection-background-color: Palette.dark ? #ff79a1 : #ef0053;
-                        selection-foreground-color: black;
+                        selection-background-color: editor.native-selection ? transparent : editor.selection-color;
+                        selection-foreground-color: editor.native-selection ? transparent : black;
                         page-height: view.height;
                         init => {
                             self.focus();

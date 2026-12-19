@@ -1,8 +1,8 @@
 //! DirectWrite text for the Win32 host. Slint still owns layout, accessibility,
 //! input, and shaping for strings outside the simple Latin/Han run model.
 use crate::{TextPaint, TextSpec};
-use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
-use std::{cell::RefCell, collections::HashMap, mem::ManuallyDrop};
+use slint::{Color, Image, Rgba8Pixel, SharedPixelBuffer};
+use std::{cell::RefCell, collections::HashMap, mem::ManuallyDrop, rc::Rc};
 use windows::core::PCWSTR;
 use windows::{
     core::{w, BOOL},
@@ -10,11 +10,18 @@ use windows::{
 };
 
 pub fn install(paint: TextPaint<'_>) {
-    let engine = Engine::new();
+    let engine = Engine::new().map(Rc::new);
+    let labels = engine.clone();
     paint.on_raster(move |spec| {
-        engine
+        labels
             .as_ref()
             .and_then(|e| e.render(&spec))
+            .unwrap_or_default()
+    });
+    paint.on_selection(move |spec, paper| {
+        engine
+            .as_ref()
+            .and_then(|e| e.draw(&spec, Some(paper)))
             .unwrap_or_default()
     });
 }
@@ -249,6 +256,10 @@ impl Engine {
     }
 
     fn render(&self, s: &TextSpec) -> Option<Image> {
+        self.draw(s, None)
+    }
+
+    fn draw(&self, s: &TextSpec, selection: Option<Color>) -> Option<Image> {
         if s.w <= 0
             || s.h <= 0
             || s.w.checked_mul(s.h)? > 2_000_000
@@ -384,6 +395,46 @@ impl Engine {
                     * 0.5
             };
         let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(s.w as u32, s.h as u32);
+        if let Some(highlight) = selection {
+            // A newly opened line edit selects its entire value. Use the
+            // advances after shaping, including spaces and pair adjustments.
+            // Defer scrolling, partial selections and composition to Slint.
+            if lines.len() != 1 || s.elide || s.multiline || highlight.alpha() != 255 {
+                return None;
+            }
+            let width = lines[0].1;
+            let logical_height = (s.h as f32 / s.scale).round();
+            let leading = ((logical_height - line_height) * 0.5).floor();
+            let right = width * s.scale + s.dx;
+            if leading < 0. || width <= 0. || right > s.w as f32 - 1. {
+                return None;
+            }
+            y = leading + ascent;
+            // Round endpoints, not the extent: half a physical pixel at
+            // either edge can change the rounded width or height by one.
+            let bound = |v: f32, limit: i32| v.round().clamp(0., limit as f32) as usize;
+            let x0 = bound(s.dx, s.w);
+            let x1 = bound(right, s.w);
+            let y0 = bound(leading * s.scale + s.dy, s.h);
+            let y1 = bound((leading + line_height) * s.scale + s.dy, s.h);
+            if x1 <= x0 || y1 <= y0 {
+                return None;
+            }
+            let pixel = Rgba8Pixel {
+                r: highlight.red(),
+                g: highlight.green(),
+                b: highlight.blue(),
+                a: 255,
+            };
+            for row in buf
+                .make_mut_slice()
+                .chunks_exact_mut(s.w as usize)
+                .take(y1)
+                .skip(y0)
+            {
+                row[x0..x1].fill(pixel);
+            }
+        }
         let palette = blends(s);
         let dst = buf.make_mut_bytes();
         for (row, width) in lines {
@@ -527,6 +578,29 @@ mod tests {
             assert_eq!(ramp[255], [31, 35, 40][i]);
             assert!(ramp.windows(2).all(|w| w[0] >= w[1]));
         }
+    }
+
+    #[test]
+    fn initial_selection_includes_spaces_but_defers_scrolling_and_complex_text() {
+        let Some(engine) = Engine::new() else {
+            return;
+        };
+        let mut spec = sample();
+        spec.value = "    ".into();
+        spec.dx = 1.5;
+        spec.dy = 0.5;
+        let highlight = Color::from_rgb_u8(92, 27, 177);
+        let selected = engine.draw(&spec, Some(highlight)).unwrap();
+        let pixels = selected.to_rgba8().unwrap();
+        let row = &pixels.as_slice()[16 * 120..17 * 120];
+        assert_eq!(row[1].a, 0);
+        assert_eq!(row[2].r, highlight.red());
+        assert_eq!(row[2].a, 255);
+        assert_eq!(row[119].a, 0);
+        spec.value = "An input that must scroll horizontally".into();
+        assert!(engine.draw(&spec, Some(highlight)).is_none());
+        spec.value = "👩‍💻".into();
+        assert!(engine.draw(&spec, Some(highlight)).is_none());
     }
 
     #[test]
