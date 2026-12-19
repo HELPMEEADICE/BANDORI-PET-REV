@@ -79,6 +79,9 @@ fn frame(style: Frame) -> Image {
     } = style;
     if !(1. ..=16384.).contains(&width)
         || !(1. ..=16384.).contains(&height)
+        || !(-0.5..=0.5).contains(&dx)
+        || !(-0.5..=0.5).contains(&dy)
+        || !radius.is_finite()
         || width * height > 16_777_216.
         || !(0.5..=16.).contains(&pen)
     {
@@ -172,18 +175,23 @@ fn frame(style: Frame) -> Image {
 const BLUR: usize = 60;
 const MASK: u32 = 76;
 const OPACITY: u32 = 50;
+const PRECISION: u32 = 12;
 
 fn smooth(line: &mut [u8], gain: i32) {
-    let mut state = 0;
     // The fixed point recurrence can stop up to one step (1/gain)
     // below a constant signal. Preserve that level through both passes.
-    let residual = ((1 << 12) - 1) / gain;
-    let mut apply = |sample: &mut u8| {
-        state += (gain * ((i32::from(*sample) << 10) - state)) >> 12;
-        *sample = ((state + residual) >> 10) as u8;
+    let residual = ((1 << PRECISION) - 1) / gain;
+    // Both ends are transparent. Start a new filter for each direction
+    // so residual colour from the first pass cannot bleed back at the edge.
+    let sweep = || {
+        let mut state = 0;
+        move |sample: &mut u8| {
+            state += (gain * ((i32::from(*sample) << PRECISION) - state)) >> PRECISION;
+            *sample = ((state + residual) >> PRECISION) as u8;
+        }
     };
-    line.iter_mut().for_each(&mut apply);
-    line.iter_mut().rev().skip(1).for_each(apply);
+    line.iter_mut().for_each(sweep());
+    line.iter_mut().rev().for_each(sweep());
 }
 
 fn mask(width: usize, height: usize, radius: f32, right: f32, bottom: f32) -> Vec<u8> {
@@ -211,7 +219,8 @@ fn mask(width: usize, height: usize, radius: f32, right: f32, bottom: f32) -> Ve
     }
     // The two-sided exponential kernel decays to two levels out of 255
     // across its radius. Keep the accumulator in fixed point to limit drift.
-    let gain = ((1. - (2.0f64 / 255.).powf(2. / BLUR as f64)) * 4096.).round() as i32;
+    let gain =
+        ((1. - (2.0f64 / 255.).powf(2. / BLUR as f64)) * f64::from(1 << PRECISION)).round() as i32;
     for row in mask.chunks_exact_mut(w) {
         smooth(row, gain);
     }
@@ -245,6 +254,7 @@ fn shadow(right: f32, bottom: f32, scale: f32) -> Image {
     let extent = |n: f32| n + (2 * BLUR) as f32;
     if !(1. ..=16384.).contains(&right)
         || !(1. ..=16384.).contains(&bottom)
+        || !(0.25..=16.).contains(&scale)
         || extent(right) * extent(bottom) > 16_777_216.
     {
         return Image::default();
@@ -253,7 +263,11 @@ fn shadow(right: f32, bottom: f32, scale: f32) -> Image {
     let dy = offset - offset.round();
     let (width, height) = (right.round() as usize, (bottom + dy).round() as usize);
     // An unmatched trailing row includes the fractional shadow offset.
-    let bottom = if height % 2 != 0 { bottom + dy } else { bottom };
+    let bottom = if height.is_multiple_of(2) {
+        bottom
+    } else {
+        bottom + dy
+    };
     let coverage = mask(width, height, 10. * scale, right, bottom);
     let (w, h) = (width + BLUR * 2, height + BLUR * 2);
     let stride = w.div_ceil(2);
@@ -297,6 +311,7 @@ mod tests {
         assert!(half.last().unwrap() > &240);
         assert!(half.windows(2).all(|p| p[1] >= p[0]));
         assert_eq!(shadow(0., 32., 1.).size().width, 0);
+        assert_eq!(shadow(42., 32., f32::NAN).size().height, 0);
         assert_eq!(shadow(315., 127., 1.5).size().height, 247);
     }
 

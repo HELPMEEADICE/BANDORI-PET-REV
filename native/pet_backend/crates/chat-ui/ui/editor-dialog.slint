@@ -5,6 +5,7 @@ import { DialogPaint, DialogFrame } from "dialog-paint.slint";
 component DialogButton inherits Rectangle {
     in property <bool> primary;
     in property <string> caption;
+    in property <length> panel-offset;
     callback clicked();
     height: 32px;
     private property <color> fill-color: primary ? (Palette.dark ? #ff79a1 : Palette.accent)
@@ -19,7 +20,9 @@ component DialogButton inherits Rectangle {
     }
     Label {
         // Fluent buttons reserve 5px top and 6px bottom padding plus the outline.
-        x: 13px; y: 6px; width: floor((parent.width - 26px) / 2px) * 2px; height: parent.height - 13px;
+        x: 13px; y: 6px - root.panel-offset;
+        // Centre on the nearest whole pixel of the available client width.
+        width: floor(round((parent.width - 26px) / 1phx) / 2) * 2phx; height: parent.height - 13px;
         text: root.caption; font-size: 14px; horizontal-alignment: center;
         ink: root.primary != Palette.dark ? white : black;
         paper: root.tint;
@@ -167,11 +170,11 @@ export component EditorDialog inherits Rectangle {
             }
             DialogButton {
                 x: 24px; y: 25px; width: (footer.width - 60px) / 2;
-                primary: true; caption: root.confirm; clicked => { root.submitted(); }
+                panel-offset: box.shift-y; primary: true; caption: root.confirm; clicked => { root.submitted(); }
             }
             DialogButton {
                 x: footer.width / 2 + 6px; y: 25px; width: (footer.width - 60px) / 2;
-                caption: root.cancel; clicked => { root.dismissed(); }
+                panel-offset: box.shift-y; caption: root.cancel; clicked => { root.dismissed(); }
             }
         }
     }
