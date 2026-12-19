@@ -36,8 +36,11 @@ python tools/chat_visual/capture.py --slint native/pet_backend/target/debug/exam
 
 ```powershell
 python tools/chat_visual/compare.py test-results/chat-visual/qt test-results/chat-visual/slint
+python tools/chat_visual/review.py test-results/chat-visual/qt test-results/chat-visual/slint test-results/chat-visual/diff/report.json
 python tools/chat_visual/compare.py test-results/chat-visual/qt/100-light/messages.png test-results/chat-visual/slint/100-light/messages.png --pixels-only
 ```
+
+比较器在发现差异时仍会保存报告，并以状态码 1 退出。在生成报告后运行 `review.py`，可在报告同一目录打开 `index.html`，选择主题、缩放和场景，拖动分界线或勾选差异图。查看器仅使用本地相对路径。移动报告时请保留两套截图和差异图的目录结构。
 
 严格模式要求同名 JSON 中 `scene`、`theme`、`scale`（百分比整数）、`lang` 和 `size`（物理宽高）一致。`controls` 按控件名存放物理坐标列表，以截图左上角为原点，每个框形如 `[left, top, right, bottom]`，不含右边和下边。重复控件按原版遍历顺序排列。比较器逐项核对 `compare.py` 中的 `LANDMARKS`，不通过缩放、移动或裁剪对齐图像。缺图、缺元数据、控件偏移 1 像素或颜色不同均会失败。
 

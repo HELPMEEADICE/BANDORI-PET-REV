@@ -7,7 +7,23 @@ import sys
 from PIL import Image
 import pytest
 
-from tools.chat_visual import capture, compare
+from tools.chat_visual import capture, compare, review
+
+
+def test_review_uses_local_paths_and_escapes_report_data(tmp_path):
+    directory = tmp_path / "report"
+    directory.mkdir()
+    report = directory / "report.json"
+    key = "125-light/messages.png"
+    report.write_text(json.dumps({"results": {key: {"errors": ["</script><script>bad"]}}}), encoding="utf-8")
+    html = review.generate(tmp_path / "old", tmp_path / "new view", report).read_text(encoding="utf-8")
+    assert '"qt": "../old"' in html
+    assert '"slint": "../new%20view"' in html
+    assert html.count("</script>") == 1
+    assert key in html
+    report.write_text(json.dumps({"results": {"../outside.png": {}}}), encoding="utf-8")
+    with pytest.raises(ValueError):
+        review.generate(tmp_path / "old", tmp_path / "new view", report)
 
 
 @pytest.fixture
