@@ -79,7 +79,10 @@ fn run() -> Result {
                 #[cfg(windows)]
                 let attributes = {
                     use slint::winit_030::winit::platform::windows::WindowAttributesExtWindows;
-                    attributes.with_undecorated_shadow(false)
+                    // The chat window registers one OLE target for files and web images.
+                    attributes
+                        .with_undecorated_shadow(false)
+                        .with_drag_and_drop(false)
                 };
                 attributes.with_window_icon(icon.clone())
             })

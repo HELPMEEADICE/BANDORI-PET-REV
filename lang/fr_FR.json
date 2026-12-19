@@ -902,6 +902,7 @@
   "ChatWindow.attach_failed_title": "Impossible d'ajouter la pièce jointe",
   "ChatWindow.attach_failed_content": "Impossible d'ajouter la pièce jointe : {error}",
   "ChatWindow.attach_pending": "Pièces jointes {count} ajoutées. Ils seront envoyés au modèle.",
+  "ChatWindow.attachment_downloading": "Téléchargement de l’image web {current} sur {total}…",
   "ChatWindow.attachment_uploading": "Téléchargement de la pièce jointe...",
   "ChatWindow.attachment_uploading_named": "Téléchargement : {name}",
   "ChatWindow.attachment_upload_wait": "Veuillez attendre la fin du téléchargement des pièces jointes.",

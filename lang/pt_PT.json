@@ -902,6 +902,7 @@
   "ChatWindow.attach_failed_title": "Não foi possível adicionar anexo",
   "ChatWindow.attach_failed_content": "Não foi possível adicionar anexo: {error}",
   "ChatWindow.attach_pending": "Anexo(s) {count} aditado. Serão enviados para o modelo.",
+  "ChatWindow.attachment_downloading": "A transferir a imagem da Web {current} de {total}…",
   "ChatWindow.attachment_uploading": "A carregar anexo...",
   "ChatWindow.attachment_uploading_named": "Envio: {name}",
   "ChatWindow.attachment_upload_wait": "Aguarde o término do carregamento dos anexos.",

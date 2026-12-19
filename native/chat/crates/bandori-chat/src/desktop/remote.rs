@@ -35,13 +35,13 @@ impl Desktop {
                 let had_access = flag(&self.view.cfg, "computer_use_enabled");
                 if changed {
                     // Revoke before any further fallible settings/asset loads.
-                    self.sender.invalidate();
+                    self.invalidate_editor();
                     self.avatar_click = None;
                 }
                 self.view.load_settings()?;
                 if !changed && had_access != flag(&self.view.cfg, "computer_use_enabled") {
                     // A send queued before enabling the feature has no grant.
-                    self.sender.invalidate();
+                    self.invalidate_editor();
                 }
                 self.view.svc = new;
                 self.settings();

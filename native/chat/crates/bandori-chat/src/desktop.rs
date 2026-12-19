@@ -29,13 +29,18 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(any(windows, test))]
+mod browser_drop;
 mod companion;
 mod dialogs;
+mod imports;
 mod plugin_tools;
 mod popup;
 mod remote;
 mod sidebar;
 mod stream;
+#[cfg(windows)]
+mod windows_drop;
 #[cfg(all(test, windows))]
 mod windows_tests;
 use dialogs::Dialog;
@@ -93,6 +98,9 @@ impl WindowInputs {
 }
 
 pub struct Desktop {
+    // Revoke the OLE target while the native window is still alive.
+    #[cfg(windows)]
+    drop_target: Option<Result<windows_drop::Registration>>,
     ui: ChatWindow,
     view: ViewData,
     host: Host,
@@ -114,6 +122,7 @@ pub struct Desktop {
     calls: Option<plugin_tools::Requests>,
     drafts: Drafts,
     files: Vec<Value>,
+    imports: Option<imports::ImageImports>,
     reply: Option<Job<ReplyEvent>>,
     voice: Option<Job<VoiceEvent>>,
     speech_input: Option<chat_services::SpeechInput>,
@@ -209,6 +218,8 @@ impl Desktop {
         });
         let view = ViewData::new(args, cfg, service);
         let mut app = Self {
+            #[cfg(windows)]
+            drop_target: None,
             ui,
             view,
             host,
@@ -230,6 +241,7 @@ impl Desktop {
             calls: None,
             drafts: Drafts::default(),
             files: vec![],
+            imports: None,
             reply: None,
             voice: None,
             speech_input: None,
@@ -335,6 +347,8 @@ impl Desktop {
                 }
             }
             self.ui.invoke_scroll_bottom();
+            #[cfg(windows)]
+            self.ensure_drop_target();
         }
         self.ui.window().with_winit_window(|w| {
             w.set_minimized(false);
@@ -343,8 +357,22 @@ impl Desktop {
         self.ui.invoke_focus_editor();
         Ok(())
     }
+    #[cfg(windows)]
+    fn ensure_drop_target(&mut self) {
+        // show() may run before winit creates the HWND. Defer until the first
+        // active event-loop tick in that case. Try only once per visible window.
+        if self.drop_target.is_none() && self.ui.window().has_winit_window() {
+            let target = windows_drop::install(&self.ui, self.sender.clone());
+            if let Err(e) = &target {
+                eprintln!("Chat drag and drop: {e}");
+            }
+            self.drop_target = Some(target);
+        }
+    }
     fn close(&mut self, force: bool) -> Result {
-        self.sender.invalidate();
+        self.invalidate_editor();
+        #[cfg(windows)]
+        self.drop_target.take();
         if self.sender.computer.borrow().is_some() {
             self.stop_audio();
         }
@@ -468,7 +496,7 @@ impl Desktop {
     fn switch(&mut self, c: Conversation) -> Result {
         self.idle()?;
         let messages = self.view.svc.history(&c, None, PAGE_SIZE)?;
-        self.sender.invalidate();
+        self.invalidate_editor();
         self.avatar_click = None;
         self.dismiss();
         self.stop_audio();
@@ -591,6 +619,7 @@ impl Desktop {
             self.avatar_click = None;
             self.history()?;
         }
+        self.poll_imports();
         self.dispatch_tools();
         self.collect()?;
         self.poll_companion();
@@ -601,11 +630,16 @@ impl Desktop {
             self.sidebar()?;
         }
         if self.visible {
+            #[cfg(windows)]
+            self.ensure_drop_target();
             self.scroll()?;
         }
         let interacting = self.reply.is_some()
             || (self.visible
-                && (self.focused || !self.ui.get_draft().is_empty() || !self.files.is_empty()));
+                && (self.focused
+                    || !self.ui.get_draft().is_empty()
+                    || !self.files.is_empty()
+                    || self.imports.is_some()));
         let id = if self.active.is_group() {
             None
         } else {
@@ -631,7 +665,7 @@ mod input_tests {
     #[test]
     fn queued_actions_do_not_cross_conversations_or_profiles() {
         let (editor, queue) = WindowInputs::channel();
-        for kind in ["send", "drop", "edit-commit", "stop"] {
+        for kind in ["send", "drop", "drop-images", "edit-commit", "stop"] {
             editor.send((kind.into(), 0, "old".into())).unwrap();
         }
         editor.invalidate();

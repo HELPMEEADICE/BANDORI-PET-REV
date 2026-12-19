@@ -902,6 +902,7 @@
   "ChatWindow.attach_failed_title": "Der Anhang konnte nicht hinzugefügt werden",
   "ChatWindow.attach_failed_content": "Anhang konnte nicht hinzugefügt werden: {error}",
   "ChatWindow.attach_pending": "{count} Anhang(e) hinzugefügt. Sie werden an das Modell gesendet.",
+  "ChatWindow.attachment_downloading": "Webbild {current} von {total} wird heruntergeladen…",
   "ChatWindow.attachment_uploading": "Anhang wird hochgeladen...",
   "ChatWindow.attachment_uploading_named": "Hochladen: {name}",
   "ChatWindow.attachment_upload_wait": "Bitte warten Sie, bis der Upload der Anhänge abgeschlossen ist.",

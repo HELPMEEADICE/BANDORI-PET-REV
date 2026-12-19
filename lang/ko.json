@@ -907,6 +907,7 @@
   "ChatWindow.attach_failed_title": "첨부 파일 추가 실패",
   "ChatWindow.attach_failed_content": "첨부 파일을 추가할 수 없습니다: {error}",
   "ChatWindow.attach_pending": "{count}개 첨부 파일이 추가되었습니다. 모델로 전송됩니다.",
+  "ChatWindow.attachment_downloading": "웹 이미지 다운로드 중 ({current}/{total})…",
   "ChatWindow.attachment_uploading": "첨부 파일 업로드 중...",
   "ChatWindow.attachment_uploading_named": "업로드 중: {name}",
   "ChatWindow.attachment_upload_wait": "첨부 파일 업로드가 완료될 때까지 기다려주세요.",

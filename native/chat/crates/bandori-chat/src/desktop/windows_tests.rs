@@ -1,7 +1,8 @@
 //! Exercises actual Slint actions against an isolated workspace and SQLite database.
 use super::*;
 use slint::winit_030::winit::{
-    event_loop::EventLoop, platform::windows::EventLoopBuilderExtWindows,
+    event_loop::EventLoop,
+    platform::windows::{EventLoopBuilderExtWindows, WindowAttributesExtWindows},
 };
 
 #[test]
@@ -12,6 +13,7 @@ fn chat_window_interactions() -> Result {
     slint::BackendSelector::new()
         .renderer_name("software".into())
         .with_winit_event_loop_builder(builder)
+        .with_winit_window_attributes_hook(|attrs| attrs.with_drag_and_drop(false))
         .select()
         .map_err(|e| e.to_string())?;
     let temp = tempfile::tempdir().map_err(|e| e.to_string())?;
@@ -123,6 +125,7 @@ fn exercise(mut app: Desktop, first: Conversation, dir: &Path) -> Result {
     assert_eq!(ui.get_popup_kind(), "background");
     action(&mut app, "confirm", 0, "仅本对话")?;
     assert_eq!(app.view.svc.background(&first)?, "仅本对话");
+    exercise_browser_drops(&mut app)?;
     let file = dir.join("attachment.txt");
     std::fs::write(&file, "缓存副本").unwrap();
     action(&mut app, "drop", 0, file.to_str().unwrap())?;
@@ -172,6 +175,103 @@ fn exercise(mut app: Desktop, first: Conversation, dir: &Path) -> Result {
     );
     crate::compact::exercise_compact(&app.view, &mut app.host)?;
     exercise_editor_lifetime(&mut app)?;
+    Ok(())
+}
+
+fn exercise_browser_drops(app: &mut Desktop) -> Result {
+    let ui = app.ui.clone_strong();
+    assert!(
+        matches!(app.drop_target, Some(Ok(_))),
+        "register the native drop target"
+    );
+    ui.set_draft("配图".into());
+    // Run a full browser action through the public-address guard. This
+    // literal must fail before connecting and must not leak the signed query.
+    ui.set_drop_active(true);
+    assert!(app.sender.drop_browser(&browser_drop::BrowserDrop {
+        html: r#"<img src="http://127.0.0.1/private?token=do-not-print">"#.into(),
+        ..Default::default()
+    }));
+    // A second drop before the next tick must be queued, not substituted.
+    assert!(app.sender.drop_browser(&browser_drop::BrowserDrop {
+        text: "http://[::1]/second.png".into(),
+        ..Default::default()
+    }));
+    ui.invoke_action("send".into(), 0, ui.get_draft());
+    app.poll()?;
+    assert!(ui.get_import_status().contains("/2"));
+    assert!(!ui.get_drop_active());
+    assert!(!ui.get_busy() && app.reply.is_none());
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while app.imports.is_some() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+        app.poll()?;
+    }
+    assert!(app.imports.is_none());
+    assert!(ui.get_status().contains("无法添加网页图片"));
+    assert!(!ui.get_status().contains("do-not-print"));
+    assert_eq!(ui.get_draft(), "配图");
+    assert!(app.files.is_empty());
+
+    // Hold a download open without using a real network connection. Feed the
+    // same checked, managed images the worker would send to the editor.
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(6, 4)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let svc = app.view.svc.clone();
+    let staged = || svc.stage_image("网页配图", png.get_ref());
+    let (token, _) = svc.import_remote_images(vec![]);
+    let (tx, rx) = mpsc::channel();
+    app.imports = Some(imports::ImageImports::new((token, rx), 2));
+    tx.send(staged()).unwrap();
+    app.poll()?;
+    assert_eq!(ui.get_files().row_count(), 1);
+    assert_eq!(ui.get_files().row_data(0).unwrap().avatar.size().width, 6);
+    assert_eq!(app.files[0]["name"], "网页配图.png");
+    assert!(ui.get_import_status().contains("2/2"));
+    ui.invoke_action("send".into(), 0, ui.get_draft());
+    app.poll()?;
+    assert!(app.reply.is_none() && ui.get_draft() == "配图");
+    tx.send(Err("第二张图片无效".into())).unwrap();
+    app.poll()?;
+    assert!(ui.get_import_status().is_empty());
+    assert!(ui.get_status().contains("第二张图片无效"));
+    assert_eq!(ui.get_files().row_count(), 1);
+    app.action("detach", 0, "")?;
+
+    // A later successful batch replaces the failure hint and waits for the
+    // user to send. It must not inherit the Enter pressed while importing.
+    let (token, _) = svc.import_remote_images(vec![]);
+    let (tx, rx) = mpsc::channel();
+    app.imports = Some(imports::ImageImports::new((token, rx), 1));
+    tx.send(staged()).unwrap();
+    app.poll()?;
+    assert!(ui.get_import_status().is_empty());
+    assert_eq!(ui.get_status(), app.view.ready());
+    assert!(ui.get_files().row_count() == 1 && app.reply.is_none());
+    assert_eq!(ui.get_draft(), "配图");
+    app.action("detach", 0, "")?;
+
+    // Switch before accepting an already downloaded image. No stale
+    // thumbnail or managed file may survive in either conversation.
+    let dir = app.view.args.data_dir.join("chat_attachments");
+    let copies = || std::fs::read_dir(&dir).unwrap().count();
+    let before = copies();
+    let (token, _) = svc.import_remote_images(vec![]);
+    let (tx, rx) = mpsc::channel();
+    app.imports = Some(imports::ImageImports::new((token.clone(), rx), 1));
+    tx.send(staged()).unwrap();
+    assert_eq!(copies(), before + 1);
+    let first = app.active.clone();
+    app.switch(svc.new_conversation(&first.members)?)?;
+    app.poll()?;
+    assert!(token.is_cancelled() && app.imports.is_none());
+    assert_eq!(copies(), before);
+    assert!(app.files.is_empty() && ui.get_draft().is_empty());
+    app.switch(first)?;
+    assert!(app.files.is_empty() && ui.get_draft() == "配图");
+    ui.set_draft("".into());
     Ok(())
 }
 
@@ -235,6 +335,7 @@ fn exercise_editor_lifetime(app: &mut Desktop) -> Result {
     assert!(local.is_cancelled());
     app.poll()?;
     assert!(!app.visible);
+    assert!(app.drop_target.is_none());
     let deadline = Instant::now() + Duration::from_secs(3);
     while app.reply.is_some() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
@@ -242,6 +343,11 @@ fn exercise_editor_lifetime(app: &mut Desktop) -> Result {
     }
     app.idle()?;
     app.show()?;
+    app.poll()?;
+    assert!(
+        matches!(app.drop_target, Some(Ok(_))),
+        "restore drop target on reopen"
+    );
 
     // A queued send for the old profile cannot replace the active user's
     // input, and an in-flight local token must also be revoked on switch.

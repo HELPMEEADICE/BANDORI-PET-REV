@@ -736,6 +736,10 @@ impl Desktop {
                 self.update_files();
             }
             "hover" => self.ui.set_drop_active(index != 0),
+            "drop-images" => {
+                self.ui.set_drop_active(false);
+                self.queue_images(text.lines().map(str::to_owned).collect());
+            }
             "drop" => {
                 self.ui.set_drop_active(false);
                 self.attach(Path::new(text))?

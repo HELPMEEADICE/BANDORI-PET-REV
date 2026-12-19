@@ -29,6 +29,7 @@ export component ChatWindow inherits Window {
     in property <[ChatLine]> messages;
     in property <string> playing-message;
     in property <string> status;
+    in property <string> import-status;
     in property <string> popup;
     in property <string> popup-kind;
     in property <string> confirm;
@@ -162,7 +163,7 @@ export component ChatWindow inherits Window {
                     Label {
                         // Centre the 15px line box of the 8pt status label.
                         x: 0; y: (parent.height - self.height) / 2; width: parent.width; height: 15px;
-                        text: root.status; vertical-alignment: top; overflow: elide; font-size: 11px;
+                        text: root.import-status != "" ? root.import-status : root.status; vertical-alignment: top; overflow: elide; font-size: 11px;
                         paper: footer.paper; ink: Palette.muted;
                     }
                 }
@@ -354,6 +355,7 @@ export component ChatWindow inherits Window {
                         IconButton {
                             Marker { name: "ChatSendButton"; }
                             x: parent.width - 46px; y: controls.cy; width: 46px; glyph-size: 22px;
+                            enabled: root.busy || root.import-status == "";
                             primary: true; icon: root.busy ? "stop" : "send";
                             clicked => { root.action(root.busy ? "stop" : "send",0,root.draft); }
                         }

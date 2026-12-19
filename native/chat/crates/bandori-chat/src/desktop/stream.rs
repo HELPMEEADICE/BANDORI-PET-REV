@@ -137,6 +137,11 @@ impl Desktop {
             }
             return Ok(());
         }
+        // A drop and Enter may be delivered in the same frame before Slint
+        // has had a chance to disable the send button.
+        if from_editor && self.imports.is_some() {
+            return Ok(());
+        }
         self.idle()?;
         let Some(payload) = self
             .host
