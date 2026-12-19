@@ -2,7 +2,7 @@
 //! A Slint binding redraws the paths only after a relevant geometry, DPI,
 //! colour or interaction change. Text, focus and pointer input stay in Slint.
 pub(crate) mod raster;
-mod skin;
+pub(crate) mod skin;
 
 use slint::{Color, Image, Rgba8Pixel, SharedPixelBuffer};
 

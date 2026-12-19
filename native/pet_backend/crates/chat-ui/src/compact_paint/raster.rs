@@ -58,7 +58,8 @@ impl Cubic {
     fn flatten(self, tolerance: f64, points: &mut Vec<Point>, depth: u8) {
         let Self(a, b, c, d) = self;
         let v = d - a;
-        let deviation = if v.l1() <= 1.0 {
+        // Keep a one-unit span invariant under translating the widget.
+        let deviation = if v.l1() <= 1.0 + 1e-10 {
             (b - a).l1() + (c - a).l1()
         } else {
             (v.cross(b - a).abs() + v.cross(c - a).abs()) / v.l1()
@@ -204,6 +205,9 @@ fn divide(mut a: i32, mut b: i32, x: i32, y: i32, mut apply: impl FnMut(i32, i32
 fn scale8(v: u8, k: u8) -> u8 {
     ((u16::from(v) * u16::from(k) + 127) / 255) as u8
 }
+fn premultiply([r, g, b, a]: Rgba) -> Rgba {
+    [scale8(r, a), scale8(g, a), scale8(b, a), a]
+}
 fn over(dst: &mut Rgba, src: Rgba, coverage: u8) {
     let paint = src.map(|v| scale8(v, coverage));
     for (c, k) in dst.iter_mut().zip(paint) {
@@ -226,7 +230,10 @@ impl Surface {
     pub fn clip(&mut self, left: f64, top: f64, right: f64, bottom: f64) {
         self.clip = [left, top, right, bottom].map(|v| (v * self.scale).round() as usize);
     }
-    fn add(&mut self, path: &Path, dy: f64) {
+    pub(crate) fn add(&mut self, path: &Path, dy: f64) {
+        if path.edges.is_empty() {
+            return;
+        }
         let fixed = |v: f64| (v * self.scale * 64.0).round() as i32 * 4;
         let points = path.vertices(self.scale);
         let w = self.width as i32;
@@ -261,11 +268,8 @@ impl Surface {
             );
         }
     }
-    fn paint(&mut self, mut color: Rgba) {
-        let alpha = color[3];
-        for c in &mut color[..3] {
-            *c = scale8(*c, alpha)
-        }
+    pub(crate) fn paint(&mut self, color: Rgba) {
+        let color = premultiply(color);
         for y in self.from..self.to {
             let mut sum = 0;
             let begin = y * self.width;
@@ -285,9 +289,141 @@ impl Surface {
         self.paint(color)
     }
     pub fn stroke(&mut self, path: &Path, width: f64, color: Rgba) {
+        if path.edges.is_empty() || width <= 0.0 {
+            return;
+        }
+        if (self.scale * width - 1.).abs() < 1e-6 {
+            for &edge in &path.edges {
+                self.hairline(edge, color, false)
+            }
+            return;
+        }
         self.add(&path.offset(width * 0.5, false), 0.);
         self.add(&path.offset(-width * 0.5, true), 0.);
         self.paint(color)
+    }
+
+    // A single device-pixel pen is a hairline: interpolate coverage
+    // between neighbouring samples, without widening diagonal sides.
+    fn hairline(&mut self, arc: Cubic, color: Rgba, caps: bool) {
+        let src = premultiply(color);
+        let mut points = vec![arc.0];
+        arc.flatten(0.5 / self.scale, &mut points, 10);
+        let fixed = |p: Point| {
+            (
+                (p.0 * self.scale * 64.) as i32,
+                (p.1 * self.scale * 64.) as i32,
+            )
+        };
+        for (i, pair) in points.windows(2).enumerate() {
+            let ((mut x, mut y), (mut u, mut v)) = (fixed(pair[0]), fixed(pair[1]));
+            let transpose = (v - y).abs() > (u - x).abs();
+            if transpose {
+                std::mem::swap(&mut x, &mut y);
+                std::mem::swap(&mut u, &mut v);
+            }
+            if x == u {
+                continue;
+            }
+            let mut start = caps && i == 0;
+            let mut end = caps && i + 2 == points.len();
+            if u < x {
+                std::mem::swap(&mut x, &mut u);
+                std::mem::swap(&mut y, &mut v);
+                std::mem::swap(&mut start, &mut end);
+            }
+            let slope = i64::from(v - y) * 65536 / i64::from(u - x);
+            let mut line = i64::from(y - 32) * 1024 + ((slope * i64::from(32 - (x & 63))) >> 6);
+            if start {
+                x -= 32;
+                line -= slope >> 1
+            }
+            if end {
+                u += 32
+            }
+            for px in (x >> 6)..=((u - 1) >> 6) {
+                let length = ((px + 1) * 64).min(u) - (px * 64).max(x);
+                let frac = (line >> 8) & 255;
+                for (py, weight) in [(line >> 16, 255 - frac), ((line >> 16) + 1, frac)] {
+                    let (x, y) = if transpose {
+                        (py as usize, px as usize)
+                    } else {
+                        (px as usize, py as usize)
+                    };
+                    if x < self.width
+                        && y < self.height
+                        && (self.clip[0]..self.clip[2]).contains(&x)
+                        && (self.clip[1]..self.clip[3]).contains(&y)
+                    {
+                        over(
+                            &mut self.pixels[y * self.width + x],
+                            src,
+                            ((i64::from(length) * weight) >> 6) as u8,
+                        );
+                    }
+                }
+                line += slope;
+            }
+        }
+    }
+
+    fn bar(&mut self, a: Point, b: Point, color: Rgba) {
+        let (a, b) = (a * self.scale, b * self.scale);
+        let [l, t, r, d] = self.clip;
+        let coverage = |i: usize, x: f64, y: f64| (y - i as f64).min(1.) - (x - i as f64).max(0.);
+        let src = premultiply(color);
+        for y in t.max(a.1.floor() as usize)..d.min(self.height).min(b.1.ceil() as usize) {
+            let h = coverage(y, a.1, b.1);
+            for x in l.max(a.0.floor() as usize)..r.min(self.width).min(b.0.ceil() as usize) {
+                let area = h * coverage(x, a.0, b.0);
+                over(
+                    &mut self.pixels[y * self.width + x],
+                    src,
+                    (area * 255.) as u8,
+                );
+            }
+        }
+    }
+
+    // Each edge of the input and output frames is a separate border.
+    // Two independently capped eighth-circle arcs meet at each corner.
+    pub fn frame(&mut self, path: &Path, color: Rgba) {
+        for &segment in &path.edges {
+            let Cubic(a, b, c, d) = segment;
+            if a == b && c == d {
+                let n = (d - a).normal() * 0.5;
+                let (p, q) = (a + n, d - n);
+                self.bar(
+                    Point(p.0.min(q.0), p.1.min(q.1)),
+                    Point(p.0.max(q.0), p.1.max(q.1)),
+                    color,
+                );
+                continue;
+            }
+            for arc in segment.bisect() {
+                if (self.scale - 1.).abs() < 1e-6 {
+                    self.hairline(arc, color, true);
+                    continue;
+                }
+                let mut edges = Vec::new();
+                arc.outline(0.5, &mut edges, 0);
+                arc.outline(-0.5, &mut edges, 0);
+                let (outer, inner) = (edges[0], edges[1]);
+                let extension = |p: Point| Point(-p.1, p.0);
+                let head = extension(outer.0 - arc.0);
+                let end = extension(outer.3 - arc.3);
+                let mut shape = Path::start(outer.0);
+                shape.curve(outer.1, outer.2, outer.3);
+                shape.line(outer.3 + end);
+                shape.line(inner.3 + end);
+                shape.line(inner.3);
+                shape.curve(inner.2, inner.1, inner.0);
+                shape.line(inner.0 - head);
+                shape.line(outer.0 - head);
+                shape.line(outer.0);
+                self.fill(&shape, 0., color);
+            }
+        }
     }
 }
 

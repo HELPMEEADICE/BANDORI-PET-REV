@@ -9,7 +9,7 @@ fn alpha(c: Color, a: u8) -> Color {
     [c[0], c[1], c[2], a]
 }
 
-fn rounded(x: f64, y: f64, w: f64, h: f64, r: f64) -> Path {
+pub(crate) fn rounded(x: f64, y: f64, w: f64, h: f64, r: f64) -> Path {
     let r = r.min(w * 0.5).min(h * 0.5);
     let (right, bottom, d) = (x + w, y + h, r * (1.0 - K));
     let mut p = Path::start(P(x, y + r));
@@ -202,7 +202,7 @@ impl Skin {
                     [0, 0, 0, 34]
                 },
             );
-            surface.stroke(&path, 1., stroke);
+            surface.frame(&path, stroke);
         }
         if !self.passive {
             let y = top + self.output + 7.;
@@ -216,10 +216,74 @@ impl Skin {
             };
             surface.clip(left, y, w - left, y + self.input);
             surface.fill(&path, 0., fill);
-            surface.stroke(&path, 1., subtle);
+            surface.frame(&path, subtle);
             let size = (self.input - 8.).max(28.);
             self.button(&mut surface, w - left - size - 5., y + 5., size);
         }
         surface
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn moving_the_tip_uses_the_new_pet_center_at_any_dpi() {
+        let mut skin = Skin {
+            speech: true,
+            passive: true,
+            tail: 0.,
+            accent: WHITE,
+            alpha: 112,
+            output: 68.,
+            input: 40.,
+            focus: false,
+            hover: false,
+            pressed: false,
+            busy: false,
+        };
+        for scale in [1.0_f64, 1.25, 1.5, 1.75] {
+            let w = (scale * 288.).round() as usize;
+            let h = (scale * 122.).round() as usize;
+            for tip in [97., 187.] {
+                skin.tail = tip;
+                let canvas = skin.draw(w, h, scale);
+                let row = (
+                    (tip * scale).round() as usize,
+                    (110. * scale).round() as usize * w,
+                );
+                assert_eq!(canvas.pixels[row.1 + row.0], WHITE);
+                assert_eq!(canvas.pixels[row.1 + w / 2], [0; 4]);
+                assert!(canvas
+                    .pixels
+                    .iter()
+                    .all(|[r, g, b, a]| r <= a && g <= a && b <= a));
+            }
+        }
+    }
+
+    #[test]
+    fn accent_and_hover_only_change_the_intended_surfaces() {
+        let mut skin = Skin {
+            speech: false,
+            passive: false,
+            tail: 144.,
+            accent: [255, 255, 85, 255],
+            alpha: 192,
+            output: 44.,
+            input: 38.,
+            focus: false,
+            hover: false,
+            pressed: false,
+            busy: false,
+        };
+        let base = skin.draw(300, 109, 1.);
+        skin.hover = true;
+        let hover = skin.draw(300, 109, 1.);
+        assert_eq!(&base.pixels[..66 * 300], &hover.pixels[..66 * 300]);
+        assert_eq!(hover.pixels[80 * 300 + 260], skin.accent);
+        assert_ne!(base.pixels[80 * 300 + 260], skin.accent);
+        assert_eq!(hover.pixels[0], [0; 4]);
     }
 }
