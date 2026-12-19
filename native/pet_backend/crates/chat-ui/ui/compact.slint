@@ -1,5 +1,5 @@
 import { Marker } from "landmark.slint";
-import { Label } from "common.slint";
+import { Label, TextPaint } from "common.slint";
 
 // Manual input, passive screen reply and ephemeral reply are distinct presentations.
 export component CompactWindow inherits Window {
@@ -19,9 +19,29 @@ export component CompactWindow inherits Window {
     out property <bool> typing: input.has-focus;
     out property <length> target-height: output-height + (root.speech ? 54px : 20px) + (root.passive ? 0px : 7px + input-height);
     private property <length> font-size: speech ? max(16px, text-size) : text-size;
+    private property <color> panel: accent.transparentize(1 - clamp(alpha + 56 / 255, 92 / 255, 226 / 255));
     private property <length> input-height: max(root.font-size + 24px, min(48px, round(root.width / 1px * 0.12) * 1px));
     private property <length> output-height: clamp(answer == "" ? input-height : measure.preferred-height + (speech ? 18px : 26px), speech ? 40px : 42px, 240px);
     pure callback paint-surface(int,int,float,bool,bool,float,color,float,float,float,bool,bool,bool,bool) -> image;
+    pure callback composite(image,image,int,int,image,int,int) -> image;
+    // A one-device-pixel side bearing allows fractional origins without clipping
+    // ClearType overhangs. Slint handles unsupported scripts and live selection.
+    pure function glyphs(value:string, left:length, top:length, w:length, h:length, hint:bool) -> image {
+        return TextPaint.raster({
+            value: value, paper: root.speech ? #f4f5f7 : root.panel,
+            ink: root.speech ? #8c8c90 : root.ink,
+            size: root.font-size / 1px, scale: 1px / 1phx, weight: 400,
+            w: round(w / 1phx) + 2, h: round(h / 1phx),
+            dx: 1 + left / 1phx - round(left / 1phx),
+            dy: top / 1phx - round(top / 1phx),
+            align: 0, top: true, elide: hint, multiline: !hint,
+        });
+    }
+    private property <image> output-ink: root.speech || words.has-focus || words.height > viewport.height
+        || root.answer == "" ? @image-url("") :
+        root.glyphs(root.answer, words.absolute-position.x, words.absolute-position.y, words.width, words.height, false);
+    private property <image> hint-ink: root.passive || root.draft != "" || root.placeholder == "" ? @image-url("") :
+        root.glyphs(root.placeholder, input.absolute-position.x, input.absolute-position.y, input.width, input.height, true);
     callback action(string,string);
     public function focus-editor() { input.focus(); }
     title: name; default-font-family: "Segoe UI"; no-frame: true; always-on-top: true;
@@ -35,27 +55,31 @@ export component CompactWindow inherits Window {
             x: 0px; y: 0px; preferred-width: 0px; preferred-height: 0px;
             width: parent.width; height: parent.height;
             image-fit: fill; image-rendering: pixelated;
-            source: root.paint-surface(round(self.width / 1phx), round(self.height / 1phx), 1px / 1phx,
+            private property <image> canvas: root.paint-surface(round(self.width / 1phx), round(self.height / 1phx), 1px / 1phx,
                 root.speech, root.passive, root.tail / 1px, root.accent, root.alpha,
                 root.output-height / 1px, root.input-height / 1px, words.has-focus,
                 hit.has-hover, hit.pressed, root.busy);
+            source: root.composite(self.canvas, root.output-ink,
+                round(words.absolute-position.x / 1phx) - 1, round(words.absolute-position.y / 1phx),
+                root.hint-ink, round(input.absolute-position.x / 1phx) - 1, round(input.absolute-position.y / 1phx));
         }
         TouchArea { pointer-event(e) => { if e.kind == PointerEventKind.down && !root.passive { root.action("drag",""); } } }
         output := Rectangle {
             Marker { name: "compactOutput"; }
             x: root.speech ? 22px : 10px; y: root.speech ? 18px : 10px;
             width: parent.width - self.x * 2; height: root.output-height; clip: true;
-            Flickable {
+            viewport := Flickable {
                 x: root.speech ? 0px : 15px; y: root.speech ? 0px : 13px; width: parent.width - 2*self.x; height: parent.height - self.y;
                 content-height: max(self.height, words.preferred-height); content-width: self.width;
                 changed content-height => { self.content-y = min(0px, self.height - self.content-height); }
-                if root.speech && !words.has-focus: Label {
+                if !words.has-focus && root.output-ink.width == 0: Label {
                     x: 0px; y: 0px; width: parent.width; height: words.height;
-                    text: root.answer; paper: white; ink: #24242a;
+                    text: root.answer; paper: root.speech ? white : root.panel;
+                    ink: root.speech ? #24242a : root.ink;
                     font-size: root.font-size; horizontal-alignment: left; vertical-alignment: top; wrap: word-wrap;
                 }
                 words := TextInput {
-                    color: root.speech ? (self.has-focus ? #24242a : transparent) : root.ink; font-size: root.font-size;
+                    color: self.has-focus ? (root.speech ? #24242a : root.ink) : transparent; font-size: root.font-size;
                     text: root.answer; read-only: true; single-line: false; wrap: word-wrap;
                     y: 0px; height: self.preferred-height;
                 }
@@ -69,11 +93,11 @@ export component CompactWindow inherits Window {
             Rectangle {
                 x: 10px; y: 5px; width: send.x - self.x - 6px; height: max(26px, parent.height - 8px);
                 Marker { name: "compactInput"; active: !root.passive; }
-                if root.draft == "": Label {
+                if root.draft == "" && root.hint-ink.width == 0: Label {
                     x: 6px; y: 8px; width: parent.width - 12px; height: parent.height - 8px;
                     text: root.placeholder; font-size: root.font-size;
                     ink: root.speech ? #8c8c90 : root.ink.transparentize(50%);
-                    paper: root.speech ? #f4f5f7 : transparent;
+                    paper: root.speech ? #f4f5f7 : root.panel;
                     horizontal-alignment: left; vertical-alignment: top; overflow: elide;
                 }
                 input := TextInput {

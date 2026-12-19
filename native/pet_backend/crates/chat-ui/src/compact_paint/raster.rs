@@ -202,8 +202,10 @@ fn divide(mut a: i32, mut b: i32, x: i32, y: i32, mut apply: impl FnMut(i32, i32
     }
     apply(a, b, x, y);
 }
-fn scale8(v: u8, k: u8) -> u8 {
-    ((u16::from(v) * u16::from(k) + 127) / 255) as u8
+// Fixed-point byte multiplication used by the source-over compositor.
+pub(super) fn scale8(v: u8, k: u8) -> u8 {
+    let product = u16::from(v) * u16::from(k);
+    ((product + (product >> 8) + 128) >> 8) as u8
 }
 fn premultiply([r, g, b, a]: Rgba) -> Rgba {
     [scale8(r, a), scale8(g, a), scale8(b, a), a]
