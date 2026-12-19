@@ -75,8 +75,9 @@ export component Overlay inherits Rectangle {
         y: root.standalone ? 0px : (root.height - self.height) / 2;
         width: min(320px, max(1phx < 1px ? 99px : 104px, measure.preferred-width + 20px));
         height: min(root.standalone ? 440px : root.height - 20px, source-list.preferred-height + 16px);
-        background: Palette.dark ? #242a38 : white;
-        border-color: Palette.dark ? #3b4356 : #dce2ee;
+        panel-color: Palette.dark ? #242a38 : white;
+        panel-edge: Palette.dark ? #3b4356 : #dce2ee;
+        centered-stroke: true;
         measure := Label { visible: false; text: root.rows.length > 0 ? root.rows[0].title : root.heading; font-weight: 700; }
         links := Flickable {
             x: 10px; y: 8px; width: parent.width - 20px; height: parent.height - 16px;
@@ -88,14 +89,14 @@ export component Overlay inherits Rectangle {
                     title := Label {
                         x: 0px; y: 0px; width: parent.width; height: max(self.preferred-height, 16px);
                         text: item.title; font-size: 12px; font-weight: 700; wrap: word-wrap;
-                        paper: source.background; ink: Palette.dark ? #f7f7fb : Palette.ink;
+                        paper: source.panel-color; ink: Palette.dark ? #f7f7fb : Palette.ink;
                     }
                     address := Label {
                         Marker { name: "SearchSourceUrl"; active: source.visible; }
                         x: 0px; y: title.height + 3px; width: parent.width;
                         height: max(15px, round(self.preferred-height / (self.font-size * 1.33)) * 15px);
                         text: item.detail; wrap: word-wrap; font-size: round(10.667px / 1phx) * 1phx;
-                        ink: Palette.dark ? #b8c0d4 : #657089; paper: source.background;
+                        ink: Palette.dark ? #b8c0d4 : #657089; paper: source.panel-color;
                     }
                     TouchArea { mouse-cursor: pointer; clicked => { root.action("choice",i,""); } }
                 }

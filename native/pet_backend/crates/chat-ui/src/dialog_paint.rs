@@ -1,9 +1,86 @@
 //! Renderer-independent paint primitives for Slint dialogs.
 use crate::DialogPaint;
-use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
+use slint::{Color, Image, Rgba8Pixel, SharedPixelBuffer};
 
 pub fn install(p: DialogPaint<'_>) {
     p.on_shadow(shadow);
+    p.on_frame(frame);
+}
+
+// Pixel coverage of a rounded rectangle inset by 'padding'. The straight
+// edges are exact. Only the four corners need numerical integration.
+fn coverage(x: f32, y: f32, radius: f32, padding: f32) -> f32 {
+    if x >= radius || y >= radius {
+        return (1. + x.min(y) - padding).clamp(0., 1.);
+    }
+    let r = (radius - padding).max(0.);
+    let mut area = 0.;
+    const N: usize = 16;
+    for sample in 0..N {
+        let dy = (radius - (y + (sample as f32 + 0.5) / N as f32)).max(0.);
+        if dy <= r {
+            let minimum = radius - (r * r - dy * dy).sqrt();
+            area += (1. + x - minimum).clamp(0., 1.);
+        }
+    }
+    area / N as f32
+}
+
+// The picker, sidebar and history use an inset stylesheet border. A tooltip
+// uses a path drawn through the middle of its stroke. As with QPainter,
+// paint the fill through the stroke centre before painting the outline.
+fn frame(
+    width: f32,
+    height: f32,
+    radius: f32,
+    pen: f32,
+    fill: Color,
+    edge: Color,
+    centered: bool,
+) -> Image {
+    if !(1. ..=16384.).contains(&width)
+        || !(1. ..=16384.).contains(&height)
+        || width * height > 16_777_216.
+        || !(0. ..=16.).contains(&pen)
+    {
+        return Image::default();
+    }
+    let radius = (radius + if centered { pen / 2. } else { 0. }).clamp(0., width.min(height) / 2.);
+    let w = width.round() as u32;
+    let h = height.round() as u32;
+    let mut pixels = SharedPixelBuffer::<Rgba8Pixel>::new(w, h);
+    let opaque = Rgba8Pixel {
+        r: fill.red(),
+        g: fill.green(),
+        b: fill.blue(),
+        a: 255,
+    };
+    let alpha = |frac: f32| ((frac * if centered { 256. } else { 255. }) as u32).min(255);
+    for (j, row) in pixels
+        .make_mut_slice()
+        .chunks_exact_mut(w as usize)
+        .enumerate()
+    {
+        let y = (j as f32).min(height - 1. - j as f32);
+        for (i, p) in row.iter_mut().enumerate() {
+            let x = (i as f32).min(width - 1. - i as f32);
+            if x.min(y) >= radius.max(pen) {
+                *p = opaque;
+                continue;
+            }
+            let outline = alpha(coverage(x, y, radius, 0.) - coverage(x, y, radius, pen));
+            let background = alpha(coverage(x, y, radius, pen / 2.));
+            let mul = |a: u32, b: u32| (a * b + 127) / 255;
+            let channel = |fg: u8, bg: u8| {
+                (mul(fg.into(), outline) + mul(mul(bg.into(), background), 255 - outline)) as u8
+            };
+            p.r = channel(edge.red(), fill.red());
+            p.g = channel(edge.green(), fill.green());
+            p.b = channel(edge.blue(), fill.blue());
+            p.a = (outline + mul(background, 255 - outline)) as u8;
+        }
+    }
+    Image::from_rgba8_premultiplied(pixels)
 }
 
 // MessageBoxBase uses a translucent black shadow, a 60-device-pixel blur
@@ -114,5 +191,13 @@ mod tests {
         assert!(half.windows(2).all(|p| p[1] >= p[0]));
         assert_eq!(shadow(0, 32, 1.).size().width, 0);
         assert_eq!(shadow(315, 127, 1.5).size().height, 247);
+    }
+
+    #[test]
+    fn stroke_retains_fractional_pixel_coverage() {
+        assert_eq!(coverage(1., 20., 10., 1.25), 0.75);
+        assert_eq!(coverage(0., 0., 10., 1.25), 0.);
+        assert_eq!(coverage(24., 16., 10., 1.25), 1.);
+        assert!(coverage(4., 1., 10., 0.) > coverage(4., 1., 10., 0.75));
     }
 }

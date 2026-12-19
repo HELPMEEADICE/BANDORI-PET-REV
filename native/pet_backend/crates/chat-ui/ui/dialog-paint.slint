@@ -2,4 +2,20 @@
 // independent of Slint's renderer and native window decoration settings.
 export global DialogPaint {
     pure callback shadow(int, int, float) -> image;
+    pure callback frame(float, float, float, float, color, color, bool) -> image;
+}
+
+// Keep the logical extent until the paint pass, so a 1px outline on a
+// fractional-scale screen covers the additional fraction of a device pixel.
+export component DialogFrame inherits Image {
+    in property <length> frame-width;
+    in property <length> frame-height;
+    in property <color> paper;
+    in property <color> edge;
+    in property <length> radius;
+    in property <bool> centered-stroke;
+    source: DialogPaint.frame(frame-width / 1phx, frame-height / 1phx,
+        radius / 1phx, 1px / 1phx, paper, edge, centered-stroke);
+    x: 0; y: 0; height: self.source.height * 1phx; width: self.source.width * 1phx;
+    image-rendering: pixelated;
 }
