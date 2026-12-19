@@ -1563,6 +1563,7 @@
   "ChatWindow.message_edit": "편집",
   "ChatWindow.message_delete": "메시지 삭제",
   "ChatWindow.message_rollback": "이 메시지 이전으로 되돌리기",
+  "ChatWindow.message_regenerate": "다시 생성",
   "ChatWindow.message_edit_cancel_tooltip": "편집 취소",
   "ChatWindow.message_edit_save_tooltip": "변경 사항 저장",
   "ChatWindow.message_edit_empty": "메시지 내용은 비워 둘 수 없습니다",

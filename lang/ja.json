@@ -1563,6 +1563,7 @@
   "ChatWindow.message_edit": "編集",
   "ChatWindow.message_delete": "メッセージを削除",
   "ChatWindow.message_rollback": "このメッセージの前まで戻す",
+  "ChatWindow.message_regenerate": "再生成",
   "ChatWindow.message_edit_cancel_tooltip": "編集をキャンセル",
   "ChatWindow.message_edit_save_tooltip": "変更を保存",
   "ChatWindow.message_edit_empty": "メッセージ内容は空にできません",

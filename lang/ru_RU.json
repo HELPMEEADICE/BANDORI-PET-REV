@@ -1563,6 +1563,7 @@
   "ChatWindow.message_edit": "Изменить",
   "ChatWindow.message_delete": "Удалить сообщение",
   "ChatWindow.message_rollback": "Вернуться к состоянию до сообщения",
+  "ChatWindow.message_regenerate": "Сгенерировать заново",
   "ChatWindow.message_edit_cancel_tooltip": "Отменить изменение",
   "ChatWindow.message_edit_save_tooltip": "Сохранить изменения",
   "ChatWindow.message_edit_empty": "Текст сообщения не может быть пустым",

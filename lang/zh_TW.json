@@ -1563,6 +1563,7 @@
   "ChatWindow.message_edit": "編輯",
   "ChatWindow.message_delete": "刪除訊息",
   "ChatWindow.message_rollback": "回退到這則之前",
+  "ChatWindow.message_regenerate": "重新產生",
   "ChatWindow.message_edit_cancel_tooltip": "取消編輯",
   "ChatWindow.message_edit_save_tooltip": "儲存修改",
   "ChatWindow.message_edit_empty": "訊息內容不可為空",

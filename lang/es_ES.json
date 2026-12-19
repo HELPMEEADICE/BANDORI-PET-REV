@@ -1563,6 +1563,7 @@
   "ChatWindow.message_edit": "Editar",
   "ChatWindow.message_delete": "Eliminar mensaje",
   "ChatWindow.message_rollback": "Volver a antes de este mensaje",
+  "ChatWindow.message_regenerate": "Volver a generar",
   "ChatWindow.message_edit_cancel_tooltip": "Cancelar edición",
   "ChatWindow.message_edit_save_tooltip": "Guardar cambios",
   "ChatWindow.message_edit_empty": "El contenido del mensaje no puede estar vacío",
