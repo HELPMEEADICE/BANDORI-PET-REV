@@ -5,6 +5,8 @@ use kurbo::{Affine, BezPath, PathEl, Stroke};
 use slint::{Color, Image, Rgba8Pixel, SharedPixelBuffer};
 use std::sync::OnceLock;
 
+mod attachment;
+
 fn rgba(c: Color) -> [u8; 4] {
     [c.red(), c.green(), c.blue(), c.alpha()]
 }
@@ -21,6 +23,11 @@ const ICONS: &[(&str, &str)] = &[
     ("edit", include_str!("../icons/Edit.svg")),
     ("pin", include_str!("../icons/Pin.svg")),
     ("unpin", include_str!("../icons/Unpin.svg")),
+    ("check", include_str!("../icons/AcceptMedium.svg")),
+    ("delete", include_str!("../icons/Delete.svg")),
+    ("history", include_str!("../icons/History.svg")),
+    ("photo", include_str!("../icons/Photo.svg")),
+    ("reset", include_str!("../icons/Return.svg")),
 ];
 
 fn outline(data: &str) -> Option<BezPath> {
@@ -157,6 +164,7 @@ fn render(name: &str, size: i32, fg: Color, bg: Color) -> Option<Image> {
 }
 
 pub fn install(paint: crate::ControlPaint<'_>) {
+    attachment::install(&paint);
     paint.on_icon(|name, size, fg, bg| render(name.as_str(), size, fg, bg).unwrap_or_default());
 }
 
@@ -173,6 +181,20 @@ mod tests {
                 let ink = target.pixels.iter().filter(|p| p[3] > 0).count();
                 assert!(ink > 0 && ink < size * size, "{name} at {size}px");
             }
+        }
+    }
+
+    #[test]
+    fn downsampled_clip_keeps_its_colour_premultiplied() {
+        let clip = glyph("clip").unwrap();
+        for side in [16, 22, 28, 33, 47] {
+            let mut target = Surface::new(side, side, 1.);
+            paperclip(&mut target, clip, side, Color::from_rgb_u8(238, 242, 255));
+            assert!(target.pixels.iter().any(|p| p[3] > 0));
+            assert!(target
+                .pixels
+                .iter()
+                .all(|p| p[..3].iter().all(|&c| c <= p[3])));
         }
     }
 
