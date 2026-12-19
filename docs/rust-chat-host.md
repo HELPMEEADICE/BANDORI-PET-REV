@@ -43,7 +43,7 @@ python main.py
 | `chat-host` | 进程锁、父进程监测、共享队列和私有管道 |
 | `chat-services` | SQLite 历史、附件、消息生成、上下文、记忆、工具和语音 |
 
-本地语音识别沿用独立的 faster-whisper 服务。实际播放和录音仍需原项目的音频动态库和设备。
+本地语音识别沿用独立的 faster-whisper 服务。实际播放和录音仍需原项目的音频动态库和设备。Windows 源码启动时，主程序会从当前 Python 环境的 `soundfile` 和 `sounddevice` 安装包定位 libsndfile 与 PortAudio，将完整路径传给两个 Rust 子进程。依赖安装在启动桌宠的同一个环境中。更新主程序或音频依赖后，请完全退出桌宠再启动，让两个子进程获取新路径。正式安装包直接使用自身 `lib` 目录内的动态库。
 
 ## 附件
 

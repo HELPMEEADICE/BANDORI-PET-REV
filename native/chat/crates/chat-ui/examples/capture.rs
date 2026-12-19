@@ -368,6 +368,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return;
             }
             if tick.is_multiple_of(2) {
+                // An off-screen window can defer materializing repeaters until
+                // the next draw even when its size is already stable. Flush
+                // that layout before asking the live controls for rectangles.
+                let _ = win.take_snapshot().expect("layout snapshot unavailable");
                 if matches!(scene, "sidebar-down" | "sidebar-up") {
                     // Measure a frame inside the 180ms slide rather than a
                     // screenshot taken only after the indicator has arrived.
