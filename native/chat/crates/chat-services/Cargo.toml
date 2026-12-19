@@ -17,6 +17,7 @@ pet-audio.workspace = true
 base64 = "0.22"
 libloading = "0.8"
 mime_guess = "2"
+percent-encoding = "2"
 encoding_rs = "0.8"
 regex = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
@@ -27,7 +28,7 @@ tokio = { version = "1", features = ["rt", "macros", "sync", "time", "net", "io-
 tokio-tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink","std"] }
 arboard = { version = "3.6", default-features = false }
-image.workspace = true
+image = { workspace = true, features = ["gif", "webp"] }
 
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true

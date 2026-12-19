@@ -305,11 +305,15 @@ dependencies = [
  "chat-ui",
  "chrono",
  "image",
+ "percent-encoding",
+ "quick-xml",
  "rfd",
  "serde_json",
  "tempfile",
+ "url",
  "webbrowser",
  "windows",
+ "windows-core",
 ]
 
 [[package]]
@@ -623,6 +627,7 @@ dependencies = [
  "image",
  "libloading",
  "mime_guess",
+ "percent-encoding",
  "pet-audio",
  "pet-config",
  "pet-db",
