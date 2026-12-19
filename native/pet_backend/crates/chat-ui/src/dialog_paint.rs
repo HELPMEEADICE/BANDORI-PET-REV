@@ -4,7 +4,39 @@ use slint::{Color, Image, Rgba8Pixel, SharedPixelBuffer};
 
 pub fn install(p: DialogPaint<'_>) {
     p.on_shadow(shadow);
-    p.on_frame(frame);
+    p.on_frame(
+        |width, height, dx, dy, radius, pen, fill, edge, top, bottom, centered, footer| {
+            frame(Frame {
+                width,
+                height,
+                dx,
+                dy,
+                radius,
+                pen,
+                fill,
+                edge,
+                top,
+                bottom,
+                centered,
+                footer,
+            })
+        },
+    );
+}
+
+struct Frame {
+    width: f32,
+    height: f32,
+    dx: f32,
+    dy: f32,
+    radius: f32,
+    pen: f32,
+    fill: Color,
+    edge: Color,
+    top: Color,
+    bottom: Color,
+    centered: bool,
+    footer: bool,
 }
 
 // Pixel coverage of a rounded rectangle inset by 'padding'. The straight
@@ -29,15 +61,21 @@ fn coverage(x: f32, y: f32, radius: f32, padding: f32) -> f32 {
 // The picker, sidebar and history use an inset stylesheet border. A tooltip
 // uses a path drawn through the middle of its stroke. As with QPainter,
 // paint the fill through the stroke centre before painting the outline.
-fn frame(
-    width: f32,
-    height: f32,
-    radius: f32,
-    pen: f32,
-    fill: Color,
-    edge: Color,
-    centered: bool,
-) -> Image {
+fn frame(style: Frame) -> Image {
+    let Frame {
+        width,
+        height,
+        dx,
+        dy,
+        radius,
+        pen,
+        fill,
+        edge,
+        top,
+        bottom,
+        centered,
+        footer,
+    } = style;
     if !(1. ..=16384.).contains(&width)
         || !(1. ..=16384.).contains(&height)
         || width * height > 16_777_216.
@@ -46,8 +84,8 @@ fn frame(
         return Image::default();
     }
     let radius = (radius + if centered { pen / 2. } else { 0. }).clamp(0., width.min(height) / 2.);
-    let w = width.round() as u32;
-    let h = height.round() as u32;
+    let w = (width + dx).round().max(1.) as u32;
+    let h = (height + dy).round().max(1.) as u32;
     let mut pixels = SharedPixelBuffer::<Rgba8Pixel>::new(w, h);
     let opaque = Rgba8Pixel {
         r: fill.red(),
@@ -61,15 +99,36 @@ fn frame(
         .chunks_exact_mut(w as usize)
         .enumerate()
     {
-        let y = (j as f32).min(height - 1. - j as f32);
+        let v = j as f32 - dy;
+        let y = v.min(height - 1. - v);
+        let radius = if footer && v < height / 2. {
+            0.
+        } else {
+            radius
+        };
         for (i, p) in row.iter_mut().enumerate() {
-            let x = (i as f32).min(width - 1. - i as f32);
+            let u = i as f32 - dx;
+            let x = u.min(width - 1. - u);
             if x.min(y) >= radius.max(pen) {
                 *p = opaque;
                 continue;
             }
-            let outline = alpha(coverage(x, y, radius, 0.) - coverage(x, y, radius, pen));
-            let background = alpha(coverage(x, y, radius, pen / 2.));
+            let edge = if x < y {
+                edge
+            } else if v < height / 2. {
+                top
+            } else {
+                bottom
+            };
+            let outer = coverage(x, y, radius, 0.);
+            let (outline, background) = if footer && edge == fill {
+                (0, alpha(outer))
+            } else {
+                (
+                    alpha(outer - coverage(x, y, radius, pen)),
+                    alpha(coverage(x, y, radius, pen / 2.)),
+                )
+            };
             let mul = |a: u32, b: u32| (a * b + 127) / 255;
             let channel = |fg: u8, bg: u8| {
                 (mul(fg.into(), outline) + mul(mul(bg.into(), background), 255 - outline)) as u8
