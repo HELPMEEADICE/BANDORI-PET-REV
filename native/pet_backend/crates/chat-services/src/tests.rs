@@ -1073,6 +1073,53 @@ fn cancellation_does_not_wait_for_stalled_plugin_host() {
 }
 
 #[test]
+fn desktop_and_web_are_mutually_exclusive_per_turn_in_both_directions() {
+    // Empty arguments make fetch fail URL validation locally, without DNS.
+    let shot = || tool_call("computer_screenshot", json!({}));
+    let fetch = || tool_call("web_fetch", json!({}));
+    let (url, requests) = server(vec![
+        shot(),
+        fetch(),
+        reply("本机"),
+        fetch(),
+        shot(),
+        reply("网页"),
+    ]);
+    let (_tmp, svc) = setup(json!({"llm_api_url":url,"llm_model_id":"mock",
+        "computer_use_enabled":true,"llm_web_fetch_enabled":true,"llm_web_search_enabled":true}));
+    let conv = private(&svc);
+    for computer_first in [true, false] {
+        let result = events(svc.send_local(&conv, "测试".into(), vec![]).1);
+        assert!(
+            matches!(result.last(), Some(ReplyEvent::Done)),
+            "{result:?}"
+        );
+        let read = || requests.recv_timeout(Duration::from_secs(1)).unwrap().1;
+        let initial = read()["tools"].to_string();
+        assert!(
+            initial.contains("computer_screenshot")
+                && initial.contains("web_search")
+                && initial.contains("web_fetch")
+        );
+        let next = read();
+        let rejected = read();
+        for request in [&next, &rejected] {
+            let tools = request["tools"].to_string();
+            assert_eq!(tools.contains("computer_screenshot"), computer_first);
+            assert_eq!(tools.contains("web_search"), !computer_first);
+            assert_eq!(tools.contains("web_fetch"), !computer_first);
+            assert_eq!(
+                request["messages"]
+                    .to_string()
+                    .contains("data:image/png;base64,"),
+                computer_first
+            );
+        }
+        assert!(rejected["messages"].to_string().contains("无权使用"));
+    }
+}
+
+#[test]
 fn computer_tools_only_accept_direct_local_editor_requests_and_never_save_images() {
     let shot = || tool_call("computer_screenshot", json!({}));
     let (url, requests) = server(vec![

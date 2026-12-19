@@ -454,6 +454,16 @@ impl Tools {
         self.specs.extend(crate::computer::specs(cfg));
         self.computer = Some(crate::computer::Session::new(cfg));
     }
+    pub fn verify_observations(
+        &self,
+        svc: &ChatService,
+        cancel: &crate::CancelToken,
+    ) -> Result<()> {
+        if let Some(session) = &self.computer {
+            session.verify_observations(svc, cancel)?;
+        }
+        Ok(())
+    }
     pub fn append_observation(&mut self, body: &mut Value, responses: bool) {
         if let Some(computer) = &mut self.computer {
             computer.append_observation(body, responses)
@@ -502,9 +512,19 @@ impl Tools {
         if !self.specs.iter().any(|s| s["name"] == call.name) {
             return Err("当前请求无权使用该工具".into());
         }
+        // A single turn may inspect the desktop or use the public web,
+        // never both. Removing the opposite family from specs blocks even
+        // calls batched into the same response and future tool rounds.
         if call.name.starts_with("computer_") {
             let computer = self.computer.as_mut().ok_or("当前请求未获电脑操作权限")?;
+            self.specs
+                .retain(|s| !matches!(string(&s["name"]), "web_search" | "web_fetch"));
             return computer.run(svc, client, &call.name, &args, cancel).await;
+        }
+        if matches!(call.name.as_str(), "web_search" | "web_fetch") && self.computer.is_some() {
+            self.computer = None;
+            self.specs
+                .retain(|s| !string(&s["name"]).starts_with("computer_"));
         }
         match call.name.as_str() {
             "web_search" if cfg["llm_web_search_enabled"] == true => {

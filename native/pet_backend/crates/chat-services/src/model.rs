@@ -519,6 +519,7 @@ impl ChatService {
                 let mut tool_rounds = 0;
                 let mut out = loop {
                     let result = async {
+                        tools.verify_observations(self, cancel)?;
                         let response = endpoint
                             .request(&client, &body)
                             .send()

@@ -253,6 +253,15 @@ impl Session {
         Ok(cfg)
     }
 
+    // On chat completions the body retains observations across tool rounds,
+    // even after append_observation has consumed the pending image.
+    pub fn verify_observations(&self, svc: &ChatService, cancel: &CancelToken) -> Result<()> {
+        if self.screen.is_some() {
+            self.verify(svc, "computer_screenshot", cancel)?;
+        }
+        Ok(())
+    }
+
     fn position(&self, args: &Value) -> Result<(i32, i32)> {
         let x = integer(args, "x")?;
         let y = integer(args, "y")?;
@@ -537,6 +546,39 @@ mod tests {
         }
         .checked()
         .is_err());
+    }
+
+    #[test]
+    fn pending_and_replayed_screenshots_require_current_authorization() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.json");
+        let cfg = json!({"computer_use_enabled":true,"computer_use_max_screenshot_width":640});
+        std::fs::write(&path, cfg.to_string()).unwrap();
+        let svc = ChatService::open(&path, &tmp.path().join("data.db"), tmp.path()).unwrap();
+        let mut session = Session::new(&cfg);
+        let token = CancelToken::new();
+        runtime().unwrap().block_on(async {
+            session
+                .run(
+                    &svc,
+                    &client().unwrap(),
+                    "computer_screenshot",
+                    &json!({}),
+                    &token,
+                )
+                .await
+                .unwrap();
+        });
+        session.verify_observations(&svc, &token).unwrap();
+        let mut revoked = cfg.clone();
+        revoked["computer_use_allow_screenshot"] = json!(false);
+        std::fs::write(&path, revoked.to_string()).unwrap();
+        assert!(session.verify_observations(&svc, &token).is_err());
+        std::fs::write(&path, cfg.to_string()).unwrap();
+        session.append_observation(&mut json!({"messages":[]}), false);
+        assert!(session.observation.is_none());
+        std::fs::write(&path, revoked.to_string()).unwrap();
+        assert!(session.verify_observations(&svc, &token).is_err());
     }
 
     #[test]
