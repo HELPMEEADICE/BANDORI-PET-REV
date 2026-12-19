@@ -120,6 +120,9 @@ class BuildExeWithEmptyModels(build_exe):
             build_dir, {"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux"),
             "aarch64" if release_arch_name() == "ARM64" else "x86_64",
         )
+        if sys.platform == "win32":
+            from bandori_audio.chat_libraries import validate_bundled_audio
+            validate_bundled_audio(build_dir, "win-arm64" if release_arch_name() == "ARM64" else "win-amd64")
         validate_config_extension(
             build_dir, {"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux"),
             "aarch64" if release_arch_name() == "ARM64" else "x86_64",

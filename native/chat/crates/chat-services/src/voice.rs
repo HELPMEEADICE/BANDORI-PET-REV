@@ -31,6 +31,12 @@ pub enum VoiceEvent {
     Error(String),
 }
 
+#[cfg(windows)]
+mod windows_audio;
+#[cfg(windows)]
+use windows_audio::library;
+
+#[cfg(unix)]
 fn library(assets: &Path, device: bool) -> Result<(Library, PathBuf)> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut paths = Vec::new();
@@ -44,20 +50,6 @@ fn library(assets: &Path, device: bool) -> Result<(Library, PathBuf)> {
             paths.push(dir);
         }
     }
-    #[cfg(target_os = "windows")]
-    let names: &[&str] = if device {
-        &[
-            "libportaudio64bit.dll",
-            "libportaudioarm64.dll",
-            "portaudio.dll",
-        ]
-    } else {
-        &[
-            "libsndfile_x64.dll",
-            "libsndfile_arm64.dll",
-            "libsndfile-1.dll",
-        ]
-    };
     #[cfg(target_os = "macos")]
     let names: &[&str] = if device {
         &["libportaudio.dylib", "libportaudio.2.dylib"]
@@ -78,7 +70,6 @@ fn library(assets: &Path, device: bool) -> Result<(Library, PathBuf)> {
             "libsndfile.so.1",
         ]
     };
-    #[cfg(unix)]
     paths.push(PathBuf::new());
     for dir in paths {
         for name in names {

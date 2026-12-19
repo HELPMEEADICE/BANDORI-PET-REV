@@ -12,6 +12,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QTimer, Signal
 
+from bandori_audio.chat_libraries import configure_chat_audio
 from bandori_core.process_utils import app_base_dir, app_data_dir
 
 MAX_FRAME = 2 * 1024 * 1024
@@ -93,6 +94,7 @@ class Child(QObject):
         process.setWorkingDirectory(str(app_base_dir()))
         process.setProcessChannelMode(QProcess.ProcessChannelMode.SeparateChannels)
         env = QProcessEnvironment.systemEnvironment()
+        configure_chat_audio(env)
         # Only the parent gateway talks to the authenticated plugin supervisor.
         for key in ("BANDORI_PLUGIN_COMPONENT_TOKEN", "BANDORI_PLUGIN_RPC_TOKEN"):
             env.remove(key)
