@@ -293,6 +293,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let timer = Timer::default();
     let stage = std::cell::Cell::new(0);
+    let last_size = std::cell::Cell::new(None);
+    let attempts = std::cell::Cell::new(0);
     timer.start(
         slint::TimerMode::Repeated,
         Duration::from_millis(155),
@@ -304,6 +306,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             stage.set(tick + 1);
             let step = tick / 2;
             let (scene, control) = SCENES[step];
+            let win = match control {
+                "ChatWindow" => chat.window(),
+                "CompactAIWindow" => mini.window(),
+                _ => surface.window(),
+            };
+            // A native frame switch can briefly report the decorated outer
+            // size as the client size. Do not mix those bounds with a later
+            // screenshot. Require stable consecutive window measurements.
+            attempts.set(attempts.get() + 1);
+            assert!(attempts.get() <= 12, "Unstable client area for {scene}");
+            let observed = Some(win.size());
+            if last_size.replace(observed) != observed {
+                stage.set(step * 2);
+                return;
+            }
             if tick % 2 == 0 {
                 landmarks.borrow_mut().clear();
                 let probe = match control {
@@ -311,16 +328,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     "CompactAIWindow" => mini.global::<LandmarkProbe>(),
                     _ => surface.global::<LandmarkProbe>(),
                 };
-                probe.set_revision(step as i32 + 1);
+                probe.set_revision(probe.get_revision() + 1);
                 return;
             }
-            let win = match control {
-                "ChatWindow" => chat.window(),
-                "CompactAIWindow" => mini.window(),
-                _ => surface.window(),
-            };
             let pixels = win.take_snapshot().expect("renderer snapshot unavailable");
             let (w, h) = (pixels.width(), pixels.height());
+            if last_size.get() != Some(slint::PhysicalSize::new(w, h)) {
+                stage.set(step * 2);
+                return;
+            }
+            attempts.set(0);
             image::save_buffer(
                 dir.join(format!("{scene}.png")),
                 pixels.as_bytes(),
