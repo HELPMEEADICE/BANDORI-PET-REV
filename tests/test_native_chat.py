@@ -1,4 +1,4 @@
-"""Offline checks for the opt-in Rust chat launcher and its private RPC pipe."""
+"""Offline checks for the Rust chat launcher and its private RPC pipe."""
 import base64
 from concurrent.futures import Future
 import os
@@ -91,18 +91,19 @@ def test_source_modes_use_different_locks_and_same_executable(tmp_path, monkeypa
         assert flags[flags.index(option) + 1] == args[args.index(option) + 1]
 
 
-def test_packaging_does_not_launch_the_old_python_executable(tmp_path, monkeypatch):
-    legacy = tmp_path / "chat_process.exe"
-    legacy.touch()
+@pytest.mark.parametrize(("platform", "name"), [
+    ("win32", "chat_process.exe"), ("linux", "chat_process"), ("darwin", "chat_process"),
+])
+def test_frozen_app_uses_bundled_chat_without_source_overrides(tmp_path, monkeypatch, platform, name):
+    packaged = tmp_path / name
+    packaged.touch()
     monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "platform", platform)
     override = tmp_path / "override.exe"
     override.touch()
     monkeypatch.setenv("BANDORI_RUST_CHAT_EXE", str(override))
-    with pytest.raises(FileNotFoundError):
-        native_chat.executable(tmp_path)
-    (tmp_path / native_chat.PACKAGED_MARKER).touch()
-    assert native_chat.executable(tmp_path) == legacy
-    legacy.unlink()
+    assert native_chat.executable(tmp_path) == packaged.resolve()
+    packaged.unlink()
     with pytest.raises(FileNotFoundError, match="Missing packaged"):
         native_chat.executable(tmp_path)
 

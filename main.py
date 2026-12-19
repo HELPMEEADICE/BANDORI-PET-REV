@@ -1365,27 +1365,18 @@ def main():
                 if role.get("instance") == instance:
                     broadcast_offline_pet_characters([role["character"]])
 
-    chat_process_ref = {}
-
-    def clear_chat_process(process):
-        if not isValid(process):
-            return
-        if chat_process_ref.get("process") is process:
-            chat_process_ref.pop("process", None)
+    def chat_launch_failed(message):
+        title = _tr("MainTray.chat")
+        if not show_system_notification(APP_NAME, title, message):
+            QMessageBox.critical(None, title, message)
 
     def launch_chat_process(show=True):
         if children.shutting_down:
             return
-        services = native_services_ref.get("services")
-        rust_chat = getattr(services, "rust_chat", None)
-        if rust_chat and rust_chat.chat and not rust_chat.chat.retired:
+        rust_chat = native_services_ref["services"].rust_chat
+        if rust_chat.chat and not rust_chat.chat.retired:
             if show:
                 rust_chat.open_chat([])
-            return
-        existing = chat_process_ref.get("process")
-        if existing is not None and existing.state() != QProcess.ProcessState.NotRunning:
-            if show:
-                broadcast_ipc_line("FOCUS_CHAT")
             return
 
         cfg.load()
@@ -1433,17 +1424,7 @@ def main():
         ]
         if not show:
             chat_arguments.append("--headless")
-        if rust_chat:
-            rust_chat.open_chat(chat_arguments)
-            return
-        process = QProcess(app)
-        program, arguments = process_program_and_args(BASE_DIR, "chat_process.py", chat_arguments)
-        process.setProgram(program)
-        process.setArguments(arguments)
-        process.setProcessChannelMode(QProcess.ProcessChannelMode.SeparateChannels)
-        chat_process_ref["process"] = process
-        process.setWorkingDirectory(BASE_DIR)
-        children.start(process, clear_chat_process)
+        rust_chat.open_chat(chat_arguments)
 
     def handle_settings_line(line, source_peer_id=""):
         if line.startswith("SCREEN_SETTINGS_QUERY\t"):
@@ -1543,6 +1524,7 @@ def main():
         app, cfg, mgr, broadcast_ipc_line, handle_open_settings_request, children,
     )
     native_services_ref["services"].screen_conditions_changed.connect(screen_conditions_changed)
+    native_services_ref["services"].rust_chat.launch_failed.connect(chat_launch_failed)
 
     model_valid = bool(
         char and costume

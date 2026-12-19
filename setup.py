@@ -21,7 +21,6 @@ from cx_Freeze.command.build_exe import build_exe
 
 
 BASE_DIR = Path(__file__).resolve().parent
-RUST_CHAT = sys.platform == "win32" and os.environ.get("BANDORI_RUST_CHAT") == "1"
 # Windows Installer database strings are not reliably installable when authored
 # as UTF-8 (65001). The bundled resources contain Chinese filenames, so use the
 # Simplified Chinese ANSI code page by default and allow CI to override it.
@@ -77,6 +76,7 @@ class BuildExeWithEmptyModels(build_exe):
         manifest = BASE_DIR / "native" / "pet_backend" / "Cargo.toml"
         rust_args = ["cargo", "build", "--release", "--locked", "--manifest-path", str(manifest), "-p", "bandori-pet-native", "-p", "pet-assets"]
         native_output = BASE_DIR / (os.environ.get("CARGO_TARGET_DIR") or manifest.parent / "target")
+        rust_target = None
         if sys.platform == "darwin":
             rust_arch = "aarch64" if release_arch_name() == "ARM64" else "x86_64"
             rust_target = rust_arch + "-apple-darwin"
@@ -85,25 +85,23 @@ class BuildExeWithEmptyModels(build_exe):
             rust_args.extend(["--target", rust_target])
             native_output /= rust_target
         subprocess.run(rust_args, cwd=BASE_DIR, check=True)
-        chat_binary = None
-        if RUST_CHAT:
-            from installer.native_chat import build_chat
-            chat_binary = build_chat(BASE_DIR)
+        from installer.native_chat import build_chat
+        chat_binary = build_chat(BASE_DIR, target=rust_target)
         # Explicit build step: match this interpreter's architecture, then make
         # cx_Freeze discover the extension as an actual imported native module.
         from tools.build_ipc import build as build_ipc
-        build_ipc(target=rust_target if sys.platform == "darwin" else None)
+        build_ipc(target=rust_target)
         from tools.build_db import build as build_db
-        build_db(target=rust_target if sys.platform == "darwin" else None)
+        build_db(target=rust_target)
         from tools.build_audio import build as build_audio
-        build_audio(target=rust_target if sys.platform == "darwin" else None)
+        build_audio(target=rust_target)
         from tools.build_config import build as build_config
-        build_config(target=rust_target if sys.platform == "darwin" else None)
+        build_config(target=rust_target)
         from tools.build_scheduler import build as build_scheduler
         from tools.build_process import build as build_process
         from tools.build_update import build as build_update
         for builder in (build_scheduler, build_process, build_update):
-            builder(target=rust_target if sys.platform == "darwin" else None)
+            builder(target=rust_target)
         super().run()
         build_dir = Path(self.build_exe)
         from installer.package_release import (
@@ -135,12 +133,7 @@ class BuildExeWithEmptyModels(build_exe):
         native_name = "bandori-pet-native" + (".exe" if sys.platform == "win32" else "")
         native_binary = native_output / "release" / native_name
         shutil.copy2(native_binary, build_dir / native_name)
-        marker = build_dir / "rust-chat-v1.marker"
-        if chat_binary is not None:
-            shutil.copy2(chat_binary, build_dir / "chat_process.exe")
-            marker.write_text("chat-host v1\n", encoding="ascii")
-        else:
-            marker.unlink(missing_ok=True)
+        shutil.copy2(chat_binary, build_dir / f"chat_process{_exec_suffix}")
         assets_name = "pet_assets.dll" if sys.platform == "win32" else "libpet_assets.dylib" if sys.platform == "darwin" else "libpet_assets.so"
         shutil.copy2(native_output / "release" / assets_name, build_dir / assets_name)
         subprocess.run([sys.executable, str(BASE_DIR / "tools" / "smoke_frozen_ipc.py"),
@@ -331,6 +324,9 @@ class BuildMacWithResourceLinks(bdist_mac):
         native_source = Path(self.resources_dir) / "bandori-pet-native"
         if native_source.is_file():
             self.execute(shutil.move, (str(native_source), str(Path(self.bin_dir) / "bandori-pet-native")), msg="placing Neocari in Contents/MacOS")
+        chat_source = Path(self.resources_dir) / "chat_process"
+        if chat_source.is_file():
+            self.execute(shutil.move, (str(chat_source), str(Path(self.bin_dir) / "chat_process")), msg="placing chat in Contents/MacOS")
         assets_source = Path(self.resources_dir) / "libpet_assets.dylib"
         if assets_source.is_file():
             self.execute(shutil.move, (str(assets_source), str(Path(self.bin_dir) / "libpet_assets.dylib")), msg="placing pet-assets in Contents/MacOS")
@@ -659,9 +655,6 @@ executables = [
     Executable("pet_process.py", base=base, target_name=f"pet_process{_exec_suffix}", icon=icon),
     Executable("radial_menu_process.py", base=base, target_name=f"radial_menu_process{_exec_suffix}"),
     Executable("settings_process.py", base=base, target_name=f"settings_process{_exec_suffix}"),
-    *([] if RUST_CHAT else [
-        Executable("chat_process.py", base=base, target_name=f"chat_process{_exec_suffix}"),
-    ]),
     Executable("plugin_worker.py", base=None, target_name=f"plugin_worker{_exec_suffix}"),
     Executable("bandori_ai_event.py", base=None, target_name=f"bandori-ai-event{_exec_suffix}"),
     Executable("bandori_codex_runner.py", base=None, target_name=f"bandori-codex-runner{_exec_suffix}"),

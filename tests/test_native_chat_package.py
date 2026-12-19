@@ -65,3 +65,17 @@ def test_chat_release_never_falls_back_to_earlier_builds(tmp_path, monkeypatch, 
     cargo_output(monkeypatch, *events[mode])
     with pytest.raises(RuntimeError, match="Expected one bandori-chat release"):
         native_chat.build_chat(tmp_path)
+
+
+@pytest.mark.parametrize("target", [None, "aarch64-apple-darwin", "x86_64-apple-darwin"])
+def test_unix_release_uses_native_executable_and_matches_the_target(tmp_path, monkeypatch, target):
+    binary = tmp_path / "native" / "chat" / "target" / (target or "") / "release" / "bandori-chat"
+    binary.parent.mkdir(parents=True)
+    binary.touch()
+    run = cargo_output(monkeypatch, artifact(binary))
+    assert native_chat.build_chat(tmp_path, target=target) == binary
+    command = run.call_args.args[0]
+    if target:
+        assert command[command.index("--target") + 1] == target
+    else:
+        assert "--target" not in command

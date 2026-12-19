@@ -24,6 +24,7 @@ import pytest
 
 
 EXE = os.getenv("BANDORI_CHAT_TEST_EXE")
+PACKAGED_NAME = "chat_process.exe" if os.name == "nt" else "chat_process"
 pytestmark = pytest.mark.skipif(not EXE, reason="Set BANDORI_CHAT_TEST_EXE to run the native desktop test")
 TIMEOUT = 10
 
@@ -100,7 +101,7 @@ class Native:
         mode = "compact" if compact else "chat"
         lock = "chat.compact.lock" if compact else "chat.lock"
         self.argv = [
-            str(root / "chat_process.exe"), "--" + mode, "--stdio", "--parent-pid", str(os.getpid()),
+            str(root / PACKAGED_NAME), "--" + mode, "--stdio", "--parent-pid", str(os.getpid()),
             "--assets-root", str(root), "--root", str(root), "--lock", str(root / lock),
         ]
         if not compact:
@@ -193,7 +194,7 @@ def test_dual_process_chat_and_compact(tmp_path, monkeypatch):
     from bandori_core._pet_ipc import NativeQueue
 
     with ExitStack() as stack:
-        shutil.copy2(Path(EXE).resolve(strict=True), tmp_path / "chat_process.exe")
+        shutil.copy2(Path(EXE).resolve(strict=True), tmp_path / PACKAGED_NAME)
         monkeypatch.setattr(chat_runtime, "chat_lock_path", lambda: tmp_path / "chat.lock")
         url, requests, finish = stack.enter_context(model_fixture())
         config = {
@@ -374,7 +375,7 @@ def test_real_controller_pipes_and_compact_future(tmp_path, monkeypatch):
             return predicate()
         eventually(polling)
 
-    binary = tmp_path / "chat_process.exe"
+    binary = tmp_path / PACKAGED_NAME
     shutil.copy2(Path(EXE).resolve(strict=True), binary)
     monkeypatch.setenv("BANDORI_RUST_CHAT_EXE", str(binary))
     monkeypatch.setenv("SLINT_BACKEND", "winit-software")

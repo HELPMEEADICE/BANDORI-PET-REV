@@ -10,37 +10,27 @@ import time
 from concurrent.futures import Future
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QTimer
+from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QTimer, Signal
 
 from bandori_core.process_utils import app_base_dir, app_data_dir
 
 MAX_FRAME = 2 * 1024 * 1024
-PACKAGED_MARKER = "rust-chat-v1.marker"
-
-
-def enabled():
-    # Never send Rust-only arguments to a legacy frozen Python chat executable.
-    return sys.platform == "win32" and (
-        os.environ.get("BANDORI_RUST_CHAT") == "1"
-        or (getattr(sys, "frozen", False) and (app_base_dir() / PACKAGED_MARKER).is_file())
-    )
 
 
 def executable(base_dir):
     root = Path(base_dir)
+    suffix = ".exe" if sys.platform == "win32" else ""
     if getattr(sys, "frozen", False):
-        if not (root / PACKAGED_MARKER).is_file():
-            raise FileNotFoundError("This package was built without BANDORI_RUST_CHAT=1")
-        packaged = root / "chat_process.exe"
+        packaged = root / ("chat_process" + suffix)
         if not packaged.is_file():
-            raise FileNotFoundError(f"Missing packaged Rust chat executable: {packaged}")
+            raise FileNotFoundError(f"Missing packaged Rust chat executable: {packaged}. Reinstall the application.")
         return packaged.resolve()
     override = os.environ.get("BANDORI_RUST_CHAT_EXE")
     if override:
         if not Path(override).is_file():
             raise FileNotFoundError(f"Missing BANDORI_RUST_CHAT_EXE: {override}")
         return Path(override).resolve()
-    name = "bandori-chat.exe" if sys.platform == "win32" else "bandori-chat"
+    name = "bandori-chat" + suffix
     # Relative CARGO_TARGET_DIR follows the caller's working directory, like Cargo.
     target = Path(os.environ.get("CARGO_TARGET_DIR") or root / "native" / "chat" / "target")
     for profile in ("release", "debug"):
@@ -159,6 +149,7 @@ class Child(QObject):
             self.process.closeWriteChannel()
 
     def finished(self, process):
+        failed_start = not self.ready and not self.retired and not self.runtime.children.shutting_down
         self.retired = True
         if self.gateway:
             self.gateway.close()
@@ -171,43 +162,68 @@ class Child(QObject):
             if services._overlays.get(char) is proxy:
                 services._overlays.pop(char)
             proxy.expire("presentation_failed")
-        if self.ready is False and not self.runtime.children.shutting_down:
-            print("Rust chat exited before its startup handshake.", file=sys.stderr)
+        if failed_start:
+            if process.error() == QProcess.ProcessError.FailedToStart:
+                self.runtime.report_failure(f"Cannot start {process.program()}: {process.errorString()}", logged=True)
+            else:
+                self.runtime.report_failure(f"Rust chat exited before its startup handshake: {process.program()}")
         self.deleteLater()
 
 
 class RustChatRuntime(QObject):
+    launch_failed = Signal(str)
+
     def __init__(self, services, children):
         super().__init__(services)
         self.services = services
         self.children = children
         self.chat = None
         self.compact = None
+        self._last_failure = None
+
+    def report_failure(self, message, *, logged=False):
+        # Multiple pets may request the same missing compact host in one tick.
+        now = time.monotonic()
+        if self._last_failure and self._last_failure[0] == message and now - self._last_failure[1] < 15:
+            return
+        self._last_failure = message, now
+        if not logged:
+            print(message, file=sys.stderr)
+        self.launch_failed.emit(message)
+
+    def _launch(self, args, *, compact):
+        if self.children.shutting_down:
+            return None
+        child = Child(self, compact=compact)
+        if compact:
+            self.compact = child
+        else:
+            self.chat = child
+        try:
+            child.start(args)
+        except Exception as exc:
+            if compact:
+                self.compact = None
+            else:
+                self.chat = None
+            child.deleteLater()
+            if isinstance(exc, OSError):
+                self.report_failure(str(exc))
+                return None
+            raise
+        return None if child.retired else child
 
     def open_chat(self, args, focus=""):
         if self.chat is not None and not self.chat.retired:
             if "--headless" not in args:
                 self.chat.post(kind="focus", character=focus)
             return
-        child = Child(self, compact=False)
-        self.chat = child
-        try:
-            child.start(args)
-        except Exception:
-            self.chat = None
-            child.deleteLater()
-            raise
+        self._launch(args, compact=False)
 
     def overlay(self, char):
         if self.compact is None or self.compact.retired:
-            child = Child(self, compact=True)
-            self.compact = child
-            try:
-                child.start([])
-            except Exception:
-                self.compact = None
-                child.deleteLater()
-                raise
+            if self._launch([], compact=True) is None:
+                return None
         proxy = CompactProxy(self.compact, char)
         self.compact.proxies[char] = proxy
         return proxy

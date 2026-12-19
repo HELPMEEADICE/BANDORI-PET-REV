@@ -1,24 +1,24 @@
-"""Build the optional Windows chat host in its own Cargo workspace."""
+"""Build the Rust chat host in its own Cargo workspace for every release."""
 
 import json
 from pathlib import Path
 import subprocess
 
 
-def build_chat(root: Path) -> Path:
+def build_chat(root: Path, *, target: str | None = None) -> Path:
     """Only package the binary reported by this release build.
 
     Cargo resolves custom target directories and triples. Searching old build
     trees or using the launcher's development override can pick a stale binary.
     """
     manifest = root / "native" / "chat" / "Cargo.toml"
-    result = subprocess.run(
-        [
-            "cargo", "build", "--release", "--locked", "--manifest-path", str(manifest),
-            "-p", "bandori-chat", "--bin", "bandori-chat", "--message-format=json-render-diagnostics",
-        ],
-        cwd=root, check=True, stdout=subprocess.PIPE, encoding="utf-8",
-    )
+    args = [
+        "cargo", "build", "--release", "--locked", "--manifest-path", str(manifest),
+        "-p", "bandori-chat", "--bin", "bandori-chat", "--message-format=json-render-diagnostics",
+    ]
+    if target:
+        args.extend(["--target", target])
+    result = subprocess.run(args, cwd=root, check=True, stdout=subprocess.PIPE, encoding="utf-8")
     binaries = []
     for line in result.stdout.splitlines():
         event = json.loads(line)
