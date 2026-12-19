@@ -48,6 +48,7 @@ export component Overlay inherits Rectangle {
         visible: root.kind == "picker";
         x: root.standalone ? 0px : 12px; y: root.standalone ? 0px : max(8px, root.height - self.height - 12px);
         rows: self.visible ? root.rows : []; heading: root.heading; confirm: root.confirm;
+        default-caption: root.tr("open_private_chat");
         choice(i) => { root.action("choice", i, ""); }
         submitted => { root.action("confirm", 0, root.value); }
     }
@@ -87,7 +88,7 @@ export component Overlay inherits Rectangle {
                     title := Label {
                         x: 0px; y: 0px; width: parent.width; height: max(self.preferred-height, 16px);
                         text: item.title; font-size: 12px; font-weight: 700; wrap: word-wrap;
-                        paper: source.background;
+                        paper: source.background; ink: Palette.dark ? #f7f7fb : Palette.ink;
                     }
                     address := Label {
                         Marker { name: "SearchSourceUrl"; active: source.visible; }

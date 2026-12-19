@@ -23,6 +23,8 @@ component DialogButton inherits Rectangle {
         x: root.border-radius; width: parent.width - 2 * self.x; height: 1px; y: 0px; background: #353535;
     }
     Label {
+        // Fluent buttons reserve 5px top and 6px bottom padding plus the outline.
+        x: 13px; y: 6px; width: floor((parent.width - 26px) / 2px) * 2px; height: parent.height - 13px;
         text: root.caption; font-size: 14px; horizontal-alignment: center;
         ink: root.primary != Palette.dark ? white : black;
         paper: root.background;
@@ -97,7 +99,7 @@ export component EditorDialog inherits Rectangle {
                 background: editor.highlight ? Palette.accent : Palette.dark ? #a1a1a1 : #9b9b9b;
             }
             view := Flickable {
-                x: 13px; y: root.multiline ? 12px : 1px;
+                x: 13px; y: root.multiline ? 13px : 1px;
                 width: parent.width - 26px; height: parent.height - 2 * self.y;
                 content-width: self.width; content-height: max(self.height, field.preferred-height);
                 if root.value == "" && root.multiline: Label {

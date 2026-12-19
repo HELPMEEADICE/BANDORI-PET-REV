@@ -8,19 +8,18 @@ export component MenuPanel inherits Rectangle {
     TouchArea {}
 }
 
-component Glyph inherits Path {
+component Glyph inherits Image {
     in property <string> icon;
     width: 16px; height: self.width;
-    viewbox-width: 16; viewbox-height: 16;
-    stroke: Palette.icon; stroke-width: icon == "check" ? 1.5px : 1px;
-    commands: icon == "add" ? "M1 8H15M8 1V15"
-        : icon == "check" ? "M1 8L6 13L15 3"
-        : icon == "edit" ? "M1 15L2 11L12 1Q13 0 14 1L15 2Q16 3 15 4L5 14ZM10 3L13 6"
-        : icon == "photo" ? "M3 0.5H13Q15.5 0.5 15.5 3V13Q15.5 15.5 13 15.5H3Q0.5 15.5 0.5 13V3Q0.5 0.5 3 0.5ZM1 14L7 8Q8 7 9 8L15 14M10 4.5a1.2 1.2 0 1 0 2.4 0a1.2 1.2 0 1 0 -2.4 0"
-        : icon == "history" ? "M1 0V5H6M1 5A7.5 7.5 0 1 1 0.5 8M8 3V8H12"
-        : icon == "reset" ? "M7 2L1 8L7 14M1 8H14"
-        : icon == "delete" ? "M0 3H16M5 3L6 1H10L11 3M2 3L3 15H13L14 3M6 6V12M10 6V12"
-        : "";
+    colorize: Palette.icon;
+    source: icon == "add" ? @image-url("../icons/Add.svg")
+        : icon == "check" ? @image-url("../icons/AcceptMedium.svg")
+        : icon == "edit" ? @image-url("../icons/Edit.svg")
+        : icon == "photo" ? @image-url("../icons/Photo.svg")
+        : icon == "history" ? @image-url("../icons/History.svg")
+        : icon == "reset" ? @image-url("../icons/Return.svg")
+        : icon == "delete" ? @image-url("../icons/Delete.svg")
+        : @image-url("");
 }
 
 component MenuRow inherits Rectangle {
@@ -32,10 +31,13 @@ component MenuRow inherits Rectangle {
     callback clicked();
     height: 34px; border-radius: 6px;
     background: hit.has-hover && root.active ? (Palette.dark ? #372432 : #fff0f5) : transparent;
-    Glyph { x: 0px; y: 9px; icon: root.icon; opacity: root.active ? 1 : 0.6; }
+    Glyph {
+        x: 0px; y: 9px; icon: root.icon;
+        colorize: root.active ? Palette.icon : Palette.dark ? #fefefe : #5d5d5d;
+    }
     Label {
         x: 32px; width: parent.width - 50px; text: root.title; font-size: root.text-size;
-        overflow: elide; ink: root.active ? Palette.ink : (Palette.dark ? #9aa5bd : Palette.muted);
+        overflow: elide; ink: root.active ? (Palette.dark ? #f7f7fb : Palette.ink) : (Palette.dark ? #9aa5bd : Palette.muted);
         paper: root.background != transparent ? root.background : Palette.dark ? #1b1f29 : white;
     }
     if root.submenu: Path {
@@ -54,6 +56,7 @@ export component PickerMenu inherits MenuPanel {
     in property <string> heading;
     in property <[ListEntry]> rows;
     in property <string> confirm;
+    in property <string> default-caption;
     callback choice(int);
     callback submitted();
     // The legacy 13px label occupies 17 DIPs at 96 DPI and 18 at fractional scales.
@@ -62,7 +65,7 @@ export component PickerMenu inherits MenuPanel {
     Label {
         x: 13px; y: 11px; width: parent.width - 26px; height: root.line-height;
         text: root.heading; font-weight: 700; font-size: 13px; overflow: elide;
-        paper: root.background;
+        paper: root.background; ink: Palette.icon;
     }
     scroll := Flickable {
         x: 13px; y: 19px + root.line-height; width: parent.width - 26px; height: parent.height - self.y - 56px;
@@ -84,12 +87,14 @@ export component PickerMenu inherits MenuPanel {
                     border-radius: 7px;
                     background: item.selected || touch.has-hover ? (Palette.dark ? #252c3a : #f3f7ff) : transparent;
                     Rectangle {
-                        x: 8px; y: 7px; width: 16px; height: 16px;
+                        x: 8px; y: floor((parent.height - self.height) / 2px) * 1px; width: 16px; height: 16px;
                         background: white; border-color: #333; border-width: 1px;
-                        if item.selected: Glyph { icon: "check"; x: 2px; y: 2px; width: 12px; stroke: #333; }
+                        if item.selected: Glyph { icon: "check"; x: 2px; y: 2px; width: 12px; colorize: #333; }
                     }
                     Label {
-                        x: 30px; width: parent.width - 38px; font-size: 13px; text: item.title; overflow: elide;
+                        x: 30px; y: 7px; height: root.line-height;
+                        width: parent.width - 38px; font-size: 13px; text: item.title; overflow: elide;
+                        ink: Palette.dark ? #f7f7fb : Palette.ink;
                         paper: parent.background != transparent ? parent.background : root.background;
                     }
                     touch := TouchArea { mouse-cursor: pointer; clicked => { root.choice(i); } }
@@ -108,12 +113,12 @@ export component PickerMenu inherits MenuPanel {
         x: 13px; y: parent.height - 48px; height: 35px;
         width: min(parent.width - 26px, max(101px, caption.preferred-width + 46px));
         border-radius: 8px;
-        background: root.confirm == "" ? Palette.chrome : hit.pressed ? Palette.accent.darker(18%)
+        background: root.confirm == "" ? (Palette.dark ? #2a2f3b : #e6ebf3) : hit.pressed ? Palette.accent.darker(18%)
             : hit.has-hover ? Palette.accent.brighter(12%) : Palette.accent;
         Glyph { x: 14px; y: 9px; icon: "add"; }
         caption := Label {
-            x: 32px; width: parent.width - 40px; text: root.confirm; overflow: elide;
-            paper: parent.background; ink: white; font-size: 12px; font-weight: 700;
+            x: 32px; width: parent.width - 40px; text: root.confirm == "" ? root.default-caption : root.confirm; overflow: elide;
+            paper: parent.background; ink: root.confirm == "" ? Palette.muted : white; font-size: 12px; font-weight: 700;
         }
         hit := TouchArea { enabled: root.confirm != ""; mouse-cursor: pointer; clicked => { root.submitted(); } }
     }
@@ -139,6 +144,7 @@ export component SidebarMenu inherits MenuPanel {
 }
 
 export component HistoryMenu inherits MenuPanel {
+    border-radius: 12px;
     in property <[ListEntry]> rows;
     in property <string> title;
     in property <string> empty-label;
@@ -195,18 +201,19 @@ export component HistoryMenu inherits MenuPanel {
             Rectangle {
                 x: 10px; y: 11px; width: 26px; height: 26px; border-radius: 13px;
                 background: item.selected ? Palette.accent : Palette.dark ? #252c3b : #eef3fb;
-                Glyph { x: 5px; y: 5px; icon: item.selected ? "check" : "history"; }
+                Glyph { x: 6px; y: 6px; width: 15px; icon: item.selected ? "check" : "history"; }
             }
             Label {
                 x: 46px; y: 6px; width: parent.width - 86px; height: 36px;
                 font-size: 13px; text: item.detail == "" ? item.title : item.detail + "  " + item.title; overflow: elide;
+                ink: Palette.dark ? #f7f7fb : Palette.ink;
                 paper: selection.background != transparent ? selection.background : root.background;
             }
             hit := TouchArea { mouse-cursor: pointer; clicked => { root.choice(i); } }
             if item.badge != "": Rectangle {
                 x: parent.width - 30px; y: 10px; width: 28px; height: 28px; border-radius: 14px;
                 background: trash.has-hover ? (Palette.dark ? #3a2630 : #fde7e9) : transparent;
-                Glyph { x: 6px; y: 6px; width: 15px; icon: "delete"; }
+                Glyph { x: 7px; y: 7px; width: 15px; icon: "delete"; }
                 trash := TouchArea { mouse-cursor: pointer; clicked => { root.remove(i); } }
             }
         }
