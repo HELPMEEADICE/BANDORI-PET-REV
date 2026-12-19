@@ -1,0 +1,492 @@
+use crate::{
+    flag,
+    presentation::{file, initial, item, model, sources, ViewData},
+    string, Result,
+};
+use chat_core::{Draft, Drafts, Target, PAGE_SIZE};
+use chat_host::{Args, Event, Host};
+use chat_services::{CancelToken, ChatService, Conversation, Message, ReplyEvent, VoiceEvent};
+use chat_ui::{
+    slint::{
+        self,
+        winit_030::{
+            winit::{
+                event::{MouseScrollDelta, WindowEvent},
+                window::Theme,
+            },
+            EventResult, WinitWindowAccessor,
+        },
+        ComponentHandle, Image, LogicalSize, Model, VecModel,
+    },
+    ChatLine, ChatWindow, ListEntry, Palette,
+};
+use serde_json::{json, Value};
+use std::{
+    path::Path,
+    rc::Rc,
+    sync::mpsc::{self, Receiver},
+    time::{Duration, Instant},
+};
+
+mod dialogs;
+mod remote;
+mod stream;
+use dialogs::Dialog;
+
+type Input = (String, i32, String);
+type Job<T> = (CancelToken, Receiver<T>);
+
+pub struct Desktop {
+    ui: ChatWindow,
+    view: ViewData,
+    host: Host,
+    inputs: Receiver<Input>,
+    active: Conversation,
+    sidebar: Vec<Option<Conversation>>,
+    messages: Vec<Message>,
+    rows: Rc<VecModel<ChatLine>>,
+    older: bool,
+    anchor: Option<(f32, f32)>,
+    dialog: Dialog,
+    plugins: Vec<Value>,
+    drafts: Drafts,
+    files: Vec<Value>,
+    reply: Option<Job<ReplyEvent>>,
+    voice: Option<Job<VoiceEvent>>,
+    partial: Option<Message>,
+    submitted: Option<Draft>,
+    remote: bool,
+    focused: bool,
+    history_pending: bool,
+    avatar_click: Option<Instant>,
+    saved_sizes: [LogicalSize; 2],
+    visible: bool,
+}
+
+fn latest(svc: &ChatService, members: &[String]) -> Result<Conversation> {
+    match svc.conversations(members)?.into_iter().next() {
+        Some(c) => Ok(c),
+        None => svc.new_conversation(members),
+    }
+}
+fn target(c: &Conversation) -> Target {
+    Target {
+        user: c.user_key.clone(),
+        key: c.key(),
+        conversation: c.id.clone(),
+    }
+}
+
+impl Desktop {
+    pub fn new(args: Args, cfg: Value, service: ChatService, host: Host) -> Result<Self> {
+        let active = latest(
+            &service,
+            if !args.start_private_chat && args.group_characters.len() > 1 {
+                &args.group_characters
+            } else {
+                std::slice::from_ref(&args.character)
+            },
+        )?;
+        let ui = ChatWindow::new().map_err(|e| e.to_string())?;
+        let rows = Rc::new(VecModel::default());
+        ui.set_messages(rows.clone().into());
+        let (tx, inputs) = mpsc::channel::<Input>();
+        let weak = ui.as_weak();
+        let output = tx.clone();
+        ui.on_action(move |kind, i, text| {
+            if matches!(kind.as_str(), "drag" | "resize") {
+                if let Some(w) = weak.upgrade() {
+                    crate::move_window(w.window(), kind == "resize")
+                }
+            } else {
+                let _ = output.send((kind.into(), i, text.into()));
+            }
+        });
+        let output = tx.clone();
+        ui.window().on_close_requested(move || {
+            let _ = output.send(("close".into(), 0, String::new()));
+            slint::CloseRequestResponse::KeepWindowShown
+        });
+        let weak = ui.as_weak();
+        ui.window().on_winit_window_event(move |_, ev| {
+            let send = |kind: &str, i, text| {
+                let _ = tx.send((kind.into(), i, text));
+            };
+            match ev {
+                WindowEvent::Focused(b) => send("focus", *b as i32, String::new()),
+                WindowEvent::ThemeChanged(_) => send("theme", 0, String::new()),
+                WindowEvent::HoveredFile(_) => send("hover", 1, String::new()),
+                WindowEvent::HoveredFileCancelled => send("hover", 0, String::new()),
+                WindowEvent::DroppedFile(p) => send("drop", 0, p.to_string_lossy().into_owned()),
+                WindowEvent::MouseWheel { delta, .. } => {
+                    let up = match delta {
+                        MouseScrollDelta::LineDelta(_, y) => *y > 0.,
+                        MouseScrollDelta::PixelDelta(pos) => pos.y > 0.,
+                    };
+                    if up {
+                        if let Some(w) = weak.upgrade() {
+                            w.set_following(false)
+                        }
+                    }
+                }
+                _ => {}
+            }
+            EventResult::Propagate
+        });
+        let view = ViewData::new(args, cfg, service);
+        let mut app = Self {
+            ui,
+            view,
+            host,
+            inputs,
+            active,
+            sidebar: vec![],
+            messages: vec![],
+            rows,
+            older: false,
+            anchor: None,
+            dialog: Dialog::None,
+            plugins: vec![],
+            drafts: Drafts::default(),
+            files: vec![],
+            reply: None,
+            voice: None,
+            partial: None,
+            submitted: None,
+            remote: false,
+            focused: false,
+            history_pending: false,
+            avatar_click: None,
+            saved_sizes: [LogicalSize::new(880., 680.), LogicalSize::new(420., 620.)],
+            visible: false,
+        };
+        app.settings();
+        app.reload(PAGE_SIZE)?;
+        app.sidebar()?;
+        if !app.view.args.headless {
+            app.show()?
+        }
+        Ok(app)
+    }
+
+    fn settings(&self) {
+        let cfg = &self.view.cfg;
+        let lang = self.view.lang.clone();
+        let revue = flag(cfg, "revue_theme");
+        self.ui.on_tr(move |key| {
+            lang.get(if revue && key == "input_placeholder" {
+                "revue_input_placeholder"
+            } else {
+                &key
+            })
+            .into()
+        });
+        self.ui.set_framed(flag(cfg, "chat_window_normal_window"));
+        self.ui
+            .set_pinned(!self.ui.get_framed() || flag(cfg, "chat_window_always_on_top"));
+        self.ui
+            .set_collapsed(flag(cfg, "group_chat_sidebar_collapsed"));
+        self.ui.set_ratio(
+            cfg["group_chat_sidebar_ratio"]
+                .as_f64()
+                .unwrap_or(0.28)
+                .clamp(0.18, 0.46) as f32,
+        );
+        self.ui.set_mic_enabled(flag(cfg, "asr_enabled"));
+        self.ui.set_status(self.view.ready());
+        self.theme();
+    }
+    fn theme(&self) {
+        let dark = match &self.view.cfg["dark_theme"] {
+            Value::Bool(b) => *b,
+            Value::String(s) if s == "on" => true,
+            Value::String(s) if s == "off" => false,
+            _ => self
+                .ui
+                .window()
+                .with_winit_window(|w| w.theme() == Some(Theme::Dark))
+                .unwrap_or_default(),
+        };
+        self.ui.global::<Palette>().set_dark(dark);
+    }
+    fn show(&mut self) -> Result {
+        if !self.visible {
+            let cfg = &self.view.cfg;
+            let size = &mut self.saved_sizes[self.ui.get_collapsed() as usize];
+            if let (Some(w), Some(h)) = (
+                cfg["chat_window_width"].as_f64(),
+                cfg["chat_window_height"].as_f64(),
+            ) {
+                *size =
+                    LogicalSize::new((w as f32).clamp(360., 8192.), (h as f32).clamp(520., 8192.));
+            }
+            self.ui.window().set_size(*size);
+            self.ui.show().map_err(|e| e.to_string())?;
+            self.visible = true;
+            self.theme();
+            if let (Some(x), Some(y)) =
+                (cfg["chat_window_x"].as_i64(), cfg["chat_window_y"].as_i64())
+            {
+                let pos = slint::LogicalPosition::new(x as f32, y as f32);
+                let scale = self.ui.window().scale_factor();
+                let valid = self
+                    .ui
+                    .window()
+                    .with_winit_window(|w| {
+                        w.available_monitors().any(|m| {
+                            let p = m.position();
+                            let s = m.size();
+                            let (x, y) = (pos.x * scale, pos.y * scale);
+                            x + 100. > p.x as f32
+                                && y >= p.y as f32
+                                && x + 50. < p.x as f32 + s.width as f32
+                                && y + 40. < p.y as f32 + s.height as f32
+                        })
+                    })
+                    .unwrap_or(false);
+                if valid {
+                    self.ui.window().set_position(pos)
+                }
+            }
+            self.ui.invoke_scroll_bottom();
+        }
+        self.ui.window().with_winit_window(|w| {
+            w.set_minimized(false);
+            w.focus_window();
+        });
+        self.ui.invoke_focus_editor();
+        Ok(())
+    }
+    fn close(&mut self, force: bool) -> Result {
+        if self.visible {
+            let win = self.ui.window();
+            let k = win.scale_factor();
+            let p = win.position().to_logical(k);
+            let s = win.size().to_logical(k);
+            if s.width > 0. && s.height > 0. {
+                if let Err(e)=self.view.svc.update_preferences(&json!({
+                    "chat_window_x":p.x.round() as i32,"chat_window_y":p.y.round() as i32,
+                    "chat_window_width":s.width.round() as i32,"chat_window_height":s.height.round() as i32,
+                    "group_chat_sidebar_ratio":self.ui.get_ratio(),"group_chat_sidebar_collapsed":self.ui.get_collapsed()
+                })){eprintln!("Chat preferences: {e}")}
+            }
+            self.ui.hide().map_err(|e| e.to_string())?;
+            self.visible = false;
+        }
+        if force || !flag(&self.view.cfg, "companion_enabled") {
+            self.stop();
+            self.stop_audio();
+            slint::quit_event_loop().map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+    fn sidebar(&mut self) -> Result {
+        let v = &self.view;
+        let mut chats = vec![];
+        let mut seen = std::collections::HashSet::from([self.active.key()]);
+        for c in v.svc.private_conversations()? {
+            if seen.insert(c.key()) {
+                chats.push(c)
+            }
+        }
+        chats.extend(
+            v.svc
+                .group_chats()?
+                .into_iter()
+                .filter(|c| c.key() != self.active.key()),
+        );
+        let mut current = self.active.clone();
+        if let Some(m) = self.messages.last() {
+            current.title = m
+                .content
+                .lines()
+                .next()
+                .unwrap_or("")
+                .chars()
+                .take(96)
+                .collect();
+            current.updated_at = m.created_at.clone();
+        }
+        chats.push(current);
+        let pinned = |c: &Conversation| {
+            v.cfg["pinned_chat_keys"]
+                .as_array()
+                .is_some_and(|p| p.contains(&json!(c.key())))
+        };
+        chats.sort_by_key(|c| {
+            (
+                c.is_group(),
+                !pinned(c),
+                std::cmp::Reverse(c.updated_at.clone()),
+            )
+        });
+        let mut entries = vec![];
+        self.sidebar.clear();
+        for group in [false, true] {
+            entries.push(ListEntry {
+                heading: true,
+                ..item(v.tr(if group {
+                    "group_chats"
+                } else {
+                    "private_chats"
+                }))
+            });
+            self.sidebar.push(None);
+            for c in chats.iter().filter(|c| c.is_group() == group) {
+                let name = v.title(c);
+                let row = ListEntry {
+                    selected: c.key() == self.active.key(),
+                    pinned: pinned(c),
+                    initials: initial(&name),
+                    detail: if c.title.is_empty() {
+                        v.tr("private_empty_preview").into()
+                    } else {
+                        let stamp = c.updated_at.get(5..16).unwrap_or("");
+                        format!("{}  {}", stamp, c.title.replace(['\r', '\n'], " "))
+                            .trim()
+                            .into()
+                    },
+                    avatar: v.portrait(c),
+                    badge: v
+                        .tr(if group {
+                            "group_chat_short"
+                        } else {
+                            "private_chat_short"
+                        })
+                        .into(),
+                    ..item(name)
+                };
+                entries.push(row);
+                self.sidebar.push(Some(c.clone()));
+            }
+        }
+        let mut title = v.title(&self.active);
+        if self.active.is_group() {
+            title = v.tr("group_chat_named").replace("{members}", &title);
+        }
+        self.ui.set_initial(initial(&title));
+        self.ui.set_name(title.into());
+        self.ui.set_portrait(v.portrait(&self.active));
+        self.ui.set_sidebar_items(model(entries));
+        Ok(())
+    }
+    fn draft(&self) -> Draft {
+        Draft {
+            body: self.ui.get_draft().into(),
+            attachments: self.files.clone(),
+        }
+    }
+    fn update_files(&self) {
+        self.ui
+            .set_files(model(self.files.iter().map(file).collect()))
+    }
+    fn switch(&mut self, c: Conversation) -> Result {
+        self.idle()?;
+        let messages = self.view.svc.history(&c, None, PAGE_SIZE)?;
+        self.dismiss();
+        self.stop_audio();
+        self.drafts.save(target(&self.active), self.draft());
+        self.active = c;
+        let draft = self.drafts.take(&target(&self.active));
+        self.ui.set_draft(draft.body.into());
+        self.files = draft.attachments;
+        self.update_files();
+        self.ui.set_status(self.view.ready());
+        self.load(messages, PAGE_SIZE);
+        self.sidebar()
+    }
+    fn load(&mut self, messages: Vec<Message>, limit: usize) {
+        self.anchor = None;
+        self.older = messages.len() >= limit;
+        self.messages = messages;
+        self.rows.set_vec(
+            self.messages
+                .iter()
+                .map(|m| self.view.line(m, false))
+                .collect::<Vec<_>>(),
+        );
+        self.ui.invoke_scroll_bottom();
+    }
+    fn reload(&mut self, limit: usize) -> Result {
+        let messages = self.view.svc.history(&self.active, None, limit)?;
+        self.load(messages, limit);
+        Ok(())
+    }
+    fn scroll(&mut self) -> Result {
+        if let Some((y, h)) = self.anchor.take() {
+            self.ui
+                .set_scroll_position(y + h - self.ui.get_scroll_height());
+        } else if self.older
+            && !self.ui.get_following()
+            && self.ui.get_scroll_position() > -24.
+            && self.reply.is_none()
+        {
+            let mut older = self.view.svc.history(
+                &self.active,
+                self.messages.first().map(|m| m.id),
+                PAGE_SIZE,
+            )?;
+            self.older = older.len() >= PAGE_SIZE;
+            if !older.is_empty() {
+                self.anchor = Some((self.ui.get_scroll_position(), self.ui.get_scroll_height()));
+                older.append(&mut self.messages);
+                self.messages = older;
+                self.rows.set_vec(
+                    self.messages
+                        .iter()
+                        .map(|m| self.view.line(m, false))
+                        .collect::<Vec<_>>(),
+                );
+            }
+        }
+        Ok(())
+    }
+    pub fn tick(&mut self) {
+        if let Err(e) = self.poll() {
+            self.ui.set_status(e.into())
+        }
+    }
+    fn poll(&mut self) -> Result {
+        for event in self.host.poll() {
+            if let Err(e) = self.event(event) {
+                self.ui.set_status(e.into());
+            }
+        }
+        while let Ok((kind, i, text)) = self.inputs.try_recv() {
+            if let Err(e) = self.action(&kind, i, &text) {
+                self.ui.set_status(e.into())
+            }
+        }
+        if self.avatar_click.is_some_and(|t| t <= Instant::now()) {
+            self.avatar_click = None;
+            self.history()?;
+        }
+        self.collect()?;
+        if self.reply.is_none() && self.history_pending {
+            self.history_pending = false;
+            self.reload(PAGE_SIZE.max(self.messages.len()))?;
+            self.sidebar()?;
+        }
+        if self.visible {
+            self.scroll()?;
+        }
+        let interacting = self.reply.is_some()
+            || (self.visible
+                && (self.focused || !self.ui.get_draft().is_empty() || !self.files.is_empty()));
+        let id = if self.active.is_group() {
+            None
+        } else {
+            self.active.id.parse::<i64>().ok()
+        };
+        self.host.send(&format!(
+            "CHAT_INTERACTION\t{}",
+            json!([
+                interacting,
+                self.active.user_key,
+                self.active.members[0],
+                id
+            ])
+        ))?;
+        Ok(())
+    }
+}

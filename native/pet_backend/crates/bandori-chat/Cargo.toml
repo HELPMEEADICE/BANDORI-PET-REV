@@ -1,0 +1,18 @@
+[package]
+name = "bandori-chat"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version = "1.92"
+
+[dependencies]
+chat-ui = { path = "../chat-ui" }
+chat-core = { path = "../chat-core" }
+serde_json.workspace = true
+image = { workspace = true, features = ["webp", "gif", "ico"] }
+arboard = "3.6"
+chrono = "0.4"
+rfd = "0.17"
+webbrowser = "1"
+chat-host = { path = "../chat-host" }
+chat-services = { path = "../chat-services" }

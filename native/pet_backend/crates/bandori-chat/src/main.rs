@@ -1,0 +1,76 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+mod compact;
+mod desktop;
+mod presentation;
+use chat_host::{Args, Host};
+use chat_services::ChatService;
+use chat_ui::slint::{self, winit_030::WinitWindowAccessor, Timer, TimerMode};
+use serde_json::Value;
+use std::{path::Path, time::Duration};
+
+type Result<T = ()> = std::result::Result<T, String>;
+
+fn read_config(path: &Path) -> Result<Value> {
+    let bytes = match std::fs::read(path) {
+        Ok(v) => v,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(serde_json::json!({})),
+        Err(e) => return Err(e.to_string()),
+    };
+    serde_json::from_slice(bytes.strip_prefix(&[239, 187, 191]).unwrap_or(&bytes))
+        .map_err(|e| format!("Invalid chat settings at {}:{}", e.line(), e.column()))
+}
+fn flag(v: &Value, key: &str) -> bool {
+    v[key].as_bool().unwrap_or_default()
+}
+fn string(v: &Value) -> &str {
+    v.as_str().unwrap_or_default()
+}
+fn move_window(w: &slint::Window, resize: bool) {
+    w.with_winit_window(|raw| {
+        let _ = if resize {
+            raw.drag_resize_window(slint::winit_030::winit::window::ResizeDirection::SouthEast)
+        } else {
+            raw.drag_window()
+        };
+    });
+}
+fn run() -> Result {
+    let mut args = Args::parse(std::env::args().skip(1))?;
+    if !args.extra.is_empty() {
+        return Err(format!("Unsupported argument: {}", args.extra[0]));
+    }
+    let cfg = read_config(&args.config)?;
+    if !args.compact && args.character.is_empty() {
+        args.character = string(&cfg["character"]).to_owned();
+    }
+    if !args.compact && args.character.is_empty() {
+        return Err("No character selected. Supply --character.".into());
+    }
+    let Some(host) = Host::open(&args)? else {
+        return Ok(());
+    };
+    let service = ChatService::open(&args.config, &args.db, &args.base_dir)?;
+    // Keep the event loop alive when the companion is headless or no pet is hovered.
+    let timer = Timer::default();
+    let result = if args.compact {
+        let mut app = compact::CompactHost::new(args, cfg, service, host)?;
+        timer.start(TimerMode::Repeated, Duration::from_millis(28), move || {
+            app.tick()
+        });
+        slint::run_event_loop_until_quit()
+    } else {
+        let mut app = desktop::Desktop::new(args, cfg, service, host)?;
+        timer.start(TimerMode::Repeated, Duration::from_millis(28), move || {
+            app.tick()
+        });
+        slint::run_event_loop_until_quit()
+    };
+    timer.stop();
+    result.map_err(|e| e.to_string())
+}
+fn main() {
+    if let Err(e) = run() {
+        eprintln!("bandori-chat: {e}");
+        std::process::exit(1);
+    }
+}

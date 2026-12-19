@@ -69,7 +69,7 @@ export component ChatWindow inherits Window {
                 TouchArea { mouse-cursor: pointer; clicked => { root.action("avatar",0,""); } double-clicked => { root.action("poke", -1, ""); } }
             }
             Label { x: 58px; y: 0px; height: 29px; width: parent.width - 194px; text: root.name; font-size: 14px; font-weight: 600; overflow: elide; }
-            Label { x: 58px; y: 29px; height: 29px; width: parent.width - 194px; text: root.tr("subtitle"); color: Palette.muted; font-size: 11px; overflow: elide; }
+            Label { x: 58px; y: 29px; height: 29px; width: parent.width - 194px; text: root.tr("subtitle"); color: Palette.ink; font-size: 11px; overflow: elide; }
             if root.framed: IconButton { x: parent.width - 126px; y: 13px; icon: "pin"; primary: root.pinned; clicked => { root.action("pin",0,""); } }
             IconButton { x: parent.width - (root.framed ? 84px : 126px); y: 13px; icon: root.collapsed ? "menu" : "back"; clicked => { root.action("collapse",0,""); } }
             IconButton { x: parent.width - (root.framed ? 42px : 84px); y: 13px; icon: "add"; clicked => { root.action("new",0,""); } }
@@ -88,6 +88,7 @@ export component ChatWindow inherits Window {
                 for line[i] in root.messages : Bubble {
                     line: line; thinking: root.tr("reasoning_title");
                     action(kind,j) => { root.action(kind,i,"" + j); }
+                    edit(value) => { root.action("edit-commit",i,value); }
                 }
             }
         }
