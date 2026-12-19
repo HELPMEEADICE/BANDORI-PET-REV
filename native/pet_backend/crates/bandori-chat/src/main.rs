@@ -59,6 +59,32 @@ fn run() -> Result {
         });
         slint::run_event_loop_until_quit()
     } else {
+        let icon = image::load_from_memory_with_format(
+            include_bytes!("../../../../../chat.ico"),
+            image::ImageFormat::Ico,
+        )
+        .ok()
+        .and_then(|img| {
+            slint::winit_030::winit::window::Icon::from_rgba(
+                img.to_rgba8().into_raw(),
+                img.width(),
+                img.height(),
+            )
+            .ok()
+        });
+        slint::BackendSelector::new()
+            .backend_name("winit".into())
+            .renderer_name("software".into())
+            .with_winit_window_attributes_hook(move |attributes| {
+                #[cfg(windows)]
+                let attributes = {
+                    use slint::winit_030::winit::platform::windows::WindowAttributesExtWindows;
+                    attributes.with_undecorated_shadow(false)
+                };
+                attributes.with_window_icon(icon.clone())
+            })
+            .select()
+            .map_err(|e| e.to_string())?;
         let mut app = desktop::Desktop::new(args, cfg, service, host)?;
         timer.start(TimerMode::Repeated, Duration::from_millis(28), move || {
             app.tick()

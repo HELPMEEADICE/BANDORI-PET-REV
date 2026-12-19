@@ -10,11 +10,7 @@ fn timestamp(value: &str) -> i64 {
 fn number(v: &Value) -> Option<i64> {
     v.as_i64().or_else(|| v.as_str()?.parse().ok())
 }
-fn summary(c: &Conversation) -> Value {
-    let t = timestamp(&c.updated_at);
-    json!({"id":c.id,"characterId":c.members[0],"title":c.title.chars().take(32).collect::<String>(),
-        "preview":c.title.replace('\n'," ").chars().take(96).collect::<String>(),"createdAt":t,"updatedAt":t})
-}
+
 fn public_message(c: &Conversation, m: &Message) -> Value {
     json!({"id":m.id.to_string(),"conversationId":c.id,"role":m.role,"content":m.content,"timestamp":timestamp(&m.created_at)})
 }
@@ -42,6 +38,7 @@ impl Desktop {
                 if changed {
                     self.stop();
                     self.stop_audio();
+                    self.companion = Default::default();
                     self.reply = None;
                     self.partial = None;
                     self.submitted = None;
@@ -84,11 +81,12 @@ impl Desktop {
                     .filter(|s| !s.is_empty())
                     .unwrap_or(&self.active.members[0])
                     .to_owned();
-                if self.active.members.contains(&c)
-                    && v["source"] != "chat"
-                    && v["direction"] != "to_user"
-                {
-                    self.poke(&c)?
+                if self.active.members.contains(&c) {
+                    if v["direction"] == "to_user" {
+                        self.poke_effect()
+                    } else if v["source"] != "chat" {
+                        self.poke(&c)?
+                    }
                 }
             }
             Event::Contributions(v) => {
@@ -120,14 +118,13 @@ impl Desktop {
         }
         Ok(())
     }
-    fn snapshot(&self) -> Result<Value> {
+    pub(super) fn snapshot(&self) -> Result<Value> {
         let conversations = self
             .view
             .svc
-            .private_conversations()?
-            .iter()
+            .companion_conversations()?
+            .into_iter()
             .take(50)
-            .map(summary)
             .collect::<Vec<_>>();
         let busy = self.reply.is_some();
         if self.active.is_group() {
@@ -210,12 +207,11 @@ impl Desktop {
                 let list = self
                     .view
                     .svc
-                    .private_conversations()?
-                    .iter()
-                    .filter(|c| character.is_empty() || c.members[0] == character)
+                    .companion_conversations()?
+                    .into_iter()
+                    .filter(|c| character.is_empty() || c["characterId"] == character)
                     .skip(offset)
                     .take(limit)
-                    .map(summary)
                     .collect::<Vec<_>>();
                 Ok(
                     json!({"items":list,"nextOffset":(list.len()==limit).then_some(offset.saturating_add(limit))}),
@@ -260,16 +256,20 @@ impl Desktop {
                 if text.is_empty() || text.len() > 16384 {
                     return Err("INVALID_TEXT".into());
                 }
+                self.companion_start(source, p)?;
                 let job = self.view.svc.send_remote(&self.active, text.into());
                 self.start(job, None, true);
                 Ok(json!({"accepted":true}))
             }
             "chat.stop" => {
+                if self.active.is_group() {
+                    return Err("GROUP_UNSUPPORTED".into());
+                }
                 let busy = self.reply.is_some();
                 self.stop();
                 Ok(json!({"stopped":busy}))
             }
-            _ => Err("METHOD_NOT_FOUND".into()),
+            _ => self.companion_request(source, method, p),
         }
     }
 }

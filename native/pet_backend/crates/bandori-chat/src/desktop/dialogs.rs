@@ -28,6 +28,10 @@ fn choose_image(title: &str) -> Option<std::path::PathBuf> {
 }
 impl Desktop {
     pub(super) fn dismiss(&mut self) {
+        self.popup_generation = self.popup_generation.wrapping_add(1);
+        if let Some(popup) = self.popup.take() {
+            let _ = popup.hide();
+        }
         self.dialog = Dialog::None;
         self.ui.set_popup("".into());
         self.ui.set_edit_value("".into());
@@ -54,13 +58,20 @@ impl Desktop {
         self.ui.set_edit_value(value.unwrap_or_default().into());
         self.ui.set_confirm(self.view.tr(confirm).into());
         self.ui.set_choices(model(items));
-        self.ui.set_popup(self.view.tr(key).into());
+        let title = self.view.tr(key).to_owned();
+        if matches!(kind, "picker" | "history" | "sidebar-menu" | "source")
+            && !matches!(self.dialog, Dialog::Complete(_))
+            && self.show_popup(kind, &title, Image::default()).is_ok()
+        {
+            return;
+        }
+        self.ui.set_popup(title.into());
     }
     fn labels(&self, keys: &[&str]) -> Vec<ListEntry> {
         keys.iter().map(|s| item(self.view.tr(s))).collect()
     }
     fn has_avatar(&self, c: &Conversation) -> bool {
-        !string(&self.view.cfg["chat_avatar_paths"][c.key()]).is_empty()
+        !string(&self.view.cfg["chat_avatar_paths"][&c.members[0]]).is_empty()
     }
     fn rename(&mut self, c: Conversation) {
         let key = if c.is_group() {
@@ -152,11 +163,11 @@ impl Desktop {
             avatars = json!({})
         }
         if reset {
-            avatars.as_object_mut().unwrap().remove(&c.key());
+            avatars.as_object_mut().unwrap().remove(&c.members[0]);
         } else if let Some(path) = choose_image(self.view.tr("avatar_choose_title")) {
             image::open(&path).map_err(|e| e.to_string())?;
             let entry = self.view.svc.import_attachment(&path)?;
-            avatars[c.key()] = entry["path"].clone();
+            avatars[&c.members[0]] = entry["path"].clone();
         } else {
             return Ok(());
         }
@@ -472,7 +483,14 @@ impl Desktop {
                 None,
                 "",
             );
-            self.ui.set_preview(img)
+            if self
+                .show_popup("preview", &self.ui.get_popup(), img.clone())
+                .is_ok()
+            {
+                self.ui.set_popup("".into())
+            } else {
+                self.ui.set_preview(img)
+            }
         } else {
             let rows = self.labels(&["attachment_copy_path", "attachment_show_in_folder"]);
             self.open(
@@ -581,6 +599,7 @@ impl Desktop {
                     "temporary_background_save",
                 );
             }
+            "popup-close" if index == self.popup_generation => self.dismiss(),
             "dismiss" => self.dismiss(),
             "choice" | "remove" => self.choice(i, kind == "remove")?,
             "confirm" => self.confirm(text)?,

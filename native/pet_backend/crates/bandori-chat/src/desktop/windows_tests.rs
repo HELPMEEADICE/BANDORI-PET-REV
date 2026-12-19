@@ -1,0 +1,127 @@
+//! Exercises actual Slint actions against an isolated workspace and SQLite database.
+use super::*;
+use slint::winit_030::winit::{
+    event_loop::EventLoop, platform::windows::EventLoopBuilderExtWindows,
+};
+
+#[test]
+#[ignore = "requires an interactive Windows desktop"]
+fn chat_window_interactions() -> Result {
+    let mut builder = EventLoop::with_user_event();
+    builder.with_any_thread(true);
+    slint::BackendSelector::new()
+        .renderer_name("software".into())
+        .with_winit_event_loop_builder(builder)
+        .select()
+        .map_err(|e| e.to_string())?;
+    let temp = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let base = temp.path().to_str().unwrap();
+    let args = Args::parse(
+        [
+            "--chat",
+            "--root",
+            base,
+            "--assets-root",
+            base,
+            "--character",
+            "kasumi",
+        ]
+        .map(String::from),
+    )?;
+    let cfg = json!({"models":[{"character":"kasumi"},{"character":"arisa"}],"language":"zh_CN","dark_theme":false,"user_name":"test"});
+    std::fs::write(&args.config, cfg.to_string()).unwrap();
+    let host = Host::open(&args)?.unwrap();
+    let svc = ChatService::open(&args.config, &args.db, &args.base_dir)?;
+    let first = svc.new_conversation(&args.group_characters)?;
+    for n in 0..35 {
+        svc.save_external_reply(&first, &format!("消息 {n}"))?;
+    }
+    let app = Desktop::new(args, cfg, svc, host)?;
+    let (send, recv) = mpsc::channel();
+    let dir = temp.path().to_owned();
+    slint::Timer::single_shot(Duration::from_millis(200), move || {
+        let result =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| exercise(app, first, &dir)));
+        let _ = send.send(result);
+        let _ = slint::quit_event_loop();
+    });
+    slint::run_event_loop_until_quit().map_err(|e| e.to_string())?;
+    recv.recv()
+        .unwrap()
+        .unwrap_or_else(|e| std::panic::resume_unwind(e))
+}
+
+fn exercise(mut app: Desktop, first: Conversation, dir: &Path) -> Result {
+    let ui = app.ui.clone_strong();
+    let action = |app: &mut Desktop, verb: &str, i: i32, text: &str| -> Result {
+        ui.invoke_action(verb.into(), i, text.into());
+        app.poll()
+    };
+    assert_eq!(app.active.id, first.id);
+    assert_eq!(ui.get_messages().row_count(), 30);
+    ui.set_following(false);
+    ui.set_scroll_position(0.);
+    app.poll()?;
+    assert_eq!(ui.get_messages().row_count(), 35);
+    // Hit-test the composer after layout, through the platform event API.
+    let position = slint::LogicalPosition::new(416., 637.);
+    let button = slint::platform::PointerEventButton::Left;
+    ui.window()
+        .dispatch_event(slint::platform::WindowEvent::PointerPressed { position, button });
+    ui.window()
+        .dispatch_event(slint::platform::WindowEvent::PointerReleased { position, button });
+    app.poll()?;
+    assert_eq!(ui.get_popup_kind(), "background");
+    action(&mut app, "confirm", 0, "仅本对话")?;
+    assert_eq!(app.view.svc.background(&first)?, "仅本对话");
+    let file = dir.join("attachment.txt");
+    std::fs::write(&file, "缓存副本").unwrap();
+    action(&mut app, "drop", 0, file.to_str().unwrap())?;
+    assert_eq!(ui.get_files().row_count(), 1);
+    ui.set_draft("未发送文本".into());
+    action(&mut app, "new", 0, "")?;
+    assert_ne!(app.active.id, first.id);
+    assert!(ui.get_draft().is_empty());
+    assert_eq!(ui.get_files().row_count(), 0);
+    app.history()?;
+    assert!(
+        app.popup.is_some(),
+        "history should open an independent surface"
+    );
+    app.switch(first.clone())?;
+    assert_eq!(ui.get_draft(), "未发送文本");
+    assert_eq!(ui.get_files().row_count(), 1);
+    action(&mut app, "detach", 0, "")?;
+    action(&mut app, "message-menu", 0, "")?;
+    action(&mut app, "choice", 1, "")?;
+    assert!(ui.get_messages().row_data(0).unwrap().editing);
+    action(&mut app, "edit-commit", 0, "编辑过的消息")?;
+    assert_eq!(ui.get_messages().row_data(0).unwrap().body, "编辑过的消息");
+    action(&mut app, "picker", 0, "")?;
+    assert!(app.popup.is_some());
+    action(&mut app, "choice", 0, "")?;
+    action(&mut app, "choice", 1, "")?;
+    action(&mut app, "confirm", 0, "")?;
+    assert!(app.active.is_group());
+    action(&mut app, "collapse", 0, "")?;
+    assert!(ui.get_collapsed());
+    action(&mut app, "collapse", 0, "")?;
+    assert!(!ui.get_collapsed());
+    app.switch(first)?;
+    assert_eq!(ui.get_draft(), "未发送文本");
+    action(&mut app, "send", 0, "未发送文本")?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while ui.get_busy() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+        app.poll()?;
+    }
+    assert!(!ui.get_busy());
+    assert_eq!(
+        ui.get_draft(),
+        "未发送文本",
+        "configuration error must retain input"
+    );
+    crate::compact::exercise_compact(&app.view, &mut app.host)?;
+    ui.hide().map_err(|e| e.to_string())?;
+    Ok(())
+}

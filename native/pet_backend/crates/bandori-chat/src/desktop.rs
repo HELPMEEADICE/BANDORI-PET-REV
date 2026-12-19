@@ -28,9 +28,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod companion;
 mod dialogs;
+mod popup;
 mod remote;
 mod stream;
+#[cfg(all(test, windows))]
+mod windows_tests;
 use dialogs::Dialog;
 
 type Input = (String, i32, String);
@@ -41,6 +45,10 @@ pub struct Desktop {
     view: ViewData,
     host: Host,
     inputs: Receiver<Input>,
+    sender: mpsc::Sender<Input>,
+    cursor: Rc<std::cell::Cell<(i32, i32)>>,
+    popup: Option<chat_ui::PopupSurface>,
+    popup_generation: i32,
     active: Conversation,
     sidebar: Vec<Option<Conversation>>,
     messages: Vec<Message>,
@@ -48,17 +56,22 @@ pub struct Desktop {
     older: bool,
     anchor: Option<(f32, f32)>,
     dialog: Dialog,
+    companion: companion::State,
     plugins: Vec<Value>,
     drafts: Drafts,
     files: Vec<Value>,
     reply: Option<Job<ReplyEvent>>,
     voice: Option<Job<VoiceEvent>>,
+    speech_input: Option<chat_services::SpeechInput>,
+    speaker: Option<String>,
+    speech_queue: std::collections::VecDeque<(String, String)>,
     partial: Option<Message>,
     submitted: Option<Draft>,
     remote: bool,
     focused: bool,
     history_pending: bool,
     avatar_click: Option<Instant>,
+    shake: Option<(Instant, slint::PhysicalPosition)>,
     saved_sizes: [LogicalSize; 2],
     visible: bool,
 }
@@ -108,11 +121,17 @@ impl Desktop {
             slint::CloseRequestResponse::KeepWindowShown
         });
         let weak = ui.as_weak();
+        let sender = tx.clone();
+        let cursor = Rc::new(std::cell::Cell::new((0, 0)));
+        let pointer = cursor.clone();
         ui.window().on_winit_window_event(move |_, ev| {
             let send = |kind: &str, i, text| {
                 let _ = tx.send((kind.into(), i, text));
             };
             match ev {
+                WindowEvent::CursorMoved { position, .. } => {
+                    pointer.set((position.x.round() as i32, position.y.round() as i32))
+                }
                 WindowEvent::Focused(b) => send("focus", *b as i32, String::new()),
                 WindowEvent::ThemeChanged(_) => send("theme", 0, String::new()),
                 WindowEvent::HoveredFile(_) => send("hover", 1, String::new()),
@@ -139,6 +158,10 @@ impl Desktop {
             view,
             host,
             inputs,
+            sender,
+            cursor,
+            popup: None,
+            popup_generation: 0,
             active,
             sidebar: vec![],
             messages: vec![],
@@ -146,17 +169,22 @@ impl Desktop {
             older: false,
             anchor: None,
             dialog: Dialog::None,
+            companion: Default::default(),
             plugins: vec![],
             drafts: Drafts::default(),
             files: vec![],
             reply: None,
             voice: None,
+            speech_input: None,
+            speaker: None,
+            speech_queue: Default::default(),
             partial: None,
             submitted: None,
             remote: false,
             focused: false,
             history_pending: false,
             avatar_click: None,
+            shake: None,
             saved_sizes: [LogicalSize::new(880., 680.), LogicalSize::new(420., 620.)],
             visible: false,
         };
@@ -183,7 +211,7 @@ impl Desktop {
         });
         self.ui.set_framed(flag(cfg, "chat_window_normal_window"));
         self.ui
-            .set_pinned(!self.ui.get_framed() || flag(cfg, "chat_window_always_on_top"));
+            .set_pinned(self.ui.get_framed() && flag(cfg, "chat_window_always_on_top"));
         self.ui
             .set_collapsed(flag(cfg, "group_chat_sidebar_collapsed"));
         self.ui.set_ratio(
@@ -258,6 +286,10 @@ impl Desktop {
         Ok(())
     }
     fn close(&mut self, force: bool) -> Result {
+        if let Some((_, origin)) = self.shake.take() {
+            self.ui.window().set_position(origin)
+        }
+        self.dismiss();
         if self.visible {
             let win = self.ui.window();
             let k = win.scale_factor();
@@ -441,6 +473,45 @@ impl Desktop {
         }
         Ok(())
     }
+    fn poke_effect(&mut self) {
+        let w = self.ui.window();
+        if !self.visible
+            || w.with_winit_window(|raw| raw.is_minimized() == Some(true))
+                .unwrap_or(false)
+        {
+            return;
+        }
+        let original = self
+            .shake
+            .take()
+            .map(|(_, pos)| pos)
+            .unwrap_or_else(|| w.position());
+        self.shake = Some((Instant::now(), original));
+    }
+    fn update_position(&mut self) {
+        let Some((started, mut pos)) = self.shake else {
+            return;
+        };
+        let t = (started.elapsed().as_secs_f32() / 0.36).min(1.);
+        let phase = 1. - (1. - t).powi(3);
+        let keys = [
+            (0., 0.),
+            (0.18, -8.),
+            (0.36, 8.),
+            (0.55, -4.),
+            (0.74, 4.),
+            (1., 0.),
+        ];
+        if let Some(segment) = keys.windows(2).find(|k| phase <= k[1].0) {
+            let [(a, x), (b, y)] = [segment[0], segment[1]];
+            let offset = x + (y - x) * (phase - a) / (b - a);
+            pos.x += (offset * self.ui.window().scale_factor()).round() as i32;
+        }
+        self.ui.window().set_position(pos);
+        if t >= 1. {
+            self.shake = None;
+        }
+    }
     pub fn tick(&mut self) {
         if let Err(e) = self.poll() {
             self.ui.set_status(e.into())
@@ -462,6 +533,8 @@ impl Desktop {
             self.history()?;
         }
         self.collect()?;
+        self.poll_companion();
+        self.update_position();
         if self.reply.is_none() && self.history_pending {
             self.history_pending = false;
             self.reload(PAGE_SIZE.max(self.messages.len()))?;

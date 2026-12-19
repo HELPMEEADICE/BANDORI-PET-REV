@@ -16,3 +16,6 @@ rfd = "0.17"
 webbrowser = "1"
 chat-host = { path = "../chat-host" }
 chat-services = { path = "../chat-services" }
+
+[dev-dependencies]
+tempfile = "3"

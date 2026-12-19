@@ -13,7 +13,31 @@ impl Desktop {
             cancel.cancel()
         }
     }
+    fn lips(&mut self, level: f32, form: f32) {
+        if let Some(c) = &self.speaker {
+            if !c.contains(['\n', '\t', '\r']) {
+                let _ = self.host.send(&format!("LIP\t{c}\t{level:.3}\t{form:.3}"));
+            }
+        }
+    }
+    fn next_speech(&mut self) {
+        if self.voice.is_none() {
+            if let Some((name, text)) = self.speech_queue.pop_front() {
+                self.voice = Some(self.view.svc.speak(&name, &text));
+                self.speaker = Some(name);
+            }
+        }
+    }
+    fn read_aloud(&self) -> bool {
+        flag(&self.view.cfg, "tts_enabled")
+            && !self.ui.get_recording()
+            && (!self.remote || self.view.cfg["companion_tts_routing"] == "both")
+    }
     pub(super) fn stop_audio(&mut self) {
+        self.lips(0., 0.);
+        self.speaker = None;
+        self.speech_input = None;
+        self.speech_queue.clear();
         if let Some((cancel, _)) = self.voice.take() {
             cancel.cancel()
         }
@@ -68,6 +92,22 @@ impl Desktop {
         else {
             return Ok(());
         };
+        if let Some(answer) = payload["_command_reply"].as_str() {
+            self.submitted = from_editor.then_some(draft);
+            self.acknowledged();
+            if !answer.trim().is_empty() {
+                let message = Message {
+                    role: "assistant".into(),
+                    character: self.active.members[0].clone(),
+                    content: answer.to_owned(),
+                    ..Default::default()
+                };
+                self.rows.push(self.view.line(&message, false));
+                self.messages.push(message);
+                self.ui.invoke_scroll_bottom();
+            }
+            return Ok(());
+        }
         let text = payload["text"]
             .as_str()
             .unwrap_or(&draft.body)
@@ -110,6 +150,10 @@ impl Desktop {
     }
     fn receive(&mut self, e: ReplyEvent) -> Result {
         match e {
+            ReplyEvent::Poke { character, message } => {
+                self.poke_effect();
+                self.host.send(&format!("POKE_USER\t{}",json!({"character":character,"message":message,"direction":"to_user","source":"llm_tool"})))?;
+            }
             ReplyEvent::Local { text, settings } => {
                 self.acknowledged();
                 if settings.is_object() {
@@ -161,12 +205,29 @@ impl Desktop {
                 self.partial = Some(m);
             }
             ReplyEvent::Delta { text, reasoning } => {
+                if !text.is_empty() && self.read_aloud() {
+                    if self.voice.is_none() {
+                        if let Some(m) = &self.partial {
+                            let (input, playback) = self.view.svc.speak_stream(&m.character);
+                            self.speaker = Some(m.character.clone());
+                            self.voice = Some(playback);
+                            input.append(&m.content);
+                            self.speech_input = Some(input);
+                        }
+                    }
+                    if let Some(input) = &self.speech_input {
+                        input.append(&text);
+                    }
+                }
                 if let Some(m) = &mut self.partial {
                     m.content.push_str(&text);
                     m.reasoning.push_str(&reasoning);
                 }
             }
             ReplyEvent::AssistantSaved(m) => {
+                if self.remote {
+                    self.companion_reply(&m);
+                }
                 self.clear_partial();
                 if !self.remote {
                     for action in m.tool_trace["actions"]
@@ -184,16 +245,22 @@ impl Desktop {
                         }
                     }
                     let _=self.host.notify_plugin("chat.message.received",json!({"text":m.content,"character":m.character,"group":self.active.is_group()}));
-                    if flag(&self.view.cfg, "tts_enabled") && !self.ui.get_recording() {
-                        self.stop_audio();
-                        self.voice = Some(self.view.svc.speak(&m.character, &m.content));
-                    }
+                }
+                if let Some(input) = self.speech_input.take() {
+                    input.finish(&m.content);
+                } else if self.read_aloud() {
+                    self.speech_queue
+                        .push_back((m.character.clone(), m.content.clone()));
+                    self.next_speech();
                 }
                 self.rows.push(self.view.line(&m, false));
                 self.messages.push(m);
                 self.publish_history();
             }
             terminal => {
+                if !matches!(terminal, ReplyEvent::Done) && self.speaker.is_some() {
+                    self.stop_audio()
+                }
                 self.clear_partial();
                 self.reply = None;
                 self.submitted = None;
@@ -237,13 +304,17 @@ impl Desktop {
                     self.ui.set_status(self.view.tr("asr_inserted").into());
                     self.ui.invoke_focus_editor();
                 }
+                Ok(VoiceEvent::Mouth { open, form, .. }) => self.lips(open, form),
                 Ok(VoiceEvent::Recording | VoiceEvent::Playing) => {}
                 end => {
                     if let Ok(VoiceEvent::Error(e)) = end {
                         self.ui.set_status(e.into())
                     }
                     self.ui.set_recording(false);
+                    self.lips(0., 0.);
+                    self.speaker = None;
                     self.voice = None;
+                    self.next_speech();
                 }
             }
         }
