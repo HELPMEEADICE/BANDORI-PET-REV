@@ -3,7 +3,6 @@ import sqlite3
 import tempfile
 import unittest
 
-from chat_window.chat_window import ChatWindow
 from bandori_core.database_manager import DatabaseManager
 
 
@@ -71,19 +70,6 @@ class TemporaryBackgroundTests(unittest.TestCase):
                 db.get_group_conversation_temporary_background("group", "one", "user-b"),
             )
             db.close()
-
-    def test_prompt_section_is_added_only_for_nonempty_background(self):
-        window = ChatWindow.__new__(ChatWindow)
-        window._temporary_background = "night scene\nkeep it quiet"
-        self.assertEqual(
-            "base\n\n【当前会话临时背景】\n"
-            "以下内容是当前会话的补充背景，请在理解用户消息和组织回复时自然地参考，"
-            "并尽量保持场景与设定连贯：\n"
-            "night scene\nkeep it quiet",
-            window._system_prompt_with_temporary_background("base"),
-        )
-        window._temporary_background = "  "
-        self.assertEqual("base", window._system_prompt_with_temporary_background("base"))
 
 
 if __name__ == "__main__":

@@ -422,7 +422,7 @@ def test_internal_process_ipc_no_longer_uses_qt_local_sockets():
         "bandori_core/ipc_bus.py",
         "main.py",
         "settings_process.py",
-        "chat_process.py",
+        "bandori_core/native_chat.py",
         "native/pet_backend/src/ipc.rs",
         "radial_menu_process.py",
     ]

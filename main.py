@@ -1114,6 +1114,19 @@ def main():
                         services.conversation_left(*old[1:])
                 screen_conditions_changed()
             return
+        if line.startswith("SCREEN_HISTORY\t"):
+            peer = ipc_ref["peers"].get(source_peer_id)
+            if not peer or peer["kind"] not in ("CHAT", "COMPACT"):
+                return
+            try:
+                payload = json.loads(line.partition("\t")[2])
+            except ValueError:
+                return
+            if (isinstance(payload, dict) and set(payload) == {"user_key", "character", "conv_id"}
+                    and isinstance(payload["user_key"], str) and isinstance(payload["character"], str)
+                    and type(payload["conv_id"]) is int):
+                broadcast_ipc_line(line, exclude_peer_id=source_peer_id)
+            return
         if line.startswith("NATIVE_EVENT\t"):
             if is_registered_pet_peer(source_peer_id):
                 try:
@@ -1352,21 +1365,18 @@ def main():
                 if role.get("instance") == instance:
                     broadcast_offline_pet_characters([role["character"]])
 
-    chat_process_ref = {}
-
-    def clear_chat_process(process):
-        if not isValid(process):
-            return
-        if chat_process_ref.get("process") is process:
-            chat_process_ref.pop("process", None)
+    def chat_launch_failed(message):
+        title = _tr("MainTray.chat")
+        if not show_system_notification(APP_NAME, title, message):
+            QMessageBox.critical(None, title, message)
 
     def launch_chat_process(show=True):
         if children.shutting_down:
             return
-        existing = chat_process_ref.get("process")
-        if existing is not None and existing.state() != QProcess.ProcessState.NotRunning:
+        rust_chat = native_services_ref["services"].rust_chat
+        if rust_chat.chat and not rust_chat.chat.retired:
             if show:
-                broadcast_ipc_line("FOCUS_CHAT")
+                rust_chat.open_chat([])
             return
 
         cfg.load()
@@ -1404,7 +1414,6 @@ def main():
             pet_x = 100
             pet_y = 100
 
-        process = QProcess(app)
         chat_arguments = [
             "--character", current_char,
             "--pet-x", str(pet_x),
@@ -1415,13 +1424,7 @@ def main():
         ]
         if not show:
             chat_arguments.append("--headless")
-        program, arguments = process_program_and_args(BASE_DIR, "chat_process.py", chat_arguments)
-        process.setProgram(program)
-        process.setArguments(arguments)
-        process.setProcessChannelMode(QProcess.ProcessChannelMode.SeparateChannels)
-        chat_process_ref["process"] = process
-        process.setWorkingDirectory(BASE_DIR)
-        children.start(process, clear_chat_process)
+        rust_chat.open_chat(chat_arguments)
 
     def handle_settings_line(line, source_peer_id=""):
         if line.startswith("SCREEN_SETTINGS_QUERY\t"):
@@ -1521,6 +1524,7 @@ def main():
         app, cfg, mgr, broadcast_ipc_line, handle_open_settings_request, children,
     )
     native_services_ref["services"].screen_conditions_changed.connect(screen_conditions_changed)
+    native_services_ref["services"].rust_chat.launch_failed.connect(chat_launch_failed)
 
     model_valid = bool(
         char and costume

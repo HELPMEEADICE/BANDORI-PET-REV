@@ -163,13 +163,24 @@ def test_settings_process_handles_shutdown_ipc():
     assert "QTimer.singleShot(0, close_for_shutdown)" in shutdown
 
 
-def test_chat_process_uses_immediate_shutdown_path():
-    process_source = Path("chat_process.py").read_text(encoding="utf-8")
-    window_source = Path("chat_window/chat_window.py").read_text(encoding="utf-8")
-    assert "window.request_immediate_shutdown()" in process_source
-    assert "def request_immediate_shutdown(self):" in window_source
-    assert "(0.25 if self._immediate_shutdown else 1.5)" in window_source
-    assert "100 if self._immediate_shutdown else 1000" in window_source
+@pytest.mark.parametrize("compact", [False, True])
+def test_chat_shutdown_writes_one_frame_before_closing_channel(compact):
+    from unittest.mock import Mock, call
+    from bandori_core.native_chat import Child
+
+    child = Child(None, compact=compact)
+    pipe = child.process = Mock()
+    pipe.bytesToWrite.return_value = 0
+    pipe.write.side_effect = len
+    child.stop()
+    child.stop()
+    assert child.retired
+    assert not child.post(kind="focus")
+    assert pipe.method_calls == [
+        call.bytesToWrite(),
+        call.write(b'{"kind":"shutdown"}\n'),
+        call.closeWriteChannel(),
+    ]
 
 
 def test_settings_apply_recovers_lost_ack_or_times_out_and_can_retry(tmp_path, monkeypatch):

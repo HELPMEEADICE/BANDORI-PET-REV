@@ -3,44 +3,14 @@ import socket
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import bandori_services.public_network as public_network
-from chat_window.chat_window import AttachmentImportWorker
 
 
 _PNG_BYTES = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
 )
-
-
-class _BytesResponse:
-    def __init__(self, payload: bytes, content_type: str = "image/png"):
-        self._payload = payload
-        self._position = 0
-        self.closed = False
-        self.headers = {
-            "content-type": content_type,
-            "content-length": str(len(payload)),
-        }
-
-    def read(self, amount: int | None = None) -> bytes:
-        if amount is None:
-            amount = len(self._payload) - self._position
-        start = self._position
-        self._position = min(len(self._payload), self._position + amount)
-        return self._payload[start:self._position]
-
-    def close(self):
-        self.closed = True
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, exc_type, exc_value, traceback):
-        self.close()
 
 
 class _TestImageHandler(BaseHTTPRequestHandler):
@@ -139,48 +109,11 @@ class PublicNetworkSecurityTests(unittest.TestCase):
 
         self.assertEqual(self.server.paths, ["/redirect"])
 
-
-class RemoteImageImportSecurityTests(unittest.TestCase):
     def test_rejects_loopback_image_url_before_connecting(self):
-        with TemporaryDirectory() as target_dir:
-            worker = AttachmentImportWorker([], Path(target_dir))
-            with self.assertRaises(PermissionError):
-                worker._import_remote(
-                    {"url": "http://127.0.0.1:65535/private.png"},
-                    0,
-                    1,
-                )
-            self.assertEqual(list(Path(target_dir).iterdir()), [])
-
-    def test_rejects_and_removes_content_that_is_not_an_image(self):
-        response = _BytesResponse(b"internal service secret", "image/png")
-        url = "https://images.example/not-really.png"
-        with TemporaryDirectory() as target_dir:
-            worker = AttachmentImportWorker([], Path(target_dir))
-            with patch(
-                "chat_window.chat_window.open_public_url",
-                return_value=(response, url),
-            ):
-                with self.assertRaisesRegex(OSError, "readable image"):
-                    worker._import_remote({"url": url}, 0, 1)
-
-            self.assertTrue(response.closed)
-            self.assertEqual(list(Path(target_dir).iterdir()), [])
-
-    def test_imports_a_decodable_supported_image(self):
-        response = _BytesResponse(_PNG_BYTES)
-        url = "https://images.example/pixel.png"
-        with TemporaryDirectory() as target_dir:
-            worker = AttachmentImportWorker([], Path(target_dir))
-            with patch(
-                "chat_window.chat_window.open_public_url",
-                return_value=(response, url),
-            ):
-                result = worker._import_remote({"url": url}, 0, 1)
-
-            self.assertEqual(result["mime"], "image/png")
-            self.assertEqual(result["name"], "pixel.png")
-            self.assertEqual(Path(result["path"]).read_bytes(), _PNG_BYTES)
+        url = f"http://127.0.0.1:{self.server.server_port}/private.png"
+        with self.assertRaises(PermissionError):
+            public_network.open_public_url(url)
+        self.assertEqual(self.server.paths, [])
 
 
 if __name__ == "__main__":

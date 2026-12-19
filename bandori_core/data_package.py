@@ -220,7 +220,6 @@ DATA_CONFIG_KEYS = {
         "moc_legacy_framing_enabled",
         "moc3_leg_crop_enabled",
         "moc3_visible_height",
-        "fluent_chat_window_enabled",
         "chat_display_names",
         "pinned_chat_keys",
         "live2d_hit_alpha_threshold",

@@ -1,16 +1,17 @@
 """UI-side services for native pets. Lives in main.py's process, never in Rust.
 
-Owns menus, chat windows, compact overlays, plugin services, and persistence.
+Owns menus, the Rust chat process handles, plugin services, and persistence.
 The native process owns all pet pixels, animation, input and window behavior.
 """
 import json
 import random
 import uuid
 
-from PySide6.QtCore import QObject, QPoint, QProcess, QRect, QTimer, Signal
+from PySide6.QtCore import QObject, QProcess, QRect, QTimer, Signal
 from PySide6.QtGui import QGuiApplication
 
 from bandori_core.ipc_bus import radial_command_queue_key, radial_event_queue_key
+from bandori_core import native_chat
 from bandori_core.process_utils import app_base_dir, process_program_and_args
 from bandori_core.shared_memory_ipc import SharedMemoryLineQueue
 
@@ -27,9 +28,8 @@ class NativePetServices(QObject):
         self.open_settings = open_settings
         self.roles = {}
         self._menus = {}
-        self._chats = {}
         self._overlays = {}
-        self._surface_controller = None
+        self.rust_chat = native_chat.RustChatRuntime(self, children)
         self._plugin_bridge = None
         from bandori_audio.music_bounce import NativeMusicService
         self._music = NativeMusicService(self, self._music_source_changed)
@@ -120,14 +120,16 @@ class NativePetServices(QObject):
 
     def conversation_left(self, user, char, conv):
         overlay = self._overlays.get(char)
-        if overlay and overlay._pending_assistant and overlay._pending_assistant.identity == (user, char, conv):
-            overlay.invalidate_screen_history()
+        if overlay is not None:
+            overlay.conversation_left((user, char, conv))
 
     def present_screen(self, ctx, text):
         char = ctx["character"]
         if not ctx["instance"] or self.screen_instance(char) != ctx["instance"]:
             return "target"
         overlay = self._ensure_overlay(char)
+        if overlay is None:
+            return "presentation_failed"
         return overlay.present_screen(ctx, text, lambda: self._position_overlay(char, overlay))
 
     def control(self, character, command, **data):
@@ -159,7 +161,9 @@ class NativePetServices(QObject):
             self._sync_music()
             self._music_source_changed(self._music.path)
             if self.cfg.get("compact_ai_window_enabled", False) and not self.cfg.get("compact_ai_window_auto_hide", False):
-                self._ensure_overlay(char).show()
+                overlay = self._ensure_overlay(char)
+                if overlay is not None:
+                    overlay.show()
             self._request_outfit_description(char)
         elif kind == "presentation" and event.get("instance") and role.get("instance") in (None, "", event["instance"]):
             state = data.get("visible") is True, data.get("pressed") is True
@@ -211,9 +215,10 @@ class NativePetServices(QObject):
         if command == "SETTINGS":
             self._sync_music(data)
             from bandori_core.relationship_memory import user_key_from_config
+            self.rust_chat.sync_settings()
+            user_key = user_key_from_config(self.cfg)
             for overlay in self._overlays.values():
-                if data.get("screen_awareness_enabled") is False or overlay._chat_user_key != user_key_from_config(self.cfg):
-                    overlay.invalidate_screen_history()
+                overlay.settings_changed(data, user_key)
             if "compact_ai_window_enabled" in data:
                 auto_hide = self.cfg.get("compact_ai_window_auto_hide", False)
                 for char in self.roles:
@@ -222,13 +227,10 @@ class NativePetServices(QObject):
                         overlay = self._ensure_overlay(char)
                     if overlay is not None:
                         overlay.apply_compact_setting(data["compact_ai_window_enabled"])
-            reset_position = bool(data.get("compact_ai_window_reset_position", False))
-            for char, overlay in self._overlays.items():
-                overlay.refresh_theme()
-                if reset_position:
+            if data.get("compact_ai_window_reset_position", False):
+                for char, overlay in self._overlays.items():
                     overlay.reset_position_offset()
                     self._position_overlay(char, overlay)
-                overlay.apply_auto_hide_setting()
             return
         char = str(data.get("character") or data.get("target_character") or "")
         if command == "PEER_OFFLINE":
@@ -248,7 +250,7 @@ class NativePetServices(QObject):
             if bool(self.screen_instance(char)) != was_ready:
                 self.screen_conditions_changed.emit()
             overlay = self._overlays.get(char)
-            if overlay and overlay.isVisible():
+            if overlay is not None:
                 self._position_overlay(char, overlay)
             return
         if not self.cfg.get("compact_ai_window_enabled", False):
@@ -261,7 +263,8 @@ class NativePetServices(QObject):
             if char not in self.roles:
                 continue
             overlay = self._ensure_overlay(char)
-            self._position_overlay(char, overlay)
+            if overlay is None:
+                continue
             overlay.reveal()
             overlay.apply_ai_event(data)
 
@@ -276,6 +279,8 @@ class NativePetServices(QObject):
             if not (inside and reveal):
                 return
             overlay = self._ensure_overlay(char)
+            if overlay is None:
+                return
         elif inside and not overlay.isVisible():
             self._position_overlay(char, overlay)
         overlay.set_pet_hovered(inside, reveal=reveal)
@@ -283,17 +288,9 @@ class NativePetServices(QObject):
     def _ensure_overlay(self, char):
         overlay = self._overlays.get(char)
         if overlay is None:
-            from bandori_chat.compact_ai_window import CompactAIWindow
-            overlay = CompactAIWindow(char, self.manager, self.cfg)
-            if isinstance(self.parent(), QGuiApplication) and self.parent().platformName().startswith("wayland"):
-                from wayland.controller import create_surface_controller
-                from wayland.types import StackMode
-
-                if self._surface_controller is None:
-                    self._surface_controller = create_surface_controller(self)
-                overlay.attach_surface_controller(self._surface_controller, StackMode.TOP)
-            overlay.action_triggered.connect(lambda action, c=char: self.broadcast(f"ACTION\t{c}\t{action}"))
-            overlay.history_changed.connect(lambda data: self.broadcast("SCREEN_HISTORY\t" + json.dumps(data)))
+            overlay = self.rust_chat.overlay(char)
+            if overlay is None:
+                return None
             self._overlays[char] = overlay
         self._position_overlay(char, overlay)
         return overlay
@@ -310,8 +307,11 @@ class NativePetServices(QObject):
             scale = pos["scale"]
             x, y = ox + round((x - ox) / scale), oy + round((y - oy) / scale)
             w, h = round(w / scale), round(h / scale)
-        default = QPoint(x + w // 2 - overlay.width() // 2, y - overlay.height() - 8)
-        overlay.place_near_pet(QRect(x, y, w, h), default)
+        app = QGuiApplication.instance()
+        screen = None
+        if isinstance(app, QGuiApplication):
+            screen = app.screenAt(QRect(x, y, w, h).center()) or app.primaryScreen()
+        overlay.position(x, y, w, h, screen=screen)
 
     def _request_outfit_description(self, char):
         if not self.cfg.get("llm_live2d_outfit_recognition_enabled", False):
@@ -392,27 +392,14 @@ class NativePetServices(QObject):
     def open_chat(self, char):
         if self._closed or self._children.shutting_down:
             return
-        existing = self._chats.get(char)
-        if existing and existing.state() != QProcess.ProcessState.NotRunning:
-            self.broadcast(f"FOCUS_CHAT\t{char}")
-            return
         pos = self.roles.get(char, {}).get("position", {})
-        program, args = process_program_and_args(str(app_base_dir()), "chat_process.py", [
+        args = [
             "--character", char, "--pet-x", str(int(pos.get("x", 100))),
             "--pet-y", str(int(pos.get("y", 100))), "--pet-w", str(int(pos.get("w", 400))),
             "--pet-h", str(int(pos.get("h", 500))), "--group-characters", json.dumps(list(self.roles)),
             "--start-private-chat",
-        ])
-        process = QProcess(self._children)
-        process.setProgram(program)
-        process.setArguments(args)
-        process.setWorkingDirectory(str(app_base_dir()))
-        self._chats[char] = process
-        self._children.start(process, lambda child: self._chat_finished(char, child))
-
-    def _chat_finished(self, char, process):
-        if self._chats.get(char) is process:
-            self._chats.pop(char, None)
+        ]
+        self.rust_chat.open_chat(args, focus=char)
 
     def show_menu(self, char, position):
         if self._closed or self._children.shutting_down:
@@ -525,13 +512,10 @@ class NativePetServices(QObject):
         self._captures.clear()
         self._timer.stop()
         self._music.close()
-        for overlay in self._overlays.values(): overlay.close()
+        for overlay in list(self._overlays.values()): overlay.close()
         self._overlays.clear()
-        if self._surface_controller is not None:
-            self._surface_controller.close()
+        self.rust_chat.close()
         for state in tuple(self._menus.values()):
             self._children.retire(state["process"])
-        for process in tuple(self._chats.values()):
-            self._children.retire(process)
         if self._plugin_bridge:
             self._plugin_bridge.close()

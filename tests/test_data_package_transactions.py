@@ -614,7 +614,6 @@ def test_large_import_stdout_split_utf8_commits_once_and_notifies_running_consum
     from bandori_core.settings_owner import apply_owner_settings
     from bandori_core.settings_bus import SettingsSender, settings_stdout_lines
     from bandori_core.shared_memory_ipc import SharedMemoryLineQueue, decode_ipc_envelope, encode_ipc_envelope
-    from chat_process import _apply_settings_line
 
     path = tmp_path / "config.json"
     cfg = ConfigManager(path)
@@ -647,10 +646,16 @@ def test_large_import_stdout_split_utf8_commits_once_and_notifies_running_consum
         saved = ConfigManager(path)
         assert saved.get("llm_custom_system_prompt") == prompt and saved.get("show_fps") is True
         assert saved.get("compact_ai_window_auto_hide_seconds") == 600
-        applied = Mock()
-        assert _apply_settings_line(SimpleNamespace(_cfg=saved, apply_runtime_settings=applied), update)
-        assert applied.call_args.args == ({"llm_custom_system_prompt": prompt, "show_fps": True,
-                                           "compact_ai_window_auto_hide_seconds": 600},)
+        command_name, keys = update.split("\t", 1)
+        assert command_name == "SETTINGS"
+        keys = json.loads(keys)
+        assert sorted(keys) == ["compact_ai_window_auto_hide_seconds", "llm_custom_system_prompt", "show_fps"]
+        assert saved.saved_values(keys) == {
+            "llm_custom_system_prompt": prompt,
+            "show_fps": True,
+            "compact_ai_window_auto_hide_seconds": 600,
+        }
+
 
 @pytest.mark.parametrize("allow", [False, True])
 def test_import_requires_explicit_receiver_consent(transfer, tmp_path, monkeypatch, allow):

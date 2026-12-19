@@ -1,0 +1,68 @@
+export global PanelPaint {
+    // A negative frame selects the ordinary cached panel.
+    pure callback panel(float,float,float,float,float,float,float,float,float,float,color,color,color,int) -> image;
+}
+
+// Keep the visible edges at the original fractional origin. Only the
+// bitmap's bounds round to physical pixels. The parent controls layout.
+export component MessagePanel inherits Rectangle {
+    in property <color> paper;
+    in property <color> fill;
+    in property <color> edge;
+    in property <length> radius: 18px;
+    in property <length> top-left: radius;
+    in property <length> top-right: radius;
+    in property <length> bottom-left: radius;
+    in property <length> bottom-right: radius;
+    in property <length> thickness: 1px;
+    in property <bool> playing;
+    private property <int> wave-frame;
+    x: 0px; y: 0px;
+    preferred-width: 0px; preferred-height: 0px;
+    private property <float> left: root.absolute-position.x / 1phx;
+    private property <float> top: root.absolute-position.y / 1phx;
+    private property <float> dx: left - round(left);
+    private property <float> dy: top - round(top);
+    private property <image> shape: PanelPaint.panel(
+        root.width / 1px, root.height / 1px, 1px / 1phx, root.dx, root.dy,
+        root.top-left / 1px, root.top-right / 1px, root.bottom-right / 1px, root.bottom-left / 1px,
+        root.thickness / 1px,
+        root.paper, root.fill, root.edge, root.playing ? root.wave-frame : -1);
+    if !root.playing && root.shape.width > 0 : Image {
+        x: -root.dx * 1phx; y: -root.dy * 1phx;
+        width: root.shape.width * 1phx; height: root.shape.height * 1phx;
+        source: root.shape; image-rendering: pixelated;
+    }
+    if root.playing : Rectangle {
+        init => { root.wave-frame = 0; }
+        Timer {
+            running: true; interval: 55ms;
+            triggered => { root.wave-frame += 1; }
+        }
+        x: -root.dx * 1phx; y: -root.dy * 1phx;
+        width: round(root.width / 1phx + root.dx) * 1phx;
+        height: round(root.height / 1phx + root.dy) * 1phx;
+        // Keep every corner at 1:1 physical resolution. Only the straight
+        // stretches of the outline and the flat fill may be repeated.
+        property <int> side: max(0, floor((root.shape.width - 1) / 2));
+        property <int> cap: max(0, floor((root.shape.height - 1) / 2));
+        for piece in 9: Image {
+            property <int> tile-x: mod(piece, 3);
+            property <int> tile-y: floor(piece / 3);
+            source: root.shape; image-fit: ImageFit.fill; image-rendering: pixelated;
+            source-clip-x: tile-x == 0 ? 0 : tile-x == 1 ? parent.side : root.shape.width - parent.side;
+            source-clip-y: tile-y == 0 ? 0 : tile-y == 1 ? parent.cap : root.shape.height - parent.cap;
+            source-clip-width: tile-x == 1 ? root.shape.width - 2 * parent.side : parent.side;
+            source-clip-height: tile-y == 1 ? root.shape.height - 2 * parent.cap : parent.cap;
+            x: tile-x == 0 ? 0px : tile-x == 1 ? parent.side * 1phx : parent.width - parent.side * 1phx;
+            y: tile-y == 0 ? 0px : tile-y == 1 ? parent.cap * 1phx : parent.height - parent.cap * 1phx;
+            width: tile-x == 1 ? parent.width - 2 * parent.side * 1phx : parent.side * 1phx;
+            height: tile-y == 1 ? parent.height - 2 * parent.cap * 1phx : parent.cap * 1phx;
+        }
+    }
+    if root.shape.width == 0 : Rectangle {
+        background: root.fill; border-color: root.edge; border-width: root.thickness;
+        border-top-left-radius: root.top-left; border-top-right-radius: root.top-right;
+        border-bottom-left-radius: root.bottom-left; border-bottom-right-radius: root.bottom-right;
+    }
+}

@@ -1,0 +1,23 @@
+[package]
+name = "chat-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+slint = { version = "=1.18.1", default-features = false, features = ["std", "compat-1-18", "backend-winit", "renderer-software", "software-renderer-path", "renderer-femtovg", "unstable-winit-030", "raw-window-handle-06"] }
+serde_json.workspace = true
+image = { workspace = true, features = ["webp"] }
+pet-assets.workspace = true
+kurbo = "0.13"
+roxmltree = "0.21"
+svgtypes = "0.16"
+
+[build-dependencies]
+slint-build = "=1.18.1"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Graphics_DirectWrite"] }

@@ -1,0 +1,18 @@
+// The offline capture example increments revision after layout settles.
+// Normal windows leave it at zero and never register a callback.
+export global LandmarkProbe {
+    in-out property <int> revision;
+    callback measured(string, length, length, length, length);
+}
+
+export component Marker inherits Rectangle {
+    in property <string> name;
+    in property <bool> active: true;
+    private property <int> revision: LandmarkProbe.revision;
+    x: 0px; y: 0px;
+    changed revision => {
+        if self.active && self.revision > 0 {
+            LandmarkProbe.measured(root.name, self.absolute-position.x, self.absolute-position.y, self.width, self.height);
+        }
+    }
+}

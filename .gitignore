@@ -35,6 +35,7 @@ config.json.*
 *.log
 
 /native/pet_backend/target/
+/native/chat/target/
 /bandori_core/_pet_ipc*.pyd
 /bandori_core/_pet_ipc*.so
 /bandori_core/_pet_db*.pyd

@@ -1,7 +1,6 @@
 import os
 import threading
 import time
-from types import MethodType, SimpleNamespace
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -10,16 +9,11 @@ import pytest
 from PySide6.QtCore import QEvent, QObject, QSize
 from PySide6.QtGui import QImage
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QLabel, QSystemTrayIcon
+from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
 from bandori_models import model_manager
 from bandori_core.config_manager import ConfigManager
 from bandori_models.model_manager import ModelManager
-from bandori_models.zst_model_archive import load_virtual_bytes
-from chat_window.avatar_utils import _rounded_avatar_pixmap
-from chat_window.chat_window import ChatWindow
-from chat_window.message_bubble import MessageBubble
-from chat_window.widgets import GroupChatListRow
 from settings_window.settings_window import SettingsWindow
 from settings_window.workers import ModelDetailImageWorker
 from tests.test_native_assets import write_archive
@@ -83,7 +77,7 @@ def test_missing_local_portrait_is_rediscovered(tmp_path):
         assert manager.get_character_image_path("tomorin") == str(portrait.resolve())
 
 
-def test_detail_worker_and_chat_avatar_recover_from_transient_read_failure(portrait_archive):
+def test_detail_worker_recovers_from_transient_read_failure(portrait_archive):
     app = QApplication.instance() or QApplication([])
     archive, expected = portrait_archive
     manager = ModelManager(discover_models=False)
@@ -97,19 +91,6 @@ def test_detail_worker_and_chat_avatar_recover_from_transient_read_failure(portr
     app.processEvents()
     assert len(results) == 1
     assert not results[0]["image"].isNull()
-
-    attempts = 0
-
-    def fail_once(path, **kwargs):
-        nonlocal attempts
-        attempts += 1
-        if attempts == 1:
-            raise OSError("busy")
-        return load_virtual_bytes(path, **kwargs)
-
-    with patch.object(model_manager, "load_virtual_bytes", side_effect=fail_once):
-        data = manager.get_character_image_data("tomorin")
-        assert not _rounded_avatar_pixmap(data=data, focus="head").isNull()
 
 
 def test_settings_does_not_cache_failed_decode(portrait_archive):
@@ -294,45 +275,3 @@ def test_first_tray_open_paints_portrait_without_changing_pages(portrait_archive
             window.deleteLater()
             tray.deleteLater()
             app.processEvents()
-
-
-@pytest.mark.parametrize("view", ["sidebar", "title", "message"])
-@pytest.mark.parametrize("failure", ["startup_scan", "first_read"])
-def test_chat_avatar_widgets_recover_on_first_open(portrait_archive, view, failure):
-    app = QApplication.instance() or QApplication([])
-    archive, expected = portrait_archive
-    with patch.object(model_manager, "model_search_dirs", return_value=[archive.parent]):
-        contents = archive.read_bytes()
-        archive.write_bytes(b"incomplete archive")
-        manager = ModelManager(scan_models=False)
-        archive.write_bytes(contents)
-        if failure == "first_read":
-            manager._character_images["tomorin"] = f"{archive}::character.png"
-        harness = SimpleNamespace(
-            _model_manager=manager, _chat_avatar_paths={},
-            _normalize_group_characters=lambda characters: characters,
-            _title_avatar_character=lambda: "tomorin",
-            _title_avatar=QLabel(), _display_name="Tomori",
-        )
-        harness._avatar_info_for_character = MethodType(ChatWindow._avatar_info_for_character, harness)
-        responses = [OSError("busy"), expected] if failure == "first_read" else [expected]
-        with patch.object(model_manager, "load_virtual_bytes", side_effect=responses):
-            if view == "sidebar":
-                pixmap = ChatWindow._chat_avatar_pixmap_for_characters(harness, ["tomorin"])
-                widget = GroupChatListRow(["tomorin"], "Tomori", "hello", True, avatar_pixmap=pixmap)
-                label = widget.findChild(QLabel, "GroupListAvatar")
-            elif view == "title":
-                ChatWindow._update_title_avatar(harness)
-                widget = label = harness._title_avatar
-            else:
-                path, data, focus = harness._avatar_info_for_character("tomorin")
-                widget = MessageBubble("hello", "assistant", author="Tomori",
-                                       avatar_path=path, avatar_data=data, avatar_focus=focus)
-                label = widget._avatar
-        assert not label.pixmap().isNull()
-        assert label.text() == ""
-        widget.close()
-        widget.deleteLater()
-        if view != "title":
-            harness._title_avatar.deleteLater()
-        app.processEvents()

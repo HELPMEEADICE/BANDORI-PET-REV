@@ -1,8 +1,6 @@
 import unittest
 from pathlib import Path
 
-from chat_window.chat_window import AttachmentImportWorker
-from chat_window.widgets import AuxVisionFallbackWorker
 from bandori_services.network_worker import CancelableNetworkWorker
 from bandori_models.outfit_description import OutfitDescriptionWorker
 from bandori_platform.screen_awareness import ScreenAwarenessVisionWorker
@@ -28,8 +26,6 @@ class _FakeHistoryDb:
 class BackgroundWorkerLifecycleTests(unittest.TestCase):
     def test_network_workers_share_cooperative_cancellation(self):
         worker_types = (
-            AttachmentImportWorker,
-            AuxVisionFallbackWorker,
             OutfitDescriptionWorker,
             ScreenAwarenessVisionWorker,
             FetchModelsWorker,

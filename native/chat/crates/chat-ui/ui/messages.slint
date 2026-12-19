@@ -1,0 +1,204 @@
+import { Palette, ChatLine, Label, Avatar, RoundedFill } from "common.slint";
+import { Marker } from "landmark.slint";
+import { MessagePanel } from "panel.slint";
+export component Bubble inherits Rectangle {
+    in property <ChatLine> line;
+    in property <string> thinking;
+    in property <string> receiving;
+    in property <bool> playing;
+    callback action(string,int);
+    callback edit(string);
+    property <bool> expanded: root.line.reasoning-open;
+    height: card.height + 32px;
+    Marker { name: "MessageBubble"; }
+    Rectangle {
+        x: root.line.mine ? root.width - 40px : 12px; y: 6px; width: 28px; height: 28px;
+        Marker { name: "PokeAvatarLabel"; }
+        Avatar {
+            x: 1px; y: 1px; width: 26px;
+            picture: root.line.avatar; initials: root.line.initials;
+            fill: root.line.avatar.width > 0 ? transparent : root.line.color;
+            paper: Palette.base;
+        }
+        TouchArea { double-clicked => { root.action("poke",0); } }
+    }
+    Label {
+        x: root.line.mine ? 56px : 52px; width: root.width - 108px; height: 18px; y: 6px;
+        vertical-alignment: top;
+        text: root.line.author + (root.line.time == "" ? "" : " - " + root.line.time);
+        horizontal-alignment: root.line.mine ? right : left;
+        ink: Palette.muted; paper: Palette.base; font-size: 11px;
+    }
+    measure := Text { visible: false; font-size: 13px; text: root.line.body; }
+    // Reserve the longest animation frame before the first token arrives.
+    // The status has its own baseline and never participates in text selection.
+    status-size := Text {
+        visible: false; font-size: 11px;
+        text: root.line.streaming ? root.receiving + "..." : "";
+    }
+    card := Rectangle {
+        Marker { name: "RoundedPanel"; }
+        x: root.line.mine ? root.width - self.width - 48px : 48px; y: 26px;
+        width: min(max(80px, root.width - 108px), max(36px, ceil(measure.preferred-width/1px)*1px + 24px,
+            root.line.streaming ? ceil(status-size.preferred-width / 1px) * 1px + 28px : 0px,
+            root.line.editing ? 312px : root.line.reasoning != "" ? 110px : 0px,
+            root.line.files.length > 0 ? 224px : 0px, root.line.sources.length > 0 ? 120px : 0px));
+        height: contents.preferred-height + 18px;
+        panel := MessagePanel {
+            playing: root.playing;
+            width: parent.width; height: parent.height;
+            paper: Palette.base;
+            fill: root.line.mine ? (Palette.dark ? #3a1826 : #fff0f5) : (Palette.dark ? #1b1f29 : #fff);
+            edge: Palette.dark ? #39415a : #e4e7ef;
+            top-left: root.line.mine ? 18px : 6px; top-right: root.line.mine ? 6px : 18px;
+        }
+        TouchArea {
+            enabled: !root.line.editing && !root.line.streaming;
+            pointer-event(e) => { if e.button == PointerEventButton.right && e.kind == PointerEventKind.down { root.action("message-menu",0); } }
+        }
+        contents := VerticalLayout {
+            x: 12px; y: 9px; width: parent.width - 24px; height: self.preferred-height; spacing: 4px;
+            if root.line.reasoning != "": Rectangle {
+                Marker { name: "RoundedPanel"; }
+                MessagePanel {
+                    width: parent.width; height: parent.height;
+                    paper: panel.fill; radius: 9px;
+                    fill: Palette.dark ? #22283a : #f1f5ff;
+                    edge: Palette.dark ? #31394e : #d9e3f6;
+                }
+                height: 32px + (root.expanded ? max(17px,reason.preferred-height) + 4px : 0px);
+                Rectangle { x: 8px; y: 7px; width: 3px; height: parent.height - 14px; background: #6264a7; }
+                Rectangle {
+                    x: 19px; y: 7px; width: parent.width - 28px; height: 18px;
+                    Marker { name: "ReasoningHeader"; }
+                    Path { x: 1px; y: 1px; width: 16px; height: 16px; fill: Palette.dark ? #aeb8d7 : #5667a7;
+                        commands: root.expanded ? "M0 4 L16 4 L8 12 Z" : "M4 0 L12 8 L4 16 Z"; viewbox-width: 16; viewbox-height: 16; }
+                    Label { x: 22px; y: 0px; height: parent.height; width: parent.width - 22px; text: root.thinking; paper: Palette.dark ? #22283a : #f1f5ff; ink: Palette.dark ? #aeb8d7 : #5667a7; font-weight: 700; font-size: 11px; }
+                    TouchArea { mouse-cursor: pointer; clicked => { root.expanded = !root.expanded; } }
+                }
+                reason := Label {
+                    Marker { name: "FluentContextLabel"; active: root.expanded; }
+                    x: 19px; y: 28px; visible: root.expanded; width: parent.width - 28px;
+                    height: max(18px, self.preferred-height); wrap: word-wrap; vertical-alignment: top;
+                    ink: Palette.dark ? #cbd3e8 : #4e5b75; paper: Palette.dark ? #22283a : #f1f5ff; text: root.line.reasoning;
+                }
+            }
+            for file[j] in root.line.files: Rectangle {
+                height: file.avatar.width > 0 ? 145px : 36px; background: Palette.hover; border-radius: 6px;
+                if file.avatar.width > 0 : Image { source: file.avatar; image-fit: contain; }
+                if file.avatar.width == 0 : Label { text: file.title; overflow: elide; x: 6px; width: parent.width - 12px; }
+                TouchArea { mouse-cursor: pointer; clicked => { root.action("preview",j); } }
+            }
+            if root.line.editing: Rectangle {
+                height: 192px;
+                background: Palette.base;
+                Rectangle {
+                    x: 0px; y: 0px; width: parent.width - 34px; height: parent.height;
+                    RoundedFill { paper: Palette.base; fill: Palette.input; edge: Palette.accent; radius: 7px; }
+                    // Start with the same native layout as the message. Once
+                    // the user edits, selects or composes, Slint draws the live
+                    // caret, preedit and selection together in one coordinate space.
+                    view := Flickable {
+                        x: 7px; y: 7px; width: parent.width - 14px; height: parent.height - 14px;
+                        content-width: self.width; content-height: max(self.height, editor.preferred-height + 8px);
+                        property <bool> engaged;
+                        property <bool> resting: editor.preedit-text == "" &&
+                            (!editor.has-focus || (!self.engaged && editor.cursor-position-byte-offset == 0 && editor.anchor-position-byte-offset == 0));
+                        if view.resting: Label {
+                            x: 4px; y: 4px; width: view.width - 8px; height: view.content-height - 8px;
+                            text: editor.text; ink: Palette.dark ? #f7f7fb : #1f2328; paper: Palette.input;
+                            wrap: word-wrap; font-size: 13px; vertical-alignment: top;
+                        }
+                        if view.resting && editor.has-focus: Rectangle {
+                            x: 4px; y: 4px; width: 1phx; height: 17px;
+                            background: Palette.ink;
+                            property <bool> shown: true;
+                            opacity: self.shown ? 1 : 0;
+                            Timer { interval: 500ms; running: true; triggered => { parent.shown = !parent.shown; } }
+                        }
+                        editor := TextInput {
+                            x: 4px; y: 4px; width: view.width - 8px; height: view.content-height - 8px;
+                            wrap: word-wrap; color: view.resting ? transparent : (Palette.dark ? #f7f7fb : #1f2328);
+                            selection-background-color: Palette.accent; font-size: 13px; text: root.line.body;
+                            single-line: false; vertical-alignment: top; page-height: view.height;
+                            edited => { view.engaged = true; }
+                            cursor-position-changed(caret) => {
+                                if self.has-focus {
+                                    if caret.y + view.content-y < 0px {
+                                        view.content-y = min(0px, -caret.y);
+                                    } else if caret.y + view.content-y + 24px > view.height {
+                                        view.content-y = max(view.height - view.content-height, view.height - caret.y - 24px);
+                                    }
+                                }
+                            }
+                            key-pressed(e) => {
+                                view.engaged = true;
+                                if e.text == Key.Escape { root.action("edit-cancel",0); return accept; }
+                                if e.text == Key.Return && e.modifiers.control { root.edit(self.text); return accept; }
+                                return reject;
+                            }
+                        }
+                    }
+                    init => { editor.focus(); }
+                }
+                for ok in [false,true]: Rectangle {
+                    x: parent.width - 28px; y: ok ? 34px : 0px; width: 28px; height: 28px; border-radius: 14px;
+                    property <color> tint: button.has-hover ? (Palette.dark ? #4a3038 : #ffe0e0) :
+                        ok ? Palette.accent : Palette.dark ? #35252b : #fff0f0;
+                    RoundedFill { paper: Palette.base; fill: parent.tint; }
+                    Label { text: ok ? "✓" : "×"; font-weight: 700; font-size: 17px; paper: parent.tint;
+                        ink: ok ? white : #d9534f; horizontal-alignment: center; }
+                    button := TouchArea { mouse-cursor: pointer; clicked => { if ok { root.edit(editor.text); } else { root.action("edit-cancel",0); } } }
+                }
+            }
+            if !root.line.editing && root.line.body != "": Rectangle {
+                Marker { name: "FluentContextLabel"; }
+                // Qt rounds each line before adding the two-pixel label margin.
+                property <length> line-height: 1phx < 1px ? 18px : 17px;
+                height: max(body.preferred-height, max(1,round(body.preferred-height / 17.5px)) * self.line-height + 2px);
+                // Keep one text renderer for the entire lifetime of a read-only
+                // message. The transparent input provides hit testing and copy.
+                Label {
+                    x: 0; y: 0; width: parent.width; height: parent.height;
+                    text: body.text; font-size: 13px; wrap: word-wrap; vertical-alignment: top;
+                    paper: panel.fill; ink: Palette.dark ? #f7f7fb : #1f2328;
+                }
+                body := TextInput {
+                    text: root.line.body;
+                    read-only: true; single-line: false; wrap: word-wrap;
+                    font-size: 13px; vertical-alignment: top;
+                    color: transparent; text-cursor-width: 0px;
+                    selection-foreground-color: transparent;
+                    selection-background-color: Palette.dark ? #8b94f566 : #6264a74d;
+                }
+            }
+            if root.line.streaming && !root.line.editing: Label {
+                Marker { name: "StreamingStatus"; }
+                property <int> step: 0;
+                height: max(16px, self.preferred-height); font-size: 11px;
+                wrap: no-wrap; overflow: clip;
+                text: root.receiving + (step == 1 ? "." : step == 2 ? ".." : step == 3 ? "..." : "");
+                paper: panel.fill; ink: Palette.accent;
+                Timer { interval: 420ms; running: true; triggered => { parent.step = Math.mod(parent.step + 1, 4); } }
+            }
+            if root.line.sources.length > 0 : Rectangle {
+                height: 24px;
+                for source[j] in root.line.sources: Rectangle {
+                    Marker { name: "SearchSourceBadge"; }
+                    x: j * 24px; y: 4px; width: 20px; height: 20px; border-radius: 10px;
+                    RoundedFill {
+                        paper: panel.fill;
+                        fill: rgba(255,105,165,hover.has-hover ? (Palette.dark ? 28% : 20%) : (Palette.dark ? 14% : 10%));
+                        edge: hover.has-hover ? (Palette.dark ? #ff8fbd : #d94e8b)
+                            : Palette.dark ? rgba(255,135,185,48%) : rgba(220,78,140,36%);
+                    }
+                    Label { text: j + 1; ink: Palette.dark ? #ff8fbd : #bf3f79;
+                        paper: hover.has-hover ? transparent : Palette.dark ? #3a293a : #fff0f6;
+                        font-size: 15px; font-weight: 700; horizontal-alignment: center; }
+                    hover := TouchArea { mouse-cursor: pointer; clicked => { root.action("source",j); } }
+                }
+            }
+        }
+
+    }
+}

@@ -1,0 +1,205 @@
+import { Label, Palette, TextPaint } from "common.slint";
+import { Marker } from "landmark.slint";
+import { DialogPaint, DialogFrame } from "dialog-paint.slint";
+
+component DialogButton inherits Rectangle {
+    in property <bool> primary;
+    in property <string> caption;
+    in property <length> panel-offset;
+    callback clicked();
+    height: 32px;
+    private property <color> fill-color: primary ? (Palette.dark ? #ff79a1 : Palette.accent)
+        : Palette.dark ? #2d2d2d : #fbfbfb;
+    private property <color> tint: hit.pressed ? fill-color.darker(10%) : hit.has-hover ?
+        (primary || Palette.dark ? fill-color.brighter(6%) : fill-color.darker(3%)) : fill-color;
+    DialogFrame {
+        frame-width: root.width; frame-height: root.height; radius: 5px; paper: root.tint;
+        edge: root.primary ? (Palette.dark ? #ff83a8 : #ef0053) : Palette.dark ? #303030 : #e5e5e5;
+        top-edge: !root.primary && Palette.dark ? #353535 : self.edge;
+        bottom-edge: root.primary ? (Palette.dark ? #ff96b6 : #ab003b) : Palette.dark ? #303030 : #ccc;
+    }
+    Label {
+        // Fluent buttons reserve 5px top and 6px bottom padding plus the outline.
+        // Constrain the caption to the top padding when the offscreen
+        // panel is translated upwards by a fractional shadow offset.
+        x: 13px; y: 6px - max(0px, root.panel-offset);
+        // Centre on the nearest whole pixel of the available client width.
+        width: floor(round((parent.width - 26px) / 1phx) / 2) * 2phx; height: parent.height - 13px;
+        text: root.caption; font-size: 14px; horizontal-alignment: center;
+        ink: root.primary != Palette.dark ? white : black;
+        paper: root.tint;
+        overflow: elide;
+    }
+    hit := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+// MessageBoxBase centers its content on the whole chat client. The footer
+// stays fixed while the multiline field gives up space on narrower windows.
+export component EditorDialog inherits Rectangle {
+    in property <string> title;
+    in property <string> hint;
+    in property <string> placeholder;
+    in property <string> confirm;
+    in property <string> cancel;
+    in property <bool> multiline;
+    in-out property <string> value;
+    callback submitted();
+    callback dismissed();
+    changed multiline => {
+        if root.multiline { field.clear-selection(); }
+        else { field.select-all(); }
+        editor.engaged = false;
+    }
+    background: #0000004c;
+    TouchArea {}
+    // The blurred edge has a physical radius and a logical offset.
+    Image {
+        source: DialogPaint.shadow(box.width / 1phx, box.height / 1phx, 1px / 1phx);
+        x: round(box.x / 1phx) * 1phx - 60phx;
+        y: round(box.y / 1phx) * 1phx + 10px - 60phx;
+        width: self.source.width * 1phx; height: self.source.height * 1phx;
+        image-rendering: pixelated;
+    }
+    box := Rectangle {
+        Marker { name: "centerWidget"; }
+        x: round((root.width - self.width) / 2px) * 1px;
+        y: round((root.height - self.height) / 2px) * 1px;
+        width: min(root.width - 24px, root.multiline ? 520px : 380px);
+        height: min(root.height - 24px, description.height + (root.multiline ? 366px : 207px));
+        // The shadow effect draws the panel into a pixel-aligned surface.
+        // Keep the fractional part of its vertical offset for that surface.
+        property <length> shift-x: round(self.x / 1phx) * 1phx - self.x;
+        property <length> shift-y: round(self.y / 1phx) * 1phx - self.y + 10px - round(10px / 1phx) * 1phx;
+        property <color> paper: Palette.dark ? #2b2b2b : white;
+        DialogFrame {
+            x: box.shift-x; y: box.shift-y; frame-width: box.width; frame-height: box.height;
+            paper: box.paper; radius: 10px; edge: Palette.dark ? #3a3a3a : #90908e;
+        }
+        Label {
+            x: 25px + box.shift-x; y: 25px; height: 19px; width: parent.width - 50px;
+            text: root.title; ink: Palette.dark ? white : black; paper: box.paper;
+            font-size: 14px; font-weight: 600; overflow: elide;
+        }
+        description := Label {
+            x: 25px + box.shift-x; y: 56px + box.shift-y; width: parent.width - 50px;
+            height: max(root.multiline ? 38px : 19px, self.preferred-height);
+            text: root.hint; ink: Palette.dark ? white : black; paper: box.paper; font-size: 14px;
+            wrap: word-wrap; vertical-alignment: self.height > 19px ? center : top;
+        }
+        editor := Rectangle {
+            Marker { name: "TemporaryBackgroundEdit"; active: root.multiline; }
+            x: description.x; y: description.y + description.height + 12px;
+            width: parent.width - 50px; height: parent.height - self.y + box.shift-y - 106px;
+            // Initial select-all should accept typing without painting an active edit stroke.
+            private property <bool> engaged;
+            private property <bool> highlight: engaged && field.has-focus;
+            // Before the first edit, use the same text rasterizer as the
+            // dialog labels. Keep Slint in control of the caret, IME and selection.
+            private property <bool> resting: root.multiline && !self.highlight && field.preedit-text == "";
+            private property <color> selection-color: Palette.dark ? #ff79a1 : #ef0053;
+            // Retain the fractional origin and a pixel of glyph overhang on
+            // both sides. The TextInput still owns the real select-all state.
+            private property <float> line-x: round(view.absolute-position.x / 1phx * 64) / 64;
+            private property <float> line-y: round(view.absolute-position.y / 1phx * 64) / 64;
+            private property <image> selection-layer: !root.multiline && root.value != ""
+                && !editor.engaged && field.has-focus && field.preedit-text == "" ?
+                TextPaint.selection({
+                    value: root.value, ink: black, paper: Palette.dark ? #373737 : white,
+                    size: field.font-size / 1px, scale: 1px / 1phx, weight: field.font-weight,
+                    w: round(view.width / 1phx) + 2, h: round(view.height / 1phx),
+                    dx: 1 + editor.line-x - floor(editor.line-x), dy: editor.line-y - floor(editor.line-y),
+                    align: 0, top: false, elide: false, multiline: false,
+                }, editor.selection-color) : @image-url("");
+            private property <bool> native-selection: editor.selection-layer.width > 0;
+            DialogFrame {
+                frame-width: parent.width; frame-height: parent.height;
+                radius: root.multiline ? 8px : 5px;
+                paper: root.multiline ? Palette.input : Palette.dark ? #373737 : white;
+                edge: root.multiline ? (editor.highlight ? Palette.accent : Palette.border)
+                    : Palette.dark ? #494949 : #f2f2f2;
+                top-edge: !root.multiline && Palette.dark ? #424242 : self.edge;
+                bottom-edge: root.multiline ? self.edge : Palette.dark ? #a1a1a1 : #9b9b9b;
+            }
+            if !root.multiline && editor.highlight: Rectangle {
+                x: 2px; width: parent.width - 4px; height: 2px;
+                y: parent.height - self.height; border-radius: 1px;
+                background: Palette.accent;
+            }
+            if editor.native-selection: Image {
+                x: view.x + (floor(editor.line-x) - editor.line-x - 1) * 1phx;
+                y: view.y + (floor(editor.line-y) - editor.line-y) * 1phx;
+                source: editor.selection-layer; image-rendering: pixelated;
+                width: self.source.width * 1phx; height: self.source.height * 1phx;
+            }
+            view := Flickable {
+                x: 13px; y: root.multiline ? 13px : 1px;
+                width: parent.width - 26px; height: parent.height - 2 * self.y;
+                content-width: self.width; content-height: max(self.height, field.preferred-height);
+                if root.multiline && field.preedit-text == "" && (editor.resting || root.value == ""): Label {
+                    x: 0px; y: 0px; width: view.width; height: view.content-height;
+                    text: root.value == "" ? root.placeholder : root.value;
+                    ink: root.value == "" ? Palette.muted : Palette.ink; paper: Palette.input; font-size: field.font-size;
+                    wrap: word-wrap; vertical-alignment: top;
+                }
+                pointer := TouchArea {
+                    x: 0px; y: 0px; width: view.width; height: view.content-height;
+                    mouse-cursor: text;
+                    field := TextInput {
+                        x: 0px; y: 0px; width: view.width; height: view.content-height;
+                        text <=> root.value;
+                        color: editor.resting || editor.native-selection ? transparent
+                            : root.multiline ? Palette.ink : Palette.dark ? white : black;
+                        font-size: root.multiline ? 12px : 14px;
+                        single-line: !root.multiline; wrap: root.multiline ? word-wrap : no-wrap;
+                        vertical-alignment: root.multiline ? top : center;
+                        selection-background-color: editor.native-selection ? transparent : editor.selection-color;
+                        selection-foreground-color: editor.native-selection ? transparent : black;
+                        page-height: view.height;
+                        init => {
+                            self.focus();
+                            if !root.multiline { self.select-all(); }
+                            editor.engaged = false;
+                        }
+                        edited => { editor.engaged = true; }
+                        key-pressed(e) => {
+                            editor.engaged = true;
+                            if e.text == Key.Escape { root.dismissed(); return accept; }
+                            if e.text == Key.Return && !root.multiline { root.submitted(); return accept; }
+                            return reject;
+                        }
+                        cursor-position-changed(caret) => {
+                            if pointer.has-hover { editor.engaged = true; }
+                            if caret.y + view.content-y < 0px {
+                                view.content-y = min(0px, -caret.y);
+                            } else if caret.y + view.content-y + 18px > view.height {
+                                view.content-y = max(view.height - view.content-height, view.height - caret.y - 18px);
+                            }
+                        }
+                    }
+                }
+            }
+            if view.content-height > view.height: Rectangle {
+                x: parent.width - 7px; width: 4px; border-radius: 2px;
+                height: view.height * (view.height / view.content-height);
+                y: view.y - view.content-y * (view.height / view.content-height);
+                background: Palette.muted.transparentize(48%);
+            }
+        }
+        footer := Rectangle {
+            x: 1px + box.shift-x; y: parent.height - 82px + box.shift-y; width: parent.width - 2px; height: 81px;
+            DialogFrame {
+                frame-width: parent.width; frame-height: parent.height; footer: true; radius: 8px;
+                paper: Palette.dark ? #202020 : #f3f3f3; edge: self.paper;
+                top-edge: Palette.dark ? #1d1d1d : #e5e5e5;
+            }
+            DialogButton {
+                x: 24px; y: 25px; width: (footer.width - 60px) / 2;
+                panel-offset: box.shift-y; primary: true; caption: root.confirm; clicked => { root.submitted(); }
+            }
+            DialogButton {
+                x: footer.width / 2 + 6px; y: 25px; width: (footer.width - 60px) / 2;
+                panel-offset: box.shift-y; caption: root.cancel; clicked => { root.dismissed(); }
+            }
+        }
+    }
+}

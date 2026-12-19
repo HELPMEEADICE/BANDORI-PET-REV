@@ -383,13 +383,26 @@ class CompanionServer:
         active_profile = str(getattr(self.controller, "active_profile_key", "default") or "default")
         if client is None or client.profile_key != active_profile:
             return
+        if payload.get("nativeProfile", active_profile) != active_profile:
+            return
+
+        def still_authorized():
+            return (
+                self._clients.get(device_id) is ws and not ws.closed
+                and self._client_contexts.get(device_id) is client
+                and getattr(self.controller, "active_profile_key", "default") == active_profile
+            )
+
         raw = payload.get("audio", b"")
         if not isinstance(raw, (bytes, bytearray)) or not raw:
             return
         try:
             pcm, sample_rate, channels = await asyncio.to_thread(self._decode_pcm16, bytes(raw))
         except Exception as exc:
-            await self._send_event(ws, "tts.error", {"message": str(exc)[:240]})
+            if still_authorized():
+                await self._send_event(ws, "tts.error", {"message": str(exc)[:240]})
+            return
+        if not still_authorized():
             return
         stream_id = bytes.fromhex(str(payload.get("streamId", "")).replace("-", ""))[:16]
         if len(stream_id) != 16:
@@ -405,6 +418,8 @@ class CompanionServer:
                 "text": payload.get("text", ""),
             })
         for frame_index, offset in enumerate(range(0, len(pcm), 32 * 1024)):
+            if not still_authorized():
+                return
             sequence = chunk_sequence * 100_000 + frame_index
             frame = (
                 b"BPAT"
@@ -414,6 +429,10 @@ class CompanionServer:
                 + pcm[offset: offset + 32 * 1024]
             )
             await ws.send_bytes(frame)
+        # The native child sends one complete file. Finish after the final
+        # PCM frame, even when decoding took longer than a status update.
+        if "nativeSequence" in payload and still_authorized():
+            await self._send_event(ws, "tts.finished", {"sequence": payload["nativeSequence"]})
 
     @staticmethod
     def _decode_pcm16(audio: bytes) -> tuple[bytes, int, int]:

@@ -207,14 +207,40 @@ def test_failed_service_launch_releases_menu_channels_and_chat(services, monkeyp
         return str(tmp_path / script), []
     monkeypatch.setattr("bandori_ui.native_pet_services.app_base_dir", lambda: tmp_path)
     monkeypatch.setattr("bandori_ui.native_pet_services.process_program_and_args", missing)
+    monkeypatch.setattr("bandori_core.native_chat.program_and_args", lambda *_args, **_kwargs: (str(tmp_path / "missing"), []))
+    failures = []
+    service.rust_chat.launch_failed.connect(failures.append)
     service.handle_line("OPEN_CHAT\tkasumi")
     service.handle_event(dict(character="kasumi", costume="live_default", event="context_menu", data={}))
-    for p in (*service._chats.values(), *(s["process"] for s in service._menus.values())):
+    if service.rust_chat.chat:
+        assert not service.rust_chat.chat.process.waitForStarted(2000)
+    for p in tuple(s["process"] for s in service._menus.values()):
         assert not p.waitForStarted(2000)
-    assert not service._chats and not service._menus and not service._timer.isActive()
+    assert service.rust_chat.chat is None and not service._menus and not service._timer.isActive()
+    assert len(failures) == 1 and "missing" in failures[0]
     with pytest.raises(RuntimeError):
         SharedMemoryLineQueue.attach(radial_command_queue_key(names[0]))
     assert capsys.readouterr().err.count("Cannot start ") == 2
+
+
+def test_missing_chat_host_reports_once_and_leaves_no_overlay(services, monkeypatch, tmp_path, capsys):
+    service, cfg, _ = services
+    monkeypatch.setenv("BANDORI_RUST_CHAT_EXE", str(tmp_path / "missing"))
+    failures = []
+    service.rust_chat.launch_failed.connect(failures.append)
+    cfg.set("compact_ai_window_enabled", True)
+    service.handle_line("OPEN_CHAT\tkasumi")
+    service.handle_line('SETTINGS\t{"compact_ai_window_enabled":true}')
+    service.handle_event(dict(character="kasumi", costume="live_default", event="ready", instance="pet"))
+    service.handle_line('CHAT_EVENT\t{"character":"kasumi","text":"offline"}')
+    cfg.set("compact_ai_window_auto_hide", True)
+    service._on_pet_hover("kasumi", True)
+    service.roles["kasumi"].update(visible=True, position={"instance": "pet", "w": 100, "h": 120})
+    assert service.present_screen({"character": "kasumi", "instance": "pet"}, "offline") == "presentation_failed"
+    assert service.rust_chat.chat is service.rust_chat.compact is None
+    assert not service._overlays
+    assert len(failures) == 1 and "BANDORI_RUST_CHAT_EXE" in failures[0]
+    assert capsys.readouterr().err.count("BANDORI_RUST_CHAT_EXE") == 1
 
 
 def _external_service_quit(directory, late_chat):
@@ -230,7 +256,7 @@ def _external_service_quit(directory, late_chat):
     from bandori_core.settings_bus import SettingsRelay
     from bandori_core.shared_memory_ipc import SharedMemoryLineQueue, decode_ipc_envelope, encode_ipc_envelope
 
-    chat = """import sys
+    chat = """import json, sys
 sys.path.insert(0, sys.argv[1])
 from PySide6.QtCore import QCoreApplication, QTimer
 from bandori_core.ipc_bus import ChatSubscription
@@ -238,12 +264,13 @@ from bandori_core.shared_memory_ipc import decode_ipc_envelope, make_peer_id
 app = QCoreApplication([])
 sub = ChatSubscription(make_peer_id('chat'), 'kasumi')
 late = sys.argv[2] == 'late'
-if late:
-    print('STAGED', flush=True)
-    assert input() == 'attach'
-assert sub.attach()
 if not late:
-    print('READY', flush=True)
+    assert sub.attach()
+print(json.dumps(dict(kind='ready', compact=False)), flush=True)
+if late:
+    # Attach only after the initial broadcast, when the Rust control pipe closes.
+    assert json.loads(input())['kind'] == 'shutdown'
+    assert sub.attach()
 seen = []
 def poll():
     seen.extend(decode_ipc_envelope(raw).line for raw in sub.queues['control'].read_available())
@@ -273,8 +300,11 @@ sys.exit(radial.main())
 """
     def program(_base, script, args):
         root = str(Path(__file__).resolve().parents[1])
-        if script == "radial_menu_process.py":
-            return sys.executable, ["-I", "-u", "-c", menu, root, *args]
+        assert script == "radial_menu_process.py"
+        return sys.executable, ["-I", "-u", "-c", menu, root, *args]
+    def chat_program(args, *, compact):
+        assert not compact and args[args.index("--character") + 1] == "kasumi"
+        root = str(Path(__file__).resolve().parents[1])
         return sys.executable, ["-I", "-u", "-c", chat, root, "late" if late_chat else "ready"]
     app = QCoreApplication([])
     os.environ["BANDORI_PET_IPC_SERVER_NAME"] = "test-service-" + uuid.uuid4().hex
@@ -297,26 +327,29 @@ sys.exit(radial.main())
     poll.start(15)
     def notify():
         broadcast("SHUTDOWN")
-        if late_chat:
-            # Only now can chat attach at the production tail and publish its real REGISTER.
-            service._chats["kasumi"].write(b"attach\n")
     owner = OwnedProcesses.for_application(
         app, lambda: owner.shutdown(notify, lambda: None, lambda: False, app.quit))
     processes, exits, at_close = [], [], []
     with patch.object(NativePetServices, "_connect_plugins", lambda *_: None), \
          patch("bandori_ui.native_pet_services.app_base_dir", return_value=Path(directory)), \
+         patch("bandori_core.native_chat.app_base_dir", return_value=Path(directory)), \
+         patch("bandori_core.native_chat.program_and_args", chat_program), \
+         patch("bandori_core.native_chat_gateway.Gateway"), \
          patch("bandori_ui.native_pet_services.process_program_and_args", program):
         service = NativePetServices(app, Config({}), Mock(), Mock(), Mock(), owner)
         service.handle_line("OPEN_CHAT\tkasumi")
         service.handle_event(dict(character="kasumi", event="context_menu", data={"x": 4, "y": 5}))
         state = service._menus["kasumi"]
-        processes.extend([service._chats["kasumi"], state["process"]])
+        processes.extend([service.rust_chat.chat.process, state["process"]])
         observed_menu = None
         try:
             for p in processes:
-                assert p.canReadLine() or p.waitForReadyRead(3000)
-                expected = b"STAGED" if p is processes[0] and late_chat else b"READY"
-                assert bytes(p.readLine()).strip() == expected
+                if p is processes[0]:
+                    assert service.rust_chat.chat.ready or p.waitForReadyRead(3000)
+                    assert service.rust_chat.chat.ready
+                else:
+                    assert p.canReadLine() or p.waitForReadyRead(3000)
+                    assert bytes(p.readLine()).strip() == b"READY"
                 p.finished.connect(lambda code, status: exits.append((code, status)))
                 for error in (QProcess.ProcessError.ReadError, QProcess.ProcessError.WriteError):
                     p.errorOccurred.emit(error)
@@ -326,9 +359,9 @@ sys.exit(radial.main())
             read_joins()
             assert bool(registry["peers"]) == (not late_chat)
             app.processEvents()
-            assert service._chats["kasumi"] is processes[0] and service._menus["kasumi"] is state
+            assert service.rust_chat.chat.process is processes[0] and service._menus["kasumi"] is state
             def close():
-                at_close.append((bool(service._menus), bool(service._chats), state["commands"].is_attached(),
+                at_close.append((bool(service._menus), bool(service.rust_chat.chat), state["commands"].is_attached(),
                                  state["events"].is_attached(), len(exits)))
                 service.close()
             app.aboutToQuit.connect(close)

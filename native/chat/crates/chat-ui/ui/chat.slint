@@ -1,0 +1,461 @@
+import { Label, Palette, IconButton, ChatLine, ListEntry, Avatar, ControlPaint } from "common.slint";
+import { Sidebar } from "sidebar.slint";
+import { MessagePanel } from "panel.slint";
+import { Bubble } from "messages.slint";
+import { Overlay } from "overlay.slint";
+import { Marker } from "landmark.slint";
+export { Palette, ChatLine, ListEntry }
+export { ControlPaint }
+export { TextSpec, TextPaint } from "common.slint";
+export { PanelPaint } from "panel.slint";
+export component ChatWindow inherits Window {
+    in-out property <bool> collapsed;
+    private property <length> sidebar-scroll;
+    in-out property <float> ratio: 0.28;
+    in property <bool> framed;
+    in property <bool> busy;
+    in property <bool> mic-enabled;
+    in property <bool> recording;
+    in property <bool> drop-active;
+    pure callback drop-tint(bool, bool) -> color;
+    pure callback paint-drop(int, int, float, bool, color, int, float, float, float) -> image;
+    in property <bool> pinned;
+    in property <string> name;
+    in property <string> initial;
+    in property <image> portrait;
+    in property <[ListEntry]> sidebar-items;
+    in property <[ListEntry]> files;
+    in property <[ListEntry]> actions;
+    in property <[ChatLine]> messages;
+    in property <string> playing-message;
+    in property <string> status;
+    in property <string> import-status;
+    in property <string> popup;
+    in property <string> popup-kind;
+    in property <string> confirm;
+    in property <bool> editing;
+    in property <image> preview;
+    in property <[ListEntry]> choices;
+    in property <[string]> suggestions;
+    private property <int> command-index: -1;
+    changed suggestions => { root.command-index = -1; }
+    in-out property <string> edit-value;
+    in-out property <string> draft;
+    in-out property <bool> following: true;
+    in-out property <length> scroll-position <=> view.content-y;
+    out property <length> scroll-height: view.content-height;
+    out property <length> page-height: view.height;
+    out property <bool> typing: input.has-focus;
+    pure callback tr(string) -> string;
+    callback action(string,int,string);
+    public function focus-editor() { input.focus(); }
+    public function place-cursor(offset: int) { input.focus(); input.set-selection-offsets(offset,offset); }
+    public function scroll-bottom() { root.following = true; view.content-y = min(0px, view.height - view.content-height); }
+    title: root.name;
+    default-font-family: "Segoe UI";
+    default-font-size: 12px;
+    no-frame: !framed; always-on-top: pinned; background: transparent;
+    min-width: collapsed ? 360px : 720px; min-height: collapsed ? 520px : 600px;
+    preferred-width: collapsed ? 420px : 880px; preferred-height: collapsed ? 620px : 680px;
+    private property <length> roundness: framed ? 0px : 14px;
+    private property <length> side-width: collapsed ? 0px : min(root.width - 361px,max(164px, round((root.width - 1px) / 1px * ratio)*1px));
+    private property <length> left: side-width + (collapsed ? 0px : 1px);
+    private property <length> content: root.width - left;
+    private property <length> compose-height: max(66px,min(86px,max(42px,input.preferred-height + 18px)) + 20px + (files.length == 0 ? 0px : 70px));
+    Rectangle {
+        clip: true;
+        MessagePanel {
+            width: parent.width; height: parent.height;
+            paper: transparent; fill: Palette.base; edge: Palette.dark ? #242a37 : #d8deea; radius: root.roundness;
+        }
+        if !root.collapsed: Sidebar {
+            offset <=> root.sidebar-scroll;
+            x: 0px; y: 0px; width: root.side-width; height: root.height; entries: root.sidebar-items;
+            title: root.tr("chat_list"); hint: root.tr("chat_list_hint"); new-chat: root.tr("new_chat_picker");
+            radius: root.roundness;
+            action(kind,i) => { root.action(kind,i,""); }
+        }
+        content-pane := Rectangle {
+            x: root.left; y: 0px; width: root.content; height: root.height;
+            Marker { name: "ChatContent"; }
+            bar := Rectangle {
+                x: 0px; y: 0px; width: root.content; height: 58px;
+                Marker { name: "Titlebar"; }
+                MessagePanel {
+                    width: parent.width; height: parent.height;
+                    paper: transparent; fill: Palette.surface; thickness: 0px; radius: 0px;
+                    top-right: root.roundness; top-left: root.collapsed ? root.roundness : 0px;
+                }
+                TouchArea {
+                    pointer-event(e) => { if e.kind == PointerEventKind.down && e.button == PointerEventButton.left { root.action("drag",0,""); } }
+                }
+                Avatar {
+                    Marker { name: "TitleAvatar"; }
+                    x: 14px; y: 12px; picture: root.portrait; initials: root.initial;
+                    fill: root.portrait.width > 0 ? transparent : #6264a7;
+                    TouchArea { mouse-cursor: pointer; clicked => { root.action("avatar",0,""); } double-clicked => { root.action("poke", -1, ""); } }
+                }
+                // At 96 DPI the fallback font needs slightly different Latin tracking.
+                property <length> text-width: min(parent.width - 194px, ceil(max(name-label.preferred-width,
+                    subtitle.preferred-width + (1phx < 1px ? 0px : 4px))/1px) * 1px);
+                name-label := Label {
+                    x: 58px; y: 0px; height: 29px; width: bar.text-width;
+                    paper: Palette.surface; ink: Palette.icon; text: root.name; font-size: 14px; font-weight: 600; overflow: elide;
+                    letter-spacing: 1phx < 1px ? 0px : -0.08px;
+                    Marker { name: "ChatTitle"; }
+                }
+                subtitle := Label {
+                    x: 58px; y: 29px; height: 29px; width: bar.text-width;
+                    text: root.tr("subtitle"); paper: Palette.surface; ink: Palette.icon; font-size: 11px; overflow: elide;
+                    Marker { name: "ChatSubtitle"; }
+                }
+                if root.framed: IconButton { x: parent.width - 126px; y: 13px; icon: root.pinned ? "unpin" : "pin"; primary: root.pinned; clicked => { root.action("pin",0,""); } }
+                IconButton { x: parent.width - (root.framed ? 84px : 126px); y: 13px; icon: root.collapsed ? "menu" : "back"; clicked => { root.action("collapse",0,""); } }
+                IconButton { x: parent.width - (root.framed ? 42px : 84px); y: 13px; icon: "add"; clicked => { root.action("new",0,""); } }
+                if !root.framed: IconButton { x: parent.width - 42px; y: 13px; icon: "close"; clicked => { root.action("close",0,""); } }
+            }
+            viewport := Rectangle {
+                background: Palette.base;
+                x: 0px; y: 58px; width: root.content; height: root.height - 102px - root.compose-height;
+                Marker { name: "MessageArea"; }
+                view := Flickable {
+                    content-width: self.width;
+                    content-height: max(self.height, lines.preferred-height);
+                    changed content-height => { if root.following { root.scroll-bottom(); } }
+                    changed content-y => { if self.content-y <= self.height - self.content-height + 2px { root.following = true; } }
+                    lines := VerticalLayout {
+                        x: 0px; y: 0px;
+                        width: view.width; height: self.preferred-height; spacing: 4px;
+                        padding-top: 14px; padding-bottom: 14px;
+                        for line[i] in root.messages : Bubble {
+                            playing: root.playing-message != "" && line.speech-key == root.playing-message;
+                            line: line; thinking: root.tr("reasoning_title"); receiving: root.tr("streaming");
+                            action(kind,j) => { root.action(kind,i,"" + j); }
+                            edit(value) => { root.action("edit-commit",i,value); }
+                        }
+                    }
+                }
+            }
+            if view.content-height > view.height : Rectangle {
+                width: 5px; x: parent.width - 7px; border-radius: 3px;
+                height: view.height * (view.height / view.content-height);
+                y: viewport.y - view.content-y * (view.height / view.content-height);
+                background: Palette.muted.transparentize(35%);
+                TouchArea {
+                    property <length> start;
+                    pointer-event(e) => { if e.kind == PointerEventKind.down { self.start = self.mouse-y; root.following = false; } }
+                    moved => { if self.pressed { view.content-y = clamp(view.content-y - (self.mouse-y - self.start) * (view.content-height/view.height), view.height - view.content-height, 0px); } }
+                }
+            }
+            footer := Rectangle {
+                Marker { name: "InputArea"; }
+                x: 0px; y: root.height - self.height; width: root.content; height: root.compose-height + 44px;
+                property <color> paper: Palette.dark ? #131720 : #eef3fb;
+                MessagePanel {
+                    width: parent.width; height: parent.height;
+                    paper: transparent; fill: footer.paper; thickness: 0px;
+                    radius: 0px; bottom-right: root.roundness; bottom-left: root.collapsed ? root.roundness : 0px;
+                }
+                Rectangle { x: 26px; y: 13px; width: 7px; height: 7px; border-radius: 3px; background: root.busy ? #6264a7 : #e4004f; }
+                Rectangle {
+                    x: 39px; y: 8px; width: parent.width - 65px; height: 18px; clip: true;
+                    Marker { name: "SlidingStatusLabel"; }
+                    Label {
+                        // Centre the 15px line box of the 8pt status label.
+                        x: 0; y: (parent.height - self.height) / 2; width: parent.width; height: 15px;
+                        text: root.import-status != "" ? root.import-status : root.status; vertical-alignment: top; overflow: elide; font-size: 11px;
+                        paper: footer.paper; ink: Palette.muted;
+                    }
+                }
+                composer := Rectangle {
+                    Marker { name: "Composer"; }
+                    x: 20px; y: 34px; width: parent.width - 40px; height: root.compose-height;
+                    MessagePanel {
+                        width: parent.width; height: parent.height;
+                        paper: footer.paper; fill: Palette.input; radius: 22px;
+                        thickness: root.drop-active ? 3px : input.has-focus ? 2px : 1px;
+                        edge: root.drop-active || input.has-focus ? Palette.accent : Palette.border;
+                    }
+                    if root.files.length > 0: Flickable {
+                        x: 12px; y: 8px; width: parent.width - 24px; height: 64px;
+                        content-width: max(self.width, strip.preferred-width); content-height: self.height;
+                        strip := HorizontalLayout {
+                            x: 0; y: 0; width: self.preferred-width; height: 64px; spacing: 6px;
+                            for file[i] in root.files: Rectangle {
+                                Marker { name: "ComposerAttachmentCard"; }
+                                property <bool> photo: file.avatar.width > 0 || file.initials == "image";
+                                property <color> paper: Palette.dark ? #20242d : #fff;
+                                width: photo ? 64px : 190px; height: 64px;
+                                background: paper; border-radius: 11px;
+                                if file.avatar.width > 0: Image {
+                                    x: 0; y: 0; width: parent.width; height: parent.height;
+                                    source: file.avatar; image-fit: cover;
+                                }
+                                Image {
+                                    x: 0; y: 0; width: self.source.width * 1phx; height: self.source.height * 1phx;
+                                    source: ControlPaint.attachment(
+                                        parent.width / 1px, parent.height / 1px, 1px / 1phx,
+                                        parent.absolute-position.x / 1phx - round(parent.absolute-position.x / 1phx),
+                                        parent.absolute-position.y / 1phx - round(parent.absolute-position.y / 1phx),
+                                        Palette.dark, parent.photo, remove.pressed ? 2 : remove.has-hover ? 1 : 0);
+                                    image-rendering: pixelated;
+                                }
+                                if file.avatar.width == 0: Label {
+                                    x: parent.photo ? 8px : 60px; y: parent.photo ? 8px : 9px;
+                                    width: parent.width - (parent.photo ? 16px : 88px); height: parent.photo ? 48px : 24px;
+                                    horizontal-alignment: parent.photo ? center : TextHorizontalAlignment.left; text: file.title;
+                                    paper: parent.paper; ink: Palette.dark ? #f7f7fb : #202124; font-weight: 600; overflow: elide;
+                                    Marker { name: "AttachmentName"; }
+                                }
+                                if !photo: Label {
+                                    x: 60px; y: 32px; width: parent.width - 72px; height: 20px;
+                                    text: file.badge; paper: parent.paper; ink: Palette.dark ? #a9b0c3 : #70757d;
+                                    font-size: 11px; overflow: elide;
+                                    Marker { name: "AttachmentMeta"; }
+                                }
+                                remove := TouchArea {
+                                    x: parent.width - 23px; y: 3px; width: 20px; height: 20px;
+                                    mouse-cursor: pointer; clicked => { root.action("detach",i,""); }
+                                    Marker { name: "AttachmentRemoveButton"; }
+                                }
+                            }
+                        }
+                    }
+                    controls := Rectangle {
+                        x: 12px; y: root.files.length == 0 ? 8px : 78px;
+                        width: parent.width - 24px; height: parent.height - self.y - 8px;
+                        property <length> cy: (self.height - 46px)/2;
+                        property <length> step: min(56px, (self.width - 80px) / 4);
+                        IconButton { x: 2px; y: controls.cy; width: 46px; glyph-size: 22px; icon: "clip"; clicked => { root.action("attach",0,""); } }
+                        IconButton { x: 2px + controls.step; y: controls.cy; width: 46px; glyph-size: 22px; icon: root.recording ? "stop" : "mic"; enabled: root.mic-enabled; clicked => { root.action("voice",0,""); } }
+                        IconButton { x: 2px + 2*controls.step; y: controls.cy; width: 46px; glyph-size: 22px; icon: "edit"; clicked => { root.action("background",0,""); } }
+                        entry := Rectangle {
+                            Marker { name: "ChatComposerTextEdit"; }
+                            x: 3*controls.step + 2px; y: 2px; height: parent.height - 4px; clip: true;
+                            width: max(24px, parent.width - self.x - controls.step - 34px * root.actions.length);
+                            // QTextEdit adds four pixels of document margin to
+                            // the 9px 4px 5px 4px viewport padding. Measure the
+                            // unscrolled width first to avoid a scrollbar loop.
+                            measure := Text {
+                                visible: false; font-size: 13px; text: root.draft; wrap: word-wrap;
+                                width: entry.width - 16px;
+                            }
+                            one-line := Text { visible: false; font-size: 13px; text: "M"; }
+                            property <bool> overflowing: measure.preferred-height + 18px > 86px;
+                            draft-view := Flickable {
+                                x: 4px; y: 9px; width: parent.width - 8px - (entry.overflowing ? 17px : 0px);
+                                height: parent.height - 14px;
+                                content-width: self.width;
+                                property <int> rows: round(input.preferred-height / max(1px, one-line.preferred-height));
+                                content-height: max(self.height, max(self.rows * 18px, input.preferred-height) + 8px);
+                                changed content-height => {
+                                    self.content-y = clamp(self.content-y, self.height - self.content-height, 0px);
+                                }
+                                if (root.draft == "" && input.preedit-text == "") || !input.has-focus: Label {
+                                    x: 4px; y: 4px; width: draft-view.width - 8px;
+                                    height: root.draft == "" ? 18px : draft-view.content-height - 8px;
+                                    text: root.draft == "" ? root.tr("input_placeholder") : root.draft;
+                                    paper: Palette.input;
+                                    ink: root.draft != "" ? Palette.ink : Palette.dark ? #888a90 : #8f9193;
+                                    font-size: 13px; vertical-alignment: top; wrap: word-wrap; overflow: clip;
+                                }
+                                input := TextInput {
+                                    x: 4px; y: 4px; width: draft-view.width - 8px; height: draft-view.content-height - 8px;
+                                    text <=> root.draft; font-size: 13px; single-line: false;
+                                    color: self.has-focus ? Palette.ink : transparent; wrap: word-wrap; vertical-alignment: top;
+                                    selection-background-color: #6264a7; page-height: draft-view.height;
+                                    cursor-position-changed(caret) => {
+                                        if self.has-focus {
+                                            draft-view.content-y = clamp(
+                                                clamp(draft-view.content-y, -caret.y, draft-view.height - caret.y - 22px),
+                                                draft-view.height - draft-view.content-height, 0px);
+                                        }
+                                    }
+                                    key-pressed(e) => {
+                                        if root.suggestions.length > 0 && !e.modifiers.shift {
+                                            if e.text == Key.DownArrow {
+                                                root.command-index = mod(root.command-index+1,root.suggestions.length);
+                                                return accept;
+                                            }
+                                            if e.text == Key.UpArrow {
+                                                root.command-index = root.command-index <= 0 ? root.suggestions.length - 1 : root.command-index - 1;
+                                                return accept;
+                                            }
+                                            if e.text == Key.Tab || (e.text == Key.Return && root.command-index >= 0) {
+                                                root.action("complete",0,root.suggestions[max(0, root.command-index)]);
+                                                return accept;
+                                            }
+                                        }
+                                        if e.text == Key.Return && !e.modifiers.shift { root.action("send",0,self.text); return accept; }
+                                        if e.text == Key.Escape { root.action("dismiss",0,""); return accept; }
+                                        if e.text == "v" && e.modifiers.control { root.action("paste",0,""); }
+                                        return reject;
+                                    }
+                                    edited => { root.action("draft",0,self.text); }
+                                }
+                            }
+                            if entry.overflowing: Rectangle {
+                                Marker { name: "QScrollBar"; }
+                                x: draft-view.x + draft-view.width; y: draft-view.y;
+                                width: 17px; height: draft-view.height; background: white;
+                                property <length> track-height: self.height - self.width * 2;
+                                property <length> handle-height: min(self.track-height, max(9px,
+                                    floor(self.track-height / 1px * (draft-view.height / draft-view.content-height)) * 1px));
+                                property <length> range: max(0px, draft-view.content-height - draft-view.height);
+                                Rectangle {
+                                    x: 1px; width: parent.width - 1px;
+                                    background: #f0f0f0;
+                                    TouchArea {
+                                        clicked => {
+                                            draft-view.content-y = clamp(draft-view.content-y +
+                                                (self.mouse-y < thumb.y ? draft-view.height : -draft-view.height),
+                                                draft-view.height - draft-view.content-height, 0px);
+                                        }
+                                    }
+                                }
+                                for down in [false,true]: Rectangle {
+                                    x: 0px; width: parent.width; height: self.width;
+                                    y: down ? parent.height - self.height : 0px;
+                                    background: arrow.has-hover ? #dadada : transparent;
+                                    Path {
+                                        x: 5px; y: 6px; width: 7px; height: 6px; viewbox-width: 7; viewbox-height: 6;
+                                        fill: #606060;
+                                        commands: down ? "M0 0L3.5 3.5L7 0V3L3.5 6L0 3Z" : "M0 6V3L3.5 0L7 3V6L3.5 2.5Z";
+                                    }
+                                    arrow := TouchArea {
+                                        clicked => { draft-view.content-y = clamp(draft-view.content-y + (down ? -18px : 18px),
+                                            draft-view.height - draft-view.content-height, 0px); }
+                                    }
+                                }
+                                thumb := Rectangle {
+                                    x: 1px; width: parent.width - 2px; height: parent.handle-height;
+                                    property <length> travel: parent.track-height - self.height;
+                                    property <length> range: parent.range;
+                                    y: parent.width - draft-view.content-y / max(1px, range) * travel;
+                                    background: handle.pressed ? #606060 : handle.has-hover ? #a6a6a6 : #cdcdcd;
+                                    handle := TouchArea {
+                                        property <length> start;
+                                        pointer-event(e) => { if e.kind == PointerEventKind.down { self.start = self.mouse-y; } }
+                                        moved => {
+                                            if self.pressed {
+                                                draft-view.content-y = clamp(draft-view.content-y - (self.mouse-y - self.start)
+                                                    * (thumb.range / max(1px, thumb.travel)), -thumb.range, 0px);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        for item[i] in root.actions: Rectangle {
+                            x: entry.x + entry.width + 4px + i * 34px; y: controls.cy + 7px; width: 32px; height: 32px;
+                            background: Palette.chrome; border-radius: 16px;
+                            Label { text: item.title; horizontal-alignment: center; }
+                            TouchArea { enabled: item.enabled; clicked => { root.action("plugin",i,""); } }
+                        }
+                        IconButton {
+                            Marker { name: "ChatSendButton"; }
+                            x: parent.width - 46px; y: controls.cy; width: 46px; glyph-size: 22px;
+                            enabled: root.busy || root.import-status == "";
+                            primary: true; icon: root.busy ? "stop" : "send";
+                            clicked => { root.action(root.busy ? "stop" : "send",0,root.draft); }
+                        }
+                    }
+                }
+            }
+        }
+        if !root.collapsed: TouchArea {
+            x: root.left - 3px; width: 5px; height: root.height; mouse-cursor: col-resize;
+            moved => { if self.pressed { root.ratio = clamp((self.x + self.mouse-x) / root.width, 0.18, 0.46); } }
+            pointer-event(e) => { if e.kind == PointerEventKind.up { root.action("ratio",0,""); } }
+        }
+        if !root.framed: Rectangle {
+            Marker { name: "ChatResizeGrip"; }
+            x: parent.width - 23px; y: parent.height - 23px; width: 18px; height: 18px;
+            Path {
+                width: 18px; height: 18px; viewbox-width: 18; viewbox-height: 18;
+                commands: "M12 14L14 12 M8 14L14 8 M4 14L14 4";
+                stroke-width: 1.45px; stroke-line-cap: round;
+                stroke: (grip.pressed ? Palette.accent : Palette.dark ? #aab4c5 : #98a5ba)
+                    .transparentize(grip.has-hover || grip.pressed ? 13.725% : 41.176%);
+            }
+            grip := TouchArea { mouse-cursor: nwse-resize; pointer-event(e) => { if e.kind == PointerEventKind.down { root.action("resize",0,""); } } }
+        }
+        if root.drop-active: Rectangle {
+            Marker { name: "ChatAttachmentDropOverlay"; }
+            x: root.left + 10px; y: 10px; width: root.content - 20px; height: root.height - 20px;
+            // The centre of the dashed border is the CSS background edge.
+            // Fill its whole device pixels here. paint-drop renders the
+            // fractional remainder together with the dashed outline.
+            Rectangle {
+                property <length> ax: parent.absolute-position.x;
+                property <length> ay: parent.absolute-position.y;
+                x: ceil((ax + 1px) / 1phx) * 1phx - ax;
+                y: ceil((ay + 1px) / 1phx) * 1phx - ay;
+                width: floor((ax + parent.width - 1px) / 1phx) * 1phx - ax - self.x;
+                height: floor((ay + parent.height - 1px) / 1phx) * 1phx - ay - self.y;
+                background: root.drop-tint(Palette.dark, false); border-radius: 17px;
+                Rectangle { border-radius: 17px; background: root.drop-tint(Palette.dark, true); }
+            }
+            Image {
+                source: root.paint-drop(round(parent.width / 1px), round(parent.height / 1px), 1px / 1phx,
+                    Palette.dark, Palette.accent, 0, parent.absolute-position.x / 1px, parent.absolute-position.y / 1px, footer.y / 1px);
+                x: 0; y: 0; width: self.source.width * 1phx; height: self.source.height * 1phx; image-rendering: pixelated;
+            }
+            Rectangle {
+                Marker { name: "ChatAttachmentDropCard"; }
+                x: floor((parent.width - self.width) / 2px) * 1px;
+                y: floor((parent.height - self.height) / 2px) * 1px;
+                width: min(430px, parent.width - 72px, max(120px, drop-title.preferred-width) + 62px);
+                height: 190px;
+                Image {
+                    source: root.paint-drop(round(parent.width / 1px), round(parent.height / 1px), 1px / 1phx,
+                        Palette.dark, Palette.accent, 1, parent.absolute-position.x / 1px, parent.absolute-position.y / 1px, 0);
+                    x: 0; y: 0; width: self.source.width * 1phx; height: self.source.height * 1phx; image-rendering: pixelated;
+                }
+                Rectangle {
+                    Marker { name: "ChatAttachmentDropBadge"; }
+                    width: 50px; height: 50px; y: 25px;
+                    Image {
+                        source: root.paint-drop(round(parent.width / 1px), round(parent.height / 1px), 1px / 1phx,
+                            Palette.dark, Palette.accent, 2, parent.absolute-position.x / 1px, parent.absolute-position.y / 1px, 0);
+                        x: 0; y: 0; width: self.source.width * 1phx; height: self.source.height * 1phx; image-rendering: pixelated;
+                    }
+                }
+                drop-title := Label {
+                    Marker { name: "ChatAttachmentDropTitle"; }
+                    x: 31px; y: 84px; width: parent.width - 62px; height: 36px;
+                    text: root.tr("attach_drop_overlay_title"); font-weight: 600; font-size: 16px; horizontal-alignment: center;
+                    paper: Palette.dark ? #151d2b : #feffff; ink: Palette.dark ? white : black;
+                }
+                Label {
+                    Marker { name: "ChatAttachmentDropDescription"; }
+                    x: 31px; y: 129px; width: parent.width - 62px; height: 36px;
+                    text: root.tr("attach_drop_overlay_description"); wrap: word-wrap; horizontal-alignment: center;
+                    paper: drop-title.paper; ink: drop-title.ink;
+                }
+            }
+        }
+    }
+    if root.suggestions.length > 0 && root.popup == "" && input.has-focus: Rectangle {
+        width: min(224px,root.content - 40px); height: root.suggestions.length * 30px + 12px;
+        x: min(root.left + 196px, root.width - self.width - 20px);
+        y: root.height - root.compose-height - self.height - 14px;
+        background: Palette.surface; border-radius: 9px; border-width: 1px; border-color: Palette.border;
+        for cmd[i] in root.suggestions : Rectangle {
+            x: 6px; y: 6px + 30px * i; width: parent.width - 12px; height: 30px; border-radius: 6px;
+            background: hit.has-hover || root.command-index == i ? Palette.hover : transparent;
+            Label { x: 10px; width: parent.width - 20px; text: cmd; font-size: 13px; }
+            hit := TouchArea { mouse-cursor: pointer; clicked => { root.action("complete",i,cmd); } }
+        }
+    }
+    if root.popup != "": Overlay {
+        kind: root.popup-kind; heading: root.popup; rows: root.choices; preview: root.preview; confirm: root.confirm;
+        editing: root.editing; value <=> root.edit-value;
+        title-x: root.left + 14px;
+        tr(key) => { return root.tr(key); }
+        action(kind,i,text) => { root.action(kind,i,text); }
+    }
+}
+export { CompactWindow } from "compact.slint";
+export { PopupSurface, DialogPaint } from "overlay.slint";
+export { LandmarkProbe } from "landmark.slint";

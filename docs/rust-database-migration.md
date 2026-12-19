@@ -14,7 +14,8 @@ Call graph:
 
 ```mermaid
 flowchart TD
-    UI[main / chat_window / compact_ai_window / settings pages] --> DM[DatabaseManager compatibility API]
+    UI[main / settings pages] --> DM[DatabaseManager compatibility API]
+    Chat[bandori-chat / chat-services] --> DB
     Companion[companion_controller] --> DM
     Services[alarm manager / external chat services] --> DM
     Memory[relationship_memory: policy and prompts] --> DM

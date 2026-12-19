@@ -1,0 +1,295 @@
+//! Optional public web tools. Resolve once, reject non-public address sets,
+//! pin the connection and never follow an unchecked redirect.
+use crate::{config::string, model::network_error, Result};
+use regex::Regex;
+use reqwest::{dns, Client, Response, Url};
+use serde_json::{json, Value};
+use std::{
+    net::{IpAddr, SocketAddr},
+    sync::Arc,
+    time::Duration,
+};
+
+fn public(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, c, _] = v4.octets();
+            !(v4.is_private()
+                || v4.is_loopback()
+                || v4.is_multicast()
+                || v4.is_link_local()
+                || v4.is_documentation()
+                || a == 0
+                || a >= 240
+                || (a == 100 && (64..=127).contains(&b))
+                || (a == 192 && b == 0 && c == 0)
+                || (a == 192 && b == 88 && c == 99)
+                || (a == 198 && (18..=19).contains(&b)))
+        }
+        IpAddr::V6(v6) => {
+            // Only global unicast. Exclude special-purpose, documentation,
+            // transition and mapped ranges.
+            let s = v6.segments();
+            s[0] & 0xe000 == 0x2000
+                && !(s[0] == 0x2001 && (s[1] < 0x200 || s[1] == 0xdb8))
+                && s[0] != 0x2002
+                && s[0] != 0x3fff
+        }
+    }
+}
+
+fn target(url: &Url) -> Result<(&str, u16)> {
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err("仅支持公开的 HTTP(S) 网页".into());
+    }
+    let host = url
+        .host_str()
+        .ok_or("缺少网页域名")?
+        .trim_matches(['[', ']']);
+    let port = url
+        .port_or_known_default()
+        .filter(|&p| p != 0)
+        .ok_or("无效端口")?;
+    Ok((host, port))
+}
+
+fn check_addresses(addrs: &[SocketAddr]) -> Result<()> {
+    if addrs.is_empty() || addrs.iter().any(|a| !public(a.ip())) {
+        return Err("无法访问非公开网络地址".into());
+    }
+    Ok(())
+}
+
+/// A new client serves exactly one hop. No second DNS lookup, even on retry.
+struct Pinned(Vec<SocketAddr>);
+
+impl dns::Resolve for Pinned {
+    fn resolve(&self, _: dns::Name) -> dns::Resolving {
+        let addresses = self.0.clone();
+        Box::pin(async move { Ok(Box::new(addresses.into_iter()) as dns::Addrs) })
+    }
+}
+
+pub(crate) async fn public_get(url: Url, accept: &'static str) -> Result<Response> {
+    let (host, port) = target(&url)?;
+    let addrs = tokio::net::lookup_host((host, port))
+        .await
+        .map_err(|_| "无法解析公开网络地址")?
+        .collect::<Vec<_>>();
+    check_addresses(&addrs)?;
+    pinned_get(url, addrs, accept).await
+}
+
+async fn pinned_get(url: Url, addrs: Vec<SocketAddr>, accept: &'static str) -> Result<Response> {
+    let client = Client::builder()
+        .no_proxy()
+        .no_gzip()
+        .no_brotli()
+        .no_deflate()
+        .no_zstd()
+        .redirect(reqwest::redirect::Policy::none())
+        .dns_resolver(Arc::new(Pinned(addrs)))
+        .timeout(Duration::from_secs(12))
+        .user_agent(concat!(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ",
+            "AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36"
+        ))
+        .build()
+        .map_err(network_error)?;
+    client
+        .get(url)
+        .header(reqwest::header::ACCEPT, accept)
+        .header(reqwest::header::ACCEPT_ENCODING, "identity")
+        .send()
+        .await
+        .and_then(|r| r.error_for_status())
+        .map_err(network_error)
+}
+
+#[cfg(test)]
+pub(crate) async fn fixture_image(url: Url) -> Result<Response> {
+    if url.host_str() == Some("images.invalid") {
+        let (_, port) = target(&url)?;
+        return pinned_get(
+            url,
+            vec![SocketAddr::from(([127, 0, 0, 1], port))],
+            "image/*",
+        )
+        .await;
+    }
+    let (host, _) = target(&url)?;
+    assert!(host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback()));
+    public_get(url, "image/*").await
+}
+
+async fn read(url: Url) -> Result<String> {
+    let mut response = public_get(url, "*/*").await?;
+    if response.status().is_redirection() {
+        return Err("目标网页发生重定向，请使用最终网址".into());
+    }
+    let mut bytes = Vec::new();
+    while let Some(part) = response.chunk().await.map_err(network_error)? {
+        if bytes.len() + part.len() > 4 * 1024 * 1024 {
+            return Err("目标网页过大".into());
+        }
+        bytes.extend_from_slice(&part)
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn plain(html: &str) -> String {
+    static MARKUP: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r"(?is)<script\b[^>]*>.*?</script>|<style\b[^>]*>.*?</style>|<[^>]+>").unwrap()
+    });
+    MARKUP
+        .replace_all(html, " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&nbsp;", " ")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+}
+
+pub(crate) async fn fetch(args: &Value) -> Result<String> {
+    let url = Url::parse(string(&args["url"])).map_err(|_| "网址无效")?;
+    let limit = args["max_chars"].as_u64().unwrap_or(6000).clamp(500, 12000);
+    Ok(plain(&read(url).await?)
+        .chars()
+        .take(limit as usize)
+        .collect())
+}
+
+pub(crate) async fn search(cfg: &Value, args: &Value) -> Result<Vec<Value>> {
+    let query = string(&args["query"]);
+    if query.is_empty() || query.len() > 4096 {
+        return Err("搜索关键词为空或过长".into());
+    }
+    let (base, param) = match string(&cfg["llm_web_search_engine"]) {
+        "google" => ("https://www.google.com/search", "q"),
+        "duckduckgo" => ("https://html.duckduckgo.com/html/", "q"),
+        "baidu" => ("https://www.baidu.com/s", "wd"),
+        "bing" => ("https://www.bing.com/search", "q"),
+        _ => ("https://cn.bing.com/search", "q"),
+    };
+    let url = Url::parse_with_params(base, [(param, query)]).map_err(|e| e.to_string())?;
+    let html = read(url.clone()).await?;
+    let max = args["max_results"].as_u64().unwrap_or(5).clamp(1, 8) as usize;
+    parse_results(&html, &url, max)
+}
+
+fn parse_results(html: &str, base: &Url, max: usize) -> Result<Vec<Value>> {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    let mut hits = Vec::new();
+    let re = Regex::new(r#"(?is)<a\b[^>]*?\bhref=["']([^"']+)["'][^>]*>(.*?)</a>"#).unwrap();
+    for captures in re.captures_iter(html) {
+        let raw = captures[1].replace("&amp;", "&");
+        let Ok(mut url) = base.join(&raw) else {
+            continue;
+        };
+        let host = url.host_str().unwrap_or_default();
+        let matches = |domain: &str| host == domain || host.ends_with(&format!(".{domain}"));
+        let clean = url.query_pairs().find_map(|(k, v)| match k.as_ref() {
+            "uddg" if matches("duckduckgo.com") => Some(v.into_owned()),
+            "q" | "url" if matches("google.com") && url.path() == "/url" => Some(v.into_owned()),
+            "u" if matches("bing.com") && url.path() == "/ck/a" => URL_SAFE_NO_PAD
+                .decode(v.strip_prefix("a1")?.trim_end_matches('='))
+                .ok()
+                .and_then(|bytes| String::from_utf8(bytes).ok()),
+            _ => None,
+        });
+        if let Some(url_text) = clean {
+            if let Ok(redirect) = Url::parse(&url_text) {
+                url = redirect
+            }
+        }
+        if !matches!(url.scheme(), "http" | "https")
+            || !url.username().is_empty()
+            || url.password().is_some()
+        {
+            continue;
+        }
+        let host = url.host_str().unwrap_or_default();
+        if ["bing.com", "google.com", "duckduckgo.com", "microsoft.com"]
+            .iter()
+            .any(|s| host.ends_with(s))
+        {
+            continue;
+        }
+        let title = plain(&captures[2]);
+        if title.chars().count() < 4 || hits.iter().any(|hit: &Value| hit["url"] == url.as_str()) {
+            continue;
+        }
+        hits.push(json!({"url":url.as_str(),"title":title.chars().take(220).collect::<String>()}));
+        if hits.len() >= max {
+            break;
+        }
+    }
+    if hits.is_empty() {
+        return Err("未找到可核实的公开搜索结果".into());
+    }
+    Ok(hits)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn disallows_ambiguous_hosts_and_mixed_public_private_answers() {
+        for raw in [
+            "ftp://example.org/image",
+            "http://a:b@example.org/",
+            "http://example.org:0/",
+        ] {
+            assert!(target(&Url::parse(raw).unwrap()).is_err());
+        }
+        let public = "93.184.216.34:443".parse().unwrap();
+        assert!(check_addresses(&[]).is_err());
+        assert!(check_addresses(&[public]).is_ok());
+        for blocked in [
+            "127.0.0.1:443",
+            "224.0.0.1:443",
+            "[::ffff:127.0.0.1]:443",
+            "[::1]:443",
+        ] {
+            assert!(check_addresses(&[public, blocked.parse().unwrap()]).is_err());
+        }
+    }
+    #[test]
+    fn resolves_search_anchors_without_following_tracking_urls() {
+        let base = Url::parse("https://www.bing.com/search").unwrap();
+        let html = r#"<a href="/ck/a?u=a1aHR0cHM6Ly9leGFtcGxlLm9yZy8">Example <b>Site</b></a>
+        <a href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.org%2F">Repeat</a>
+        <a href="https://www.google.com/url?q=https%3A%2F%2Fexample.com%2F">Another</a>"#;
+        let rows = parse_results(html, &base, 8).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["url"], "https://example.org/");
+        assert_eq!(rows[0]["title"], "Example Site");
+        assert_eq!(rows[1]["url"], "https://example.com/");
+    }
+    #[test]
+    fn blocks_special_use_and_local_addresses() {
+        for address in [
+            "127.0.0.1",
+            "10.0.0.1",
+            "::1",
+            "::ffff:127.0.0.1",
+            "198.18.0.1",
+            "fd00::1",
+            "169.254.169.254",
+        ] {
+            assert!(!public(address.parse().unwrap()), "{address}");
+        }
+        assert!(public("1.1.1.1".parse().unwrap()));
+        assert_eq!(
+            plain("<style>x</style><div>hello &amp; bye</div><script>hidden</script>"),
+            "hello & bye"
+        );
+    }
+}
