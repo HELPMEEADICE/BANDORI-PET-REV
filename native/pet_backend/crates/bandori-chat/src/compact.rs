@@ -758,6 +758,15 @@ impl Bubble {
                 }
             };
             match msg {
+                ReplyEvent::Poke { character, message } => {
+                    if character == self.character {
+                        let event = json!({
+                            "character": character, "message": message,
+                            "direction":"to_user", "source":"llm_tool",
+                        });
+                        let _ = host.send(&format!("POKE_USER\t{event}"));
+                    }
+                }
                 ReplyEvent::Local { text, settings } => {
                     turn.submitted.clear();
                     self.ui.set_answer(text.into());
@@ -1049,6 +1058,7 @@ impl CompactHost {
     pub fn new(args: Args, cfg: Value, service: ChatService, host: Host) -> Result<Self> {
         slint::BackendSelector::new()
             .backend_name("winit".into())
+            .renderer_name("software".into())
             .with_winit_window_attributes_hook(|attributes| {
                 #[cfg(windows)]
                 let attributes = {
@@ -1225,6 +1235,73 @@ impl CompactHost {
             let _ = slint::quit_event_loop();
         }
     }
+}
+
+/// Uses the same winit loop as the desktop smoke test. The two views use
+/// different temporary databases so this cannot affect the main-window checks.
+#[cfg(all(test, windows))]
+pub(crate) fn exercise_compact(parent: &ViewData, host: &mut Host) -> Result {
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let args = Args {
+        data_dir: dir.path().to_owned(),
+        base_dir: parent.args.base_dir.clone(),
+        db: dir.path().join("data.db"),
+        config: dir.path().join("config.json"),
+        pet: [480, 360, 140, 210],
+        ..Default::default()
+    };
+    let cfg = json!({"user_name":"first","screen_awareness_enabled":true});
+    std::fs::write(&args.config, cfg.to_string()).map_err(|e| e.to_string())?;
+    let svc = ChatService::open(&args.config, &args.db, &args.base_dir)?;
+    let mut view = ViewData::new(args, cfg, svc);
+    let (tx, rx) = mpsc::channel();
+    let mut bubble = Bubble::new(&view, "test".into(), "pet".into(), 1, &tx)?;
+    let invoke = |bubble: &mut Bubble, host: &mut Host, view: &ViewData, verb: &str| -> Result {
+        bubble.ui.invoke_action(verb.into(), bubble.ui.get_draft());
+        for (_, _, action) in rx.try_iter() {
+            bubble.action(view, host, action)?;
+        }
+        Ok(())
+    };
+
+    let request = json!({"instance":"pet", "request":1,"user_key":"first",
+        "conv_id":null,"text":"隔离测试消息","expires_ms":now_ms()+5000});
+    assert_eq!(bubble.present(&view, &request)?, "presented");
+    assert!(bubble.visible() && bubble.ui.get_passive() && bubble.ui.get_speech());
+    let first = view.svc.latest_private("test")?.unwrap();
+    assert_eq!(
+        view.svc.history(&first, None, 1)?[0].content,
+        "隔离测试消息"
+    );
+    assert_eq!(bubble.present(&view, &request)?, "changed");
+    invoke(&mut bubble, host, &view, "reply")?;
+    assert!(!bubble.ui.get_passive() && bubble.ui.get_speech());
+    bubble.ui.set_draft("未发送的草稿".into());
+    let next = view.svc.new_conversation(&["test".into()])?;
+    view.svc.save_external_reply(&next, "其他对话")?;
+    assert!(bubble.sync_target(&view)?);
+    assert!(!bubble.draft() && !bubble.visible());
+    view.svc.delete_conversation(&next)?;
+    assert!(bubble.sync_target(&view)?);
+    assert_eq!(bubble.ui.get_draft(), "未发送的草稿");
+    bubble.reveal(&view)?;
+    bubble.ui.set_draft("@记忆".into());
+    invoke(&mut bubble, host, &view, "send")?;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while bubble.turn.is_some() && Instant::now() < deadline {
+        bubble.tick(&view, host);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(!bubble.ui.get_busy());
+    assert!(bubble.ui.get_answer().contains("暂无明确记录"));
+    assert_eq!(view.svc.history(&first, None, 5)?.len(), 1);
+    bubble.ui.set_draft("第一位用户的私有内容".into());
+    std::fs::write(&view.args.config, r#"{"user_name":"second"}"#).map_err(|e| e.to_string())?;
+    view.svc = ChatService::open(&view.args.config, &view.args.db, &view.args.base_dir)?;
+    assert!(bubble.sync_target(&view)?);
+    assert!(bubble.ui.get_answer().is_empty() && !bubble.draft());
+    assert!(view.svc.history(&first, None, 1).is_err());
+    Ok(())
 }
 
 #[cfg(test)]
