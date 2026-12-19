@@ -175,6 +175,7 @@ pub(crate) struct Surface {
     width: usize,
     height: usize,
     areas: Vec<i32>,
+    area_levels: u32,
     from: usize,
     to: usize,
     clip: [usize; 4],
@@ -224,11 +225,18 @@ impl Surface {
             width,
             height,
             areas: vec![0; width * height],
+            area_levels: 256,
             from: height,
             to: 0,
             clip: [0, 0, width, height],
         }
     }
+    // Rectangular CSS edges quantize fractional coverage against the
+    // maximum byte value, unlike a non-zero winding outline's 8.8 area.
+    pub(crate) fn css_coverage(&mut self) {
+        self.area_levels = 255;
+    }
+
     pub fn clip(&mut self, left: f64, top: f64, right: f64, bottom: f64) {
         self.clip = [left, top, right, bottom].map(|v| (v * self.scale).round() as usize);
     }
@@ -278,7 +286,11 @@ impl Surface {
             for i in begin..begin + self.width {
                 sum += std::mem::take(&mut self.areas[i]);
                 if sum != 0 && (self.clip[0]..self.clip[2]).contains(&(i - begin)) {
-                    let coverage = (sum >> 9).unsigned_abs().min(255) as u8;
+                    let coverage = if self.area_levels == 255 {
+                        ((sum.unsigned_abs().min(1 << 17) * 255) >> 17) as u8
+                    } else {
+                        (sum >> 9).unsigned_abs().min(255) as u8
+                    };
                     over(&mut self.pixels[i], color, coverage);
                 }
             }

@@ -20,7 +20,7 @@ pub(crate) fn install(window: &crate::ChatWindow) {
         let [r, g, b, a] = tint_layers(dark)[upper as usize];
         slint::Color::from_argb_u8(a, r, g, b)
     });
-    window.on_paint_drop(|width, height, dpi, dark, accent, part, x, y| {
+    window.on_paint_drop(|width, height, dpi, dark, accent, part, x, y, footer| {
         let scale = f64::from(dpi);
         let w = f64::from(width);
         let h = f64::from(height);
@@ -48,10 +48,35 @@ pub(crate) fn install(window: &crate::ChatWindow) {
                 [255, 255, 255, 245]
             },
         );
+        if part < 2 {
+            canvas.css_coverage();
+        }
         match part {
             0 => {
                 fringe(&mut canvas, origin, w, h, width, tint);
                 frame(&mut canvas, origin, w, h, ink);
+                let bar = if dark { [21, 25, 35] } else { [255; 3] };
+                let foot = if dark { [19, 23, 32] } else { [238, 243, 251] };
+                let end = (f64::from(footer) * scale).round();
+                let first = ((x + scale).ceil() - x.round()) as usize;
+                let last = ((x + (w - 1.) * scale).floor() - x.round()) as usize;
+                let top = ((y + scale).ceil() - y.round()) as usize;
+                let bottom = ((y + (h - 1.) * scale).floor() - y.round()) as usize;
+                for (row, line) in canvas.pixels.chunks_exact_mut(width).enumerate() {
+                    let screen_y = y.round() + row as f64;
+                    let bg = if screen_y < (58. * scale).round() {
+                        bar
+                    } else if screen_y >= end {
+                        foot
+                    } else {
+                        base
+                    };
+                    let inner = over(bg, tint);
+                    for (col, pixel) in line.iter_mut().enumerate() {
+                        let inside = (first..last).contains(&col) && (top..bottom).contains(&row);
+                        preserve_rounding(pixel, if inside { inner } else { bg });
+                    }
+                }
             }
             1 => {
                 // QSS paints the panel from the centreline outward, using a
@@ -63,15 +88,7 @@ pub(crate) fn install(window: &crate::ChatWindow) {
                 // missing fractional part on anti-aliased edges, retaining
                 // transparency wherever the overlay is still visible.
                 for pixel in &mut canvas.pixels {
-                    let a = pixel[3];
-                    if a > 0 && a < 255 {
-                        for (c, bg) in pixel[..3].iter_mut().zip(overlay) {
-                            let product = u16::from(bg) * u16::from(255 - a);
-                            if product % 255 >= 128 && *c < a {
-                                *c += 1;
-                            }
-                        }
-                    }
+                    preserve_rounding(pixel, overlay);
                 }
             }
             _ => {
@@ -91,6 +108,18 @@ pub(crate) fn install(window: &crate::ChatWindow) {
             height as u32,
         ))
     });
+}
+
+fn preserve_rounding(pixel: &mut [u8; 4], paper: [u8; 3]) {
+    let a = pixel[3];
+    if a > 0 && a < 255 {
+        for (c, bg) in pixel[..3].iter_mut().zip(paper) {
+            let product = u16::from(bg) * u16::from(255 - a);
+            if product % 255 >= 128 && *c < a {
+                *c += 1;
+            }
+        }
+    }
 }
 
 fn over(bg: [u8; 3], fg: [u8; 4]) -> [u8; 3] {

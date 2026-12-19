@@ -17,7 +17,7 @@ export component ChatWindow inherits Window {
     in property <bool> recording;
     in property <bool> drop-active;
     pure callback drop-tint(bool, bool) -> color;
-    pure callback paint-drop(int, int, float, bool, color, int, float, float) -> image;
+    pure callback paint-drop(int, int, float, bool, color, int, float, float, float) -> image;
     in property <bool> pinned;
     in property <string> name;
     in property <string> initial;
@@ -392,7 +392,7 @@ export component ChatWindow inherits Window {
             }
             Image {
                 source: root.paint-drop(round(parent.width / 1px), round(parent.height / 1px), 1px / 1phx,
-                    Palette.dark, Palette.accent, 0, parent.absolute-position.x / 1px, parent.absolute-position.y / 1px);
+                    Palette.dark, Palette.accent, 0, parent.absolute-position.x / 1px, parent.absolute-position.y / 1px, footer.y / 1px);
                 x: 0; y: 0; width: self.source.width * 1phx; height: self.source.height * 1phx; image-rendering: pixelated;
             }
             Rectangle {
@@ -403,7 +403,7 @@ export component ChatWindow inherits Window {
                 height: 190px;
                 Image {
                     source: root.paint-drop(round(parent.width / 1px), round(parent.height / 1px), 1px / 1phx,
-                        Palette.dark, Palette.accent, 1, parent.absolute-position.x / 1px, parent.absolute-position.y / 1px);
+                        Palette.dark, Palette.accent, 1, parent.absolute-position.x / 1px, parent.absolute-position.y / 1px, 0);
                     x: 0; y: 0; width: self.source.width * 1phx; height: self.source.height * 1phx; image-rendering: pixelated;
                 }
                 Rectangle {
@@ -411,7 +411,7 @@ export component ChatWindow inherits Window {
                     width: 50px; height: 50px; y: 25px;
                     Image {
                         source: root.paint-drop(round(parent.width / 1px), round(parent.height / 1px), 1px / 1phx,
-                            Palette.dark, Palette.accent, 2, parent.absolute-position.x / 1px, parent.absolute-position.y / 1px);
+                            Palette.dark, Palette.accent, 2, parent.absolute-position.x / 1px, parent.absolute-position.y / 1px, 0);
                         x: 0; y: 0; width: self.source.width * 1phx; height: self.source.height * 1phx; image-rendering: pixelated;
                     }
                 }
