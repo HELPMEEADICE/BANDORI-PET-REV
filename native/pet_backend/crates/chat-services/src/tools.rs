@@ -233,6 +233,7 @@ pub(crate) struct Tools {
     names: HashMap<String, (usize, String)>,
     pub sources: Vec<Value>,
     pub changes: Option<Value>,
+    pub poke: Option<String>,
     remaining: u64,
 }
 
@@ -252,11 +253,13 @@ impl Tools {
             tools.remaining = cfg["llm_auto_continue_max_turns"]
                 .as_u64()
                 .unwrap_or(5)
-                .clamp(1, 20);
+                .clamp(1, 20)
+                - 1;
             tools.specs.push(json!({"name":"continue_conversation","description":"Continue speaking as the same character only when another remark is needed.","parameters":{"type":"object","properties":{}}}))
         }
         tools.specs.push(json!({"name":"create_alarm","description":"Create a local alarm only at the user's request. Time uses HH:MM, date is YYYY-MM-DD, Monday is day 0.","parameters":{"type":"object","properties":{"time":{"type":"string"},"date":{"type":"string"},"description":{"type":"string"},"character":{"type":"string"},"repeat_days":{"type":"array","items":{"type":"integer"}}},"required":["time"]}}));
         tools.specs.push(json!({"name":"start_pomodoro","description":"Start a 25-minute Pomodoro timer only at the user's request.","parameters":{"type":"object","properties":{"repeat_count":{"type":"integer"},"description":{"type":"string"},"character":{"type":"string"}}}}));
+        tools.specs.push(json!({"name":"poke_user","description":"Playfully nudge the user, for instance when returning a poke.","parameters":{"type":"object","properties":{"message":{"type":"string","description":"An optional short line for the poke."}}}}));
         if cfg["llm_mcp_enabled"] != true {
             return Ok(tools);
         }
@@ -410,6 +413,10 @@ impl Tools {
             }
             "web_fetch" if cfg["llm_web_fetch_enabled"] == true => {
                 return crate::web::fetch(&args).await
+            }
+            "poke_user" => {
+                self.poke = Some(string(&args["message"]).chars().take(240).collect());
+                return Ok("已戳了戳用户。请用角色口吻自然承接，不要提到工具调用细节。".into());
             }
             "create_alarm" | "start_pomodoro" => {
                 let (message, patch) = svc.reminder(&call.name, &args)?;

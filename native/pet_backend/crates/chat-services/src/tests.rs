@@ -652,7 +652,7 @@ fn continuation_creates_separate_bubbles_and_respects_configured_limit() {
     let continuation = delta("第一句") + &tool_call("continue_conversation", json!({}));
     let (url, requests) = server(vec![continuation, reply("第二句")]);
     let (_tmp, svc) = setup(
-        json!({"llm_api_url":url,"llm_model_id":"mock","llm_auto_continue_enabled":true,"llm_auto_continue_max_turns":1}),
+        json!({"llm_api_url":url,"llm_model_id":"mock","llm_auto_continue_enabled":true,"llm_auto_continue_max_turns":2}),
     );
     let conv = private(&svc);
     let result = events(svc.send(&conv, "继续".into(), vec![]).1);
@@ -918,4 +918,32 @@ fn companion_summaries_keep_title_preview_and_local_timestamps_distinct() {
         json!({"id":a.id,"characterId":"a","title":format!("首行 {}","甲".repeat(29)),
         "preview":format!("末条 {}","乙".repeat(93)),"createdAt":start,"updatedAt":start+7200000})
     );
+}
+
+#[test]
+fn only_local_desktop_and_compact_can_emit_a_poke_event() {
+    let poke = || tool_call("poke_user", json!({"message":"戳一下","character":"b"}));
+    let (url, requests) = server(vec![poke(), reply("你好"), poke(), reply("在吗"), poke()]);
+    let (_tmp, svc) = setup(
+        json!({"llm_api_url":url,"llm_model_id":"mock","llm_auto_continue_enabled":true,"llm_auto_continue_max_turns":1}),
+    );
+    let conv = private(&svc);
+    for compact in [false, true] {
+        let (_, rx) = if compact {
+            svc.send_compact(&conv, "嗨".into(), vec![])
+        } else {
+            svc.send(&conv, "嗨".into(), vec![])
+        };
+        let list = events(rx);
+        assert!(matches!(list.last(), Some(ReplyEvent::Done)), "{list:?}");
+        assert!(list.iter().any(|e|matches!(e,ReplyEvent::Poke{character,message} if character=="a" && message=="戳一下")));
+        let specs = requests.recv().unwrap().1["tools"].to_string();
+        assert!(specs.contains("poke_user"));
+        assert!(!specs.contains("continue_conversation"));
+        let _ = requests.recv().unwrap();
+    }
+    let list = events(svc.send_remote(&conv, "嗨".into()).1);
+    assert!(matches!(list.last(), Some(ReplyEvent::Error(_))));
+    assert!(!list.iter().any(|e| matches!(e, ReplyEvent::Poke { .. })));
+    assert!(requests.recv().unwrap().1.get("tools").is_none());
 }

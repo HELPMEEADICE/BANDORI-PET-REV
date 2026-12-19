@@ -63,6 +63,7 @@ pub struct Message {
 #[derive(Clone, Debug)]
 pub enum ReplyEvent {
     Local { text: String, settings: Value },
+    Poke { character: String, message: String },
     UserSaved(Message),
     Started { character: String },
     Delta { text: String, reasoning: String },

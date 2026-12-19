@@ -481,6 +481,15 @@ impl ChatService {
                 let mut trace = json!({});
                 let mut total = json!({"input_tokens":0,"output_tokens":0,"total_tokens":0});
                 let mut calls = vec![];
+                let max_tool_rounds = if tool_cfg["llm_auto_continue_enabled"] == true {
+                    tool_cfg["llm_auto_continue_max_turns"]
+                        .as_u64()
+                        .unwrap_or(5)
+                        .clamp(3, 20)
+                } else {
+                    3
+                };
+                let mut tool_rounds = 0;
                 let mut out = loop {
                     let result = async {
                         let response = endpoint
@@ -528,7 +537,8 @@ impl ChatService {
                     if tools.empty() || source == Source::Companion {
                         return Err("该请求不允许调用工具".into());
                     }
-                    if calls.len() + out.calls.len() > 32 {
+                    tool_rounds += 1;
+                    if tool_rounds > max_tool_rounds || calls.len() + out.calls.len() > 32 {
                         return Err("工具调用次数超过上限".into());
                     }
                     for (index, call) in out.calls.iter_mut() {
@@ -562,6 +572,15 @@ impl ChatService {
                             return Err("会话已修改，已放弃工具调用".into());
                         }
                         let result = tools.execute(self, &client, call).await;
+                        if let Some(message) = tools.poke.take() {
+                            emit(
+                                tx,
+                                ReplyEvent::Poke {
+                                    character: character.clone(),
+                                    message,
+                                },
+                            )?;
+                        }
                         let split = call.name == "continue_conversation"
                             && result.is_ok()
                             && !out.text.trim().is_empty();
