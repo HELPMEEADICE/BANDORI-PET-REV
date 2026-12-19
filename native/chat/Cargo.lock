@@ -309,6 +309,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "webbrowser",
+ "windows",
 ]
 
 [[package]]
