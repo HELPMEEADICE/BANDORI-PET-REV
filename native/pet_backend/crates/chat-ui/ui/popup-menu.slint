@@ -125,7 +125,7 @@ export component SidebarMenu inherits MenuPanel {
     }
     for item[i] in root.rows: MenuRow {
         x: 7px; y: 7px + 34px * i + (i > 0 && i == root.rows.length - 1 ? 9px : 0px);
-        width: root.width - 14px; title: item.title; text-size: 12px;
+        width: root.width - 14px; title: item.title; text-size: 12px; active: item.enabled;
         submenu: (i == 1 || i == 2) && root.rows.length > 1 && root.rows[1].title == root.change-submenu;
         icon: i == 0 ? "edit" : i == 1 ? "photo" : i == 2 ? "reset" : i == root.rows.length - 1 ? "delete" : "";
         clicked => { root.choice(i); }

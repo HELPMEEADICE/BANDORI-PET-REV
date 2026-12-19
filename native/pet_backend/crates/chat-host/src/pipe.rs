@@ -146,6 +146,22 @@ impl Pipe {
                         events.push(Event::Contributions(frame["items"].clone()));
                     }
                 }
+                Some("tools") if !compact => {
+                    events.push(Event::PluginTools(
+                        frame["items"].as_array().cloned().unwrap_or_default(),
+                    ));
+                }
+                Some("tool_result") if !compact => {
+                    if let Some(request) = frame["request"].as_u64() {
+                        let result =
+                            if frame.get("error").is_some() || frame.get("result").is_none() {
+                                Err("托管插件工具调用失败".into())
+                            } else {
+                                Ok(frame["result"].clone())
+                            };
+                        events.push(Event::ToolResult { request, result });
+                    }
+                }
                 Some("request") if !compact => {
                     let (Some(id), Some(source), Some(method)) = (
                         frame["id"].as_u64(),
@@ -262,6 +278,31 @@ mod tests {
         );
     }
 
+    #[test]
+    fn tools_are_scoped_to_the_private_main_window_pipe() {
+        let (mut pipe, tx, _) = fixture();
+        let mut events = vec![];
+        for compact in [true, false] {
+            tx.send(json!({"kind":"tools","items":[{"id":"A"}]}))
+                .unwrap();
+            tx.send(json!({"kind":"tool_result","request":3,"result":"response"}))
+                .unwrap();
+            pipe.poll(compact, &mut events);
+            if compact {
+                assert!(events.is_empty())
+            }
+        }
+        assert_eq!(
+            events,
+            [
+                Event::PluginTools(vec![json!({"id":"A"})]),
+                Event::ToolResult {
+                    request: 3,
+                    result: Ok(json!("response"))
+                }
+            ]
+        );
+    }
     #[test]
     fn frames_fail_closed_on_malformed_or_truncated_input() {
         for invalid in [

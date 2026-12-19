@@ -89,6 +89,8 @@ impl Desktop {
                     }
                 }
             }
+            Event::PluginTools(specs) => self.plugin_tools = specs,
+            Event::ToolResult { request, result } => self.tool_result(request, result),
             Event::Contributions(v) => {
                 self.plugins = v.as_array().cloned().unwrap_or_default();
                 self.ui.set_actions(model(

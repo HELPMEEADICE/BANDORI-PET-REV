@@ -205,7 +205,13 @@ fn popup(surface: &PopupSurface, name: &str) {
                 entry("恢复默认头像", "", "", false),
                 entry("置顶聊天", "", "", false),
                 entry("删除聊天", "", "", false),
-            ],
+            ]
+            .into_iter()
+            .map(|row| ListEntry {
+                enabled: true,
+                ..row
+            })
+            .collect(),
         ),
         "rename" => ("修改群聊名称", "练习室", "保存", vec![]),
         "background" => ("临时背景", "周六下午，大家在练习室集合。", "保存", vec![]),
@@ -321,7 +327,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 stage.set(step * 2);
                 return;
             }
-            if tick % 2 == 0 {
+            if tick.is_multiple_of(2) {
                 landmarks.borrow_mut().clear();
                 let probe = match control {
                     "ChatWindow" => chat.global::<LandmarkProbe>(),

@@ -8,7 +8,8 @@ impl Desktop {
         }
         Ok(())
     }
-    pub(super) fn stop(&self) {
+    pub(super) fn stop(&mut self) {
+        self.calls = None;
         if let Some((cancel, _)) = &self.reply {
             cancel.cancel()
         }
@@ -59,6 +60,7 @@ impl Desktop {
     }
     pub(super) fn start(&mut self, job: Job<ReplyEvent>, submitted: Option<Draft>, remote: bool) {
         self.stop_audio();
+        self.ui.set_suggestions(model(vec![]));
         self.submitted = submitted;
         self.reply = Some(job);
         self.partial = None;
@@ -120,7 +122,7 @@ impl Desktop {
         if text.is_empty() && files.is_empty() {
             return Ok(());
         }
-        let job = self.view.svc.send(&self.active, text, files);
+        let job = self.desktop_service().send(&self.active, text, files);
         self.start(job, from_editor.then_some(draft), false);
         Ok(())
     }
@@ -262,6 +264,7 @@ impl Desktop {
                     self.stop_audio()
                 }
                 self.clear_partial();
+                self.calls = None;
                 self.reply = None;
                 self.submitted = None;
                 self.remote = false;

@@ -45,4 +45,9 @@ pub enum Event {
         params: Value,
     },
     Contributions(Value),
+    PluginTools(Vec<Value>),
+    ToolResult {
+        request: u64,
+        result: Result<Value, String>,
+    },
 }

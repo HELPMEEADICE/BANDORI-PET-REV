@@ -5,15 +5,15 @@ pub(super) enum Dialog {
     Picker(Vec<(String, String)>, Vec<String>),
     History(Vec<Conversation>),
     Sidebar(Conversation),
+    ChooseAvatar(Conversation, bool),
     Rename(Conversation),
     Background,
     Message(usize),
-    Remove(usize, bool),
+    Remove(i64, bool),
     Delete(Conversation, bool),
     Source(String, String),
     Attachment(String),
     Preview,
-    Complete(Vec<String>),
 }
 fn copy(value: &str) -> Result {
     arboard::Clipboard::new()
@@ -33,6 +33,7 @@ impl Desktop {
             let _ = popup.hide();
         }
         self.dialog = Dialog::None;
+        self.ui.set_suggestions(model(vec![]));
         self.ui.set_popup("".into());
         self.ui.set_edit_value("".into());
         self.ui.set_choices(model(vec![]));
@@ -60,7 +61,6 @@ impl Desktop {
         self.ui.set_choices(model(items));
         let title = self.view.tr(key).to_owned();
         if matches!(kind, "picker" | "history" | "sidebar-menu" | "source")
-            && !matches!(self.dialog, Dialog::Complete(_))
             && self.show_popup(kind, &title, Image::default()).is_ok()
         {
             return;
@@ -244,8 +244,47 @@ impl Desktop {
                     }
                 }
             },
+            Dialog::ChooseAvatar(c, reset) => {
+                if let Some(name) = c.members.get(i) {
+                    let who = Conversation {
+                        members: vec![name.clone()],
+                        ..Default::default()
+                    };
+                    if !reset || self.has_avatar(&who) {
+                        self.change_avatar(who, reset)?
+                    }
+                }
+            }
             Dialog::Sidebar(c) => match i {
                 0 => self.rename(c),
+                1 | 2 if c.is_group() => {
+                    let rows = c
+                        .members
+                        .iter()
+                        .map(|m| {
+                            let name = self.view.svc.display_name(m);
+                            ListEntry {
+                                initials: initial(name),
+                                avatar: self.view.face(m, false, 34),
+                                enabled: i == 1
+                                    || !string(&self.view.cfg["chat_avatar_paths"][m]).is_empty(),
+                                ..item(name)
+                            }
+                        })
+                        .collect();
+                    self.open(
+                        Dialog::ChooseAvatar(c, i == 2),
+                        "members",
+                        if i == 1 {
+                            "avatar_change_menu"
+                        } else {
+                            "avatar_reset_menu"
+                        },
+                        rows,
+                        None,
+                        "",
+                    );
+                }
                 1 | 2 => self.change_avatar(c, i == 2)?,
                 3 => self.change_pin(&c)?,
                 4 => self.ask_delete(c, true),
@@ -290,7 +329,7 @@ impl Desktop {
                             "message_rollback"
                         };
                         self.open(
-                            Dialog::Remove(index, i == 3),
+                            Dialog::Remove(m.id, i == 3),
                             "delete",
                             key,
                             vec![item(m.content.clone())],
@@ -305,7 +344,8 @@ impl Desktop {
                             .find(|m| m.role == "user")
                             .ok_or("找不到用户消息")?
                             .id;
-                        self.start(self.view.svc.retry(&self.active, id), None, false)
+                        let job = self.desktop_service().retry(&self.active, id);
+                        self.start(job, None, false)
                     }
                     _ => {}
                 }
@@ -325,11 +365,7 @@ impl Desktop {
                     reveal(dir)?
                 }
             }
-            Dialog::Complete(commands) => {
-                if let Some(s) = commands.get(i) {
-                    self.ui.set_draft(format!("{s} ").into())
-                }
-            }
+
             _ => {}
         }
         Ok(())
@@ -372,12 +408,14 @@ impl Desktop {
                 );
             }
 
-            Dialog::Remove(i, rollback) => {
-                let m = self.messages.get(i).ok_or("消息不存在")?;
+            Dialog::Remove(id, rollback) => {
+                if !self.messages.iter().any(|m| m.id == id && m.id > 0) {
+                    return Err("消息不存在".into());
+                }
                 if rollback {
-                    self.view.svc.delete_from(&self.active, m.id, true)?
+                    self.view.svc.delete_from(&self.active, id, true)?
                 } else {
-                    self.view.svc.delete_message(&self.active, m.id)?
+                    self.view.svc.delete_message(&self.active, id)?
                 }
                 self.publish_history();
                 self.history_pending = true;
@@ -393,13 +431,11 @@ impl Desktop {
             return Err(self.view.tr("message_edit_empty").into());
         }
         if m.role == "user" {
-            self.start(
-                self.view
-                    .svc
-                    .edit_and_retry(&self.active, m.id, text.into()),
-                None,
-                false,
-            )
+            let id = m.id;
+            let job = self
+                .desktop_service()
+                .edit_and_retry(&self.active, id, text.into());
+            self.start(job, None, false)
         } else {
             self.view.svc.edit_message(&self.active, m.id, text)?;
             self.publish_history();
@@ -566,12 +602,20 @@ impl Desktop {
                             } else {
                                 "rename_private"
                             },
-                            "avatar_change_menu",
-                            "avatar_reset_menu",
+                            if c.is_group() {
+                                "avatar_change_menu"
+                            } else {
+                                "avatar_change"
+                            },
+                            if c.is_group() {
+                                "avatar_reset_menu"
+                            } else {
+                                "avatar_reset"
+                            },
                             if pinned { "unpin_chat" } else { "pin_chat" },
                             "delete_chat",
                         ]);
-                        rows[2].enabled = self.has_avatar(&c);
+                        rows[2].enabled = c.is_group() || self.has_avatar(&c);
                         self.open(
                             Dialog::Sidebar(c),
                             "sidebar-menu",
@@ -612,7 +656,7 @@ impl Desktop {
             }
             "message-menu" => {
                 let rows = self.labels(&[
-                    "复制",
+                    "Common.copy",
                     "message_edit",
                     "message_delete",
                     "message_rollback",
@@ -625,11 +669,17 @@ impl Desktop {
                     if let Some(src) = sources(m).get(text.parse::<usize>().unwrap_or_default()) {
                         let url = string(&src["url"]).to_owned();
                         let title = string(&src["title"]).to_owned();
+                        let mut rows =
+                            self.labels(&["open_link", "copy_link", "copy_link_with_title"]);
+                        if !title.trim().is_empty() {
+                            rows[0].title = title.as_str().into()
+                        }
+                        rows[0].detail = url.as_str().into();
                         self.open(
                             Dialog::Source(title, url),
                             "source",
                             "open_link",
-                            self.labels(&["open_link", "copy_link", "copy_link_with_title"]),
+                            rows,
                             None,
                             "",
                         );
@@ -666,18 +716,37 @@ impl Desktop {
                     )?;
                 }
             }
-            "draft" if matches!(text, "@" | "/") => {
-                let entries = ["@记住", "@忘记", "@好感度", "@当前心情", "@auto", "@stop"]
-                    .map(String::from)
-                    .to_vec();
-                self.open(
-                    Dialog::Complete(entries.clone()),
-                    "source",
-                    "命令",
-                    entries.into_iter().map(item).collect(),
-                    None,
-                    "",
-                );
+            "draft" => {
+                let mut matches = vec![];
+                if let Some(rest) = text.strip_prefix(['@', '/']) {
+                    let prefix = &text[..1];
+                    for command in [
+                        "记忆",
+                        "记住",
+                        "忘记",
+                        "好感度",
+                        "当前心情",
+                        "auto",
+                        "stop",
+                        "联网",
+                        "系统提示",
+                        "思维链",
+                        "令牌用量",
+                        "闹钟",
+                        "番茄钟",
+                    ] {
+                        if command.starts_with(rest) && command != rest {
+                            matches.push(format!("{prefix}{command}").into());
+                        }
+                    }
+                }
+                self.ui.set_suggestions(model(matches));
+            }
+            "complete" => {
+                let draft = format!("{text} ");
+                self.ui.set_suggestions(model(vec![]));
+                self.ui.set_draft(draft.as_str().into());
+                self.ui.invoke_place_cursor(draft.len() as i32);
             }
             _ => {}
         }

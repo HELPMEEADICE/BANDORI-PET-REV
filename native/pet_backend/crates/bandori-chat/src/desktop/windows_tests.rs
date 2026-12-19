@@ -63,6 +63,24 @@ fn exercise(mut app: Desktop, first: Conversation, dir: &Path) -> Result {
     ui.set_scroll_position(0.);
     app.poll()?;
     assert_eq!(ui.get_messages().row_count(), 35);
+    // A right click on selectable message text must reach the message menu.
+    app.poll()?;
+    ui.set_scroll_position(0.);
+    let position = slint::LogicalPosition::new(320., 115.);
+    let button = slint::platform::PointerEventButton::Right;
+    ui.window()
+        .dispatch_event(slint::platform::WindowEvent::PointerPressed { position, button });
+    ui.window()
+        .dispatch_event(slint::platform::WindowEvent::PointerReleased { position, button });
+    app.poll()?;
+    assert!(matches!(app.dialog, Dialog::Message(0)));
+    action(&mut app, "dismiss", 0, "")?;
+    ui.set_draft("@记".into());
+    action(&mut app, "draft", 0, "@记")?;
+    assert!(ui.get_suggestions().row_count() > 0);
+    action(&mut app, "complete", 0, "@记忆")?;
+    assert_eq!(ui.get_draft(), "@记忆 ");
+    ui.set_draft("".into());
     // Hit-test the composer after layout, through the platform event API.
     let position = slint::LogicalPosition::new(416., 637.);
     let button = slint::platform::PointerEventButton::Left;

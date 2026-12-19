@@ -258,6 +258,22 @@ impl Host {
         Ok(())
     }
 
+    pub fn invoke_tool(
+        &self,
+        request: u64,
+        id: &str,
+        plugin_id: &str,
+        user_key: &str,
+        arguments: Value,
+    ) -> Result<()> {
+        if self.compact || self.pipe.is_none() || !arguments.is_object() {
+            return Err("Managed plugin tools unavailable".into());
+        }
+        self.emit(
+            json!({"kind":"tool_call","request":request,"id":id,"plugin_id":plugin_id,
+            "user_key":user_key,"arguments":arguments}),
+        )
+    }
     fn emit(&self, value: Value) -> Result<()> {
         if let Some(pipe) = &self.pipe {
             pipe.send(value)?;

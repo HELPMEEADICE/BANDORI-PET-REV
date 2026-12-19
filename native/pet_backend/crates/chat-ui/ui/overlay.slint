@@ -146,7 +146,8 @@ export component Overlay inherits Rectangle {
                 if row.initials != "": Avatar { x: 6px; y: 6px; picture: row.avatar; initials: row.initials; }
                 Label { x: row.initials == "" ? 10px : 48px; width: parent.width - self.x - 50px; height: row.detail == "" ? 47px : 27px; text: row.title; font-size: 13px; overflow: elide; }
                 if row.detail != "": Label { x: row.initials == "" ? 10px : 48px; width: parent.width - self.x - 50px; height: 18px; y: 25px; text: row.detail; overflow: elide; color: Palette.muted; font-size: 11px; }
-                touch := TouchArea { mouse-cursor: pointer; clicked => { root.action("choice", i, ""); } }
+                opacity: row.enabled ? 1 : 0.5;
+                touch := TouchArea { enabled: row.enabled; mouse-cursor: pointer; clicked => { root.action("choice", i, ""); } }
                 if row.badge != "": IconButton { x: parent.width - 41px; y: 7px; flat: true; icon: "close"; glyph-size: 12px; clicked => { root.action("remove",i,""); } }
                 if row.selected: Label { x: parent.width - 30px; width: 24px; text: "✓"; color: Palette.accent; }
             }

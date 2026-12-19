@@ -27,6 +27,9 @@ export component ChatWindow inherits Window {
     in property <bool> editing;
     in property <image> preview;
     in property <[ListEntry]> choices;
+    in property <[string]> suggestions;
+    private property <int> command-index: -1;
+    changed suggestions => { root.command-index = -1; }
     in-out property <string> edit-value;
     in-out property <string> draft;
     in-out property <bool> following: true;
@@ -37,6 +40,7 @@ export component ChatWindow inherits Window {
     pure callback tr(string) -> string;
     callback action(string,int,string);
     public function focus-editor() { input.focus(); }
+    public function place-cursor(offset: int) { input.focus(); input.set-selection-offsets(offset,offset); }
     public function scroll-bottom() { root.following = true; view.content-y = min(0px, view.height - view.content-height); }
     title: root.name;
     default-font-family: "Segoe UI";
@@ -179,6 +183,20 @@ export component ChatWindow inherits Window {
                                 color: Palette.ink; wrap: word-wrap; vertical-alignment: center;
                                 selection-background-color: #6264a7;
                                 key-pressed(e) => {
+                                    if root.suggestions.length > 0 && !e.modifiers.shift {
+                                        if e.text == Key.DownArrow {
+                                            root.command-index = mod(root.command-index+1,root.suggestions.length);
+                                            return accept;
+                                        }
+                                        if e.text == Key.UpArrow {
+                                            root.command-index = root.command-index <= 0 ? root.suggestions.length - 1 : root.command-index - 1;
+                                            return accept;
+                                        }
+                                        if e.text == Key.Tab || (e.text == Key.Return && root.command-index >= 0) {
+                                            root.action("complete",0,root.suggestions[max(0, root.command-index)]);
+                                            return accept;
+                                        }
+                                    }
                                     if e.text == Key.Return && !e.modifiers.shift { root.action("send",0,self.text); return accept; }
                                     if e.text == Key.Escape { root.action("dismiss",0,""); return accept; }
                                     if e.text == "v" && e.modifiers.control { root.action("paste",0,""); }
@@ -255,6 +273,18 @@ export component ChatWindow inherits Window {
                 Label { y: 131px; width: 120px; height: 34px; text: root.tr("attach_drop_overlay_description"); wrap: word-wrap;
                     color: Palette.dark ? #aeb8ca : #647089; horizontal-alignment: center; }
             }
+        }
+    }
+    if root.suggestions.length > 0 && root.popup == "" && input.has-focus: Rectangle {
+        width: min(224px,root.content - 40px); height: root.suggestions.length * 30px + 12px;
+        x: min(root.left + 196px, root.width - self.width - 20px);
+        y: root.height - root.compose-height - self.height - 14px;
+        background: Palette.surface; border-radius: 9px; border-width: 1px; border-color: Palette.border;
+        for cmd[i] in root.suggestions : Rectangle {
+            x: 6px; y: 6px + 30px * i; width: parent.width - 12px; height: 30px; border-radius: 6px;
+            background: hit.has-hover || root.command-index == i ? Palette.hover : transparent;
+            Label { x: 10px; width: parent.width - 20px; text: cmd; font-size: 13px; }
+            hit := TouchArea { mouse-cursor: pointer; clicked => { root.action("complete",i,cmd); } }
         }
     }
     if root.popup != "": Overlay {

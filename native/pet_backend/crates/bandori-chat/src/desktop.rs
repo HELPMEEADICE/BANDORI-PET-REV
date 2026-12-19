@@ -30,6 +30,7 @@ use std::{
 
 mod companion;
 mod dialogs;
+mod plugin_tools;
 mod popup;
 mod remote;
 mod stream;
@@ -58,6 +59,8 @@ pub struct Desktop {
     dialog: Dialog,
     companion: companion::State,
     plugins: Vec<Value>,
+    plugin_tools: Vec<Value>,
+    calls: Option<plugin_tools::Requests>,
     drafts: Drafts,
     files: Vec<Value>,
     reply: Option<Job<ReplyEvent>>,
@@ -171,6 +174,8 @@ impl Desktop {
             dialog: Dialog::None,
             companion: Default::default(),
             plugins: vec![],
+            plugin_tools: vec![],
+            calls: None,
             drafts: Drafts::default(),
             files: vec![],
             reply: None,
@@ -449,6 +454,7 @@ impl Desktop {
             self.ui
                 .set_scroll_position(y + h - self.ui.get_scroll_height());
         } else if self.older
+            && matches!(self.dialog, Dialog::None)
             && !self.ui.get_following()
             && self.ui.get_scroll_position() > -24.
             && self.reply.is_none()
@@ -532,10 +538,11 @@ impl Desktop {
             self.avatar_click = None;
             self.history()?;
         }
+        self.dispatch_tools();
         self.collect()?;
         self.poll_companion();
         self.update_position();
-        if self.reply.is_none() && self.history_pending {
+        if self.reply.is_none() && self.history_pending && matches!(self.dialog, Dialog::None) {
             self.history_pending = false;
             self.reload(PAGE_SIZE.max(self.messages.len()))?;
             self.sidebar()?;
