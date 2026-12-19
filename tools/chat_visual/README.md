@@ -59,13 +59,15 @@ python tools/chat_visual/compare.py test-results/chat-visual/qt/100-light/messag
 
 ## 消息与侧栏交互
 
-在 Windows 构建同一份采集程序后，可单独复查焦点、选区、接收状态、指示条和两个右键菜单。
+在 Windows 构建同一份采集程序后，可单独复查焦点、选区、接收状态、指示条、两个右键菜单和引用预览。
 
 ```powershell
 python tools/chat_visual/capture.py --slint native/chat/target/debug/examples/capture.exe --interactions
 ```
 
 默认输出至 `test-results/chat-visual/interactions`。对每种缩放和主题，检查 `sent-click`、`received-click` 与 `messages` 的文字区域逐像素相同，`received-selection` 有选区高亮，`streaming` 的状态文字保持在一行。用 `sidebar-down` 和 `sidebar-up` 的实际粉条位置检查移动过程，`sidebar-arrived` 和 `sidebar-returned` 检查动画结束时的落点。中间帧受事件循环调度影响，坐标探针读取时动画可能还没开始，不能拿中间帧位置作固定基准。检查 `message-menu` 和 `sidebar-menu` 的图标、分组及文字。
+
+引用预览用默认场景 `source` 检查短标题，用交互场景 `source-long` 和 `source-overflow` 检查换行与省略。标题最多两行，网址占一行，分隔线下方的两个复制命令应保持等高。每个预览应仅有一个 `SearchSourceUrl` 坐标框。
 
 语音场景只模拟播放事件，不会访问音频设备。`speech-start` 和 `speech-playing` 应在同一条回复的圆角边缘显示不同强度的粉色波纹，正文与其他消息始终保持不变。`speech-ended` 应与 `messages` 逐像素一致。
 

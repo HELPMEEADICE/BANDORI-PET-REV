@@ -49,6 +49,8 @@ const INTERACTIONS: &[(&str, &str)] = &[
     ("streaming", "ChatWindow"),
     ("message-menu", "MessageContextMenu"),
     ("sidebar-menu", "GroupChatContextMenu"),
+    ("source-long", "SearchSourcePopup"),
+    ("source-overflow", "SearchSourcePopup"),
 ];
 
 fn entries(items: Vec<ListEntry>) -> ModelRc<ListEntry> {
@@ -251,17 +253,27 @@ fn popup(surface: &PopupSurface, name: &str) {
         ),
         "rename" => ("修改群聊名称", "练习室", "保存", vec![]),
         "background" => ("临时背景", "周六下午，大家在练习室集合。", "保存", vec![]),
-        "source" => (
-            "来源",
-            "",
-            "",
-            vec![entry(
-                "练习笔记",
-                "https://example.invalid/notes",
-                "",
-                false,
-            )],
-        ),
+        "source" | "source-long" | "source-overflow" => {
+            let (title, url) = match name {
+                "source-long" => (
+                    "上海天气预报_2026年12月16日上海市天气_上海最高气温_上海最低气温 - 天气网",
+                    "https://example.invalid/tianqi/shanghai/20261216.html",
+                ),
+                "source-overflow" => (
+                    "练习室预约指南：场地、乐器租借、演出排练、临时调整、取消预约、费用说明及常见问题解答（附各排练室开放时间与交通路线）",
+                    "https://example.invalid/studios/reservations/guide?section=frequently-asked-questions",
+                ),
+                _ => ("练习笔记", "https://example.invalid/notes"),
+            };
+            let rows = [(title, url), ("复制链接", ""), ("复制标题和链接", "")]
+                .into_iter()
+                .map(|(title, url)| ListEntry {
+                    enabled: true,
+                    ..entry(title, url, "", false)
+                })
+                .collect();
+            ("打开链接", "", "", rows)
+        }
         "preview" => ("附件.png", "", "", vec![]),
         _ => unreachable!(),
     };
@@ -279,7 +291,11 @@ fn popup(surface: &PopupSurface, name: &str) {
         surface.set_work_width(880.);
         surface.set_work_height(680.);
     }
-    surface.set_kind(name.into());
+    let kind = match name {
+        "source-long" | "source-overflow" => "source",
+        _ => name,
+    };
+    surface.set_kind(kind.into());
     // Let the model repeaters materialize before measuring the menu contents.
     let weak = surface.as_weak();
     Timer::single_shot(Duration::from_millis(90), move || {

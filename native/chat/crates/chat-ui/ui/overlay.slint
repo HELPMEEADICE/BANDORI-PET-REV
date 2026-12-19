@@ -1,7 +1,6 @@
 import { Label, Palette, IconButton, ListEntry, Avatar, FlatButton } from "common.slint";
 import { EditorDialog } from "editor-dialog.slint";
-import { Marker } from "landmark.slint";
-import { MenuPanel, PickerMenu, HistoryMenu, ContextActions } from "popup-menu.slint";
+import { PickerMenu, HistoryMenu, ContextActions } from "popup-menu.slint";
 export { DialogPaint } from "dialog-paint.slint";
 
 export component Overlay inherits Rectangle {
@@ -9,9 +8,10 @@ export component Overlay inherits Rectangle {
     in property <length> title-x;
     in property <bool> standalone;
     out property <length> panel-width: root.kind == "picker" ? picker.width :
-        root.kind == "history" ? history.width : root.context ? actions.width : source.width;
+        root.kind == "history" ? history.width : actions.width;
     out property <length> panel-height: root.kind == "picker" ? picker.height :
-        root.kind == "history" ? history.height : root.context ? actions.height : source.height;
+        root.kind == "history" ? history.height : actions.height;
+    in property <length> work-width: root.width;
     pure callback tr(string) -> string;
     in property <string> heading;
     in property <[ListEntry]> rows;
@@ -22,9 +22,8 @@ export component Overlay inherits Rectangle {
     callback action(string,int,string);
     private property <bool> editor: root.kind == "rename" || root.kind == "background";
     private property <bool> image-view: root.kind == "preview" || root.preview.width > 0;
-    private property <bool> context: root.kind == "message-menu" || root.kind == "sidebar-menu";
-    private property <bool> menu: root.kind == "picker" || root.context
-        || root.kind == "source" || root.kind == "history";
+    private property <bool> context: root.kind == "message-menu" || root.kind == "sidebar-menu" || root.kind == "source";
+    private property <bool> menu: root.kind == "picker" || root.context || root.kind == "history";
     background: root.editor || root.menu || root.image-view ? transparent : #0003;
     TouchArea { clicked => { root.action("dismiss",0,""); } }
     if !root.editor && !root.editing && !root.context: FocusScope {
@@ -65,47 +64,13 @@ export component Overlay inherits Rectangle {
     }
     actions := ContextActions {
         visible: root.context;
-        message: root.kind == "message-menu";
-        x: root.standalone ? 0px : self.message ? (root.width - self.width) / 2 : max(12px, root.title-x - 154px);
+        kind: root.kind; available-width: root.standalone ? root.work-width : root.width - 12px;
+        open-label: root.heading;
+        x: root.standalone ? 0px : root.kind == "sidebar-menu" ? max(12px, root.title-x - 154px) : (root.width - self.width) / 2;
         y: root.standalone ? 0px : (root.height - self.height) / 2;
         rows: self.visible ? root.rows : []; change-submenu: root.tr("avatar_change_menu");
         choice(i) => { root.action("choice", i, ""); }
         dismiss => { root.action("dismiss", 0, ""); }
-    }
-    source := MenuPanel {
-        visible: root.kind == "source";
-        x: root.standalone ? 0px : (root.width - self.width) / 2;
-        y: root.standalone ? 0px : (root.height - self.height) / 2;
-        width: min(320px, max(1phx < 1px ? 99px : 104px, measure.preferred-width + 20px));
-        height: min(root.standalone ? 440px : root.height - 20px, source-list.preferred-height + 16px);
-        panel-color: Palette.dark ? #242a38 : white;
-        panel-edge: Palette.dark ? #3b4356 : #dce2ee;
-        centered-stroke: true;
-        measure := Label { visible: false; text: root.rows.length > 0 ? root.rows[0].title : root.heading; font-weight: 700; }
-        links := Flickable {
-            x: 10px; y: 8px; width: parent.width - 20px; height: parent.height - 16px;
-            content-width: self.width; content-height: max(self.height, source-list.preferred-height);
-            source-list := VerticalLayout {
-                x: 0px; y: 0px; width: links.width; height: self.preferred-height; spacing: 8px;
-                for item[i] in (source.visible ? root.rows : []): Rectangle {
-                    height: title.height + address.height + 3px;
-                    title := Label {
-                        x: 0px; y: 0px; width: parent.width; height: max(self.preferred-height, 16px);
-                        text: item.title; font-size: 12px; font-weight: 700; wrap: word-wrap;
-                        paper: source.panel-color; ink: Palette.dark ? #f7f7fb : Palette.ink;
-                    }
-                    address := Label {
-                        Marker { name: "SearchSourceUrl"; active: source.visible; }
-                        x: 0px; y: title.height + 3px; width: parent.width;
-                        height: max(15px, round(self.preferred-height / (self.font-size * 1.33)) * 15px);
-                        // The widget font starts at 8 pt, rounded at the logical screen DPI.
-                        text: item.detail; wrap: word-wrap; font-size: 11px;
-                        ink: Palette.dark ? #b8c0d4 : #657089; paper: source.panel-color;
-                    }
-                    TouchArea { mouse-cursor: pointer; clicked => { root.action("choice",i,""); } }
-                }
-            }
-        }
     }
     if root.image-view: Rectangle {
         background: Palette.dark ? #151923 : #f7f9fc;
@@ -193,7 +158,7 @@ export component PopupSurface inherits Window {
     preferred-width: target-width; preferred-height: target-height;
     overlay := Overlay {
         kind: root.kind; heading: root.heading; rows: root.rows; confirm: root.confirm;
-        value <=> root.value; preview: root.preview; standalone: true;
+        value <=> root.value; preview: root.preview; standalone: true; work-width: root.work-width;
         tr(key) => { return root.tr(key); }
         action(kind,i,text) => { root.action(kind,i,text); }
     }

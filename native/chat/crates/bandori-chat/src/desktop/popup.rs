@@ -82,7 +82,7 @@ impl Desktop {
             .map(|pos| (pos.x, pos.y))
             .unwrap_or((parent.position().x, parent.position().y));
         let pos = self.cursor.get();
-        let context = matches!(kind, "message-menu" | "sidebar-menu");
+        let context = matches!(kind, "message-menu" | "sidebar-menu" | "source");
         let anchor = (origin.0 + pos.0, origin.1 + pos.1);
         let parent_dpi = monitor.scale_factor();
         // A window can span monitors. Select the display at the click, even

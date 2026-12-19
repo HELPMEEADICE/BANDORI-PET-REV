@@ -108,6 +108,7 @@ fn exercise(mut app: Desktop, first: Conversation, dir: &Path) -> Result {
     assert_eq!(ui.get_popup_kind(), "message-menu");
     assert!(app.popup.is_some());
     action(&mut app, "dismiss", 0, "")?;
+    exercise_source_popup(&mut app)?;
     ui.set_draft("@记".into());
     action(&mut app, "draft", 0, "@记")?;
     assert!(ui.get_suggestions().row_count() > 0);
@@ -175,6 +176,59 @@ fn exercise(mut app: Desktop, first: Conversation, dir: &Path) -> Result {
     );
     crate::compact::exercise_compact(&app.view, &mut app.host)?;
     exercise_editor_lifetime(&mut app)?;
+    Ok(())
+}
+
+fn exercise_source_popup(app: &mut Desktop) -> Result {
+    use slint::platform::{Key, PointerEventButton, WindowEvent};
+
+    let title = "上海天气预报，最高气温和最低气温".repeat(8);
+    let url = format!("https://example.invalid/{}", "forecast".repeat(40));
+    let trace = json!({"web_search_sources":[{"title":title,"url":url}]});
+    let saved = std::mem::replace(&mut app.messages[0].tool_trace, trace);
+    app.action("source", 0, "0")?;
+    app.messages[0].tool_trace = saved;
+    assert!(matches!(&app.dialog, Dialog::Source(t, u) if t == &title && u == &url));
+    let popup = app.popup.as_ref().expect("independent source flyout");
+    let rows = popup.get_rows();
+    assert_eq!(rows.row_count(), 3);
+    assert!(rows.iter().all(|row| row.enabled));
+    assert_eq!(rows.row_data(0).unwrap().title, title.as_str());
+    assert_eq!(rows.row_data(0).unwrap().detail, url.as_str());
+
+    // Intercept choices before they can open a browser or modify the clipboard.
+    let (tx, rx) = mpsc::channel();
+    popup.on_action(move |kind, index, _| tx.send((kind, index)).unwrap());
+    let win = popup.window();
+    let _ = win.take_snapshot().expect("source layout");
+    let (w, h) = (popup.get_target_width(), popup.get_target_height());
+    assert!(w <= 360. && h <= 150., "oversized source popup {w} x {h}");
+    // The two 28 DIP highlights have a 32 DIP pitch and a 5 DIP bottom margin.
+    for (index, y) in [(0, 20.), (1, h - 51.), (2, h - 19.)] {
+        let position = slint::LogicalPosition::new(w / 2., y);
+        let button = PointerEventButton::Left;
+        win.dispatch_event(WindowEvent::PointerPressed { position, button });
+        win.dispatch_event(WindowEvent::PointerReleased { position, button });
+        assert_eq!(rx.try_recv().unwrap(), ("choice".into(), index));
+    }
+    for key in [Key::Home, Key::DownArrow, Key::Return] {
+        win.dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+        win.dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+    }
+    assert_eq!(rx.try_recv().unwrap(), ("choice".into(), 1));
+    // A narrow work area must constrain the preview without hiding commands.
+    popup.set_work_width(280.);
+    assert_eq!(popup.get_target_width(), 280.);
+    assert!(popup.get_target_height() <= 150.);
+    // File attachments use the same menu with two plain commands and no URL.
+    popup.set_rows(model(vec![item("复制路径"), item("在文件夹中显示")]));
+    let _ = win.take_snapshot().expect("attachment menu layout");
+    assert_eq!(popup.get_target_height(), 70.);
+    win.dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Escape.into(),
+    });
+    assert_eq!(rx.try_recv().unwrap(), ("dismiss".into(), 0));
+    app.dismiss();
     Ok(())
 }
 

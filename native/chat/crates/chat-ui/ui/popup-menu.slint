@@ -5,11 +5,10 @@ import { DialogFrame } from "dialog-paint.slint";
 export component MenuPanel inherits Rectangle {
     in property <color> panel-color: Palette.dark ? #1b1f29 : #fff;
     in property <color> panel-edge: Palette.dark ? #303849 : #d8deea;
-    in property <bool> centered-stroke;
     border-radius: 10px;
     DialogFrame {
         paper: root.panel-color; edge: root.panel-edge; radius: root.border-radius;
-        frame-width: root.width; frame-height: root.height; centered-stroke: root.centered-stroke;
+        frame-width: root.width; frame-height: root.height;
     }
     TouchArea {}
 }
@@ -19,7 +18,19 @@ component Glyph inherits Rectangle {
     in property <color> ink: Palette.icon;
     in property <color> paper;
     width: 16px; height: self.width;
-    Image {
+    // Outline icons use the same 16 DIP slot as the bundled glyphs.
+    private property <string> outline: root.icon == "open-link"
+        ? "M7 2.5H4A2 2 0 0 0 2 4.5V12A2 2 0 0 0 4 14H11.5A2 2 0 0 0 13.5 12V9 M9 1.5H14.5V7 M14.5 1.5L7 9"
+        : root.icon == "link" ? "M7 4.5L9.25 2.25A3.18 3.18 0 0 1 13.75 6.75L11.5 9 M9 11.5L6.75 13.75A3.18 3.18 0 0 1 2.25 9.25L4.5 7 M5.5 10.5L10.5 5.5"
+        : root.icon == "copy" ? "M7 1.5H12Q14 1.5 14 3.5V9Q14 11 12 11H7Q5 11 5 9V3.5Q5 1.5 7 1.5Z M3 5Q2 5.5 2 7V12.5Q2 14.5 4 14.5H9Q10 14.5 11 13"
+        : root.icon == "rollback" ? "M6.5 2.5L2 7L6.5 11.5 M2 7H9C12 7 14 9 14 12V14"
+        : root.icon == "regenerate" ? "M14 2V6H10 M14 6C13 3.5 11 2 8 2C4.7 2 2 4.7 2 8C2 11.3 4.7 14 8 14C11 14 13.4 12 14 9"
+        : "";
+    if root.outline != "": Path {
+        width: root.width; height: root.height; viewbox-width: 16; viewbox-height: 16;
+        fill: transparent; stroke: root.ink; stroke-width: 1px; commands: root.outline;
+    }
+    if root.outline == "": Image {
         source: ControlPaint.icon(root.icon, round(root.width / 1phx), root.ink, root.paper);
         x: 0; y: 0; width: self.source.width * 1phx; height: self.source.height * 1phx;
         image-rendering: pixelated;
@@ -128,14 +139,20 @@ export component PickerMenu inherits MenuPanel {
 // Microsoft.UI.Xaml/controls/dev/CommonStyles/MenuFlyout_themeresources.xaml
 export component ContextActions inherits MenuPanel {
     in property <[ListEntry]> rows;
-    in property <bool> message;
+    in property <string> kind;
+    in property <length> available-width;
+    in property <string> open-label;
     in property <string> change-submenu;
     callback choice(int);
     callback dismiss();
-    private property <bool> group: !root.message && root.rows.length > 1
+    private property <bool> message: root.kind == "message-menu";
+    private property <bool> sidebar: root.kind == "sidebar-menu";
+    // File attachments share the source menu, but only web citations have a URL.
+    private property <bool> citation: root.kind == "source" && root.rows.length > 0 && root.rows[0].detail != "";
+    private property <bool> has-icons: root.sidebar || root.message || root.citation;
+    private property <bool> group: root.sidebar && root.rows.length > 1
         && root.change-submenu != "" && root.rows[1].title == root.change-submenu;
-    private property <int> split: root.message ? 3 : 4;
-    private property <length> rule: root.rows.length > root.split ? 3px : 0px;
+    private property <int> split: root.citation ? 1 : root.message ? 3 : 4;
     private property <int> current: -1;
     private property <bool> keyboard;
     private property <color> normal: Palette.dark ? white : #1b1b1b;
@@ -144,18 +161,28 @@ export component ContextActions inherits MenuPanel {
     panel-color: Palette.dark ? #2c2c2c : #f9f9f9;
     panel-edge: Palette.dark ? #232323 : #eaeaea;
     border-radius: 8px;
-    width: clamp(measure.preferred-width + 60px, 176px, 420px);
-    height: 6px + root.rows.length * 32px + root.rule;
+    width: min(root.available-width, clamp(measure.preferred-width + (root.has-icons ? 60px : 32px),
+        root.citation ? 240px : 176px, root.citation ? 360px : 420px));
+    height: column.preferred-height;
     accessible-role: list;
     measure := VerticalLayout {
         visible: false;
         for item[i] in root.rows: HorizontalLayout {
-            Text { text: item.title; font-size: 14px; font-weight: 400; }
+            Text { text: item.title; font-size: 14px; font-weight: root.citation && i == 0 ? 600 : 400; }
             Rectangle { width: root.submenu(i) ? 36px : 0px; }
         }
+        Text { text: root.citation ? root.rows[0].detail : ""; font-size: 12px; }
     }
     pure function submenu(index: int) -> bool {
         return root.group && (index == 1 || index == 2);
+    }
+    pure function command-icon(i: int, pinned: bool) -> string {
+        if root.citation { return i == 0 ? "open-link" : i == 1 ? "link" : "copy"; }
+        if root.message {
+            return i == 0 ? "copy" : i == 1 ? "edit" : i == 2 ? "delete" : i == 3 ? "rollback" : "regenerate";
+        }
+        return i == 0 ? "edit" : i == 1 ? "photo" : i == 2 ? "reset"
+            : i == 3 ? (pinned ? "unpin" : "pin") : "delete";
     }
     pure function available(index: int) -> bool {
         return index >= 0 && index < root.rows.length && root.rows[index].enabled;
@@ -163,7 +190,7 @@ export component ContextActions inherits MenuPanel {
     pure function offset(index: int, step: int) -> int {
         return mod(index + step + root.rows.length, max(1, root.rows.length));
     }
-    // Both menus have five fixed commands. Skip unavailable commands without
+    // Menus have at most five commands. Skip unavailable commands without
     // translating action indices or allowing an all-disabled menu to loop.
     function move-to(first: int, step: int) {
         root.keyboard = true;
@@ -189,56 +216,67 @@ export component ContextActions inherits MenuPanel {
             return reject;
         }
     }
-    if root.rule > 0px: Rectangle {
-        x: 1px; width: root.width - 2px; y: 4px + root.split * 32px;
-        height: 1px; background: Palette.dark ? #3d3d3d : #eaeaea;
-    }
-    for item[i] in root.rows: Rectangle {
-        x: 5px; y: 5px + 32px * i + (i >= root.split ? root.rule : 0px);
-        width: root.width - 10px; height: 28px;
-        accessible-role: button; accessible-label: item.title; accessible-enabled: item.enabled;
-        accessible-action-default => { if item.enabled { root.choice(i); } }
-        property <bool> active: item.enabled && root.current == i;
-        property <color> ink: item.enabled ? root.normal : root.disabled;
-        background: hit.pressed && hit.has-hover ? (Palette.dark ? #343434 : #f3f3f3)
-            : self.active ? (Palette.dark ? #383838 : #f0f0f0) : root.panel-color;
-        border-radius: 4px;
-        border-width: self.active && root.keyboard ? 2px : 0px;
-        border-color: root.normal;
-        if !root.message || i == 1 || i == 2: Glyph {
-            x: 11px; y: 6px; ink: parent.ink; paper: parent.background;
-            icon: root.message ? (i == 1 ? "edit" : "delete")
-                : i == 0 ? "edit" : i == 1 ? "photo" : i == 2 ? "reset"
-                : i == 3 ? (item.pinned ? "unpin" : "pin") : "delete";
-        }
-        if root.message && (i == 0 || i == 3 || i == 4): Path {
-            x: 11px; y: 6px; width: 16px; height: 16px;
-            viewbox-width: 16; viewbox-height: 16;
-            fill: transparent; stroke: parent.ink; stroke-width: 1px;
-            commands: i == 0
-                ? "M7 1.5H12Q14 1.5 14 3.5V9Q14 11 12 11H7Q5 11 5 9V3.5Q5 1.5 7 1.5Z M3 5Q2 5.5 2 7V12.5Q2 14.5 4 14.5H9Q10 14.5 11 13"
-                : i == 3 ? "M6.5 2.5L2 7L6.5 11.5 M2 7H9C12 7 14 9 14 12V14"
-                : "M14 2V6H10 M14 6C13 3.5 11 2 8 2C4.7 2 2 4.7 2 8C2 11.3 4.7 14 8 14C11 14 13.4 12 14 9";
-        }
-        Label {
-            x: 39px; width: parent.width - self.x - (root.submenu(i) ? 47px : 11px);
-            text: item.title; font-size: 14px; font-weight: 400; overflow: elide;
-            paper: parent.background; ink: parent.ink;
-        }
-        if root.submenu(i): Path {
-            x: parent.width - 23px; y: 8px; width: 12px; height: 12px;
-            viewbox-width: 12; viewbox-height: 12; fill: transparent;
-            stroke: item.enabled ? (Palette.dark ? #cfcfcf : #606060) : root.disabled;
-            stroke-width: 1px; commands: "M4 1.5L8.5 6L4 10.5";
-        }
-        hit := TouchArea {
-            enabled: item.enabled;
-            moved => { root.keyboard = false; root.current = i; }
-            changed has-hover => {
-                if self.has-hover { root.keyboard = false; root.current = i; }
-                else if !root.keyboard && root.current == i { root.current = -1; }
+    column := VerticalLayout {
+        x: 0px; y: 0px; width: root.width; height: self.preferred-height;
+        padding: 5px; spacing: 4px;
+        for item[i] in root.rows: Rectangle {
+            height: row.y + row.height;
+            if i == root.split: Rectangle {
+                x: -4px; y: -1px; width: root.width - 2px; height: 1px;
+                background: Palette.dark ? #3d3d3d : #eaeaea;
             }
-            clicked => { root.choice(i); }
+            row := Rectangle {
+                property <bool> preview: root.citation && i == 0;
+                x: 0px; y: i == root.split ? 3px : 0px; width: parent.width;
+                height: self.preview ? title.height + 32px : 28px;
+                accessible-role: button; accessible-enabled: item.enabled;
+                accessible-label: self.preview ? (item.title == root.open-label ? item.title
+                    : root.open-label + " " + item.title) + " " + item.detail : item.title;
+                accessible-action-default => { if item.enabled { root.choice(i); } }
+                property <bool> active: item.enabled && root.current == i;
+                property <color> ink: item.enabled ? root.normal : root.disabled;
+                background: hit.pressed && hit.has-hover ? (Palette.dark ? #343434 : #f3f3f3)
+                    : self.active ? (Palette.dark ? #383838 : #f0f0f0) : root.panel-color;
+                border-radius: 4px;
+                border-width: self.active && root.keyboard ? 2px : 0px;
+                border-color: root.normal;
+                if root.has-icons: Glyph {
+                    x: 11px; y: parent.preview ? 9px : 6px;
+                    ink: parent.ink; paper: parent.background;
+                    icon: root.command-icon(i, item.pinned);
+                }
+                title := Label {
+                    x: root.has-icons ? 39px : 11px;
+                    y: parent.preview ? 7px : 0px;
+                    width: parent.width - self.x - (root.submenu(i) ? 47px : 11px);
+                    height: parent.preview ? clamp(self.preferred-height, 20px, 40px) : 28px;
+                    text: item.title; font-size: 14px; font-weight: parent.preview ? 600 : 400;
+                    wrap: parent.preview ? word-wrap : no-wrap; max-lines: parent.preview ? 2 : 1; overflow: elide;
+                    // Let Slint wrap and elide the preview at the end of the second line.
+                    paper: parent.preview ? transparent : parent.background; ink: parent.ink;
+                }
+                if self.preview: Label {
+                    Marker { name: "SearchSourceUrl"; active: root.visible; }
+                    x: title.x; y: title.y + title.height + 2px; width: title.width; height: 16px;
+                    text: item.detail; font-size: 12px; overflow: elide;
+                    ink: Palette.dark ? #cfcfcf : #606060; paper: parent.background;
+                }
+                if root.submenu(i): Path {
+                    x: parent.width - 23px; y: 8px; width: 12px; height: 12px;
+                    viewbox-width: 12; viewbox-height: 12; fill: transparent;
+                    stroke: item.enabled ? (Palette.dark ? #cfcfcf : #606060) : root.disabled;
+                    stroke-width: 1px; commands: "M4 1.5L8.5 6L4 10.5";
+                }
+                hit := TouchArea {
+                    enabled: item.enabled;
+                    moved => { root.keyboard = false; root.current = i; }
+                    changed has-hover => {
+                        if self.has-hover { root.keyboard = false; root.current = i; }
+                        else if !root.keyboard && root.current == i { root.current = -1; }
+                    }
+                    clicked => { root.choice(i); }
+                }
+            }
         }
     }
 }
