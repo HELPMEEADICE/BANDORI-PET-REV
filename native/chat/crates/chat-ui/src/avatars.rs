@@ -1,4 +1,4 @@
-//! Portrait discovery and crops matching chat_window/avatar_utils.py.
+//! Discover and crop portraits for chat, group avatars and the compact window.
 use image::{imageops, ImageReader, Limits, RgbaImage};
 use pet_assets::{ArchiveCache, ArchiveRevision};
 use serde_json::Value;

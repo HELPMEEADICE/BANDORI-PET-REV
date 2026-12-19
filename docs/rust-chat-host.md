@@ -1,30 +1,25 @@
-# Windows 原生聊天进程
+# Rust + Slint 聊天进程
 
 新版使用同一份 Rust + Slint 程序。主窗口以 `--chat` 运行，所有角色的迷你气泡共用一个独立的 `--compact` 进程。桌面主程序负责创建子进程、提供桌宠坐标、转发已认证的外部服务请求并在退出时回收子进程。两个聊天进程都不加载 PySide6 或 Python 聊天插件。
 
 ## 从源码启动
 
-在仓库根目录使用 PowerShell。主程序原有的 Python 环境和原生扩展仍需可用。
+主程序和设置页沿用 Python 环境及原生扩展，安装方法见[快速开始](../README.md)。在仓库根目录构建独立的聊天工作区，首次运行和更新聊天代码后都需要执行构建。以下是 Windows PowerShell 示例。
+
+```powershell
+cargo build --release --locked --manifest-path native/chat/Cargo.toml -p bandori-chat
+python main.py
+```
+
+源码启动器默认在 `native/chat/target` 下依次查找 `release` 和 `debug`，设置 `CARGO_TARGET_DIR` 后会改用指定目录。调试时可显式指定程序。
 
 ```powershell
 cargo build --locked --manifest-path native/chat/Cargo.toml -p bandori-chat
-$env:BANDORI_RUST_CHAT = "1"
 $env:BANDORI_RUST_CHAT_EXE = (Resolve-Path native/chat/target/debug/bandori-chat.exe).Path
 python main.py
 ```
 
-也可以直接使用发布版，在仓库根目录构建并通过主程序启动。启动器会优先选择发布版。
-
-```powershell
-cargo build --locked --release --manifest-path native/chat/Cargo.toml -p bandori-chat
-$env:BANDORI_RUST_CHAT = "1"
-$env:BANDORI_RUST_CHAT_EXE = (Resolve-Path native/chat/target/release/bandori-chat.exe).Path
-python main.py
-```
-
-源码默认沿用原有入口。移除两个环境变量并重启即可切回。未指定可执行文件时，启动器依次检查 `native/chat/target/release` 和 `native/chat/target/debug`，设置 `CARGO_TARGET_DIR` 时将改为检查该目录下的 `release` 和 `debug`。显式启用后找不到程序会报错，不会自动改用 Python 窗口。
-
-使用现有 Windows 打包流程时，先设置 `BANDORI_RUST_CHAT=1`。构建脚本会把 Rust 发布程序放到 `chat_process.exe`，并写入 `rust-chat-v1.marker`。这种构建产物直接使用原生入口。旧版发布包不含标记，不能通过环境变量把旧版程序当作新版使用。
+聊天只使用 Rust 入口。程序缺失时，启动器会提示如何构建或重新安装。打包流程自动从聊天工作区构建发布程序，Windows 发布包使用 `chat_process.exe`，其他平台使用 `chat_process`。发布包只使用随包提供的程序。主窗、附属弹窗和迷你气泡均已移除旧的 Python 实现。
 
 ## 进程边界
 
@@ -48,7 +43,7 @@ python main.py
 | `chat-host` | 进程锁、父进程监测、共享队列和私有管道 |
 | `chat-services` | SQLite 历史、附件、消息生成、上下文、记忆、工具和语音 |
 
-本地语音识别沿用独立的 faster-whisper 服务。实际播放和录音仍需原项目的音频动态库和设备。发布验证前保留源码开关。
+本地语音识别沿用独立的 faster-whisper 服务。实际播放和录音仍需原项目的音频动态库和设备。
 
 ## 电脑操作
 

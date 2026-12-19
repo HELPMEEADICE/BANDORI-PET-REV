@@ -1,4 +1,4 @@
-//! Render the synthetic cases in tools/chat_visual/capture.py without loading
+//! Render synthetic chat scenes for tools/chat_visual/capture.py without loading
 //! accounts, models, user settings, chat history, IPC or network clients.
 use chat_ui::{
     slint::{

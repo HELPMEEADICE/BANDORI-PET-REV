@@ -11,7 +11,7 @@
 | --- | --- | --- |
 | `main.py` | 创建四条主通道，定时批量读取入站消息，广播位置／控制命令，退出时关闭 | 调用原 `SharedMemoryLineQueue` 接口 |
 | `bandori_core/ipc_bus.py` | key、可靠消息分类、一次性发送锁、连接缓存、Qt 自适应定时器 | 分类、锁顺序、返回值和计时器保持原样 |
-| `chat_process.py` | 四通道附加；注册、聊天、动作等发送；广播／控制读取 | 自动使用 Rust 队列 |
+| `native/chat/crates/chat-host` | 主窗与迷你气泡分别附加四条队列，发送注册、聊天和动作消息，读取广播和控制消息 | 直接使用 `pet-ipc`，另有私有管道处理伴侣和托管插件请求 |
 | `settings_process.py` | 四通道附加；可靠消息暂存与重试；已有 stdout 启动后备路径 | 保留既有队列及失败处理 |
 | `pet_process.py` | 原生进程兼容启动入口 | 经 `native_pet.py` 传递相同映射路径 |
 | `native/pet_backend/src/ipc.rs` | 四通道附加，JSON Envelope，发送／读取路由 | 直接依赖 `pet-ipc::Queue` |
