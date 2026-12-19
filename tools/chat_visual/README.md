@@ -1,0 +1,35 @@
+# 聊天窗口视觉回归
+
+在仓库根目录、已安装项目 Python 依赖的环境中执行。对照组使用原版聊天组件、仓库内的 Fluent 控件和 PySide6 6.10.2。若环境中的 PySide6 版本不同，先把指定版本安装到忽略目录中。已有匹配版本时可以省略安装步骤和 `--qt-path`。
+
+```powershell
+python -m pip install --only-binary=:all: --target test-results/chat-visual/pyside610 PySide6==6.10.2
+python tools/chat_visual/capture.py --qt-path test-results/chat-visual/pyside610
+python -m pytest -q tests/test_chat_visual.py
+```
+
+采集过程无需网络。每种缩放和主题使用单独的临时工作目录和 Python 进程，替换配置、角色资源和历史记录，阻止 Python 网络连接及访问外部配置与历史文件。在 Windows 上用原生 Qt 平台隐藏绘制，检查中文字体、96 逻辑 DPI 和实际缩放。图片预览尺寸还依赖当前显示器的可用区域。跨机器复测时应保持显示器、字体和系统版本一致。
+
+默认输出在 `test-results/chat-visual/qt/{100,125,150}-{light,dark}/`。可用 `--output` 指定新的采集目录，用 `--scales 100 --themes light` 单独重测。每组 18 个场景，共 108 张 PNG 和同名 JSON。请勿提交本地采集物。
+
+| 范围 | 场景名 |
+| --- | --- |
+| 主窗、侧栏收起、系统标题栏群聊 | `messages`、`collapsed`、`group` |
+| 拖入遮罩、多行附件、推理与来源、切换推理、编辑消息 | `drop`、`attachment`、`reasoning`、`reasoning-toggle`、`edit` |
+| 角色选择、历史、侧栏菜单、改名、临时背景、来源、图片 | `picker`、`history`、`sidebar-menu`、`rename`、`background`、`source`、`preview` |
+| 迷你输入、被动气泡、临时回复 | `compact`、`passive`、`ephemeral` |
+
+## 比较
+
+将候选端独立测得的 PNG 和 JSON 按相同相对路径保存，或传入一对 PNG。依赖 NumPy 和 Pillow。
+
+```powershell
+python tools/chat_visual/compare.py test-results/chat-visual/qt test-results/chat-visual/slint
+python tools/chat_visual/compare.py test-results/chat-visual/qt/100-light/messages.png test-results/chat-visual/slint/100-light/messages.png --pixels-only
+```
+
+严格模式要求同名 JSON 中 `scene`、`theme`、`scale`（百分比整数）、`lang` 和 `size`（物理宽高）一致。`controls` 按控件名存放物理坐标列表，以截图左上角为原点，每个框形如 `[left, top, right, bottom]`，不含右边和下边。重复控件按原版遍历顺序排列。比较器逐项核对 `compare.py` 中的 `LANDMARKS`，不通过缩放、移动或裁剪对齐图像。缺图、缺元数据、控件偏移 1 像素或颜色不同均会失败。
+
+报告默认写到 `test-results/chat-visual/diff/report.json`，有像素变化的同尺寸图像会生成 `*.diff.png`。使用独立的 `--output` 目录可保留每轮结果。红色代表拒绝的像素。可选的 `--aa-delta 2` 只标黄两张图中均位于高对比边缘中间色、且各通道偏差不超过 2 的像素。这是启发式筛查，仍需检查黄色区域是否确为抗锯齿差异。`--pixels-only` 跳过坐标和元数据检查，仅用于定位问题。缺少候选端同名 JSON 时无法判定布局验收通过。
+
+重复采集原版只能验证样本稳定性。静态截图未验证真实模型头像、系统窗口边框、跨屏 DPI、焦点、键盘及输入法、拖放事件、动画时间、流式消息、网络或进程生命周期。这些项目需要单独测试。
