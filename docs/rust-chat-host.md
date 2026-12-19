@@ -22,7 +22,7 @@ $env:BANDORI_RUST_CHAT_EXE = (Resolve-Path native/chat/target/release/bandori-ch
 python main.py
 ```
 
-源码默认沿用原有入口。移除两个环境变量并重启即可切回。未指定可执行文件时，启动器依次检查 `native/chat/target/release` 和 `native/chat/target/debug`，设置 `CARGO_TARGET_DIR` 时还会检查其指向的产物目录。显式启用后找不到程序会报错，不会自动改用 Python 窗口。
+源码默认沿用原有入口。移除两个环境变量并重启即可切回。未指定可执行文件时，启动器依次检查 `native/chat/target/release` 和 `native/chat/target/debug`，设置 `CARGO_TARGET_DIR` 时将改为检查该目录下的 `release` 和 `debug`。显式启用后找不到程序会报错，不会自动改用 Python 窗口。
 
 使用现有 Windows 打包流程时，先设置 `BANDORI_RUST_CHAT=1`。构建脚本会把 Rust 发布程序放到 `chat_process.exe`，并写入 `rust-chat-v1.marker`。这种构建产物直接使用原生入口。旧版发布包不含标记，不能通过环境变量把旧版程序当作新版使用。
 
@@ -64,7 +64,11 @@ python main.py
 
 授权截图时，画面可能包含整个桌面的敏感信息。截图会交给已配置的模型处理。开启辅助视觉回退时，由辅助模型生成观察结果。`computer_use_send_screenshots` 控制其他动作完成后是否附上新截图，关闭它仍允许调用已授权的独立截图工具。要禁止截图，请关闭截图权限。`computer_use_auto_detect` 调整模型收到的意图提示。权限开关独立生效。
 
-每次动作前都会检查当前配置和取消状态。停止生成会阻止后续动作，已经执行的输入无法自动撤回。截图和输入、剪贴板工具的原始参数不写入工具历史。Windows 使用系统原生接口。Linux 后端限本地 X11，macOS 后端限主显示器。当前仅在 Windows 编译并使用模拟设备回归测试。
+每次动作前都会检查当前配置和取消状态。停止生成或关闭主窗口会取消正在进行的本机电脑操作请求，已经执行的输入无法自动撤回。切换会话、用户或关闭窗口后，旧编辑器中尚未处理的输入会失效。伴侣服务保持运行时，关闭主窗口不打断手机发起的请求。
+
+截图和输入、剪贴板工具的原始参数不写入工具历史。模型在回复中复述的屏幕内容会作为普通聊天文字处理，可能保存在聊天记录中，也可能按当前设置供已配对设备、授权插件、记忆和语音服务使用。
+
+Windows 使用系统原生接口。Linux 后端限本地 X11，macOS 后端限主显示器。当前仅在 Windows 编译并使用模拟设备回归测试。
 
 ## 隔离验证
 
