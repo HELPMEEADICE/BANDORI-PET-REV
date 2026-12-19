@@ -1,5 +1,6 @@
-import { Label, Palette, IconButton, ListEntry, Avatar, RoundedFill } from "common.slint";
+import { Label, Palette, IconButton, ListEntry, Avatar, RoundedFill, ControlPaint } from "common.slint";
 import { Marker } from "landmark.slint";
+import { MessagePanel } from "panel.slint";
 export component Sidebar inherits Rectangle {
     in property <[ListEntry]> entries;
     in property <string> title;
@@ -7,17 +8,19 @@ export component Sidebar inherits Rectangle {
     in property <string> new-chat;
     in property <length> radius;
     callback action(string, int);
-    background: Palette.dark ? #151923 : #f8fafd;
-    border-top-left-radius: radius;
-    border-bottom-left-radius: radius;
+    private property <color> tint: Palette.dark ? #151923 : #f8fafd;
+    MessagePanel {
+        width: parent.width; height: parent.height;
+        paper: transparent; fill: root.tint; radius: 0px; thickness: 0px;
+        top-left: root.radius; bottom-left: root.radius;
+    }
     clip: true;
     Marker { name: "GroupSidebar"; }
-    Label { x: 12px; y: 12px; width: parent.width - 58px; height: 28px; text: root.title; paper: root.background; ink: Palette.icon; font-size: 14px; font-weight: 700; }
+    Label { x: 12px; y: 12px; width: parent.width - 58px; height: 28px; text: root.title; paper: root.tint; ink: Palette.icon; font-size: 14px; font-weight: 700; }
     IconButton { x: parent.width - 38px; y: 12px; width: 28px; flat: true; icon: "back"; clicked => { root.action("collapse", 0); } }
     subtitle := Label {
         x: 12px; y: 50px; width: parent.width - 22px; height: max(30px, self.preferred-height);
-        vertical-alignment: top;
-        text: root.hint; font-size: 11px; paper: root.background; ink: Palette.icon; wrap: word-wrap;
+        text: root.hint; font-size: 11px; paper: root.tint; ink: Palette.icon; wrap: word-wrap;
     }
     scroll := Flickable {
         x: 12px; width: parent.width - 22px; y: subtitle.y + subtitle.height + 10px;
@@ -32,17 +35,20 @@ export component Sidebar inherits Rectangle {
                 height: item.heading ? 26px : 64px;
                 if item.heading : Label {
                     x: 11px; y: 8px; height: 15px; width: parent.width - 22px;
-                    text: item.title; paper: root.background; ink: Palette.icon; font-size: 11px; font-weight: 700;
+                    text: item.title; paper: root.tint; ink: Palette.icon; font-size: 11px; font-weight: 700;
                 }
                 if !item.heading: Rectangle {
                     x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px;
-                    property <color> fill: hit.has-hover ? Palette.hover : item.selected ? (Palette.dark ? #252c3d : #fff) : root.background;
-                    border-radius: 9px; border-width: 1px;
-                    border-color: item.selected ? (Palette.dark ? #343d52 : #d9e3f3) : transparent;
-                    background: hit.has-hover ? Palette.hover : item.selected ? (Palette.dark ? #252c3d : #fff) : transparent;
+                    property <color> fill: hit.has-hover ? Palette.hover : item.selected ? (Palette.dark ? #252c3d : #fff) : root.tint;
+                    if item.selected || hit.has-hover: RoundedFill {
+                        x: -1px; y: -1px; width: parent.width + 2px; height: parent.height + 2px;
+                        inset: 1px; radius: 8px; paper: root.tint; fill: parent.fill;
+                        edge: item.selected ? (Palette.dark ? #343d52 : #d9e3f3) : transparent;
+                    }
                     if item.selected: Rectangle {
                         Marker { name: "GroupListCurrentIndicator"; }
-                        width: 3px; height: 36px; x: 0; y: 13px; border-radius: 1.5px; background: Palette.accent;
+                        width: 3px; height: 36px; x: 0; y: 13px;
+                        RoundedFill { radius: 1px; fill: Palette.accent; paper: Palette.dark ? #252c3d : #fff; }
                     }
                     Avatar {
                         x: 9px; y: 14px; initials: item.initials; picture: item.avatar;
@@ -57,7 +63,7 @@ export component Sidebar inherits Rectangle {
                         property <color> tint: Palette.dark ? #303849 : #eaf0fb;
                         property <color> base: parent.fill;
                         RoundedFill { fill: badge.tint; paper: badge.base; radius: 8px; }
-                        Label { x: 0px; y: 0px; width: parent.width; height: parent.height; text: item.badge; font-size: 10px; horizontal-alignment: center; paper: badge.tint; ink: Palette.dark ? #cfd8ec : #5c6a84; }
+                        Label { x: 0px; y: 0px; width: parent.width - 8px; height: parent.height; text: item.badge; font-size: 10px; horizontal-alignment: right; paper: badge.tint; ink: Palette.dark ? #cfd8ec : #5c6a84; }
                     }
                     if item.pinned: Label { x: badge.x; y: 2px; width: 37px; height: 18px; text: "◆"; color: #a15c00; horizontal-alignment: center; }
                     hit := TouchArea {
@@ -77,10 +83,16 @@ export component Sidebar inherits Rectangle {
     Rectangle {
         Marker { name: "NewChatPickerButton"; }
         x: 12px; y: parent.height - 49px; width: min(parent.width - 22px, max(103px, caption.preferred-width + 48px)); height: 37px;
-        background: create.has-hover ? Palette.hover : Palette.dark ? #252c3a : #fff;
-        border-radius: 8px; border-color: Palette.dark ? #242a37 : #e6ebf3; border-width: 1px;
-        Label { x: 13px; width: 20px; text: "＋"; font-size: 17px; }
-        caption := Label { x: 33px; width: parent.width - 38px; text: root.new-chat; paper: parent.background; font-weight: 700; overflow: elide; }
+        property <color> tint: create.has-hover ? Palette.hover : Palette.dark ? #252c3a : #fff;
+        RoundedFill {
+            radius: 8px; fill: parent.tint; paper: root.tint;
+            edge: Palette.dark ? #242a37 : #e6ebf3;
+        }
+        Image {
+            x: 15px; y: 10px; width: 16px; height: 16px;
+            source: ControlPaint.icon("add",round(16px / 1phx), Palette.icon, parent.tint);
+        }
+        caption := Label { x: 33px; width: parent.width - 38px; text: root.new-chat; paper: parent.tint; font-weight: 700; overflow: elide; }
         create := TouchArea { mouse-cursor: pointer; clicked => { root.action("picker", 0); } }
     }
 }

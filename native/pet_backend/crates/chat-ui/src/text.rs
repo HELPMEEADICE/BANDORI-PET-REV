@@ -2,7 +2,8 @@
 //! input, and shaping for strings outside the simple Latin/Han run model.
 use crate::{TextPaint, TextSpec};
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
-use std::mem::ManuallyDrop;
+use std::{cell::RefCell, collections::HashMap, mem::ManuallyDrop};
+use windows::core::Interface;
 use windows::{
     core::{w, BOOL},
     Win32::Graphics::DirectWrite::*,
@@ -21,6 +22,30 @@ pub fn install(paint: TextPaint<'_>) {
 struct Engine {
     factory: IDWriteFactory,
     families: [IDWriteFontFamily; 2],
+    masks: RefCell<MaskCache>,
+}
+
+#[derive(Default)]
+struct MaskCache {
+    bytes: usize,
+    entries: HashMap<MaskKey, Mask>,
+}
+
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+struct MaskKey {
+    em: u32,
+    family: usize,
+    weight: i32,
+    index: u16,
+    phase: u8,
+    classic: bool,
+}
+
+struct Mask {
+    left: i32,
+    top: i32,
+    width: usize,
+    coverage: Vec<u8>,
 }
 
 #[derive(Clone, Copy)]
@@ -29,6 +54,38 @@ struct Glyph {
     index: u16,
     family: usize,
     width: f32,
+}
+
+// The Latin font has pair adjustments even at small UI sizes. At 96 DPI
+// Windows snaps each advance; scaled layouts retain 26.6 fixed-point widths.
+fn kern(face: &IDWriteFontFace1, glyphs: &mut [Glyph], size: f32, classic: bool) {
+    let mut metrics = DWRITE_FONT_METRICS::default();
+    unsafe {
+        IDWriteFontFace::GetMetrics(face, &mut metrics);
+    }
+    let units = size / metrics.designUnitsPerEm as f32;
+    let precision = if classic { 1. } else { 64. };
+    for run in glyphs.chunk_by_mut(|a, b| a.family == b.family) {
+        if run[0].family != 0 || run.len() < 2 {
+            continue;
+        }
+        let indices = run.iter().map(|g| g.index).collect::<Vec<_>>();
+        let mut shifts = vec![0i32; indices.len()];
+        // SAFETY: both buffers have exactly run.len() elements, bounded by
+        // the input byte limit. The font remains alive throughout the call.
+        let result = unsafe {
+            face.GetKerningPairAdjustments(
+                indices.len() as u32,
+                indices.as_ptr(),
+                shifts.as_mut_ptr(),
+            )
+        };
+        if result.is_ok() {
+            for (glyph, shift) in run.iter_mut().zip(shifts) {
+                glyph.width += (shift as f32 * units * precision).round() / precision;
+            }
+        }
+    }
 }
 
 impl Engine {
@@ -53,9 +110,63 @@ impl Engine {
             };
             Some(Self {
                 factory,
+                masks: RefCell::default(),
                 families: [family(w!("Segoe UI"))?, family(w!("Microsoft YaHei UI"))?],
             })
         }
+    }
+
+    fn mask(&self, face: &IDWriteFontFace, key: MaskKey) -> Option<Mask> {
+        let mut run = DWRITE_GLYPH_RUN {
+            fontFace: ManuallyDrop::new(Some(face.clone())),
+            fontEmSize: f32::from_bits(key.em),
+            glyphCount: 1,
+            glyphIndices: &key.index,
+            ..Default::default()
+        };
+        let mode = if key.classic {
+            DWRITE_RENDERING_MODE_GDI_CLASSIC
+        } else {
+            DWRITE_RENDERING_MODE_NATURAL
+        };
+        // SAFETY: key.index is valid throughout the call. DirectWrite retains
+        // its own face reference, so release ours even if analysis fails.
+        let analysis = unsafe {
+            let result = self.factory.CreateGlyphRunAnalysis(
+                &run,
+                1.,
+                None,
+                mode,
+                DWRITE_MEASURING_MODE_GDI_CLASSIC,
+                key.phase as f32 / 6.,
+                0.,
+            );
+            ManuallyDrop::drop(&mut run.fontFace);
+            result.ok()?
+        };
+        let kind = DWRITE_TEXTURE_CLEARTYPE_3x1;
+        let rect = unsafe { analysis.GetAlphaTextureBounds(kind).ok()? };
+        let width = usize::try_from(rect.right.checked_sub(rect.left)?).ok()?;
+        let height = usize::try_from(rect.bottom.checked_sub(rect.top)?).ok()?;
+        let len = width.checked_mul(height)?.checked_mul(3)?;
+        if len > 2_000_000 {
+            return None;
+        }
+        let mut coverage = vec![0; len];
+        if len != 0 {
+            // SAFETY: the slice covers all three channels in the requested bounds.
+            unsafe {
+                analysis
+                    .CreateAlphaTexture(kind, &rect, &mut coverage)
+                    .ok()?;
+            }
+        }
+        Some(Mask {
+            left: rect.left,
+            top: rect.top,
+            width,
+            coverage,
+        })
     }
 
     fn render(&self, s: &TextSpec) -> Option<Image> {
@@ -120,8 +231,11 @@ impl Engine {
         for line in s.value.split('\n') {
             let mut row = Vec::new();
             let mut width = 0.;
-            for ch in line.chars() {
-                let g = glyph(ch)?;
+            let mut glyphs = line.chars().map(glyph).collect::<Option<Vec<_>>>()?;
+            if let Ok(face) = fonts[0].cast::<IDWriteFontFace1>() {
+                kern(&face, &mut glyphs, s.size, s.scale == 1.);
+            }
+            for (ch, g) in line.chars().zip(glyphs) {
                 if width + g.width > available {
                     if s.elide {
                         let dots = glyph('…')?;
@@ -134,7 +248,10 @@ impl Engine {
                         break;
                     }
                     if s.multiline {
-                        let limit = if g.family == 1 {
+                        let limit = if "，。、！？：；）】》”".contains(ch) && row.len() > 1
+                        {
+                            row.len() - 1
+                        } else if g.family == 1 {
                             row.len()
                         } else {
                             row.iter()
@@ -189,86 +306,79 @@ impl Engine {
         let dst = buf.make_mut_bytes();
         for (row, width) in lines {
             let mut x = (available - width) * s.align as f32 * 0.5;
-            for chunk in row.chunk_by(|a, b| a.family == b.family) {
-                let face = &fonts[chunk[0].family];
-                let mut advances = Vec::with_capacity(chunk.len());
-                let mut indices = Vec::with_capacity(chunk.len());
-                // Six phases per pixel preserve the fractional position of
-                // each glyph independently of the label's rounded origin.
-                let phase = |x: f32| ((x * s.scale + s.dx) * 6.).floor() / 6.;
-                let start = phase(x);
-                for g in chunk {
-                    x += g.width;
-                    advances.push(phase(x) - phase(x - g.width));
-                    indices.push(g.index);
+            let mut cache = self.masks.borrow_mut();
+            for g in row {
+                // Six phases per pixel. Composite neighbouring glyphs separately:
+                // at a shared edge the next stroke covers the previous one.
+                let origin = x * s.scale + s.dx;
+                let (left, phase) = if s.scale == 1. {
+                    (origin.round() as i32, 0)
+                } else {
+                    (
+                        origin.floor() as i32,
+                        ((origin - origin.floor()) * 6.).floor() as u8,
+                    )
+                };
+                x += g.width;
+                let key = MaskKey {
+                    family: g.family,
+                    index: g.index,
+                    em: (s.size * s.scale).to_bits(),
+                    weight: weight.0,
+                    phase,
+                    classic: s.scale == 1.,
+                };
+                if !cache.entries.contains_key(&key) {
+                    let mask = self.mask(&fonts[g.family], key)?;
+                    if cache.bytes + mask.coverage.len() > 4_000_000 || cache.entries.len() >= 2048
+                    {
+                        cache.entries.clear();
+                        cache.bytes = 0;
+                    }
+                    cache.bytes += mask.coverage.len();
+                    cache.entries.insert(key, mask);
                 }
-                let mut run = DWRITE_GLYPH_RUN {
-                    fontFace: ManuallyDrop::new(Some(face.clone())),
-                    fontEmSize: s.size * s.scale,
-                    glyphCount: indices.len() as u32,
-                    glyphIndices: indices.as_ptr(),
-                    glyphAdvances: advances.as_ptr(),
-                    ..Default::default()
-                };
-                // SAFETY: advances and indices remain allocated for this synchronous
-                // call. Release our one face reference on both success and failure.
-                let analysis = unsafe {
-                    let result = self.factory.CreateGlyphRunAnalysis(
-                        &run,
-                        1.,
-                        None,
-                        if s.scale == 1. {
-                            DWRITE_RENDERING_MODE_GDI_CLASSIC
-                        } else {
-                            DWRITE_RENDERING_MODE_NATURAL
-                        },
-                        DWRITE_MEASURING_MODE_GDI_CLASSIC,
-                        start,
-                        (y * s.scale + s.dy).round(),
-                    );
-                    ManuallyDrop::drop(&mut run.fontFace);
-                    result.ok()?
-                };
-                let kind = DWRITE_TEXTURE_CLEARTYPE_3x1;
-                let mut r = unsafe { analysis.GetAlphaTextureBounds(kind).ok()? };
-                r.left = r.left.max(0);
-                r.top = r.top.max(0);
-                r.right = r.right.min(s.w);
-                r.bottom = r.bottom.min(s.h);
-                if r.left >= r.right || r.top >= r.bottom {
+                let mask = cache.entries.get(&key)?;
+                if mask.coverage.is_empty() {
                     continue;
                 }
-                let stride = (r.right - r.left) as usize * 3;
-                let mut mask = vec![0; stride * (r.bottom - r.top) as usize];
-                unsafe {
-                    analysis.CreateAlphaTexture(kind, &r, &mut mask).ok()?;
-                }
-                for (line, source) in mask.chunks_exact(stride).enumerate() {
-                    let offset = ((line + r.top as usize) * s.w as usize + r.left as usize) * 4;
-                    for (p, c) in dst[offset..]
-                        .chunks_exact_mut(4)
-                        .zip(source.chunks_exact(3))
-                    {
-                        if c == [0, 0, 0] {
+                let x0 = left + mask.left;
+                let y0 = (y * s.scale + s.dy).round() as i32 + mask.top;
+                let ink = [s.ink.red(), s.ink.green(), s.ink.blue()];
+                for (line, source) in mask.coverage.chunks_exact(mask.width * 3).enumerate() {
+                    let py = y0 + line as i32;
+                    if !(0..s.h).contains(&py) {
+                        continue;
+                    }
+                    for (col, c) in source.as_chunks::<3>().0.iter().enumerate() {
+                        let px = x0 + col as i32;
+                        if !(0..s.w).contains(&px) || *c == [0, 0, 0] {
                             continue;
                         }
+                        let offset = ((py * s.w + px) * 4) as usize;
+                        let p = &mut dst[offset..offset + 4];
                         if s.paper.alpha() < 255 {
-                            // Translucent surfaces need a channel-neutral alpha
-                            // mask; they can move over arbitrary desktop colors.
                             let coverage =
                                 (c[0] as u32 * 5 + c[1] as u32 * 6 + c[2] as u32 * 5) / 16;
-                            p.copy_from_slice(&[
-                                s.ink.red(),
-                                s.ink.green(),
-                                s.ink.blue(),
-                                ((coverage * s.ink.alpha() as u32 + 127) / 255) as u8,
-                            ]);
-                            continue;
+                            let a = (coverage * s.ink.alpha() as u32 + 127) / 255;
+                            let alpha = a + (p[3] as u32 * (255 - a) + 127) / 255;
+                            p[..3].copy_from_slice(&ink);
+                            p[3] = alpha as u8;
+                        } else {
+                            for channel in 0..3 {
+                                p[channel] = if p[3] == 0 {
+                                    palette[channel][c[channel] as usize]
+                                } else {
+                                    blend(
+                                        ink[channel],
+                                        p[channel],
+                                        c[channel] as usize,
+                                        s.ink.alpha(),
+                                    )
+                                };
+                            }
+                            p[3] = 255;
                         }
-                        for channel in 0..3 {
-                            p[channel] = palette[channel][c[channel] as usize];
-                        }
-                        p[3] = 255;
                     }
                 }
             }
@@ -280,19 +390,23 @@ impl Engine {
 
 // Subpixel coverage is applied in the Windows text gamma space. Uncovered
 // pixels stay transparent so borders and rounded corners are untouched.
+fn blend(ink: u8, paper: u8, coverage: usize, alpha: u8) -> u8 {
+    use std::sync::LazyLock;
+    static LINEAR: LazyLock<[usize; 256]> = LazyLock::new(|| {
+        std::array::from_fn(|i| ((i as f64 / 255.).powf(1.2) * 65280.).round() as usize)
+    });
+    static ENCODE: LazyLock<[u8; 4081]> = LazyLock::new(|| {
+        std::array::from_fn(|i| ((i as f64 / 4080.).powf(1. / 1.2) * 255.).round() as u8)
+    });
+    let a = (coverage * alpha as usize + 127) / 255;
+    let v = (LINEAR[ink as usize] * a + LINEAR[paper as usize] * (255 - a)) / 255;
+    ENCODE[v >> 4]
+}
+
 fn blends(s: &TextSpec) -> [[u8; 256]; 3] {
-    let ink = s.ink.to_argb_u8();
-    let bg = s.paper.to_argb_u8();
-    let linear = |v: u8| ((v as f64 / 255.).powf(1.2) * 65280.).round() as usize;
-    std::array::from_fn(|i| {
-        let fg = linear([ink.red, ink.green, ink.blue][i]);
-        let base = linear([bg.red, bg.green, bg.blue][i]);
-        std::array::from_fn(|a| {
-            let a = (a * s.ink.alpha() as usize + 127) / 255;
-            let v = (fg * a + base * (255 - a)) / 255;
-            (((v >> 4) as f64 / 4080.).powf(1. / 1.2) * 255.).round() as u8
-        })
-    })
+    let ink = [s.ink.red(), s.ink.green(), s.ink.blue()];
+    let bg = [s.paper.red(), s.paper.green(), s.paper.blue()];
+    std::array::from_fn(|i| std::array::from_fn(|a| blend(ink[i], bg[i], a, s.ink.alpha())))
 }
 
 #[cfg(test)]

@@ -52,18 +52,21 @@ export component Label inherits Text {
     vertical-alignment: center;
 }
 export global ControlPaint {
-    pure callback fill(float,float,float,float,float,color,color) -> image;
+    pure callback fill(float,float,float,float,float,color,color,color,float,float) -> image;
     pure callback icon(string,int,color,color) -> image;
+    pure callback attachment(float,float,float,float,float,bool,bool,int) -> image;
 }
 export component RoundedFill inherits Rectangle {
     in property <color> fill;
     in property <color> paper;
     in property <length> radius: self.height/2;
+    in property <color> edge: transparent;
+    in property <length> inset: 0px;
     preferred-width: 0px; preferred-height: 0px;
     private property <float> left: self.absolute-position.x / 1phx;
     private property <float> top: self.absolute-position.y / 1phx;
     private property <image> shape: ControlPaint.fill(root.width / 1phx, root.height / 1phx,
-        left - round(left), top - round(top), radius / 1phx, paper, fill);
+        left - round(left), top - round(top), radius / 1phx, paper, fill, edge, 1px / 1phx, inset / 1phx);
     border-radius: radius;
     background: shape.width > 0 ? transparent : fill;
     if root.shape.width > 0: Image {
