@@ -47,3 +47,15 @@ python tools/chat_visual/compare.py test-results/chat-visual/qt/100-light/messag
 报告默认写到 `test-results/chat-visual/diff/report.json`，有像素变化的同尺寸图像会生成 `*.diff.png`。使用独立的 `--output` 目录可保留每轮结果。红色代表拒绝的像素。可选的 `--aa-delta 2` 只标黄两张图中均位于高对比边缘中间色、且各通道偏差不超过 2 的像素。这是启发式筛查，仍需检查黄色区域是否确为抗锯齿差异。`--pixels-only` 跳过坐标和元数据检查，仅用于定位问题。缺少候选端同名 JSON 时无法判定布局验收通过。
 
 重复采集原版只能验证样本稳定性。静态截图未验证真实模型头像、系统窗口边框、跨屏 DPI、焦点、键盘及输入法、拖放事件、动画时间、流式消息、网络或进程生命周期。这些项目需要单独测试。
+
+## 透明边缘诊断
+
+Windows 主进程、迷你进程和采集程序都通过 `chat-ui` 的安装函数绑定同一套绘制回调。纯色底上的中英文标签使用 DirectWrite，半透明底上的文字使用单通道覆盖率。缺少目标字体、复杂文字或不支持的尺寸会交回 Slint 绘制。窗口仍通过 Slint 负责事件分发、键盘选择和输入法。
+
+Slint 1.18.1 软件渲染器使用 8 位预乘通道。保存直通 RGBA 截图时，部分低透明度下的颜色无法表示。可对照原始基准和候选截图，单独核查这个量化步骤的影响。
+
+```powershell
+python tools/chat_visual/alpha_audit.py test-results/chat-visual/qt test-results/chat-visual/slint --scenes compact passive ephemeral --aa-delta 2 --output test-results/chat-visual/alpha
+```
+
+`alpha-audit.json` 给出原始颜色无法表示的像素数、在指定抗锯齿范围内仍必然被拒绝的像素下界，以及两套截图重新预乘后的差异。预乘会丢失信息。诊断数据仅供定位原因，验收始终以独立采集的原始 PNG、布局坐标和 `compare.py` 报告为准。
