@@ -1,16 +1,20 @@
 # 聊天窗口视觉回归
 
-在仓库根目录、已安装项目 Python 依赖的环境中执行。对照组使用原版聊天组件、仓库内的 Fluent 控件和 PySide6 6.10.2。若环境中的 PySide6 版本不同，先把指定版本安装到忽略目录中。已有匹配版本时可以省略安装步骤和 `--qt-path`。
+在仓库根目录执行。当前采集器只启动 Rust/Slint 示例，使用 Python 标准库调度。比较和透明度诊断依赖 NumPy 与 Pillow，测试另需 pytest。读取历史基准无需安装 Qt。
+
+## 采集 Slint 候选图
+
+在 Windows 上构建并运行 `chat-ui` 的采集示例。合成角色、对话、纯色附件和场景都由 `native/chat/crates/chat-ui/examples/capture.rs` 提供，中文文案在构建时嵌入。每种缩放和主题各启动一个独立的 Rust 进程，使用单独的临时工作目录和数据目录。示例使用 Winit 软件渲染器，将窗口置于屏幕外，直接采集客户区。
 
 ```powershell
-python -m pip install --only-binary=:all: --target test-results/chat-visual/pyside610 PySide6==6.10.2
-python tools/chat_visual/capture.py --qt-path test-results/chat-visual/pyside610
-python -m pytest -q tests/test_chat_visual.py
+cargo build --offline --locked --manifest-path native/chat/Cargo.toml -p chat-ui --example capture
+python tools/chat_visual/capture.py --slint native/chat/target/debug/examples/capture.exe
+python -m pytest -q tests/test_chat_visual.py tests/test_chat_alpha_audit.py
 ```
 
-采集过程无需网络。每种缩放和主题使用单独的临时工作目录和 Python 进程，替换配置、角色资源和历史记录，阻止 Python 网络连接及访问外部配置与历史文件。在 Windows 上用原生 Qt 平台隐藏绘制，检查中文字体、96 逻辑 DPI 和实际缩放。图片预览尺寸还依赖当前显示器的可用区域。跨机器复测时应保持显示器、字体和系统版本一致。
+采集过程无需网络。默认输出在 `test-results/chat-visual/slint/{100,125,150}-{light,dark}/`，每组 18 个场景，共 108 张 PNG 和同名 JSON。可用 `--output` 指定新目录，或追加 `--scales 100 --themes light` 单独重测。当前采集器会拒绝写入仓库的 `test-results/chat-visual/qt/` 历史基准目录。请勿提交本地采集物。
 
-默认输出在 `test-results/chat-visual/qt/{100,125,150}-{light,dark}/`。可用 `--output` 指定新的采集目录，用 `--scales 100 --themes light` 单独重测。每组 18 个场景，共 108 张 PNG 和同名 JSON。请勿提交本地采集物。
+候选 JSON 仅记录从 Slint 实例取得的物理坐标。图片预览使用 2560 × 1540 物理像素工作区作为固定输入。与其他工作区采集的原版预览对比时会报告尺寸差异。
 
 | 范围 | 场景名 |
 | --- | --- |
@@ -19,16 +23,21 @@ python -m pytest -q tests/test_chat_visual.py
 | 角色选择、历史、侧栏菜单、改名、临时背景、来源、图片 | `picker`、`history`、`sidebar-menu`、`rename`、`background`、`source`、`preview` |
 | 迷你输入、被动气泡、临时回复 | `compact`、`passive`、`ephemeral` |
 
-## 采集 Slint 候选图
+## 读取和重采历史基准
 
-在 Windows 上运行下列命令。采集程序仅加载合成数据、仓库内置文案和纯色附件，使用 Winit 软件渲染器。每个窗口置于屏幕外，直接采集客户区。图片预览使用 2560 × 1540 物理像素工作区作为固定输入。与其他工作区采集的原版预览对比时会报告尺寸差异。
+已有原版 PNG 和同名 JSON 时，直接将基准目录传给比较器。下文使用 `test-results/chat-visual/qt/`。缺少基准时，可从 Git 归档版本 `7eafc1e` 创建独立 worktree，在其中重采旧版窗口。以下命令在当前仓库根目录运行，旧版依赖、采集脚本和新基准都留在独立工作树中。
 
 ```powershell
-cargo build --offline --locked --manifest-path native/chat/Cargo.toml -p chat-ui --example capture
-python tools/chat_visual/capture.py --slint native/chat/target/debug/examples/capture.exe
+$archive = Join-Path $PWD '..\BANDORI-PET-REV-qt-7eafc1e'
+git worktree add --detach $archive 7eafc1e
+python -m venv "$archive\.venv"
+$oldPython = "$archive\.venv\Scripts\python.exe"
+& $oldPython -m pip install -r "$archive\requirements.txt" "PySide6==6.10.2" "PySide6-Fluent-Widgets==1.11.2"
+& $oldPython "$archive\tools\chat_visual\capture.py"
+python tools/chat_visual/compare.py "$archive\test-results\chat-visual\qt" test-results/chat-visual/slint --output test-results/chat-visual/archive-diff
 ```
 
-候选图默认输出到 `test-results/chat-visual/slint/`，可用相同的 `--themes`、`--scales` 和 `--output` 参数。候选 JSON 仅记录已从 Slint 实例取得的物理坐标，尚未导出的子控件会在严格比较中列为缺失。
+原版样本使用 Windows、96 逻辑 DPI、Segoe UI 和微软雅黑。重采时请保持操作系统、中文字体和显示器工作区一致，并核对 JSON 中的 `qt`、`fluent`、`font`、`dpi` 和 `size`。使用重采基准时，查看器和诊断命令也应指向同一工作树里的基准目录。
 
 ## 比较
 

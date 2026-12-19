@@ -2,7 +2,7 @@
 
 import json
 from pathlib import Path
-import sys
+import subprocess
 
 from PIL import Image
 import pytest
@@ -54,17 +54,21 @@ def scenes(tmp_path):
 
 
 def test_capture_matrix_uses_distinct_isolated_processes(monkeypatch, tmp_path):
+    binary = tmp_path / "capture.exe"
+    results = tmp_path / "test-results" / "chat-visual" / "slint"
     calls = []
 
     def record(command, *, cwd, env, check):
-        assert check and command[1:3] == ["-B", "-I"]
+        executable, output, theme = command
+        assert check and executable == str(binary)
         assert Path(cwd).is_dir() and cwd == env["BANDORI_PET_DATA_DIR"]
-        assert env["QT_FONT_DPI"] == "96"
-        calls.append((env["QT_SCALE_FACTOR"], command[command.index("--themes") + 1], cwd))
+        assert env["SLINT_BACKEND"] == "winit-software"
+        assert Path(output) == results / f"{round(float(env['SLINT_SCALE_FACTOR']) * 100)}-{theme}"
+        calls.append((env["SLINT_SCALE_FACTOR"], theme, cwd))
 
-    monkeypatch.setattr(sys, "argv", ["capture", "--output", str(tmp_path)])
+    monkeypatch.setattr(capture, "ROOT", tmp_path)
     monkeypatch.setattr(capture.subprocess, "run", record)
-    capture.main()
+    capture.main(["--slint", str(binary)])
     assert {item[:2] for item in calls} == {
         (str(scale), theme) for scale in (1.0, 1.25, 1.5) for theme in ("dark", "light")
     }
@@ -73,28 +77,56 @@ def test_capture_matrix_uses_distinct_isolated_processes(monkeypatch, tmp_path):
 
 
 def test_slint_matrix_coordinates_renderer_scale_and_theme(monkeypatch, tmp_path):
-    binary = tmp_path / "capture.exe"
+    monkeypatch.chdir(tmp_path)
+    binary = tmp_path / "bin" / "capture.exe"
     calls = []
 
     def record(command, *, cwd, env, check):
         assert check and command[0] == str(binary)
         assert Path(cwd).is_dir() and cwd == env["BANDORI_PET_DATA_DIR"]
         assert env["SLINT_BACKEND"] == "winit-software"
-        calls.append((Path(command[1]).name, command[2], env["SLINT_SCALE_FACTOR"]))
+        calls.append((Path(command[1]), command[2], env["SLINT_SCALE_FACTOR"]))
 
-    args = ["capture", "--slint", str(binary), "--themes", "dark", "--scales", "125"]
-    monkeypatch.setattr(sys, "argv", args)
     monkeypatch.setattr(capture.subprocess, "run", record)
-    capture.main()
-    assert calls == [("125-dark", "dark", "1.25")]
+    capture.main(["--slint", "bin/capture.exe", "--themes", "dark", "--scales", "125", "--output", "run"])
+    assert calls == [(tmp_path / "run" / "125-dark", "dark", "1.25")]
 
 
-def test_worker_rejects_external_data_and_network():
-    with pytest.raises(RuntimeError, match="Network access"):
-        capture.offline("socket.connect", ())
-    with pytest.raises(RuntimeError, match="outside the fixture"):
-        capture.offline("open", (Path.cwd().parent / "data.db-wal",))
-    capture.offline("open", (Path.cwd() / "config.json",))
+@pytest.mark.parametrize(
+    "args",
+    [
+        [],
+        ["--slint", "capture", "--worker"],
+        ["--slint", "capture", "--qt-path", "."],
+        ["--slint", "capture", "--scales", "0"],
+    ],
+)
+def test_only_slint_capture_is_available(monkeypatch, args):
+    monkeypatch.setattr(capture.subprocess, "run", lambda *a, **k: pytest.fail("unexpected capture"))
+    with pytest.raises(SystemExit, match="2"):
+        capture.main(args)
+
+
+def test_capture_protects_the_archived_baseline(monkeypatch, tmp_path):
+    monkeypatch.setattr(capture, "ROOT", tmp_path)
+    archive = tmp_path / "test-results" / "chat-visual" / "qt"
+    monkeypatch.setattr(capture.subprocess, "run", lambda *a, **k: pytest.fail("unexpected capture"))
+    with pytest.raises(SystemExit, match="2"):
+        capture.main(["--slint", "capture", "--output", str(archive)])
+    assert not archive.exists()
+
+
+def test_capture_failure_propagates_and_cleans_up(monkeypatch):
+    directories = []
+
+    def fail(command, *, cwd, env, check):
+        directories.append(Path(cwd))
+        raise subprocess.CalledProcessError(1, command)
+
+    monkeypatch.setattr(capture.subprocess, "run", fail)
+    with pytest.raises(subprocess.CalledProcessError):
+        capture.main(["--slint", "capture"])
+    assert len(directories) == 1 and not directories[0].exists()
 
 
 def test_identical_chat_passes_without_diff(scenes):
@@ -104,6 +136,19 @@ def test_identical_chat_passes_without_diff(scenes):
     assert report["pixels"] == 20 and report["changed"] == 0
     assert report["geometry_matched"] == report["geometry_checked"] == report["compared"] == 1
     assert not out.exists()
+
+
+def test_archived_metadata_and_internal_controls_remain_read_only(scenes):
+    expected, actual, out = scenes
+    metadata = expected.with_suffix(".json")
+    saved = json.loads(metadata.read_text(encoding="utf-8"))
+    saved.update(qt="6.10.2", fluent="1.11.2", backend="windows")
+    saved["controls"]["qt_scrollarea_viewport"] = [[0, 1, 5, 3]]
+    metadata.write_text(json.dumps(saved), encoding="utf-8")
+    originals = (expected.read_bytes(), metadata.read_bytes())
+    result = compare.compare(expected.parent, actual.parent, out)
+    assert result["failed"] == 0 and result["geometry_matched"] == 1
+    assert originals == (expected.read_bytes(), metadata.read_bytes())
 
 
 @pytest.mark.parametrize("change", ["missing", "shifted", "extra", "theme", "scale"])
