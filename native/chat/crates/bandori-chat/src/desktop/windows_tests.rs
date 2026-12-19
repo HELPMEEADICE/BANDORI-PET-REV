@@ -67,6 +67,34 @@ fn exercise(mut app: Desktop, first: Conversation, dir: &Path) -> Result {
     app.poll()?;
     ui.set_scroll_position(0.);
     let position = slint::LogicalPosition::new(320., 115.);
+    // A simple click must leave both the message and its background intact.
+    // Keep the composer (which legitimately loses its blinking caret) outside
+    // the compared rectangle.
+    let message_pixels = || {
+        let win = ui.window();
+        let frame = win.take_snapshot().expect("software snapshot");
+        let px = |n: f32| (n * win.scale_factor()).round() as usize;
+        let w = frame.width() as usize;
+        frame
+            .as_slice()
+            .chunks_exact(w)
+            .take(px(132.))
+            .skip(px(106.))
+            .flat_map(|row| row[px(303.)..px(361.)].iter().copied())
+            .collect::<Vec<_>>()
+    };
+    let before = message_pixels();
+    assert!(!before.is_empty());
+    let button = slint::platform::PointerEventButton::Left;
+    ui.window()
+        .dispatch_event(slint::platform::WindowEvent::PointerPressed { position, button });
+    ui.window()
+        .dispatch_event(slint::platform::WindowEvent::PointerReleased { position, button });
+    app.poll()?;
+    assert!(
+        before == message_pixels(),
+        "read-only click changed the rendered message"
+    );
     let button = slint::platform::PointerEventButton::Right;
     ui.window()
         .dispatch_event(slint::platform::WindowEvent::PointerPressed { position, button });
@@ -74,6 +102,8 @@ fn exercise(mut app: Desktop, first: Conversation, dir: &Path) -> Result {
         .dispatch_event(slint::platform::WindowEvent::PointerReleased { position, button });
     app.poll()?;
     assert!(matches!(app.dialog, Dialog::Message(0)));
+    assert_eq!(ui.get_popup_kind(), "message-menu");
+    assert!(app.popup.is_some());
     action(&mut app, "dismiss", 0, "")?;
     ui.set_draft("@记".into());
     action(&mut app, "draft", 0, "@记")?;

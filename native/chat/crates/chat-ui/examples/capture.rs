@@ -2,8 +2,8 @@
 //! accounts, models, user settings, chat history, IPC or network clients.
 use chat_ui::{
     slint::{
-        self, Color, ComponentHandle, Image, ModelRc, SharedPixelBuffer, SharedString, Timer,
-        VecModel,
+        self, Color, ComponentHandle, Image, Model, ModelRc, SharedPixelBuffer, SharedString,
+        Timer, VecModel,
     },
     ChatLine, ChatWindow, CompactWindow, LandmarkProbe, ListEntry, Palette, PopupSurface,
 };
@@ -31,6 +31,21 @@ const SCENES: &[(&str, &str)] = &[
     ("compact", "CompactAIWindow"),
     ("passive", "CompactAIWindow"),
     ("ephemeral", "CompactAIWindow"),
+];
+
+// Keep interaction probes independent of the fixed legacy comparison matrix.
+const INTERACTIONS: &[(&str, &str)] = &[
+    ("messages", "ChatWindow"),
+    ("sent-click", "ChatWindow"),
+    ("received-click", "ChatWindow"),
+    ("received-selection", "ChatWindow"),
+    ("sidebar-down", "ChatWindow"),
+    ("sidebar-arrived", "ChatWindow"),
+    ("sidebar-up", "ChatWindow"),
+    ("sidebar-returned", "ChatWindow"),
+    ("streaming", "ChatWindow"),
+    ("message-menu", "MessageContextMenu"),
+    ("sidebar-menu", "GroupChatContextMenu"),
 ];
 
 fn entries(items: Vec<ListEntry>) -> ModelRc<ListEntry> {
@@ -152,6 +167,10 @@ fn conversation(chat: &ChatWindow, name: &str) {
             ..Default::default()
         });
     }
+    if name == "streaming" {
+        lines[1].body = "".into();
+        lines[1].streaming = true;
+    }
     if reasoning {
         lines[1].reasoning = "时间和地点已经确定。".into();
         lines[1].sources = ModelRc::new(VecModel::from(vec!["1".into()]));
@@ -195,6 +214,18 @@ fn popup(surface: &PopupSurface, name: &str) {
                 entry("新对话", "", "", false),
                 entry(QUESTION, "04-03 14:05", "delete", true),
             ],
+        ),
+        "message-menu" => (
+            "",
+            "",
+            "",
+            ["复制", "编辑", "删除消息", "回退到这条前", "重新生成"]
+                .into_iter()
+                .map(|name| ListEntry {
+                    enabled: true,
+                    ..entry(name, "", "", false)
+                })
+                .collect(),
         ),
         "sidebar-menu" => (
             "群聊",
@@ -261,6 +292,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let dir = PathBuf::from(env::args_os().nth(1).expect("capture OUTPUT [dark]"));
     fs::create_dir_all(&dir)?;
     let dark = env::args().nth(2).as_deref() == Some("dark");
+    let scenes = if env::args().nth(3).as_deref() == Some("--interactions") {
+        INTERACTIONS
+    } else {
+        SCENES
+    };
     let text: Value = serde_json::from_str(include_str!("../../../../../lang/zh_CN.json"))?;
     let tr = move |key: SharedString| {
         text[format!("ChatWindow.{key}")]
@@ -315,7 +351,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let tick = stage.get();
             stage.set(tick + 1);
             let step = tick / 2;
-            let (scene, control) = SCENES[step];
+            let (scene, control) = scenes[step];
             let win = match control {
                 "ChatWindow" => chat.window(),
                 "CompactAIWindow" => mini.window(),
@@ -332,6 +368,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return;
             }
             if tick.is_multiple_of(2) {
+                if matches!(scene, "sidebar-down" | "sidebar-up") {
+                    // Measure a frame inside the 180ms slide rather than a
+                    // screenshot taken only after the indicator has arrived.
+                    let rows = chat.get_sidebar_items();
+                    let (old, new) = if scene == "sidebar-down" {
+                        (1, 5)
+                    } else {
+                        (5, 1)
+                    };
+                    Timer::single_shot(Duration::from_millis(100), move || {
+                        for (index, selected) in [(old, false), (new, true)] {
+                            let mut item = rows.row_data(index).unwrap();
+                            item.selected = selected;
+                            rows.set_row_data(index, item);
+                        }
+                    });
+                }
                 landmarks.borrow_mut().clear();
                 let probe = match control {
                     "ChatWindow" => chat.global::<LandmarkProbe>(),
@@ -340,6 +393,40 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 };
                 probe.set_revision(probe.get_revision() + 1);
                 return;
+            }
+            if matches!(
+                scene,
+                "sent-click" | "received-click" | "received-selection"
+            ) {
+                // Click the first line of each message, using the live layout.
+                // Repainting after focus must preserve the glyphs and the paper.
+                let mut boxes = landmarks
+                    .borrow()
+                    .iter()
+                    .filter_map(|(name, bounds)| (name == "FluentContextLabel").then_some(*bounds))
+                    .collect::<Vec<_>>();
+                boxes.sort_by(|a, b| a[1].total_cmp(&b[1]));
+                assert_eq!(boxes.len(), 2);
+                let [x, y, ..] = boxes[usize::from(scene != "sent-click")];
+                let position = slint::LogicalPosition::new(x + 16., y + 8.);
+                let button = slint::platform::PointerEventButton::Left;
+                win.dispatch_event(slint::platform::WindowEvent::PointerPressed {
+                    position,
+                    button,
+                });
+                let position = if scene == "received-selection" {
+                    let end = slint::LogicalPosition::new(x + 82., y + 8.);
+                    win.dispatch_event(slint::platform::WindowEvent::PointerMoved {
+                        position: end,
+                    });
+                    end
+                } else {
+                    position
+                };
+                win.dispatch_event(slint::platform::WindowEvent::PointerReleased {
+                    position,
+                    button,
+                });
             }
             let pixels = win.take_snapshot().expect("renderer snapshot unavailable");
             let (w, h) = (pixels.width(), pixels.height());
@@ -377,11 +464,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             )
             .unwrap();
             println!("{scene}: {w} x {h}");
-            let Some(&(next, kind)) = SCENES.get(step + 1) else {
+            let Some(&(next, kind)) = scenes.get(step + 1) else {
                 slint::quit_event_loop().unwrap();
                 return;
             };
             match kind {
+                "ChatWindow" if next.starts_with("sidebar-") => {}
                 "ChatWindow" => conversation(&chat, next),
                 "CompactAIWindow" => {
                     if control != kind {

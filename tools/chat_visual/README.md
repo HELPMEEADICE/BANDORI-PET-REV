@@ -57,6 +57,16 @@ python tools/chat_visual/compare.py test-results/chat-visual/qt/100-light/messag
 
 重复采集原版只能验证样本稳定性。静态截图未验证真实模型头像、系统窗口边框、跨屏 DPI、焦点、键盘及输入法、拖放事件、动画时间、流式消息、网络或进程生命周期。这些项目需要单独测试。
 
+## 消息与侧栏交互
+
+在 Windows 构建同一份采集程序后，可单独复查焦点、选区、接收状态、指示条和两个右键菜单。
+
+```powershell
+python tools/chat_visual/capture.py --slint native/chat/target/debug/examples/capture.exe --interactions
+```
+
+默认输出至 `test-results/chat-visual/interactions`。对每种缩放和主题，检查 `sent-click`、`received-click` 与 `messages` 的文字区域逐像素相同，`received-selection` 有选区高亮，`streaming` 的状态文字保持在一行。用 `sidebar-down` 和 `sidebar-up` 的实际粉条位置检查移动过程，`sidebar-arrived` 和 `sidebar-returned` 检查动画结束时的落点。中间帧受事件循环调度影响，坐标探针读取时动画可能还没开始，不能拿中间帧位置作固定基准。检查 `message-menu` 和 `sidebar-menu` 的图标、分组及文字。
+
 ## 透明边缘诊断
 
 Windows 主进程、迷你进程和采集程序都通过 `chat-ui` 的安装函数绑定同一套绘制回调。纯色底上的中英文标签使用 DirectWrite，半透明底上的文字使用单通道覆盖率。缺少目标字体、复杂文字或不支持的尺寸会交回 Slint 绘制。窗口仍通过 Slint 负责事件分发、键盘选择和输入法。

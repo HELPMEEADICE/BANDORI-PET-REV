@@ -76,6 +76,16 @@ def test_capture_matrix_uses_distinct_isolated_processes(monkeypatch, tmp_path):
     assert not any(Path(item[2]).exists() for item in calls)
 
 
+def test_interaction_capture_is_separate_from_the_baseline(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr(capture, "ROOT", tmp_path)
+    monkeypatch.setattr(capture.subprocess, "run", lambda command, **kwargs: calls.append(command))
+    exe = tmp_path / "capture.exe"
+    capture.main(["--slint", str(exe), "--themes", "dark", "--scales", "150", "--interactions"])
+    out = tmp_path / "test-results" / "chat-visual" / "interactions" / "150-dark"
+    assert calls == [[str(exe), str(out), "dark", "--interactions"]]
+
+
 def test_slint_matrix_coordinates_renderer_scale_and_theme(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     binary = tmp_path / "bin" / "capture.exe"
