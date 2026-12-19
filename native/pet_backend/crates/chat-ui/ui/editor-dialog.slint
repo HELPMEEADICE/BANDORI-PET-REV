@@ -9,14 +9,23 @@ component DialogButton inherits Rectangle {
     height: 32px;
     border-radius: 5px;
     border-width: 1px;
-    border-color: primary ? transparent : Palette.dark ? #333 : #e5e5e5;
+    border-color: primary ? (Palette.dark ? #ff83a8 : #ef0053) : Palette.dark ? #303030 : #e5e5e5;
     private property <color> fill-color: primary ? (Palette.dark ? #ff79a1 : Palette.accent)
         : Palette.dark ? #2d2d2d : #fbfbfb;
     background: hit.pressed ? fill-color.darker(10%) : hit.has-hover ?
         (primary || Palette.dark ? fill-color.brighter(6%) : fill-color.darker(3%)) : fill-color;
+    Rectangle {
+        x: root.border-radius; width: parent.width - 2 * self.x; height: 1px;
+        y: parent.height - 1px;
+        background: root.primary ? (Palette.dark ? #ff96b6 : #ab003b) : Palette.dark ? #303030 : #ccc;
+    }
+    if !root.primary && Palette.dark: Rectangle {
+        x: root.border-radius; width: parent.width - 2 * self.x; height: 1px; y: 0px; background: #353535;
+    }
     Label {
         text: root.caption; font-size: 14px; horizontal-alignment: center;
-        color: root.primary != Palette.dark ? white : black;
+        ink: root.primary != Palette.dark ? white : black;
+        paper: root.background;
         overflow: elide;
     }
     hit := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
@@ -59,13 +68,13 @@ export component EditorDialog inherits Rectangle {
         border-radius: 10px; border-width: 1px;
         Label {
             x: 25px; y: 25px; height: 19px; width: parent.width - 50px;
-            text: root.title; color: Palette.dark ? white : black;
+            text: root.title; ink: Palette.dark ? white : black; paper: box.background;
             font-size: 14px; font-weight: 600; overflow: elide;
         }
         description := Label {
             x: 25px; y: 56px; width: parent.width - 50px;
             height: max(root.multiline ? 38px : 19px, self.preferred-height);
-            text: root.hint; color: Palette.dark ? white : black; font-size: 14px;
+            text: root.hint; ink: Palette.dark ? white : black; paper: box.background; font-size: 14px;
             wrap: word-wrap; vertical-alignment: top;
         }
         editor := Rectangle {
@@ -74,12 +83,18 @@ export component EditorDialog inherits Rectangle {
             width: parent.width - 50px; height: parent.height - self.y - 106px;
             background: root.multiline ? Palette.input : Palette.dark ? #373737 : white;
             border-width: 1px; border-radius: root.multiline ? 8px : 5px;
-            border-color: root.multiline ? (field.has-focus ? Palette.accent : Palette.border)
-                : Palette.dark ? #444 : #f1f1f1;
+            // Initial select-all should accept typing without painting an active edit stroke.
+            private property <bool> engaged;
+            private property <bool> highlight: engaged && field.has-focus;
+            border-color: root.multiline ? (self.highlight ? Palette.accent : Palette.border)
+                : Palette.dark ? #494949 : #f2f2f2;
+            if !root.multiline && Palette.dark: Rectangle {
+                x: 4px; y: 0; width: parent.width - 8px; height: 1px; background: #424242;
+            }
             if !root.multiline: Rectangle {
-                x: 2px; width: parent.width - 4px; height: field.has-focus ? 2px : 1px;
+                x: 2px; width: parent.width - 4px; height: editor.highlight ? 2px : 1px;
                 y: parent.height - self.height; border-radius: 1px;
-                background: field.has-focus ? Palette.accent : #999;
+                background: editor.highlight ? Palette.accent : Palette.dark ? #a1a1a1 : #9b9b9b;
             }
             view := Flickable {
                 x: 13px; y: root.multiline ? 12px : 1px;
@@ -87,7 +102,7 @@ export component EditorDialog inherits Rectangle {
                 content-width: self.width; content-height: max(self.height, field.preferred-height);
                 if root.value == "" && root.multiline: Label {
                     x: 0px; y: 0px; width: view.width; height: view.height;
-                    text: root.placeholder; color: Palette.muted; font-size: 12px;
+                    text: root.placeholder; ink: Palette.muted; paper: Palette.input; font-size: 12px;
                     wrap: word-wrap; vertical-alignment: top;
                 }
                 field := TextInput {
@@ -96,11 +111,13 @@ export component EditorDialog inherits Rectangle {
                     font-size: root.multiline ? 12px : 14px;
                     single-line: !root.multiline; wrap: root.multiline ? word-wrap : no-wrap;
                     vertical-alignment: root.multiline ? top : center;
-                    selection-background-color: Palette.dark ? #ff79a1 : Palette.accent;
+                    selection-background-color: Palette.dark ? #ff79a1 : #ef0053;
                     selection-foreground-color: black;
                     page-height: view.height;
                     init => { self.focus(); if !root.multiline { self.select-all(); } }
+                    edited => { editor.engaged = true; }
                     key-pressed(e) => {
+                        editor.engaged = true;
                         if e.text == Key.Escape { root.dismissed(); return accept; }
                         if e.text == Key.Return && !root.multiline { root.submitted(); return accept; }
                         return reject;
