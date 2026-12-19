@@ -1,6 +1,15 @@
 use super::*;
 use std::sync::mpsc::TryRecvError;
 
+fn local_submission(
+    draft: &Draft,
+    from_editor: bool,
+    text: &str,
+    files: &[serde_json::Value],
+) -> bool {
+    from_editor && text == draft.body.trim() && files == draft.attachments
+}
+
 impl Desktop {
     pub(super) fn idle(&self) -> Result {
         if self.reply.is_some() {
@@ -122,7 +131,14 @@ impl Desktop {
         if text.is_empty() && files.is_empty() {
             return Ok(());
         }
-        let job = self.desktop_service().send(&self.active, text, files);
+        // Only a draft submitted here by the user can expose local computer tools.
+        // Re-check after plugins have had a chance to change the outgoing payload.
+        let service = self.desktop_service();
+        let job = if local_submission(&draft, from_editor, &text, &files) {
+            service.send_local(&self.active, text, files)
+        } else {
+            service.send(&self.active, text, files)
+        };
         self.start(job, from_editor.then_some(draft), false);
         Ok(())
     }
@@ -323,4 +339,23 @@ impl Desktop {
         }
         Ok(())
     }
+}
+
+#[test]
+fn local_tools_require_unmodified_editor_input() {
+    let draft = Draft {
+        body: " local request ".into(),
+        attachments: vec![json!({"name":"a"})],
+    };
+    let files = &draft.attachments;
+    assert!(local_submission(&draft, true, "local request", files));
+    assert!(!local_submission(&draft, false, "local request", files));
+    assert!(!local_submission(&draft, true, "plugin request", files));
+    assert!(!local_submission(&draft, true, "local request", &[]));
+    assert!(!local_submission(
+        &draft,
+        true,
+        "local request",
+        &[json!({"name":"b"})]
+    ));
 }

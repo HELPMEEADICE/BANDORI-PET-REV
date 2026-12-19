@@ -649,10 +649,13 @@ dependencies = [
 name = "chat-services"
 version = "0.1.0"
 dependencies = [
+ "arboard",
  "base64 0.22.1",
  "chrono",
+ "core-graphics",
  "encoding_rs",
  "futures-util",
+ "image",
  "libloading",
  "mime_guess",
  "pet-audio",
@@ -667,6 +670,8 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-tungstenite",
+ "windows",
+ "x11rb",
 ]
 
 [[package]]
@@ -678,6 +683,7 @@ dependencies = [
  "serde_json",
  "slint",
  "slint-build",
+ "windows",
 ]
 
 [[package]]
