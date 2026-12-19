@@ -1,4 +1,5 @@
 import { Marker } from "landmark.slint";
+import { Label } from "common.slint";
 
 // Manual input, passive screen reply and ephemeral reply are distinct presentations.
 export component CompactWindow inherits Window {
@@ -19,10 +20,8 @@ export component CompactWindow inherits Window {
     out property <length> target-height: output-height + (root.speech ? 54px : 20px) + (root.passive ? 0px : 7px + input-height);
     private property <length> font-size: speech ? max(16px, text-size) : text-size;
     private property <length> input-height: max(root.font-size + 24px, min(48px, round(root.width / 1px * 0.12) * 1px));
-    private property <length> radius: clamp(floor(root.width / 28px) * 1px, 10px, 13px);
-    private property <bool> light-accent: accent.red * 299 + accent.green * 587 + accent.blue * 114 > 170000;
-    private property <color> subtle: light-accent ? #ffffff56 : #ffffff2c;
     private property <length> output-height: clamp(answer == "" ? input-height : measure.preferred-height + (speech ? 18px : 26px), speech ? 40px : 42px, 240px);
+    pure callback paint-surface(int,int,float,bool,bool,float,color,float,float,float,bool,bool,bool,bool) -> image;
     callback action(string,string);
     public function focus-editor() { input.focus(); }
     title: name; default-font-family: "Segoe UI"; no-frame: true; always-on-top: true;
@@ -32,48 +31,31 @@ export component CompactWindow inherits Window {
     Rectangle {
         opacity: root.fade;
         animate opacity { duration: 150ms; }
-        if !root.speech: Rectangle {
-            x: 4px; y: 7px; width: parent.width - 8px; height: parent.height - 8px;
-            border-radius: 16px; background: root.alpha > 0.45 ? #00000037 : #00000026;
-        }
-        if !root.speech : Rectangle {
-            x: 4px; y: 4px; width: parent.width - 8px; height: parent.height - 8px;
-            border-radius: 16px;
-            background: root.accent.transparentize(1 - clamp(root.alpha + 0.2196,0.361,0.886));
-            border-color: root.accent.transparentize(1 - clamp(root.alpha + 0.282,0.337,0.855)); border-width: 1px;
-        }
-        if root.speech: Rectangle {
-            for shadow in [true, false]: Path {
-                x: -0.9px; y: shadow ? 2.1px : -0.9px;
-                width: root.width + 1.8px; height: root.height + 1.8px; viewbox-width: root.width/1px; viewbox-height: root.height/1px;
-                property <float> bottom: root.height/1px - 23;
-                property <float> right: root.width/1px - 6;
-                property <float> tip: clamp(root.tail / 1px, 52, self.right - 46);
-                stroke: shadow ? transparent : #24242a; stroke-width: 1.8px; fill: shadow ? #00000018 : white;
-                MoveTo { x: 34; y: 7; }
-                CubicTo { control-1-x: 6 + root.width/1px * 0.35; control-1-y: 3; control-2-x: parent.right - 28; control-2-y: 5; x: parent.right - 8; y: 24.6; }
-                CubicTo { control-1-x: parent.right + 1; control-1-y: 33; control-2-x: parent.right + 1; control-2-y: parent.bottom - 16.8; x: parent.right - 9; y: parent.bottom - 8; }
-                CubicTo { control-1-x: parent.right - 18; control-1-y: parent.bottom + 1; control-2-x: parent.tip + 26; control-2-y: parent.bottom + 1; x: parent.tip + 14; y: parent.bottom; }
-                LineTo { x: parent.tip; y: parent.bottom + 17; }
-                LineTo { x: parent.tip - 11; y: parent.bottom - 1; }
-                CubicTo { control-1-x: 34; control-1-y: parent.bottom + 3; control-2-x: 5; control-2-y: parent.bottom - 3; x: 6; y: 33; }
-                CubicTo { control-1-x: 6; control-1-y: 13; control-2-x: 14; control-2-y: 8; x: 34; y: 7; }
-                Close {}
-            }
+        Image {
+            x: 0px; y: 0px; preferred-width: 0px; preferred-height: 0px;
+            width: parent.width; height: parent.height;
+            image-fit: fill; image-rendering: pixelated;
+            source: root.paint-surface(round(self.width / 1phx), round(self.height / 1phx), 1px / 1phx,
+                root.speech, root.passive, root.tail / 1px, root.accent, root.alpha,
+                root.output-height / 1px, root.input-height / 1px, words.has-focus,
+                hit.has-hover, hit.pressed, root.busy);
         }
         TouchArea { pointer-event(e) => { if e.kind == PointerEventKind.down && !root.passive { root.action("drag",""); } } }
         output := Rectangle {
             Marker { name: "compactOutput"; }
             x: root.speech ? 22px : 10px; y: root.speech ? 18px : 10px;
             width: parent.width - self.x * 2; height: root.output-height; clip: true;
-            background: root.speech ? transparent : root.light-accent ? #ffffff2a : #00000022;
-            border-width: root.speech ? 0px : 1px; border-color: root.subtle; border-radius: root.radius;
             Flickable {
                 x: root.speech ? 0px : 15px; y: root.speech ? 0px : 13px; width: parent.width - 2*self.x; height: parent.height - self.y;
                 content-height: max(self.height, words.preferred-height); content-width: self.width;
                 changed content-height => { self.content-y = min(0px, self.height - self.content-height); }
+                if root.speech && !words.has-focus: Label {
+                    x: 0px; y: 0px; width: parent.width; height: words.height;
+                    text: root.answer; paper: white; ink: #24242a;
+                    font-size: root.font-size; horizontal-alignment: left; vertical-alignment: top; wrap: word-wrap;
+                }
                 words := TextInput {
-                    color: root.speech ? #24242a : root.ink; font-size: root.font-size;
+                    color: root.speech ? (self.has-focus ? #24242a : transparent) : root.ink; font-size: root.font-size;
                     text: root.answer; read-only: true; single-line: false; wrap: word-wrap;
                     y: 0px; height: self.preferred-height;
                 }
@@ -84,15 +66,15 @@ export component CompactWindow inherits Window {
             visible: !root.passive;
             Marker { name: "compactComposer"; active: !root.passive; }
             x: output.x; y: output.y + output.height + 7px; width: output.width; height: root.input-height;
-            border-width: 1px; border-radius: root.radius; border-color: root.speech ? #d9dde3 : root.subtle;
-            background: root.speech ? #f4f5f7 : root.light-accent ? #ffffff38 : #00000029;
             Rectangle {
                 x: 10px; y: 5px; width: send.x - self.x - 6px; height: max(26px, parent.height - 8px);
                 Marker { name: "compactInput"; active: !root.passive; }
-                if root.draft == "": Text {
+                if root.draft == "": Label {
                     x: 6px; y: 8px; width: parent.width - 12px; height: parent.height - 8px;
                     text: root.placeholder; font-size: root.font-size;
-                    color: root.speech ? #808591 : root.ink.transparentize(25%); vertical-alignment: top; overflow: elide;
+                    ink: root.speech ? #8c8c90 : root.ink.transparentize(50%);
+                    paper: root.speech ? #f4f5f7 : transparent;
+                    horizontal-alignment: left; vertical-alignment: top; overflow: elide;
                 }
                 input := TextInput {
                     x: 6px; y: 8px; width: parent.width - 12px; height: parent.height - 8px;
@@ -108,22 +90,6 @@ export component CompactWindow inherits Window {
             send := Rectangle {
                 Marker { name: "compactSendButton"; active: !root.passive; }
                 x: parent.width - self.width - 5px; y: 5px; width: max(28px, parent.height - 8px); height: self.width;
-                property <color> ink: root.speech || !root.light-accent ? white : #24121a;
-                Rectangle {
-                    x: 1px; y: 1px; width: parent.width - 2px; height: self.width; border-radius: self.width / 2;
-                    background: root.speech ? (hit.pressed ? #202329 : hit.has-hover ? #505660 : #30343b)
-                        : hit.pressed ? root.accent.darker(14%) : hit.has-hover ? root.accent : root.accent.transparentize(7.45%);
-                }
-                if !root.busy: Path {
-                    x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
-                    width: 12px; height: 16px; viewbox-width: 10; viewbox-height: 14;
-                    stroke: parent.ink; stroke-width: 2px; stroke-line-cap: round;
-                    commands: "M5 13V1M1 6L5 1L9 6";
-                }
-                if root.busy: Rectangle {
-                    x: (parent.width - 10px) / 2; y: (parent.height - 10px) / 2;
-                    width: 10px; height: 10px; background: parent.ink;
-                }
                 hit := TouchArea { mouse-cursor: pointer; clicked => { root.action(root.busy ? "stop" : "send",root.draft); } }
             }
         }

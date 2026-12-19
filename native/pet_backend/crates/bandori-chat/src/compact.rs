@@ -293,6 +293,7 @@ impl Bubble {
             return Err("invalid compact character".into());
         }
         let ui = CompactWindow::new().map_err(|e| e.to_string())?;
+        chat_ui::install_compact(&ui);
         let send = {
             let tx = tx.clone();
             let key = character.clone();
