@@ -113,11 +113,23 @@ export component Sidebar inherits Rectangle {
             radius: 8px; fill: parent.tint; paper: root.tint;
             edge: Palette.dark ? #242a37 : #e6ebf3;
         }
+        // Place the cross on the centre of a device pixel, with the caption's
+        // optical centre on the same scanline even at fractional DPI.
+        property <length> label-width: min(caption.preferred-width, self.width - 40px);
+        property <length> group-start: (self.width - self.label-width - 22px) / 2;
         Image {
-            x: 15px; y: 10px; width: 16px; height: 16px;
-            source: ControlPaint.icon("add",round(16px / 1phx), Palette.icon, parent.tint);
+            width: (2 * ceil(8px / 1phx) - 1) * 1phx; height: self.width;
+            x: parent.group-start + (16px - self.width) / 2;
+            y: floor((parent.absolute-position.y + parent.height / 2) / 1phx) * 1phx
+               - parent.absolute-position.y - (self.height - 1phx) / 2;
+            source: ControlPaint.icon("add",round(self.width / 1phx), Palette.icon, parent.tint);
+            image-rendering: pixelated;
         }
-        caption := Label { x: 33px; width: parent.width - 38px; text: root.new-chat; paper: parent.tint; font-weight: 700; overflow: elide; }
+        caption := Label {
+            x: parent.group-start + 22px; width: parent.label-width;
+            y: (parent.height - self.height) / 2 - 1phx;
+            text: root.new-chat; paper: parent.tint; font-weight: 700; overflow: elide;
+        }
         create := TouchArea { mouse-cursor: pointer; clicked => { root.action("picker", 0); } }
     }
 }
