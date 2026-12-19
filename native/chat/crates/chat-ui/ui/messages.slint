@@ -4,6 +4,7 @@ import { MessagePanel } from "panel.slint";
 export component Bubble inherits Rectangle {
     in property <ChatLine> line;
     in property <string> thinking;
+    in property <string> receiving;
     callback action(string,int);
     callback edit(string);
     property <bool> expanded: root.line.reasoning-open;
@@ -28,10 +29,17 @@ export component Bubble inherits Rectangle {
         ink: Palette.muted; paper: Palette.base; font-size: 11px;
     }
     measure := Text { visible: false; font-size: 13px; text: root.line.body; }
+    // Reserve the longest animation frame before the first token arrives.
+    // The status has its own baseline and never participates in text selection.
+    status-size := Text {
+        visible: false; font-size: 11px;
+        text: root.line.streaming ? root.receiving + "..." : "";
+    }
     card := Rectangle {
         Marker { name: "RoundedPanel"; }
         x: root.line.mine ? root.width - self.width - 48px : 48px; y: 26px;
         width: min(max(80px, root.width - 108px), max(36px, ceil(measure.preferred-width/1px)*1px + 24px,
+            root.line.streaming ? ceil(status-size.preferred-width / 1px) * 1px + 28px : 0px,
             root.line.editing ? 312px : root.line.reasoning != "" ? 110px : 0px,
             root.line.files.length > 0 ? 224px : 0px, root.line.sources.length > 0 ? 120px : 0px));
         height: contents.preferred-height + 18px;
@@ -43,7 +51,7 @@ export component Bubble inherits Rectangle {
             top-left: root.line.mine ? 18px : 6px; top-right: root.line.mine ? 6px : 18px;
         }
         TouchArea {
-            enabled: !root.line.editing;
+            enabled: !root.line.editing && !root.line.streaming;
             pointer-event(e) => { if e.button == PointerEventButton.right && e.kind == PointerEventKind.down { root.action("message-menu",0); } }
         }
         contents := VerticalLayout {
@@ -141,22 +149,35 @@ export component Bubble inherits Rectangle {
                     button := TouchArea { mouse-cursor: pointer; clicked => { if ok { root.edit(editor.text); } else { root.action("edit-cancel",0); } } }
                 }
             }
-            if !root.line.editing && (root.line.body != "" || root.line.streaming): Rectangle {
+            if !root.line.editing && root.line.body != "": Rectangle {
                 Marker { name: "FluentContextLabel"; }
                 // Qt rounds each line before adding the two-pixel label margin.
                 property <length> line-height: 1phx < 1px ? 18px : 17px;
                 height: max(body.preferred-height, max(1,round(body.preferred-height / 17.5px)) * self.line-height + 2px);
-                if !body.has-focus: Label {
+                // Keep one text renderer for the entire lifetime of a read-only
+                // message. The transparent input provides hit testing and copy.
+                Label {
                     x: 0; y: 0; width: parent.width; height: parent.height;
                     text: body.text; font-size: 13px; wrap: word-wrap; vertical-alignment: top;
                     paper: panel.fill; ink: Palette.dark ? #f7f7fb : #1f2328;
                 }
                 body := TextInput {
-                    text: root.line.body == "" && root.line.streaming ? "•••" : root.line.body;
-                    color: self.has-focus ? (Palette.dark ? #f7f7fb : #1f2328) : transparent;
+                    text: root.line.body;
                     read-only: true; single-line: false; wrap: word-wrap;
-                    font-size: 13px; vertical-alignment: top; selection-background-color: #6264a7;
+                    font-size: 13px; vertical-alignment: top;
+                    color: transparent; text-cursor-width: 0px;
+                    selection-foreground-color: transparent;
+                    selection-background-color: Palette.dark ? #8b94f566 : #6264a74d;
                 }
+            }
+            if root.line.streaming && !root.line.editing: Label {
+                Marker { name: "StreamingStatus"; }
+                property <int> step: 0;
+                height: max(16px, self.preferred-height); font-size: 11px;
+                wrap: no-wrap; overflow: clip;
+                text: root.receiving + (step == 1 ? "." : step == 2 ? ".." : step == 3 ? "..." : "");
+                paper: panel.fill; ink: Palette.accent;
+                Timer { interval: 420ms; running: true; triggered => { parent.step = Math.mod(parent.step + 1, 4); } }
             }
             if root.line.sources.length > 0 : Rectangle {
                 height: 24px;
