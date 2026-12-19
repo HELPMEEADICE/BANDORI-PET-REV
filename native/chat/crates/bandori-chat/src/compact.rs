@@ -869,7 +869,13 @@ impl Bubble {
                     break;
                 }
                 Err(TryRecvError::Empty) => break,
-                _ => {}
+                // A streamed reply may resume after a temporary queue drain.
+                Ok(
+                    VoiceEvent::Playing
+                    | VoiceEvent::PlaybackIdle
+                    | VoiceEvent::Recording
+                    | VoiceEvent::Transcribed(_),
+                ) => {}
             }
         }
         if self.voice.is_none() {

@@ -25,10 +25,31 @@ pub enum VoiceEvent {
     Recording,
     Transcribed(String),
     Playing,
-    Mouth { level: f32, open: f32, form: f32 },
+    /// The device queue drained. A streaming request can still resume.
+    PlaybackIdle,
+    Mouth {
+        level: f32,
+        open: f32,
+        form: f32,
+    },
     Done,
     Cancelled,
     Error(String),
+}
+
+/// Both enqueue and the sampling timer run on the same worker thread. Report
+/// transitions only, including silent samples and gaps between network packets.
+fn playback_notifier(tx: &Sender<VoiceEvent>) -> impl Fn(bool) + '_ {
+    let playing = std::cell::Cell::new(false);
+    move |active| {
+        if playing.replace(active) != active {
+            let _ = tx.send(if active {
+                VoiceEvent::Playing
+            } else {
+                VoiceEvent::PlaybackIdle
+            });
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -433,12 +454,14 @@ impl ChatService {
         // Keep device work and lip-sync sampling on the worker thread. The
         // interval also advances while HTTP/WS waits for the next packet.
         let player = std::cell::RefCell::new(DevicePlayback::default());
+        let set_playing = playback_notifier(tx);
         let mut ticks = tokio::time::interval(Duration::from_millis(33));
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let sample = || -> Result<()> {
             let player = player.borrow();
             if player.layout().is_some() {
                 let (level, pose, _) = player.tick()?;
+                set_playing(!player.is_idle());
                 let _ = tx.send(VoiceEvent::Mouth {
                     level,
                     open: pose.open,
@@ -450,7 +473,6 @@ impl ChatService {
         let mut lip_text = String::new();
         let language = field(cfg, "tts_language", "Chinese");
         let assets = &self.inner.assets;
-        let mut started = false;
         let task = deliver(assets, cfg, character, source, |packet, text| {
             let mut player = player.borrow_mut();
             if player
@@ -474,10 +496,8 @@ impl ChatService {
             };
             let device = portaudio(assets)?;
             // SAFETY: PortAudio remains initialized until the process exits.
-            unsafe { player.enqueue(packet, lip_sync, Some(device))? };
-            if !started {
-                let _ = tx.send(VoiceEvent::Playing);
-                started = true;
+            if unsafe { player.enqueue(packet, lip_sync, Some(device))? } {
+                set_playing(true);
             }
             Ok(())
         });
@@ -492,6 +512,8 @@ impl ChatService {
             ticks.tick().await;
             sample()?;
         }
+        // A short final packet can drain before the next timer tick.
+        set_playing(false);
         Ok(())
     }
 }
@@ -816,6 +838,32 @@ fn read_packets(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn silent_playback_reports_each_drain_and_resume_once() {
+        use pet_audio::{Playback, SampleFormat};
+        let (tx, rx) = mpsc::channel();
+        let set_playing = playback_notifier(&tx);
+        let mut queue = Playback::default();
+        set_playing(!queue.is_idle());
+        assert!(rx.try_recv().is_err());
+        for _ in 0..2 {
+            let queued = queue
+                .enqueue(&[0; 4], SampleFormat::Pcm16Le, 24000, 1, None)
+                .unwrap();
+            assert!(queued);
+            set_playing(queued);
+            assert_eq!(queue.tick().0, 0.);
+            set_playing(!queue.is_idle());
+            assert!(matches!(rx.try_recv(), Ok(VoiceEvent::Playing)));
+            assert!(rx.try_recv().is_err());
+            queue.render(&mut [0; 8], 1).unwrap();
+            set_playing(!queue.is_idle());
+            set_playing(false);
+            assert!(matches!(rx.try_recv(), Ok(VoiceEvent::PlaybackIdle)));
+            assert!(rx.try_recv().is_err());
+        }
+    }
 
     #[test]
     fn asr_paths_and_speech_cleanup() {
