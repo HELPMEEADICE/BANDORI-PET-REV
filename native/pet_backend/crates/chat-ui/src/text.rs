@@ -3,7 +3,7 @@
 use crate::{TextPaint, TextSpec};
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 use std::{cell::RefCell, collections::HashMap, mem::ManuallyDrop};
-use windows::core::Interface;
+use windows::core::PCWSTR;
 use windows::{
     core::{w, BOOL},
     Win32::Graphics::DirectWrite::*,
@@ -21,6 +21,7 @@ pub fn install(paint: TextPaint<'_>) {
 
 struct Engine {
     factory: IDWriteFactory,
+    analyzer: IDWriteTextAnalyzer,
     families: [IDWriteFontFamily; 2],
     masks: RefCell<MaskCache>,
 }
@@ -50,42 +51,119 @@ struct Mask {
 
 #[derive(Clone, Copy)]
 struct Glyph {
+    code: u16,
     break_after: bool,
     index: u16,
     family: usize,
     width: f32,
 }
 
-// The Latin font has pair adjustments even at small UI sizes. At 96 DPI
-// Windows snaps each advance; scaled layouts retain 26.6 fixed-point widths.
-fn kern(face: &IDWriteFontFace1, glyphs: &mut [Glyph], size: f32, classic: bool) {
+// GetKerningPairAdjustments only reads legacy pair data. The same Segoe UI
+// face can have different GPOS adjustments, so use the OpenType analyzer.
+// Retain integer hinting at 96 DPI and 26.6 fixed point at other scales.
+fn kern(
+    analyzer: &IDWriteTextAnalyzer,
+    face: &IDWriteFontFace,
+    run: &mut [Glyph],
+    size: f32,
+    classic: bool,
+) -> Option<()> {
+    let n = run.len();
+    let length = n as u32;
+    let text = run.iter().map(|g| g.code).collect::<Vec<_>>();
+    let mut clusters = vec![0u16; n];
+    let mut properties = vec![DWRITE_SHAPING_TEXT_PROPERTIES::default(); n];
+    let mut indices = vec![0u16; n];
+    let mut glyphs = vec![DWRITE_SHAPING_GLYPH_PROPERTIES::default(); n];
+    let mut count = 0;
+    let mut widths = vec![0f32; n];
+    let mut offsets = vec![DWRITE_GLYPH_OFFSET::default(); n];
+    let mut design = vec![DWRITE_GLYPH_METRICS::default(); n];
     let mut metrics = DWRITE_FONT_METRICS::default();
+    let script = DWRITE_SCRIPT_ANALYSIS::default();
+    let locale = w!("en-US");
+    let mut feature = DWRITE_FONT_FEATURE {
+        nameTag: DWRITE_FONT_FEATURE_TAG_KERNING,
+        parameter: 1,
+    };
+    let features = DWRITE_TYPOGRAPHIC_FEATURES {
+        features: &mut feature,
+        featureCount: 1,
+    };
+    let ptr = std::ptr::from_ref(&features);
+    // SAFETY: the Latin subset uses one UTF-16 unit per character. The
+    // reported capacity of each output buffer is n. All buffers, the
+    // feature array and the COM objects live until both calls return.
     unsafe {
-        IDWriteFontFace::GetMetrics(face, &mut metrics);
-    }
-    let units = size / metrics.designUnitsPerEm as f32;
-    let precision = if classic { 1. } else { 64. };
-    for run in glyphs.chunk_by_mut(|a, b| a.family == b.family) {
-        if run[0].family != 0 || run.len() < 2 {
-            continue;
-        }
-        let indices = run.iter().map(|g| g.index).collect::<Vec<_>>();
-        let mut shifts = vec![0i32; indices.len()];
-        // SAFETY: both buffers have exactly run.len() elements, bounded by
-        // the input byte limit. The font remains alive throughout the call.
-        let result = unsafe {
-            face.GetKerningPairAdjustments(
-                indices.len() as u32,
-                indices.as_ptr(),
-                shifts.as_mut_ptr(),
+        face.GetMetrics(&mut metrics);
+        analyzer
+            .GetGlyphs(
+                PCWSTR(text.as_ptr()),
+                length,
+                face,
+                false,
+                false,
+                &script,
+                locale,
+                None,
+                Some(&ptr),
+                Some(&length),
+                1,
+                length,
+                clusters.as_mut_ptr(),
+                properties.as_mut_ptr(),
+                indices.as_mut_ptr(),
+                glyphs.as_mut_ptr(),
+                &mut count,
             )
-        };
-        if result.is_ok() {
-            for (glyph, shift) in run.iter_mut().zip(shifts) {
-                glyph.width += (shift as f32 * units * precision).round() / precision;
-            }
+            .ok()?;
+        if count != length || indices.iter().zip(run.iter()).any(|(&id, g)| id != g.index) {
+            // Defer ligatures and nontrivial clusters to Slint's shaping engine.
+            return None;
         }
+        analyzer
+            .GetGlyphPlacements(
+                PCWSTR(text.as_ptr()),
+                clusters.as_ptr(),
+                properties.as_mut_ptr(),
+                length,
+                indices.as_ptr(),
+                glyphs.as_ptr(),
+                length,
+                face,
+                size,
+                false,
+                false,
+                &script,
+                locale,
+                Some(&ptr),
+                Some(&length),
+                1,
+                widths.as_mut_ptr(),
+                offsets.as_mut_ptr(),
+            )
+            .ok()?;
+        face.GetDesignGlyphMetrics(indices.as_ptr(), length, design.as_mut_ptr(), false)
+            .ok()?;
     }
+    let unit = size / metrics.designUnitsPerEm as f32;
+    let precision = if classic { 1. } else { 64. };
+    for ((g, width), data) in run.iter_mut().zip(widths).zip(design) {
+        let shift = width - unit * data.advanceWidth as f32;
+        g.width += (shift * precision).round() / precision;
+    }
+    Some(())
+}
+
+// Carry into the next pixel at the last 26.6 position. Quantize the
+// origin before reducing to six horizontal coverage phases, including
+// negative offsets for a label that starts between two device pixels.
+fn glyph_origin(x: f32, classic: bool) -> (i32, u8) {
+    if classic {
+        return (x.round() as i32, 0);
+    }
+    let fixed = (x * 64.).floor() as i32 + 1;
+    (fixed.div_euclid(64), (fixed.rem_euclid(64) * 6 / 64) as u8)
 }
 
 impl Engine {
@@ -109,6 +187,7 @@ impl Engine {
                 collection.GetFontFamily(index).ok()
             };
             Some(Self {
+                analyzer: factory.CreateTextAnalyzer().ok()?,
                 factory,
                 masks: RefCell::default(),
                 families: [family(w!("Segoe UI"))?, family(w!("Microsoft YaHei UI"))?],
@@ -216,6 +295,7 @@ impl Engine {
             }
             let advance = m.advanceWidth as f32 * s.size / fm.designUnitsPerEm as f32;
             Some(Glyph {
+                code: ch as u16,
                 index,
                 family,
                 break_after: family == 1 || matches!(ch, ' ' | '/' | '-'),
@@ -232,8 +312,10 @@ impl Engine {
             let mut row = Vec::new();
             let mut width = 0.;
             let mut glyphs = line.chars().map(glyph).collect::<Option<Vec<_>>>()?;
-            if let Ok(face) = fonts[0].cast::<IDWriteFontFace1>() {
-                kern(&face, &mut glyphs, s.size, s.scale == 1.);
+            for run in glyphs.chunk_by_mut(|a, b| a.family == b.family) {
+                if run[0].family == 0 && run.len() > 1 {
+                    kern(&self.analyzer, &fonts[0], run, s.size, s.scale == 1.)?;
+                }
             }
             for (ch, g) in line.chars().zip(glyphs) {
                 if width + g.width > available {
@@ -311,14 +393,7 @@ impl Engine {
                 // Six phases per pixel. Composite neighbouring glyphs separately:
                 // at a shared edge the next stroke covers the previous one.
                 let origin = x * s.scale + s.dx;
-                let (left, phase) = if s.scale == 1. {
-                    (origin.round() as i32, 0)
-                } else {
-                    (
-                        origin.floor() as i32,
-                        ((origin - origin.floor()) * 6.).floor() as u8,
-                    )
-                };
+                let (left, phase) = glyph_origin(origin, s.scale == 1.);
                 x += g.width;
                 let key = MaskKey {
                     family: g.family,
@@ -425,6 +500,22 @@ mod tests {
             paper: Color::from_rgb_u8(255, 240, 245),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn subpixel_coverage_transitions_include_the_next_origin() {
+        let mut previous = (-1, 0);
+        let steps = (0..64)
+            .filter(|n| {
+                let phase = glyph_origin(*n as f32 / 64., false);
+                let changed = previous != phase;
+                previous = phase;
+                changed
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(steps, [0, 10, 21, 31, 42, 53, 63]);
+        assert_eq!(glyph_origin(-0.25, false), (-1, 4));
+        assert_eq!(glyph_origin(-1. / 64., false), (0, 0));
     }
 
     #[test]
