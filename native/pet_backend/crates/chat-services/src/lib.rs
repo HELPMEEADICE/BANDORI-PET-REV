@@ -28,6 +28,7 @@ pub type Result<T> = std::result::Result<T, String>;
 #[derive(Clone)]
 pub struct ChatService {
     inner: Arc<Inner>,
+    plugins: Option<Arc<tools::PluginTools>>,
 }
 
 struct Inner {

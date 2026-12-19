@@ -947,3 +947,127 @@ fn only_local_desktop_and_compact_can_emit_a_poke_event() {
     assert!(!list.iter().any(|e| matches!(e, ReplyEvent::Poke { .. })));
     assert!(requests.recv().unwrap().1.get("tools").is_none());
 }
+
+#[test]
+fn desktop_plugin_bindings_are_scoped_and_cannot_shadow_builtin_or_mcp_names() {
+    let plugin = || tool_call("active_tool", json!({"text":"输入"}));
+    let (url, requests) = server(vec![
+        plugin(),
+        reply("结果"),
+        plugin(),
+        reply("无插件"),
+        plugin(),
+        plugin(),
+        reply("旧句柄"),
+    ]);
+    let (_tmp, base) = setup(json!({"llm_api_url":url,"llm_model_id":"mock"}));
+    let (tx, rx) = mpsc::channel();
+    let mut specs = vec![
+        json!({"id":"raw:one","plugin_id":"sample","spec":{
+            "name":"active_tool","description":"real","parameters":{"type":"object","properties":{"text":{"type":"string"}}}
+        }}),
+        json!({"id":"raw:two","spec":{"name":"default_schema"}}),
+    ];
+    for name in [
+        "active_tool",
+        "web_search",
+        "web_fetch",
+        "continue_conversation",
+        "create_alarm",
+        "start_pomodoro",
+        "poke_user",
+        "mcp__label__tool",
+        "bad name",
+        "tool.xyz",
+        "无效",
+        &"a".repeat(65),
+    ] {
+        specs.push(json!({"id":"raw:bad","spec":{"name":name,"description":"shadow"}}));
+    }
+    let svc = base.with_plugin_tools(
+        specs,
+        std::sync::Arc::new(move |id, args| {
+            tx.send((id.to_owned(), args)).unwrap();
+            Ok(json!({"content":"真实结果"}))
+        }),
+    );
+    let conv = private(&svc);
+    assert!(matches!(
+        events(svc.send(&conv, "调用".into(), vec![]).1).last(),
+        Some(ReplyEvent::Done)
+    ));
+    let initial = requests.recv().unwrap().1;
+    let tools = initial["tools"].as_array().unwrap();
+    assert_eq!(
+        tools
+            .iter()
+            .filter(|t| t["function"]["name"] == "active_tool")
+            .count(),
+        1
+    );
+    assert_eq!(
+        tools
+            .iter()
+            .find(|t| t["function"]["name"] == "default_schema")
+            .unwrap()["function"]["parameters"],
+        json!({"type":"object","properties":{}})
+    );
+    assert!(!initial["tools"].to_string().contains("shadow"));
+    assert!(!initial["tools"].to_string().contains("raw:"));
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(1)).unwrap(),
+        ("raw:one".into(), json!({"text":"输入"}))
+    );
+    let followup = requests.recv().unwrap().1;
+    let result = followup["messages"].as_array().unwrap().last().unwrap();
+    assert_eq!(result["tool_call_id"], "call-a");
+    assert_eq!(result["content"], r#"{"content":"真实结果"}"#);
+    assert!(matches!(
+        events(svc.send_compact(&conv, "迷你".into(), vec![]).1).last(),
+        Some(ReplyEvent::Done)
+    ));
+    assert!(matches!(
+        events(svc.send_remote(&conv, "远程".into()).1).last(),
+        Some(ReplyEvent::Error(_))
+    ));
+    assert!(matches!(
+        events(base.send(&conv, "未注册".into(), vec![]).1).last(),
+        Some(ReplyEvent::Done)
+    ));
+    for _ in 0..5 {
+        let data = requests.recv_timeout(Duration::from_secs(1)).unwrap().1;
+        assert!(!data["tools"].to_string().contains("active_tool"));
+    }
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn cancellation_does_not_wait_for_stalled_plugin_host() {
+    let (url, _) = server(vec![tool_call("slow", json!({}))]);
+    let (_tmp, base) = setup(json!({"llm_api_url":url,"llm_model_id":"mock"}));
+    let (started, rx) = mpsc::channel();
+    let (release, wait) = mpsc::channel();
+    let wait = std::sync::Mutex::new(wait);
+    let svc = base.with_plugin_tools(
+        vec![json!({"id":"slow.id","spec":{"name":"slow"}})],
+        std::sync::Arc::new(move |_, _| {
+            started.send(()).unwrap();
+            let _ = wait.lock().unwrap().recv_timeout(Duration::from_secs(4));
+            Ok(Value::Null)
+        }),
+    );
+    let conv = private(&svc);
+    let (token, events_rx) = svc.send(&conv, "调用".into(), vec![]);
+    rx.recv_timeout(Duration::from_secs(4)).unwrap();
+    token.cancel();
+    loop {
+        if matches!(
+            events_rx.recv_timeout(Duration::from_secs(1)).unwrap(),
+            ReplyEvent::Cancelled
+        ) {
+            break;
+        }
+    }
+    release.send(()).unwrap();
+    assert_eq!(svc.history(&conv, None, 5).unwrap().len(), 1);
+}

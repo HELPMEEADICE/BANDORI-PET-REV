@@ -428,6 +428,9 @@ impl ChatService {
             endpoint.responses,
         )
         .await?;
+        if source == Source::Desktop {
+            tools.bind_desktop_plugins(self);
+        }
         for text in tools.warnings.drain(..) {
             emit(
                 tx,

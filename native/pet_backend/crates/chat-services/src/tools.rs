@@ -3,7 +3,7 @@
 use crate::{config::string, model::network_error, stream::Call, ChatService, Result};
 use reqwest::Client;
 use serde_json::{json, Value};
-use std::{collections::HashMap, process::Stdio, time::Duration};
+use std::{collections::HashMap, process::Stdio, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::{Child, ChildStdin, ChildStdout, Command},
@@ -12,6 +12,54 @@ use tokio::{
 
 const VERSION: &str = "2025-06-18";
 const MAX_RESPONSE: usize = 8 * 1024 * 1024;
+
+type PluginInvoker = dyn Fn(&str, Value) -> Result<Value> + Send + Sync;
+
+pub(crate) struct PluginTools {
+    specs: Vec<Value>,
+    invoke: Arc<PluginInvoker>,
+}
+
+impl ChatService {
+    /// Attach a host-owned snapshot to one desktop service handle. This
+    /// leaves all previous handles and already running requests unchanged.
+    pub fn with_plugin_tools(&self, specs: Vec<Value>, invoke: Arc<PluginInvoker>) -> Self {
+        Self {
+            inner: self.inner.clone(),
+            plugins: Some(Arc::new(PluginTools { specs, invoke })),
+        }
+    }
+}
+
+impl PluginTools {
+    async fn call(&self, id: String, args: Value) -> Result<String> {
+        // The host bridge is synchronous. Run it outside the request runtime
+        // so cancelling a stalled plugin does not wait for its IPC timeout.
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let invoke = self.invoke.clone();
+        std::thread::Builder::new()
+            .name("chat-plugin".into())
+            .spawn(move || {
+                if !tx.is_closed() {
+                    let _ = tx.send(invoke(&id, args));
+                }
+            })
+            .map_err(|_| "无法启动插件调用")?;
+        let value = timeout(Duration::from_secs(11), rx)
+            .await
+            .map_err(|_| "插件调用超时")?
+            .map_err(|_| "插件调用中断")??;
+        let text = match value {
+            Value::Null => String::new(),
+            Value::String(text) => text,
+            value => value.to_string(),
+        };
+        if text.len() > MAX_RESPONSE {
+            return Err("插件响应过长".into());
+        }
+        Ok(text)
+    }
+}
 
 struct StdioServer {
     _process: Child,
@@ -231,6 +279,7 @@ pub(crate) struct Tools {
     pub warnings: Vec<String>,
     servers: Vec<Server>,
     names: HashMap<String, (usize, String)>,
+    plugin_ids: HashMap<String, String>,
     pub sources: Vec<Value>,
     pub changes: Option<Value>,
     pub poke: Option<String>,
@@ -362,6 +411,43 @@ impl Tools {
         }
         Ok(tools)
     }
+    pub fn bind_desktop_plugins(&mut self, svc: &ChatService) {
+        let Some(plugins) = &svc.plugins else { return };
+        for item in &plugins.specs {
+            let spec = &item["spec"];
+            let name = string(&spec["name"]);
+            let Some(id) = item["id"].as_str().filter(|s| !s.trim().is_empty()) else {
+                continue;
+            };
+            if !(1..=64).contains(&name.len())
+                || !name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+                || matches!(
+                    name,
+                    "web_search"
+                        | "web_fetch"
+                        | "continue_conversation"
+                        | "create_alarm"
+                        | "start_pomodoro"
+                        | "poke_user"
+                )
+                || name.starts_with("mcp__")
+                || self.specs.iter().any(|prior| prior["name"] == name)
+            {
+                continue;
+            }
+            let schema = if spec["parameters"].is_object() {
+                spec["parameters"].clone()
+            } else {
+                json!({"type":"object","properties":{}})
+            };
+            self.plugin_ids.insert(name.to_string(), id.to_string());
+            self.specs.push(
+                json!({"name":name,"description":string(&spec["description"]),"parameters":schema}),
+            );
+        }
+    }
     pub fn empty(&self) -> bool {
         self.specs.is_empty()
     }
@@ -433,6 +519,14 @@ impl Tools {
                 ));
             }
             _ => {}
+        }
+        if let Some(id) = self.plugin_ids.get(&call.name) {
+            return svc
+                .plugins
+                .as_ref()
+                .ok_or("插件不可用")?
+                .call(id.clone(), args)
+                .await;
         }
         let (index, name) = self.names.get(&call.name).ok_or("未授权使用该工具")?;
         let srv = &mut self.servers[*index];

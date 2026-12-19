@@ -86,6 +86,7 @@ impl ChatService {
         )
         .map_err(|e| e.to_string())?;
         Ok(Self {
+            plugins: None,
             inner: Arc::new(Inner {
                 config: config_path.to_owned(),
                 db,
