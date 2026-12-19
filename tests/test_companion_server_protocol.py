@@ -252,6 +252,37 @@ def test_pcm_stream_starts_once_and_keeps_monotonic_frame_order(monkeypatch):
     assert int.from_bytes(socket_.binary[1][22:26], "big") == 100_000
 
 
+def test_native_pcm_completion_and_profile_switch_during_decode(monkeypatch):
+    events = []
+
+    class Socket:
+        closed = False
+
+        async def send_json(self, payload):
+            events.append(payload["event"])
+
+        async def send_bytes(self, _data):
+            events.append("pcm")
+
+    server = CompanionServer(FakeController(), FakeConfig(38474))
+    server._clients["phone"] = Socket()
+    server._client_contexts["phone"] = CompanionClient("phone", "Pixel", "alice")
+    payload = {"audio": b"wave", "streamId": "7fc5d0c591784419a3da40b067173465",
+               "nativeProfile": "alice", "nativeSequence": 41}
+    monkeypatch.setattr(server, "_decode_pcm16", lambda _: (b"\0" * 32770, 24000, 1))
+    asyncio.run(server._publish_audio("phone", payload))
+    assert events == ["tts.started", "pcm", "pcm", "tts.finished"]
+    events.clear()
+
+    def switch(_audio):
+        server.controller.active_profile_key = "bob"
+        return b"\0" * 8, 24000, 1
+
+    monkeypatch.setattr(server, "_decode_pcm16", switch)
+    asyncio.run(server._publish_audio("phone", payload))
+    assert not events
+
+
 def test_mdns_publishes_instance_value_without_credentials(monkeypatch):
     captured = {}
 

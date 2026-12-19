@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+base64 = "0.22"
 pet-ipc.workspace = true
 pet-process.workspace = true
 fs2.workspace = true

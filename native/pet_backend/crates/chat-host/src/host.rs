@@ -1,4 +1,5 @@
 use super::{pipe::Pipe, Args, Event};
+use base64::{engine::general_purpose::STANDARD, Engine};
 use pet_ipc::{Envelope, Queue};
 use serde_json::{json, Value};
 use std::fs::{File, OpenOptions};
@@ -276,6 +277,22 @@ impl Host {
     }
     pub fn notify_plugin(&self, event: &str, payload: Value) -> Result<()> {
         self.emit(json!({"kind":"notify","event":event,"payload":payload}))
+    }
+    /// The parent binds this opaque identifier to one authenticated device.
+    /// Never put speech bytes or device credentials on the shared queues.
+    pub fn companion_audio(&self, stream: &str, character: &str, bytes: &[u8]) -> Result<()> {
+        if bytes.is_empty() || bytes.len() > 16 * 1024 * 1024 {
+            return self.emit(json!({"kind":"audio","stream":stream,"error":"TTS_UNAVAILABLE"}));
+        }
+        let chunks = bytes.chunks(256 * 1024);
+        let count = chunks.len();
+        for (part, data) in chunks.enumerate() {
+            self.emit(json!({
+                "kind":"audio", "stream":stream, "part":part, "last":part+1==count,
+                "character":character, "bytes":STANDARD.encode(data)
+            }))?;
+        }
+        Ok(())
     }
 }
 

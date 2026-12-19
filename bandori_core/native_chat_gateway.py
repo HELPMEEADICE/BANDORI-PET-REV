@@ -4,9 +4,12 @@ The existing TLS server owns credentials, pairing and device revocation. The
 plugin supervisor continues to check permissions. Only bounded, explicitly
 routed requests are sent to the native process over a private child pipe.
 """
+import base64
 from concurrent.futures import Future
+from dataclasses import dataclass, field
 import logging
 import time
+import uuid
 
 from PySide6.QtCore import QEventLoop, QObject, QTimer, Signal, Slot
 
@@ -22,10 +25,21 @@ _SERVICES = {
 }
 _REMOTE_METHODS = {
     "state.get", "history.list", "history.messages", "chat.select", "chat.new",
-    "chat.send", "chat.stop",
+    "chat.send", "chat.stop", "chat.retry", "history.delete_conversation", "tts.replay",
 }
 _TIMEOUT_MS = 3500
 _MAX_PENDING = 64
+_MAX_AUDIO = 16 * 1024 * 1024
+
+
+@dataclass
+class _Audio:
+    key: str
+    device: str
+    profile: str
+    sequence: int
+    part: int = 0
+    content: bytearray = field(default_factory=bytearray)
 
 
 def _fail(future, code):
@@ -58,6 +72,7 @@ class Gateway(QObject):
         self._last_state = None
         self._last_stream = ""
         self._polling = False
+        self._audio = None
         self._timer = QTimer(self)
         self._timer.setInterval(120)
         self._timer.timeout.connect(self._sync_state)
@@ -75,10 +90,13 @@ class Gateway(QObject):
         profile = user_key_from_config(self.config)
         if self.active_profile_key != profile:
             self.active_profile_key = profile
+            self._audio = None
             self._last_state = None
             self._last_stream = ""
             self.event_ready.emit("profile.changed", {"profileAvailable": False}, None)
         enabled = bool(self.config.get("companion_enabled", False))
+        if not self.config.get("tts_enabled", False):
+            self._audio = None
         port = max(1024, min(65535, int(self.config.get("companion_port", 38474) or 38474)))
         if self.server and (not enabled or port != self.port):
             self._stop_server()
@@ -96,6 +114,7 @@ class Gateway(QObject):
     def _stop_server(self):
         if self.server:
             server, self.server = self.server, None
+            self._audio = None
             self._timer.stop()
             self.event_ready.disconnect(server.publish_event)
             self.audio_ready.disconnect(server.publish_audio)
@@ -166,9 +185,41 @@ class Gateway(QObject):
                     _fail(future, str(msg["error"])[:100])
                 else:
                     future.set_result(msg.get("result"))
+        elif kind == "audio":
+            self._audio_frame(msg)
         elif kind in ("action", "before", "notify"):
             # Keep QProcess readyRead non-reentrant during nested plugin RPC.
             QTimer.singleShot(0, self, lambda: self._plugin_event(msg))
+
+    def _audio_frame(self, msg):
+        # No device or profile is accepted from the child. The parent binds
+        # a random stream id to the original authenticated request.
+        audio = self._audio
+        if (not audio or msg.get("stream") != audio.key or not self.server
+                or self.active_profile_key != audio.profile or not self.config.get("tts_enabled", False)):
+            return
+        try:
+            if type(msg.get("part")) is not int or msg["part"] != audio.part:
+                raise ValueError
+            chunk = base64.b64decode(msg.get("bytes", ""), validate=True)
+            if not chunk or len(chunk) > 256 * 1024 or len(audio.content) + len(chunk) > _MAX_AUDIO:
+                raise ValueError
+            audio.content.extend(chunk)
+            audio.part += 1
+            if msg.get("last") is not True:
+                return
+            if audio.content[:4] != b"RIFF" or audio.content[8:12] != b"WAVE":
+                raise ValueError
+        except (TypeError, ValueError):
+            self._audio = None
+            self.event_ready.emit("tts.error", {"sequence": audio.sequence, "message": "TTS_UNAVAILABLE"}, audio.device)
+            return
+        self._audio = None
+        self.audio_ready.emit(audio.device, {
+            "streamId": audio.key, "chunkSequence": 0, "characterId": msg.get("character", ""),
+            "mediaType": "audio/wav", "audio": bytes(audio.content),
+            "nativeSequence": audio.sequence, "nativeProfile": audio.profile,
+        })
 
     def _plugin_event(self, msg):
         if self.closed:
@@ -207,9 +258,9 @@ class Gateway(QObject):
 
     def _capabilities(self):
         caps = CompanionController._capabilities(self)
-        # Advertise only the remote features supported in this build.
-        caps.update(remoteChat="chat.send" in _REMOTE_METHODS and caps["remoteChat"],
-                    actions=False, memory=False, relationship=False, tts=False)
+        # The remote service applies memory, relationship and motion effects
+        # after saving a response. Web tools stay unavailable to devices.
+        caps["webSearch"] = False
         return caps
 
     @Slot(object, object, object)
@@ -241,6 +292,11 @@ class Gateway(QObject):
                 return
             # Never forward a device-provided origin, attachment or tool list.
             params = {"text": text.strip()}
+        params = {k: v for k, v in params.items() if not k.startswith("_")}
+        stream = None
+        if method in {"chat.send", "chat.retry", "tts.replay"} and self.config.get("tts_enabled", False):
+            stream = _Audio(uuid.uuid4().hex, client.device_id, client.profile_key, self.sequence + 1)
+            params["_stream"] = stream.key
         forwarded = self._send(
             "android:" + client.device_id, "state.get" if hello else method,
             {**params, "_profile": client.profile_key},
@@ -254,6 +310,8 @@ class Gateway(QObject):
             elif result.exception():
                 future.set_exception(result.exception())
             else:
+                if stream and isinstance(result.result(), dict) and result.result().get("accepted") is True:
+                    self._audio = stream
                 future.set_result(self._hello(True, result.result()) if hello else result.result())
 
         forwarded.add_done_callback(done)
@@ -271,6 +329,7 @@ class Gateway(QObject):
             self._timer.stop()
             self._last_state = None
             self._last_stream = ""
+            self._audio = None
 
     def _sync_state(self):
         if self._polling or not self.server or not self._timer.isActive():

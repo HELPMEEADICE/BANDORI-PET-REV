@@ -4,7 +4,9 @@ Runs with isolated assets, settings, database, IPC rings and a loopback SSE fixt
 The opt-in test briefly opens two compact windows on the test desktop.
 """
 from contextlib import contextmanager, ExitStack
+import base64
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import io
 import json
 import os
 from pathlib import Path
@@ -15,6 +17,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import wave
 
 import pytest
 
@@ -22,6 +25,14 @@ import pytest
 EXE = os.getenv("BANDORI_CHAT_TEST_EXE")
 pytestmark = pytest.mark.skipif(not EXE, reason="Set BANDORI_CHAT_TEST_EXE to run the native desktop test")
 TIMEOUT = 10
+
+
+def silence():
+    output = io.BytesIO()
+    with wave.open(output, "wb") as audio:
+        audio.setparams((1, 2, 24000, 0, "NONE", "not compressed"))
+        audio.writeframes(b"\0" * (300 * 1024))
+    return output.getvalue()
 
 
 def eventually(predicate):
@@ -46,6 +57,11 @@ def model_fixture():
             request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             requests.put((self.path, request))
             self.send_response(200)
+            if self.path == "/v1/voice/":
+                self.send_header("Content-Type", "audio/wav")
+                self.end_headers()
+                self.wfile.write(silence())
+                return
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
             data = {"choices": [{"delta": {"content": "<think>internal</think>收到啦[smile]"}}]}
@@ -219,6 +235,11 @@ def test_dual_process_chat_and_compact(tmp_path, monkeypatch):
         assert chat.request("chat.stop")["result"]["stopped"]
         eventually(lambda: not chat.request("state.get")["result"]["isGenerating"])
         finish.set()
+        assert chat.request("chat.retry")["result"]["accepted"]
+        _, retry = requests.get(timeout=TIMEOUT)
+        assert "tools" not in retry
+        eventually(lambda: not chat.request("state.get")["result"]["isGenerating"])
+        assert chat.request("chat.retry")["error"] == "NOT_RETRYABLE"
         chat.send(kind="contributions", items=[], hooks=True)
         chat.request("chat.send", source="plugin", text="discard", before={"cancelled": True})
         assert requests.empty()
@@ -229,9 +250,21 @@ def test_dual_process_chat_and_compact(tmp_path, monkeypatch):
         assert chat.wait(kind="notify", event="chat.message.received")["payload"]["text"] == "收到啦"
         eventually(lambda: not chat.request("state.get")["result"]["isGenerating"])
         state = chat.request("state.get")["result"]
-        assert [m["content"] for m in state["messages"]] == ["你好", "已修改", "收到啦"]
+        assert [m["content"] for m in state["messages"]] == ["你好", "收到啦", "已修改", "收到啦"]
         assert "internal" not in str(state) and "test-only" not in str(state)
         conv_id = int(state["conversationId"])
+        replay = dict(conversationId=conv_id, messageId=state["messages"][-1]["id"], _stream="a" * 32)
+        assert chat.request("tts.replay", **replay)["error"] == "TTS_UNAVAILABLE"
+        config.update(tts_enabled=True, tts_preset="irodori", tts_api_url=url + "/voice")
+        settings.write_text(json.dumps(config), encoding="utf-8")
+        publish('SETTINGS\t["tts_enabled","tts_api_url","tts_preset"]')
+        assert chat.request("tts.replay", **dict(replay, messageId=state["messages"][0]["id"]))["error"] == "INVALID_MESSAGE"
+        assert chat.request("tts.replay", **replay)["result"]["accepted"]
+        voice_path, voice = requests.get(timeout=TIMEOUT)
+        assert voice_path == "/v1/voice/" and voice["text"] == "收到啦"
+        wave_parts = [chat.wait(kind="audio", stream=replay["_stream"], part=i) for i in (0, 1)]
+        assert not wave_parts[0]["last"] and wave_parts[1]["last"]
+        assert b"".join(base64.b64decode(frame["bytes"], validate=True) for frame in wave_parts) == silence()
         history = inbound()
         assert "ACTION\ta\tsmile" in history
         assert any(line.startswith("CHAT_INTERACTION\t") for line in history)
@@ -273,7 +306,14 @@ def test_dual_process_chat_and_compact(tmp_path, monkeypatch):
         publish('SETTINGS\t["active_user_profile"]')
         eventually(lambda: "result" in chat.request("state.get", profile="two"))
         assert chat.request("history.messages", profile="two", conversationId=conv_id)["error"] == "NOT_FOUND"
+        assert chat.request("history.delete_conversation", profile="two", conversationId=conv_id)["error"] == "NOT_FOUND"
         compact.wait_state("a", visible=False)
+        config.update(active_user_profile="one", tts_enabled=False)
+        settings.write_text(json.dumps(config), encoding="utf-8")
+        publish('SETTINGS\t["active_user_profile","tts_enabled"]')
+        eventually(lambda: "result" in chat.request("state.get"))
+        assert chat.request("history.delete_conversation", conversationId=conv_id)["result"]["messages"] == []
+        assert chat.request("history.messages", conversationId=conv_id)["error"] == "NOT_FOUND"
         assert requests.empty()
         chat.send(kind="shutdown")
         assert chat.process.wait(timeout=TIMEOUT) == 0
@@ -283,7 +323,7 @@ def test_dual_process_chat_and_compact(tmp_path, monkeypatch):
         publish("SHUTDOWN")
         assert compact.process.wait(timeout=TIMEOUT) == 0
         with sqlite3.connect(tmp_path / "data.db") as db:
-            assert db.execute("SELECT COUNT(*) FROM messages WHERE content='屏幕气泡'").fetchone()[0] == 1
+            assert db.execute("SELECT COUNT(*) FROM messages WHERE conversation_id=?", (conv_id,)).fetchone()[0] == 0
         if os.name == "nt":
             assert not (tmp_path / "chat.compact.lock").exists()
             assert not chat_runtime.chat_window_is_active()
@@ -364,4 +404,3 @@ def test_real_controller_pipes_and_compact_future(tmp_path, monkeypatch):
         finally:
             runtime.close()
             wait_for(lambda: runtime.chat is None and runtime.compact is None)
-

@@ -1,4 +1,5 @@
 """Offline checks for the opt-in Rust chat launcher and its private RPC pipe."""
+import base64
 from concurrent.futures import Future
 import os
 import sys
@@ -184,6 +185,36 @@ def test_android_state_requests_only_run_with_live_subscribers(gateway):
     gateway._sync_state()
     assert not gateway._timer.isActive() and gateway._last_state is None
     assert len(sent) == 3 and len(events) == 2
+
+
+def test_companion_audio_only_reaches_issuing_device_once(gateway):
+    gateway.config["tts_enabled"] = True
+    gateway.config["llm_web_search_enabled"] = True
+    caps = gateway._capabilities()
+    assert caps["tts"] and caps["memory"] and caps["relationship"] and caps["actions"]
+    assert not caps["webSearch"]
+    client = SimpleNamespace(device_id="phone", profile_key="u")
+    speech = []
+    gateway.audio_ready.connect(lambda *args: speech.append(args))
+    payload = {"conversationId": 2, "messageId": 9, "_stream": "not-trusted"}
+    future = gateway.submit(client, {"method": "tts.replay", "params": payload})
+    request = gateway.child.sent[-1]
+    stream = request["params"]["_stream"]
+    assert len(stream) == 32 and stream != payload["_stream"]
+    gateway.receive({"kind": "response", "id": request["id"], "result": {"accepted": True}})
+    assert future.result()["accepted"]
+    packet = {"kind": "audio", "stream": "not-trusted", "device": "forged", "character": "a",
+              "part": 0, "bytes": base64.b64encode(b"RIFF....WAVE").decode()}
+    gateway.receive(packet)
+    packet["stream"] = stream
+    gateway.receive(packet)
+    assert not speech
+    packet.update(part=1, bytes="YQ==", last=True)
+    gateway.receive(packet)
+    gateway.receive(packet)
+    assert len(speech) == 1 and speech[0][0] == "phone"
+    assert speech[0][1]["nativeProfile"] == "u"
+    assert speech[0][1]["audio"] == b"RIFF....WAVEa"
 
 
 def wait_until(predicate, timeout_ms=4000):
