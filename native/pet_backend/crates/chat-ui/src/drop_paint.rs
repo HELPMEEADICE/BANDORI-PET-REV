@@ -18,14 +18,12 @@ pub(crate) fn install(window: &crate::ChatWindow) {
         let origin = P((x - x.round()) / scale, (y - y.round()) / scale);
         let ink = [accent.red(), accent.green(), accent.blue(), 255];
         let base = if dark { [15, 17, 23] } else { [245, 247, 251] };
-        let overlay = over(
-            base,
-            if dark {
-                [8, 13, 22, 205]
-            } else {
-                [238, 244, 253, 220]
-            },
-        );
+        let tint = if dark {
+            [8, 13, 22, 205]
+        } else {
+            [238, 244, 253, 220]
+        };
+        let overlay = over(base, tint);
         let paper = over(
             overlay,
             if dark {
@@ -35,7 +33,10 @@ pub(crate) fn install(window: &crate::ChatWindow) {
             },
         );
         match part {
-            0 => frame(&mut canvas, origin, w, h, ink),
+            0 => {
+                fringe(&mut canvas, origin, w, h, width, tint);
+                frame(&mut canvas, origin, w, h, ink);
+            }
             1 => {
                 // QSS paints the panel from the centreline outward, using a
                 // single round-to-nearest division for each premultiplied layer.
@@ -93,6 +94,43 @@ fn rounded(p: P, w: f64, h: f64, r: f64) -> Path {
     path.line(p + P(0., r));
     path.curve(p + P(0., r - k), p + P(r - k, 0.), p + P(r, 0.));
     path
+}
+
+// Slint fills the fully covered device pixels inside the frame. On a
+// fractional scale its four straight edges can cut through a pixel. Paint
+// only those partial rows/columns here, before compositing the dashes.
+fn fringe(canvas: &mut Surface, p: P, w: f64, h: f64, stride: usize, tint: [u8; 4]) {
+    let scale = canvas.scale;
+    let a = (p + P(1., 1.)) * scale;
+    let b = (p + P(w - 1., h - 1.)) * scale;
+    let color = |coverage: f64| {
+        let alpha = (f64::from(tint[3]) * coverage).round() as u8;
+        let mut c = tint.map(|v| ((u16::from(v) * u16::from(alpha) + 127) / 255) as u8);
+        c[3] = alpha;
+        c
+    };
+    for (first, last, side, amount, vertical) in [
+        (p.0 + 18., p.0 + w - 18., a.1, a.1.ceil() - a.1, false),
+        (p.0 + 18., p.0 + w - 18., b.1, b.1.fract(), false),
+        (p.1 + 18., p.1 + h - 18., a.0, a.0.ceil() - a.0, true),
+        (p.1 + 18., p.1 + h - 18., b.0, b.0.fract(), true),
+    ] {
+        if amount <= 0. {
+            continue;
+        }
+        let edge = side.floor() as usize;
+        let paint = color(amount);
+        for i in (first * scale).round() as usize..(last * scale).round() as usize {
+            let index = if vertical {
+                i * stride + edge
+            } else {
+                edge * stride + i
+            };
+            if let Some(pixel) = canvas.pixels.get_mut(index) {
+                *pixel = paint;
+            }
+        }
+    }
 }
 
 fn frame(canvas: &mut Surface, p: P, w: f64, h: f64, ink: [u8; 4]) {
@@ -169,6 +207,18 @@ mod tests {
             }
             assert_eq!(at(72., 72.), 0);
         }
+    }
+
+    #[test]
+    fn tint_does_not_overlap_the_opaque_part_of_an_edge() {
+        let mut canvas = Surface::new(120, 120, 1.5);
+        fringe(&mut canvas, P(0., 0.), 80., 80., 120, [250, 242, 240, 220]);
+        for j in [1, 118] {
+            assert_eq!(canvas.pixels[60 * 120 + j][3], 110);
+            assert_eq!(canvas.pixels[j * 120 + 60][3], 110);
+        }
+        assert_eq!(canvas.pixels[2 * 120 + 60][3], 0);
+        assert_eq!(canvas.pixels[60 * 120][3], 0);
     }
 
     #[test]
