@@ -14,6 +14,24 @@ mod text;
 
 use slint::ComponentHandle;
 
+/// Call at process startup, before spawning any worker threads.
+pub fn configure_wgpu() {
+    // Permit Vulkan llvmpipe and DX12 WARP on machines without a hardware
+    // adapter. This skips Slint's GPU-only probe, not wgpu's adapter selection.
+    std::env::set_var("SLINT_WGPU_CPU", "1");
+    // Most Windows Vulkan surfaces cannot composite transparent chat windows.
+    #[cfg(windows)]
+    if std::env::var_os("WGPU_BACKEND").is_none() {
+        std::env::set_var("WGPU_BACKEND", "dx12");
+    }
+}
+
+pub fn chat_backend() -> slint::BackendSelector {
+    slint::BackendSelector::new()
+        .backend_name("winit".into())
+        .renderer_name("femtovg-wgpu".into())
+}
+
 fn install_text(paint: TextPaint<'_>) {
     #[cfg(windows)]
     text::install(paint);

@@ -97,7 +97,7 @@ class Native:
             k: v for k, v in os.environ.items()
             if not k.upper().startswith(("BANDORI_", "SLINT_")) and not k.upper().endswith("_PROXY")
         }
-        self.env.update(NO_PROXY="*", SLINT_BACKEND="winit-software")
+        self.env.update(NO_PROXY="*", SLINT_BACKEND="winit-femtovg-wgpu")
         mode = "compact" if compact else "chat"
         lock = "chat.compact.lock" if compact else "chat.lock"
         self.argv = [
@@ -378,7 +378,7 @@ def test_real_controller_pipes_and_compact_future(tmp_path, monkeypatch):
     binary = tmp_path / PACKAGED_NAME
     shutil.copy2(Path(EXE).resolve(strict=True), binary)
     monkeypatch.setenv("BANDORI_RUST_CHAT_EXE", str(binary))
-    monkeypatch.setenv("SLINT_BACKEND", "winit-software")
+    monkeypatch.setenv("SLINT_BACKEND", "winit-femtovg-wgpu")
     monkeypatch.setenv("NO_PROXY", "*")
     monkeypatch.delenv("BANDORI_PLUGIN_RPC_NAME", raising=False)
     monkeypatch.delenv("BANDORI_PLUGIN_COMPONENT_TOKEN", raising=False)

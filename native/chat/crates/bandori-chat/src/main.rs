@@ -41,15 +41,6 @@ fn uses_wayland() -> bool {
             .any(|key| std::env::var_os(key).is_some_and(|value| !value.is_empty()))
 }
 
-fn chat_renderer() -> &'static str {
-    // Softbuffer's Wayland XRGB surfaces discard the alpha of rounded corners.
-    if uses_wayland() {
-        "femtovg"
-    } else {
-        "software"
-    }
-}
-
 fn run() -> Result {
     let mut args = Args::parse(std::env::args().skip(1))?;
     if !args.extra.is_empty() {
@@ -88,9 +79,7 @@ fn run() -> Result {
             )
             .ok()
         });
-        slint::BackendSelector::new()
-            .backend_name("winit".into())
-            .renderer_name(chat_renderer().into())
+        chat_ui::chat_backend()
             .with_winit_window_attributes_hook(move |attributes| {
                 #[cfg(windows)]
                 let attributes = {
@@ -114,6 +103,7 @@ fn run() -> Result {
     result.map_err(|e| e.to_string())
 }
 fn main() {
+    chat_ui::configure_wgpu();
     if let Err(e) = run() {
         eprintln!("bandori-chat: {e}");
         std::process::exit(1);

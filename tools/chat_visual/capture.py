@@ -33,7 +33,7 @@ def main(argv=None):
             with tempfile.TemporaryDirectory(prefix="chat-visual-") as temp:
                 env = dict(
                     os.environ,
-                    SLINT_BACKEND="winit-software",
+                    SLINT_BACKEND="winit-femtovg-wgpu",
                     SLINT_SCALE_FACTOR=str(scale / 100),
                     BANDORI_PET_DATA_DIR=temp,
                 )

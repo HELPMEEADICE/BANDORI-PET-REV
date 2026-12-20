@@ -309,6 +309,7 @@ fn popup(surface: &PopupSurface, name: &str) {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    chat_ui::configure_wgpu();
     let dir = PathBuf::from(env::args_os().nth(1).expect("capture OUTPUT [dark]"));
     fs::create_dir_all(&dir)?;
     let dark = env::args().nth(2).as_deref() == Some("dark");
@@ -324,6 +325,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .unwrap_or_default()
             .into()
     };
+    chat_ui::chat_backend().select()?;
     let chat = ChatWindow::new()?;
     let mini = CompactWindow::new()?;
     let surface = PopupSurface::new()?;

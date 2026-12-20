@@ -62,7 +62,7 @@ def test_capture_matrix_uses_distinct_isolated_processes(monkeypatch, tmp_path):
         executable, output, theme = command
         assert check and executable == str(binary)
         assert Path(cwd).is_dir() and cwd == env["BANDORI_PET_DATA_DIR"]
-        assert env["SLINT_BACKEND"] == "winit-software"
+        assert env["SLINT_BACKEND"] == "winit-femtovg-wgpu"
         assert Path(output) == results / f"{round(float(env['SLINT_SCALE_FACTOR']) * 100)}-{theme}"
         calls.append((env["SLINT_SCALE_FACTOR"], theme, cwd))
 
@@ -94,7 +94,7 @@ def test_slint_matrix_coordinates_renderer_scale_and_theme(monkeypatch, tmp_path
     def record(command, *, cwd, env, check):
         assert check and command[0] == str(binary)
         assert Path(cwd).is_dir() and cwd == env["BANDORI_PET_DATA_DIR"]
-        assert env["SLINT_BACKEND"] == "winit-software"
+        assert env["SLINT_BACKEND"] == "winit-femtovg-wgpu"
         calls.append((Path(command[1]), command[2], env["SLINT_SCALE_FACTOR"]))
 
     monkeypatch.setattr(capture.subprocess, "run", record)

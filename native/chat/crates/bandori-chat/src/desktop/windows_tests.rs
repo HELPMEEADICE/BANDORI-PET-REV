@@ -8,10 +8,10 @@ use slint::winit_030::winit::{
 #[test]
 #[ignore = "requires an interactive Windows desktop"]
 fn chat_window_interactions() -> Result {
+    chat_ui::configure_wgpu();
     let mut builder = EventLoop::with_user_event();
     builder.with_any_thread(true);
-    slint::BackendSelector::new()
-        .renderer_name("software".into())
+    chat_ui::chat_backend()
         .with_winit_event_loop_builder(builder)
         .with_winit_window_attributes_hook(|attrs| attrs.with_drag_and_drop(false))
         .select()
