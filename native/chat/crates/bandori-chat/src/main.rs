@@ -34,6 +34,22 @@ fn move_window(w: &slint::Window, resize: bool) {
         };
     });
 }
+fn uses_wayland() -> bool {
+    cfg!(target_os = "linux")
+        && ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"]
+            .iter()
+            .any(|key| std::env::var_os(key).is_some_and(|value| !value.is_empty()))
+}
+
+fn chat_renderer() -> &'static str {
+    // Softbuffer's Wayland XRGB surfaces discard the alpha of rounded corners.
+    if uses_wayland() {
+        "femtovg"
+    } else {
+        "software"
+    }
+}
+
 fn run() -> Result {
     let mut args = Args::parse(std::env::args().skip(1))?;
     if !args.extra.is_empty() {
@@ -74,7 +90,7 @@ fn run() -> Result {
         });
         slint::BackendSelector::new()
             .backend_name("winit".into())
-            .renderer_name("software".into())
+            .renderer_name(chat_renderer().into())
             .with_winit_window_attributes_hook(move |attributes| {
                 #[cfg(windows)]
                 let attributes = {

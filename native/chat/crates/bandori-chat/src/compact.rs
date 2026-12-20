@@ -1076,7 +1076,7 @@ impl CompactHost {
     pub fn new(args: Args, cfg: Value, service: ChatService, host: Host) -> Result<Self> {
         slint::BackendSelector::new()
             .backend_name("winit".into())
-            .renderer_name("software".into())
+            .renderer_name(crate::chat_renderer().into())
             .with_winit_window_attributes_hook(|attributes| {
                 #[cfg(windows)]
                 let attributes = {

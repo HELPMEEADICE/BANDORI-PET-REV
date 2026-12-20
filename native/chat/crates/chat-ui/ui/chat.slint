@@ -32,6 +32,8 @@ export component ChatWindow inherits Window {
     in property <string> import-status;
     in property <string> popup;
     in property <string> popup-kind;
+    in property <length> menu-x: -1px;
+    in property <length> menu-y: -1px;
     in property <string> confirm;
     in property <bool> editing;
     in property <image> preview;
@@ -452,6 +454,7 @@ export component ChatWindow inherits Window {
         kind: root.popup-kind; heading: root.popup; rows: root.choices; preview: root.preview; confirm: root.confirm;
         editing: root.editing; value <=> root.edit-value;
         title-x: root.left + 14px;
+        menu-x: root.menu-x; menu-y: root.menu-y;
         tr(key) => { return root.tr(key); }
         action(kind,i,text) => { root.action(kind,i,text); }
     }

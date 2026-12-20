@@ -60,7 +60,14 @@ impl Desktop {
         self.ui.set_confirm(self.view.tr(confirm).into());
         self.ui.set_choices(model(items));
         let title = self.view.tr(key).to_owned();
-        if matches!(
+        // Wayland compositors place top-level windows themselves. Keep menus
+        // inside the parent so the click and menu share one coordinate space.
+        if crate::uses_wayland() {
+            let (x, y) = self.cursor.get();
+            let scale = self.ui.window().scale_factor();
+            self.ui.set_menu_x(x as f32 / scale);
+            self.ui.set_menu_y(y as f32 / scale);
+        } else if matches!(
             kind,
             "picker" | "history" | "message-menu" | "sidebar-menu" | "source"
         ) && self.show_popup(kind, &title, Image::default()).is_ok()

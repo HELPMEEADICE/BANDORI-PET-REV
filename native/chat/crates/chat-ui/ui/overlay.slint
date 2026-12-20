@@ -6,6 +6,12 @@ export { DialogPaint } from "dialog-paint.slint";
 export component Overlay inherits Rectangle {
     in property <string> kind;
     in property <length> title-x;
+    in property <length> menu-x: -1px;
+    in property <length> menu-y: -1px;
+    pure function anchor(point: length, extent: length, span: length) -> length {
+        return clamp(point + extent > span && point > span / 2 ? point - extent : point,
+                     0px, max(0px, span - extent));
+    }
     in property <bool> standalone;
     out property <length> panel-width: root.kind == "picker" ? picker.width :
         root.kind == "history" ? history.width : actions.width;
@@ -66,8 +72,10 @@ export component Overlay inherits Rectangle {
         visible: root.context;
         kind: root.kind; available-width: root.standalone ? root.work-width : root.width - 12px;
         open-label: root.heading;
-        x: root.standalone ? 0px : root.kind == "sidebar-menu" ? max(12px, root.title-x - 154px) : (root.width - self.width) / 2;
-        y: root.standalone ? 0px : (root.height - self.height) / 2;
+        x: root.standalone ? 0px : root.menu-x >= 0px ? root.anchor(root.menu-x, self.width, root.width)
+            : root.kind == "sidebar-menu" ? max(12px, root.title-x - 154px) : (root.width - self.width) / 2;
+        y: root.standalone ? 0px : root.menu-y >= 0px ? root.anchor(root.menu-y, self.height, root.height)
+            : (root.height - self.height) / 2;
         rows: self.visible ? root.rows : []; change-submenu: root.tr("avatar_change_menu");
         choice(i) => { root.action("choice", i, ""); }
         dismiss => { root.action("dismiss", 0, ""); }
