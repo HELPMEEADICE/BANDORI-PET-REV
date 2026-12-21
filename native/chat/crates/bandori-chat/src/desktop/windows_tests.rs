@@ -15,18 +15,21 @@ fn chat_window_interactions() -> Result {
 #[ignore = "requires an interactive Windows desktop and its own event loop"]
 fn chat_window_corners() -> Result {
     with_chat(|mut app, _, _| {
-        app.poll()?;
         check_corners(&app.ui);
-        app.ui.set_framed(true);
-        app.poll()?;
+        app.view.cfg["chat_window_normal_window"] = json!(true);
+        app.settings();
         let hwnd = windows_region::handle(&app.ui).unwrap();
         let mut bounds = Default::default();
         unsafe {
             use windows::Win32::Graphics::Gdi::*;
             assert_eq!(GetWindowRgnBox(hwnd, &mut bounds), RGN_ERROR);
         }
-        app.ui.set_framed(false);
-        app.poll()?;
+        app.view.cfg["chat_window_normal_window"] = json!(false);
+        app.settings();
+        check_corners(&app.ui);
+        app.view.cfg["companion_enabled"] = json!(true);
+        app.close(false)?;
+        app.show()?;
         check_corners(&app.ui);
         Ok(())
     })
@@ -66,12 +69,18 @@ fn with_chat(exercise: fn(Desktop, Conversation, &Path) -> Result) -> Result {
     let app = Desktop::new(args, cfg, svc, host)?;
     let (send, recv) = mpsc::channel();
     let dir = temp.path().to_owned();
-    slint::Timer::single_shot(Duration::from_millis(200), move || {
-        let result =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| exercise(app, first, &dir)));
-        let _ = send.send(result);
-        let _ = slint::quit_event_loop();
-    });
+    // Cold GPU initialization can outlast a timer started before the event loop.
+    slint::spawn_local(async move {
+        let _ = app.ui.window().winit_window().await;
+        slint::Timer::single_shot(Duration::from_millis(200), move || {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                exercise(app, first, &dir)
+            }));
+            let _ = send.send(result);
+            let _ = slint::quit_event_loop();
+        });
+    })
+    .map_err(|e| e.to_string())?;
     slint::run_event_loop_until_quit().map_err(|e| e.to_string())?;
     recv.recv()
         .unwrap()

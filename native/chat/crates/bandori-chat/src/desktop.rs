@@ -104,7 +104,7 @@ pub struct Desktop {
     #[cfg(windows)]
     drop_target: Option<Result<windows_drop::Registration>>,
     #[cfg(windows)]
-    region: windows_region::WindowRegion,
+    region: Rc<windows_region::WindowRegion>,
     ui: ChatWindow,
     view: ViewData,
     host: Host,
@@ -192,11 +192,19 @@ impl Desktop {
         let sender = tx.clone();
         let cursor = Rc::new(std::cell::Cell::new((0, 0)));
         let pointer = cursor.clone();
+        #[cfg(windows)]
+        let region = Rc::new(windows_region::WindowRegion::default());
+        #[cfg(windows)]
+        let resize_region = region.clone();
         ui.window().on_winit_window_event(move |_, ev| {
             let send = |kind: &str, i, text| {
                 let _ = tx.send((kind.into(), i, text));
             };
             match ev {
+                #[cfg(windows)]
+                WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                    resize_region.schedule(weak.clone());
+                }
                 WindowEvent::CursorMoved { position, .. } => {
                     pointer.set((position.x.round() as i32, position.y.round() as i32))
                 }
@@ -225,7 +233,7 @@ impl Desktop {
             #[cfg(windows)]
             drop_target: None,
             #[cfg(windows)]
-            region: Default::default(),
+            region,
             ui,
             view,
             host,
@@ -284,7 +292,14 @@ impl Desktop {
             })
             .into()
         });
-        self.ui.set_framed(flag(cfg, "chat_window_normal_window"));
+        let framed = flag(cfg, "chat_window_normal_window");
+        if self.ui.get_framed() != framed {
+            self.ui.set_framed(framed);
+            #[cfg(windows)]
+            if self.visible {
+                self.region.sync(&self.ui);
+            }
+        }
         self.ui
             .set_pinned(self.ui.get_framed() && flag(cfg, "chat_window_always_on_top"));
         self.ui
@@ -354,7 +369,14 @@ impl Desktop {
             }
             self.ui.invoke_scroll_bottom();
             #[cfg(windows)]
-            self.sync_native_window();
+            {
+                if self.ui.window().has_winit_window() {
+                    self.region.sync(&self.ui);
+                } else {
+                    self.region.schedule(self.ui.as_weak());
+                }
+                self.ensure_drop_target();
+            }
         }
         self.ui.window().with_winit_window(|w| {
             w.set_minimized(false);
@@ -364,8 +386,7 @@ impl Desktop {
         Ok(())
     }
     #[cfg(windows)]
-    fn sync_native_window(&mut self) {
-        self.region.sync(&self.ui);
+    fn ensure_drop_target(&mut self) {
         // show() may run before winit creates the HWND. Defer until the first
         // active event-loop tick in that case. Try only once per visible window.
         if self.drop_target.is_none() && self.ui.window().has_winit_window() {
@@ -381,7 +402,7 @@ impl Desktop {
         #[cfg(windows)]
         {
             self.drop_target.take();
-            self.region = Default::default();
+            self.region.reset();
         }
         if self.sender.computer.borrow().is_some() {
             self.stop_audio();
@@ -641,7 +662,7 @@ impl Desktop {
         }
         if self.visible {
             #[cfg(windows)]
-            self.sync_native_window();
+            self.ensure_drop_target();
             self.scroll()?;
         }
         let interacting = self.reply.is_some()
