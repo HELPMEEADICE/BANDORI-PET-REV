@@ -4,6 +4,7 @@ import os
 import re
 import copy
 import shutil
+import tempfile
 import time
 from contextlib import contextmanager, suppress
 from datetime import datetime
@@ -1024,18 +1025,74 @@ class ConfigManager:
             self._data["character"] = first["character"]
             self._data["costume"] = first["costume"]
 
+    def _save_python(self, care_runtime, patch, merge_profiles):
+        # Match pet-config's read/merge/replace transaction for source installs.
+        with _config_file_lock(self._path):
+            try:
+                current = json.loads(self._path.read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                current = self._loaded_data
+            if not isinstance(current, dict):
+                raise ValueError("config root must be a JSON object")
+
+            saved = {}
+            for key, default in DEFAULTS.items():
+                pending = self._data.get(key, default)
+                loaded = self._loaded_data.get(key, default)
+                disk = current.get(key, default)
+                if patch is not None and key in patch:
+                    saved[key] = patch[key]
+                elif key == "screen_awareness_display_mode" and key not in current:
+                    saved[key] = pending
+                else:
+                    saved[key] = disk if pending == loaded and disk != loaded else pending
+
+            if merge_profiles is not None:
+                saved["llm_api_profiles"] = merge_profiles(
+                    current.get("llm_api_profiles"), saved["llm_api_profiles"]
+                )
+            # Only the runtime owns timestamps. Keep concurrent UI edits to the policy.
+            key = "proactive_care_policy"
+            if isinstance(saved[key], dict):
+                disk_policy = current.get(key)
+                policy = disk_policy if care_runtime and isinstance(disk_policy, dict) else saved[key]
+                saved[key] = policy.copy()
+                source = self._data.get(key) if care_runtime else disk_policy
+                for field in ("last_care_at", "last_screen_awareness_at", "last_skip_reason"):
+                    if isinstance(source, dict) and field in source:
+                        saved[key][field] = source[field]
+                    else:
+                        saved[key].pop(field, None)
+
+            tmp = tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=self._path.parent,
+                prefix=self._path.name + ".", suffix=".tmp", delete=False,
+            )
+            try:
+                with tmp:
+                    json.dump(saved, tmp, indent=2, ensure_ascii=False)
+                    tmp.flush()
+                    os.fsync(tmp.fileno())
+                for attempt in range(25):
+                    try:
+                        os.replace(tmp.name, self._path)
+                        return saved
+                    except PermissionError:
+                        if attempt == 24:
+                            raise
+                        time.sleep(min(0.02 * (attempt + 1), 0.2))
+            finally:
+                Path(tmp.name).unlink(missing_ok=True)
+
     def save(self, *, care_runtime=False, patch=None, merge_profiles=None) -> bool:
         try:
-            try:
-                from bandori_core._pet_config import save as save_native
-            except ImportError as exc:
-                raise RuntimeError(
-                    "The native config backend could not be imported. Run: python tools/build_config.py"
-                ) from exc
-            saved = save_native(
-                self._path, DEFAULTS, (self._data, self._loaded_data, self._loaded_from_file),
-                care_runtime, patch, merge_profiles,
-            )
+            if _native_config is None:
+                saved = self._save_python(care_runtime, patch, merge_profiles)
+            else:
+                saved = _native_config.save(
+                    self._path, DEFAULTS, (self._data, self._loaded_data, self._loaded_from_file),
+                    care_runtime, patch, merge_profiles,
+                )
             self._data = saved
             self._loaded_data = copy.deepcopy(saved)
             self._loaded_from_file = True

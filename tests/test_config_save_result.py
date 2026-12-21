@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from contextlib import contextmanager
 from pathlib import Path
 from threading import Event
+from unittest.mock import patch
 
 from bandori_core.config_manager import DEFAULTS, ConfigManager, _config_file_lock
 
@@ -35,6 +36,41 @@ def _block_config_replace(path):
 
 
 class ConfigSaveResultTests(unittest.TestCase):
+    @patch("bandori_core.config_manager._native_config", None)
+    def test_python_save_merges_runtime_updates_and_explicit_settings(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "config.json"
+            ui = ConfigManager(path)
+            runtime = ConfigManager(path)
+            original_fps = ui.get("fps")
+            runtime.set("proactive_care_policy", {"last_skip_reason": "busy"})
+            runtime.set("fps", original_fps + 1)
+            runtime.set("llm_model_id", "other-model")
+            self.assertTrue(runtime.save(care_runtime=True))
+
+            ui.set("proactive_care_policy", {"global_cooldown_minutes": 15})
+            self.assertTrue(ui.save(patch={"fps": original_fps}))
+            saved = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(saved["fps"], original_fps)
+            self.assertEqual(saved["llm_model_id"], "other-model")
+            self.assertEqual(saved["proactive_care_policy"], {
+                "global_cooldown_minutes": 15, "last_skip_reason": "busy",
+            })
+
+    @patch("bandori_core.config_manager._native_config", None)
+    def test_python_replace_failure_preserves_file_and_pending_changes(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "config.json"
+            path.write_bytes(b"{}")
+            config = ConfigManager(path)
+            config.set("llm_model_id", "test-model")
+            with patch("os.replace", side_effect=OSError("replace failed")):
+                self.assertFalse(config.save())
+            self.assertEqual(path.read_bytes(), b"{}")
+            self.assertFalse(list(path.parent.glob("config.json.*.tmp")))
+            self.assertTrue(config.save())
+            self.assertEqual(ConfigManager(path).get("llm_model_id"), "test-model")
+
     def test_save_returns_true_after_file_is_written(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "config.json"

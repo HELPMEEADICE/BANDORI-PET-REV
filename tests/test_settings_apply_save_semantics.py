@@ -1,11 +1,14 @@
 import os
+import tempfile
 import unittest
-from unittest.mock import patch
+from pathlib import Path
+from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication, QLineEdit, QWidget
 
+from bandori_core.config_manager import ConfigManager
 from settings_window.pages.behavior import BehaviorPageMixin
 from settings_window.pages.chat_integration import ChatIntegrationPageMixin
 from settings_window.pages.data import DataManagementPageMixin
@@ -380,6 +383,32 @@ class SettingsApplySaveSemanticsTest(unittest.TestCase):
         self.assertEqual(0, harness.launches)
         self.assertFalse(harness._launched)
         self.assertTrue(error_bar.called)
+
+    @patch("bandori_core.config_manager._native_config", None)
+    @patch("settings_window.settings_window.is_startup_supported", return_value=False)
+    def test_apply_llm_and_basic_settings_without_native_config(self, _startup):
+        from settings_window.settings_window import SettingsWindow
+
+        catalog = Mock(characters=[], bands=[])
+        catalog.get_character_band.return_value = catalog.get_default_costume.return_value = ""
+        catalog.get_costumes.return_value = []
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            page = SettingsWindow(catalog, config_manager=ConfigManager(path), show_launch=False)
+            try:
+                page._on_nav_selected("llm")
+                page._llm_model_id.setText("test-model")
+                page._game_topmost_switch.setChecked(True)
+                updates = []
+                page.settings_changed.connect(updates.append)
+                page._apply_btn.click()
+                self.assertEqual(len(updates), 1)
+                reloaded = ConfigManager(path)
+                self.assertEqual(reloaded.get("llm_model_id"), "test-model")
+                self.assertTrue(reloaded.get("game_topmost"))
+            finally:
+                page.close()
+                page.deleteLater()
 
     def test_apply_success_still_emits_and_closes(self):
         harness = _ApplyHarness()
