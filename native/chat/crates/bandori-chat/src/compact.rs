@@ -1074,19 +1074,18 @@ pub struct CompactHost {
 
 impl CompactHost {
     pub fn new(args: Args, cfg: Value, service: ChatService, host: Host) -> Result<Self> {
-        chat_ui::chat_backend()
-            .with_winit_window_attributes_hook(|attributes| {
-                #[cfg(windows)]
-                let attributes = {
-                    use slint::winit_030::winit::platform::windows::WindowAttributesExtWindows;
-                    attributes
-                        .with_skip_taskbar(true)
-                        .with_undecorated_shadow(false)
-                };
-                attributes.with_active(false).with_resizable(false)
-            })
-            .select()
-            .map_err(|e| e.to_string())?;
+        chat_ui::chat_backend(|attributes| {
+            #[cfg(windows)]
+            let attributes = {
+                use slint::winit_030::winit::platform::windows::WindowAttributesExtWindows;
+                attributes
+                    .with_skip_taskbar(true)
+                    .with_undecorated_shadow(false)
+            };
+            attributes.with_active(false).with_resizable(false)
+        })
+        .select()
+        .map_err(|e| e.to_string())?;
         let (tx, actions) = mpsc::channel();
         let mut app = Self {
             view: ViewData::new(args, cfg, service),

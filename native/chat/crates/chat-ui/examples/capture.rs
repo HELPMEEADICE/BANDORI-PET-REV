@@ -325,7 +325,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .unwrap_or_default()
             .into()
     };
-    chat_ui::chat_backend().select()?;
+    chat_ui::chat_backend(std::convert::identity).select()?;
     let chat = ChatWindow::new()?;
     let mini = CompactWindow::new()?;
     let surface = PopupSurface::new()?;

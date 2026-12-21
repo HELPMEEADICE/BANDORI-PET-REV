@@ -1,7 +1,16 @@
 //! OLE delivers a browser's HTML and URI formats through the drag's IDataObject.
 //! Do not open the system clipboard or render delayed formats while hovering.
 use super::{browser_drop::BrowserDrop, WindowInputs};
-use chat_ui::ChatWindow;
+use chat_ui::{
+    slint::{
+        winit_030::{
+            winit::raw_window_handle::{HasWindowHandle, RawWindowHandle},
+            WinitWindowAccessor,
+        },
+        ComponentHandle,
+    },
+    ChatWindow,
+};
 use std::{cell::Cell, rc::Rc};
 use windows::{
     core::{implement, w, Ref, Result as ComResult},
@@ -53,7 +62,14 @@ pub(super) fn install(
     window: &ChatWindow,
     input: Rc<WindowInputs>,
 ) -> Result<Registration, String> {
-    let hwnd = super::windows_region::handle(window).ok_or("Chat window has no native HWND")?;
+    let hwnd = window
+        .window()
+        .with_winit_window(|raw| match raw.window_handle().ok()?.as_raw() {
+            RawWindowHandle::Win32(win) => Some(HWND(win.hwnd.get() as _)),
+            _ => None,
+        })
+        .flatten()
+        .ok_or("Chat window has no native HWND")?;
     // SAFETY: installed on the UI thread after show, with winit's own handler disabled.
     unsafe { OleInitialize(None) }.map_err(|e| e.to_string())?;
     let apartment = Apartment;

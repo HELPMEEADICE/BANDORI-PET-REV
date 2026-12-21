@@ -12,7 +12,7 @@ mod panel_paint;
 #[cfg(windows)]
 mod text;
 
-use slint::ComponentHandle;
+use slint::{winit_030::winit::window::WindowAttributes, ComponentHandle};
 
 /// Call at process startup, before spawning any worker threads.
 pub fn configure_wgpu() {
@@ -21,15 +21,34 @@ pub fn configure_wgpu() {
     std::env::set_var("SLINT_WGPU_CPU", "1");
     // Most Windows Vulkan surfaces cannot composite transparent chat windows.
     #[cfg(windows)]
-    if std::env::var_os("WGPU_BACKEND").is_none() {
-        std::env::set_var("WGPU_BACKEND", "dx12");
+    {
+        if std::env::var_os("WGPU_BACKEND").is_none() {
+            std::env::set_var("WGPU_BACKEND", "dx12");
+        }
+        // The default DX12 HWND swap chain discards the scene's alpha.
+        std::env::set_var("WGPU_DX12_PRESENTATION_SYSTEM", "DxgiFromVisual");
     }
 }
 
-pub fn chat_backend() -> slint::BackendSelector {
+pub fn chat_backend(
+    customize: impl Fn(WindowAttributes) -> WindowAttributes + 'static,
+) -> slint::BackendSelector {
     slint::BackendSelector::new()
         .backend_name("winit".into())
         .renderer_name("femtovg-wgpu".into())
+        .with_winit_window_attributes_hook(move |attrs| {
+            #[cfg(windows)]
+            let attrs = {
+                use slint::winit_030::winit::platform::windows::WindowAttributesExtWindows;
+                // Let DirectComposition supply the window contents from creation.
+                let dx12 = std::env::var("WGPU_BACKEND")
+                    .is_ok_and(|backend| backend.eq_ignore_ascii_case("dx12"));
+                attrs
+                    .with_no_redirection_bitmap(dx12)
+                    .with_transparent(true)
+            };
+            customize(attrs)
+        })
 }
 
 fn install_text(paint: TextPaint<'_>) {

@@ -59,7 +59,7 @@ export component ChatWindow inherits Window {
     no-frame: !framed; always-on-top: pinned; background: transparent;
     min-width: collapsed ? 360px : 720px; min-height: collapsed ? 520px : 600px;
     preferred-width: collapsed ? 420px : 880px; preferred-height: collapsed ? 620px : 680px;
-    out property <length> roundness: framed ? 0px : 14px;
+    private property <length> roundness: framed ? 0px : 14px;
     private property <length> side-width: collapsed ? 0px : min(root.width - 361px,max(164px, round((root.width - 1px) / 1px * ratio)*1px));
     private property <length> left: side-width + (collapsed ? 0px : 1px);
     private property <length> content: root.width - left;

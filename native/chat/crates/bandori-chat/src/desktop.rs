@@ -41,8 +41,6 @@ mod sidebar;
 mod stream;
 #[cfg(windows)]
 mod windows_drop;
-#[cfg(windows)]
-mod windows_region;
 #[cfg(all(test, windows))]
 mod windows_tests;
 use dialogs::Dialog;
@@ -103,8 +101,6 @@ pub struct Desktop {
     // Revoke the OLE target while the native window is still alive.
     #[cfg(windows)]
     drop_target: Option<Result<windows_drop::Registration>>,
-    #[cfg(windows)]
-    region: Rc<windows_region::WindowRegion>,
     ui: ChatWindow,
     view: ViewData,
     host: Host,
@@ -192,19 +188,11 @@ impl Desktop {
         let sender = tx.clone();
         let cursor = Rc::new(std::cell::Cell::new((0, 0)));
         let pointer = cursor.clone();
-        #[cfg(windows)]
-        let region = Rc::new(windows_region::WindowRegion::default());
-        #[cfg(windows)]
-        let resize_region = region.clone();
         ui.window().on_winit_window_event(move |_, ev| {
             let send = |kind: &str, i, text| {
                 let _ = tx.send((kind.into(), i, text));
             };
             match ev {
-                #[cfg(windows)]
-                WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
-                    resize_region.schedule(weak.clone());
-                }
                 WindowEvent::CursorMoved { position, .. } => {
                     pointer.set((position.x.round() as i32, position.y.round() as i32))
                 }
@@ -232,8 +220,6 @@ impl Desktop {
         let mut app = Self {
             #[cfg(windows)]
             drop_target: None,
-            #[cfg(windows)]
-            region,
             ui,
             view,
             host,
@@ -292,14 +278,7 @@ impl Desktop {
             })
             .into()
         });
-        let framed = flag(cfg, "chat_window_normal_window");
-        if self.ui.get_framed() != framed {
-            self.ui.set_framed(framed);
-            #[cfg(windows)]
-            if self.visible {
-                self.region.sync(&self.ui);
-            }
-        }
+        self.ui.set_framed(flag(cfg, "chat_window_normal_window"));
         self.ui
             .set_pinned(self.ui.get_framed() && flag(cfg, "chat_window_always_on_top"));
         self.ui
@@ -369,14 +348,7 @@ impl Desktop {
             }
             self.ui.invoke_scroll_bottom();
             #[cfg(windows)]
-            {
-                if self.ui.window().has_winit_window() {
-                    self.region.sync(&self.ui);
-                } else {
-                    self.region.schedule(self.ui.as_weak());
-                }
-                self.ensure_drop_target();
-            }
+            self.ensure_drop_target();
         }
         self.ui.window().with_winit_window(|w| {
             w.set_minimized(false);
@@ -400,10 +372,7 @@ impl Desktop {
     fn close(&mut self, force: bool) -> Result {
         self.invalidate_editor();
         #[cfg(windows)]
-        {
-            self.drop_target.take();
-            self.region.reset();
-        }
+        self.drop_target.take();
         if self.sender.computer.borrow().is_some() {
             self.stop_audio();
         }

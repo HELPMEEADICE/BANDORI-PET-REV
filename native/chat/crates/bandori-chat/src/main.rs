@@ -79,20 +79,19 @@ fn run() -> Result {
             )
             .ok()
         });
-        chat_ui::chat_backend()
-            .with_winit_window_attributes_hook(move |attributes| {
-                #[cfg(windows)]
-                let attributes = {
-                    use slint::winit_030::winit::platform::windows::WindowAttributesExtWindows;
-                    // The chat window registers one OLE target for files and web images.
-                    attributes
-                        .with_undecorated_shadow(false)
-                        .with_drag_and_drop(false)
-                };
-                attributes.with_window_icon(icon.clone())
-            })
-            .select()
-            .map_err(|e| e.to_string())?;
+        chat_ui::chat_backend(move |attributes| {
+            #[cfg(windows)]
+            let attributes = {
+                use slint::winit_030::winit::platform::windows::WindowAttributesExtWindows;
+                // The chat window registers one OLE target for files and web images.
+                attributes
+                    .with_undecorated_shadow(false)
+                    .with_drag_and_drop(false)
+            };
+            attributes.with_window_icon(icon.clone())
+        })
+        .select()
+        .map_err(|e| e.to_string())?;
         let mut app = desktop::Desktop::new(args, cfg, service, host)?;
         timer.start(TimerMode::Repeated, Duration::from_millis(28), move || {
             app.tick()

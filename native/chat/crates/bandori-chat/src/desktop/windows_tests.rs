@@ -13,24 +13,19 @@ fn chat_window_interactions() -> Result {
 
 #[test]
 #[ignore = "requires an interactive Windows desktop and its own event loop"]
-fn chat_window_corners() -> Result {
+fn chat_window_direct_composition() -> Result {
     with_chat(|mut app, _, _| {
-        check_corners(&app.ui);
+        check_composition(&app.ui);
         app.view.cfg["chat_window_normal_window"] = json!(true);
         app.settings();
-        let hwnd = windows_region::handle(&app.ui).unwrap();
-        let mut bounds = Default::default();
-        unsafe {
-            use windows::Win32::Graphics::Gdi::*;
-            assert_eq!(GetWindowRgnBox(hwnd, &mut bounds), RGN_ERROR);
-        }
+        check_composition(&app.ui);
         app.view.cfg["chat_window_normal_window"] = json!(false);
         app.settings();
-        check_corners(&app.ui);
+        check_composition(&app.ui);
         app.view.cfg["companion_enabled"] = json!(true);
         app.close(false)?;
         app.show()?;
-        check_corners(&app.ui);
+        check_composition(&app.ui);
         Ok(())
     })
 }
@@ -39,11 +34,14 @@ fn with_chat(exercise: fn(Desktop, Conversation, &Path) -> Result) -> Result {
     chat_ui::configure_wgpu();
     let mut builder = EventLoop::with_user_event();
     builder.with_any_thread(true);
-    chat_ui::chat_backend()
-        .with_winit_event_loop_builder(builder)
-        .with_winit_window_attributes_hook(|attrs| attrs.with_drag_and_drop(false))
-        .select()
-        .map_err(|e| e.to_string())?;
+    chat_ui::chat_backend(|attrs| {
+        attrs
+            .with_undecorated_shadow(false)
+            .with_drag_and_drop(false)
+    })
+    .with_winit_event_loop_builder(builder)
+    .select()
+    .map_err(|e| e.to_string())?;
     let temp = tempfile::tempdir().map_err(|e| e.to_string())?;
     let base = temp.path().to_str().unwrap();
     let args = Args::parse(
@@ -87,27 +85,31 @@ fn with_chat(exercise: fn(Desktop, Conversation, &Path) -> Result) -> Result {
         .unwrap_or_else(|e| std::panic::resume_unwind(e))
 }
 
-fn check_corners(ui: &ChatWindow) {
-    use windows::Win32::Graphics::Gdi::*;
-    let hwnd = windows_region::handle(ui).unwrap();
-    let size = ui.window().size();
-    let (right, bottom) = (size.width as i32 - 1, size.height as i32 - 1);
-    // Query the actual HWND after the first paint, including the last
-    // pixel of each straight edge to catch an off-by-one in the bounds.
-    unsafe {
-        let r = CreateRectRgn(0, 0, 0, 0);
-        assert_eq!(GetWindowRgn(hwnd, r), COMPLEXREGION);
-        for x in [0, right] {
-            for y in [0, bottom] {
-                assert!(!PtInRegion(r, x, y).as_bool());
+fn check_composition(ui: &ChatWindow) {
+    use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::Win32::{
+        Foundation::HWND,
+        Graphics::Gdi::{GetWindowRgnBox, RGN_ERROR},
+        UI::WindowsAndMessaging::{GetWindowLongW, GWL_EXSTYLE, WS_EX_NOREDIRECTIONBITMAP},
+    };
+    assert_eq!(
+        std::env::var("WGPU_DX12_PRESENTATION_SYSTEM").unwrap(),
+        "DxgiFromVisual"
+    );
+    ui.window()
+        .with_winit_window(|raw| {
+            let RawWindowHandle::Win32(handle) = raw.window_handle().unwrap().as_raw() else {
+                panic!("expected a Win32 window");
+            };
+            let hwnd = HWND(handle.hwnd.get() as _);
+            // Inspect a live HWND. The compositor must receive the full rectangle.
+            unsafe {
+                let style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+                assert_ne!(style & WS_EX_NOREDIRECTIONBITMAP.0, 0);
+                assert_eq!(GetWindowRgnBox(hwnd, &mut Default::default()), RGN_ERROR);
             }
-            assert!(PtInRegion(r, x, bottom / 2).as_bool());
-        }
-        for y in [0, bottom] {
-            assert!(PtInRegion(r, right / 2, y).as_bool());
-        }
-        assert!(DeleteObject(r.into()).as_bool());
-    }
+        })
+        .unwrap();
 }
 
 fn exercise(mut app: Desktop, first: Conversation, dir: &Path) -> Result {
