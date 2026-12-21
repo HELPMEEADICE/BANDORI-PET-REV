@@ -1,5 +1,6 @@
 export global Palette {
     in-out property <bool> dark;
+    in-out property <bool> resizing;
     out property <color> ink: dark ? #f8f8fb : #1f2328;
     out property <color> muted: dark ? #a9b0c3 : #657089;
     out property <color> accent: dark ? #ff5f8f : #e4004f;
@@ -34,7 +35,7 @@ export component Label inherits Text {
     // Keep Slint's text item for sizing, accessibility and complex-script fallback.
     in property <color> paper: transparent;
     in property <color> ink: Palette.ink;
-    private property <image> glyphs: root.paper.alpha == 0 || root.text == "" ? @image-url("") :
+    private property <image> glyphs: Palette.resizing || root.paper.alpha == 0 || root.text == "" ? @image-url("") :
         TextPaint.raster({
             value: root.text, paper: root.paper, ink: root.ink,
             size: root.font-size / 1px, scale: 1px / 1phx, weight: root.font-weight,
@@ -67,7 +68,7 @@ export component RoundedFill inherits Rectangle {
     preferred-width: 0px; preferred-height: 0px;
     private property <float> left: self.absolute-position.x / 1phx;
     private property <float> top: self.absolute-position.y / 1phx;
-    private property <image> shape: ControlPaint.fill(root.width / 1phx, root.height / 1phx,
+    private property <image> shape: Palette.resizing ? @image-url("") : ControlPaint.fill(root.width / 1phx, root.height / 1phx,
         left - round(left), top - round(top), radius / 1phx, paper, fill, edge, 1px / 1phx, inset / 1phx);
     border-radius: radius;
     background: shape.width > 0 ? transparent : fill;

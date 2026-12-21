@@ -169,9 +169,13 @@ impl Desktop {
         // between size requests on the DirectComposition surface.
         #[cfg(windows)]
         {
-            ui.set_manual_resize(true);
+            // Spare pixels must be transparent during the drag.
+            ui.set_manual_resize(
+                std::env::var("WGPU_BACKEND")
+                    .is_ok_and(|backend| backend.eq_ignore_ascii_case("dx12")),
+            );
             let weak = ui.as_weak();
-            ui.on_resize_window(move |width, height| {
+            ui.on_resize_window(move |width, height, finish| {
                 if let Some(ui) = weak.upgrade() {
                     let window = ui.window();
                     let scale = window.scale_factor();
@@ -179,8 +183,21 @@ impl Desktop {
                         (width * scale).round() as u32,
                         (height * scale).round() as u32,
                     );
-                    if window.size() != size {
-                        window.set_size(size);
+                    if let Some(actual) = window.with_winit_window(|raw| raw.inner_size()) {
+                        let actual = slint::PhysicalSize::new(actual.width, actual.height);
+                        // DX12 ResizeBuffers drains the presentation queue. Grow in
+                        // chunks during capture, then fit the HWND exactly on release.
+                        let target = if finish {
+                            size
+                        } else {
+                            slint::PhysicalSize::new(
+                                actual.width.max(size.width.next_multiple_of(384)),
+                                actual.height.max(size.height.next_multiple_of(256)),
+                            )
+                        };
+                        if actual != target {
+                            window.set_size(target);
+                        }
                     }
                 }
             });
@@ -216,7 +233,14 @@ impl Desktop {
                 WindowEvent::CursorMoved { position, .. } => {
                     pointer.set((position.x.round() as i32, position.y.round() as i32))
                 }
-                WindowEvent::Focused(b) => send("focus", *b as i32, String::new()),
+                WindowEvent::Focused(b) => {
+                    if !b {
+                        if let Some(ui) = weak.upgrade() {
+                            ui.invoke_finish_resize();
+                        }
+                    }
+                    send("focus", *b as i32, String::new());
+                }
                 WindowEvent::ThemeChanged(_) => send("theme", 0, String::new()),
                 WindowEvent::HoveredFile(_) => send("hover", 1, String::new()),
                 WindowEvent::HoveredFileCancelled => send("hover", 0, String::new()),
@@ -405,7 +429,9 @@ impl Desktop {
             let win = self.ui.window();
             let k = win.scale_factor();
             let p = win.position().to_logical(k);
-            let s = win.size().to_logical(k);
+            // A host close can arrive during mouse capture.
+            let s = LogicalSize::new(self.ui.get_chat_width(), self.ui.get_chat_height());
+            self.ui.invoke_finish_resize();
             if s.width > 0. && s.height > 0. {
                 if let Err(e)=self.view.svc.update_preferences(&json!({
                     "chat_window_x":p.x.round() as i32,"chat_window_y":p.y.round() as i32,

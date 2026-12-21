@@ -58,28 +58,67 @@ fn chat_window_resize_grip() -> Result {
             let scale = win.scale_factor();
             let client = || win.with_winit_window(|raw| raw.inner_size()).unwrap();
             let size = client();
-            assert_eq!(size.width, (960. * scale).round() as u32);
-            assert_eq!(size.height, (760. * scale).round() as u32);
-            assert_eq!(
-                win.size(),
-                slint::PhysicalSize::new(size.width, size.height)
-            );
+            let visible = ((960. * scale).round() as u32, (760. * scale).round() as u32);
+            assert!(app.ui.get_resizing());
+            assert_eq!(app.ui.get_chat_width().round(), 960.);
+            assert_eq!(app.ui.get_chat_height().round(), 760.);
+            assert!(size.width >= visible.0 && size.height >= visible.1);
             let frame = win.take_snapshot().unwrap();
             assert_eq!((frame.width(), frame.height()), (size.width, size.height));
+            let alpha = |x, y| frame.as_slice()[(y * size.width + x) as usize].a;
+            assert_eq!(alpha(visible.0 - 6, visible.1 / 2), 255);
+            assert_eq!(alpha(visible.0 / 2, visible.1 - 6), 255);
+            assert_eq!(alpha(size.width - 1, size.height - 1), 0);
             let bottom = app.ui.get_page_height() - app.ui.get_scroll_height();
             assert!((app.ui.get_scroll_position() - bottom).abs() < 1.);
-            // Release before another timer tick, well outside the moved grip.
+            // Shrink without reallocating the surface, then release outside
+            // the moved grip and check that no spare space remains.
             let position = slint::LogicalPosition::new(500., 400.);
             win.dispatch_event(PointerMoved { position });
+            assert_eq!(client(), size);
+            assert_eq!(app.ui.get_chat_width(), 720.);
+            assert_eq!(app.ui.get_chat_height(), 600.);
             win.dispatch_event(PointerReleased {
                 position,
                 button: Left,
             });
+            assert!(!app.ui.get_resizing());
             assert_eq!(client().width, (720. * scale).round() as u32);
             assert_eq!(client().height, (600. * scale).round() as u32);
             Ok(())
         },
     )
+}
+
+#[test]
+#[ignore = "requires an interactive Windows desktop and its own event loop"]
+fn chat_window_interrupted_resize() -> Result {
+    use slint::platform::{PointerEventButton::Left, WindowEvent::*};
+    with_chat(|app, _, _| {
+        let win = app.ui.window();
+        let scale = win.scale_factor();
+        win.dispatch_event(PointerPressed {
+            position: slint::LogicalPosition::new(867., 667.),
+            button: Left,
+        });
+        win.dispatch_event(PointerMoved {
+            position: slint::LogicalPosition::new(907., 697.),
+        });
+        assert!(app.ui.get_resizing());
+        // Losing focus ends capture before a possible late release.
+        app.ui.invoke_finish_resize();
+        let position = slint::LogicalPosition::new(720., 580.);
+        win.dispatch_event(PointerMoved { position });
+        win.dispatch_event(PointerReleased {
+            position,
+            button: Left,
+        });
+        let actual = win.with_winit_window(|raw| raw.inner_size()).unwrap();
+        assert_eq!(actual.width, (920. * scale).round() as u32);
+        assert_eq!(actual.height, (710. * scale).round() as u32);
+        assert!(!app.ui.get_resizing());
+        Ok(())
+    })
 }
 
 fn with_chat(exercise: fn(Desktop, Conversation, &Path) -> Result) -> Result {

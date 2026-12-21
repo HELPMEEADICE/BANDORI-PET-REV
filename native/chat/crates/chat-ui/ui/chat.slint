@@ -14,7 +14,20 @@ export component ChatWindow inherits Window {
     in-out property <float> ratio: 0.28;
     in property <bool> framed;
     in property <bool> manual-resize;
-    callback resize-window(length, length);
+    callback resize-window(length, length, bool);
+    private property <length> drag-width;
+    private property <length> drag-height;
+    out property <bool> resizing: drag-width > 0px;
+    changed resizing => { Palette.resizing = root.resizing; }
+    out property <length> chat-width: resizing ? drag-width : root.width;
+    out property <length> chat-height: resizing ? drag-height : root.height;
+    public function finish-resize() {
+        if root.resizing {
+            root.resize-window(root.drag-width, root.drag-height, true);
+            root.drag-width = 0px;
+            root.drag-height = 0px;
+        }
+    }
     in property <bool> busy;
     in property <bool> mic-enabled;
     in property <bool> recording;
@@ -62,11 +75,12 @@ export component ChatWindow inherits Window {
     min-width: collapsed ? 360px : 720px; min-height: collapsed ? 520px : 600px;
     preferred-width: collapsed ? 420px : 880px; preferred-height: collapsed ? 620px : 680px;
     private property <length> roundness: framed ? 0px : 14px;
-    private property <length> side-width: collapsed ? 0px : min(root.width - 361px,max(164px, round((root.width - 1px) / 1px * ratio)*1px));
+    private property <length> side-width: collapsed ? 0px : min(root.chat-width - 361px,max(164px, round((root.chat-width - 1px) / 1px * ratio)*1px));
     private property <length> left: side-width + (collapsed ? 0px : 1px);
-    private property <length> content: root.width - left;
+    private property <length> content: root.chat-width - left;
     private property <length> compose-height: max(66px,min(86px,max(42px,input.preferred-height + 18px)) + 20px + (files.length == 0 ? 0px : 70px));
     Rectangle {
+        x: 0px; y: 0px; width: root.chat-width; height: root.chat-height;
         clip: true;
         MessagePanel {
             width: parent.width; height: parent.height;
@@ -74,13 +88,13 @@ export component ChatWindow inherits Window {
         }
         if !root.collapsed: Sidebar {
             offset <=> root.sidebar-scroll;
-            x: 0px; y: 0px; width: root.side-width; height: root.height; entries: root.sidebar-items;
+            x: 0px; y: 0px; width: root.side-width; height: root.chat-height; entries: root.sidebar-items;
             title: root.tr("chat_list"); hint: root.tr("chat_list_hint"); new-chat: root.tr("new_chat_picker");
             radius: root.roundness;
             action(kind,i) => { root.action(kind,i,""); }
         }
         content-pane := Rectangle {
-            x: root.left; y: 0px; width: root.content; height: root.height;
+            x: root.left; y: 0px; width: root.content; height: root.chat-height;
             Marker { name: "ChatContent"; }
             bar := Rectangle {
                 x: 0px; y: 0px; width: root.content; height: 58px;
@@ -120,7 +134,7 @@ export component ChatWindow inherits Window {
             }
             viewport := Rectangle {
                 background: Palette.base;
-                x: 0px; y: 58px; width: root.content; height: root.height - 102px - root.compose-height;
+                x: 0px; y: 58px; width: root.content; height: root.chat-height - 102px - root.compose-height;
                 Marker { name: "MessageArea"; }
                 view := Flickable {
                     content-width: self.width;
@@ -154,7 +168,7 @@ export component ChatWindow inherits Window {
             }
             footer := Rectangle {
                 Marker { name: "InputArea"; }
-                x: 0px; y: root.height - self.height; width: root.content; height: root.compose-height + 44px;
+                x: 0px; y: root.chat-height - self.height; width: root.content; height: root.compose-height + 44px;
                 property <color> paper: Palette.dark ? #131720 : #eef3fb;
                 MessagePanel {
                     width: parent.width; height: parent.height;
@@ -369,8 +383,8 @@ export component ChatWindow inherits Window {
             }
         }
         if !root.collapsed: TouchArea {
-            x: root.left - 3px; width: 5px; height: root.height; mouse-cursor: col-resize;
-            moved => { if self.pressed { root.ratio = clamp((self.x + self.mouse-x) / root.width, 0.18, 0.46); } }
+            x: root.left - 3px; width: 5px; height: root.chat-height; mouse-cursor: col-resize;
+            moved => { if self.pressed { root.ratio = clamp((self.x + self.mouse-x) / root.chat-width, 0.18, 0.46); } }
             pointer-event(e) => { if e.kind == PointerEventKind.up { root.action("ratio",0,""); } }
         }
         if !root.framed: Rectangle {
@@ -383,57 +397,47 @@ export component ChatWindow inherits Window {
                 stroke: (grip.pressed ? Palette.accent : Palette.dark ? #aab4c5 : #98a5ba)
                     .transparentize(grip.has-hover || grip.pressed ? 13.725% : 41.176%);
             }
-            // Keep the press offset even when the grip moves or the window
-            // reaches its minimum. Only submit the newest sample per tick.
             grip := TouchArea {
                 mouse-cursor: nwse-resize;
                 property <length> offset-x;
                 property <length> offset-y;
-                property <length> target-width;
-                property <length> target-height;
-                property <bool> dragging;
-                property <bool> pending;
+                // Keep layout at the pointer even when the transparent
+                // backing surface has spare room for subsequent moves.
                 function sample() {
-                    self.target-width = max(root.min-width, parent.x + self.mouse-x + self.offset-x);
-                    self.target-height = max(root.min-height, parent.y + self.mouse-y + self.offset-y);
-                    self.pending = true;
-                }
-                function apply-size() {
-                    if self.pending {
-                        self.pending = false;
-                        root.resize-window(self.target-width, self.target-height);
-                    }
+                    root.drag-width = max(root.min-width, parent.x + self.mouse-x + self.offset-x);
+                    root.drag-height = max(root.min-height, parent.y + self.mouse-y + self.offset-y);
                 }
                 pointer-event(e) => {
                     if e.kind == PointerEventKind.cancel {
-                        self.dragging = false;
-                        self.pending = false;
+                        root.finish-resize();
                     } else if e.button == PointerEventButton.left {
                         if e.kind == PointerEventKind.down {
                             if root.manual-resize {
-                                self.offset-x = root.width - parent.x - self.mouse-x;
-                                self.offset-y = root.height - parent.y - self.mouse-y;
-                                self.dragging = true;
+                                self.offset-x = root.chat-width - parent.x - self.mouse-x;
+                                self.offset-y = root.chat-height - parent.y - self.mouse-y;
+                                self.sample();
                             } else {
                                 root.action("resize",0,"");
                             }
-                        } else if e.kind == PointerEventKind.up && self.dragging {
-                            self.dragging = false;
+                        } else if e.kind == PointerEventKind.up && root.resizing {
                             self.sample();
-                            self.apply-size();
+                            root.finish-resize();
                         }
                     }
                 }
-                moved => { if self.dragging { self.sample(); } }
-                Timer {
-                    running: grip.dragging; interval: 16ms;
-                    triggered => { grip.apply-size(); }
+                moved => {
+                    if root.resizing {
+                        self.sample();
+                        if root.drag-width > root.width || root.drag-height > root.height {
+                            root.resize-window(root.drag-width, root.drag-height, false);
+                        }
+                    }
                 }
             }
         }
         if root.drop-active: Rectangle {
             Marker { name: "ChatAttachmentDropOverlay"; }
-            x: root.left + 10px; y: 10px; width: root.content - 20px; height: root.height - 20px;
+            x: root.left + 10px; y: 10px; width: root.content - 20px; height: root.chat-height - 20px;
             // The centre of the dashed border is the CSS background edge.
             // Fill its whole device pixels here. paint-drop renders the
             // fractional remainder together with the dashed outline.
@@ -489,8 +493,8 @@ export component ChatWindow inherits Window {
     }
     if root.suggestions.length > 0 && root.popup == "" && input.has-focus: Rectangle {
         width: min(224px,root.content - 40px); height: root.suggestions.length * 30px + 12px;
-        x: min(root.left + 196px, root.width - self.width - 20px);
-        y: root.height - root.compose-height - self.height - 14px;
+        x: min(root.left + 196px, root.chat-width - self.width - 20px);
+        y: root.chat-height - root.compose-height - self.height - 14px;
         background: Palette.surface; border-radius: 9px; border-width: 1px; border-color: Palette.border;
         for cmd[i] in root.suggestions : Rectangle {
             x: 6px; y: 6px + 30px * i; width: parent.width - 12px; height: 30px; border-radius: 6px;
