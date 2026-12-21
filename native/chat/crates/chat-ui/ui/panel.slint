@@ -28,20 +28,27 @@ export component MessagePanel inherits Rectangle {
         root.top-left / 1px, root.top-right / 1px, root.bottom-right / 1px, root.bottom-left / 1px,
         root.thickness / 1px,
         root.paper, root.fill, root.edge, root.playing ? root.wave-frame : -1);
-    if !root.playing && root.shape.width > 0 : Image {
+    private property <length> pixel-width: round(root.width / 1phx + root.dx) * 1phx;
+    private property <length> pixel-height: round(root.height / 1phx + root.dy) * 1phx;
+    private property <bool> tiled: root.shape.width > 0 && (
+        root.shape.width < round(root.pixel-width / 1phx) ||
+        root.shape.height < round(root.pixel-height / 1phx));
+    if !root.tiled && root.shape.width > 0 : Image {
         x: -root.dx * 1phx; y: -root.dy * 1phx;
         width: root.shape.width * 1phx; height: root.shape.height * 1phx;
         source: root.shape; image-rendering: pixelated;
     }
     if root.playing : Rectangle {
+        width: 0px; height: 0px;
         init => { root.wave-frame = 0; }
         Timer {
             running: true; interval: 55ms;
             triggered => { root.wave-frame += 1; }
         }
+    }
+    if root.tiled : Rectangle {
         x: -root.dx * 1phx; y: -root.dy * 1phx;
-        width: round(root.width / 1phx + root.dx) * 1phx;
-        height: round(root.height / 1phx + root.dy) * 1phx;
+        width: root.pixel-width; height: root.pixel-height;
         // Keep every corner at 1:1 physical resolution. Only the straight
         // stretches of the outline and the flat fill may be repeated.
         property <int> side: max(0, floor((root.shape.width - 1) / 2));

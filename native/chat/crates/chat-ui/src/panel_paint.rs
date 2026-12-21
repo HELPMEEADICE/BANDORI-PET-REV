@@ -68,7 +68,7 @@ impl Panel {
     // Keep the complete corner curves, the outside half of the widest
     // possible pen (5.9 DIP), and an antialias sample on each side. Reduce
     // each uniform straight run to one physical pixel. Short runs stay intact.
-    fn wave_size(self, size: [usize; 2]) -> [usize; 2] {
+    fn tile_size(self, size: [usize; 2]) -> [usize; 2] {
         let radius = self.radii.into_iter().fold(0., f32::max);
         let cap = ((radius + (self.thickness + 5.9) * 0.5) * self.scale).ceil() as usize;
         let limit = cap.saturating_add(1).saturating_mul(2).saturating_add(1);
@@ -107,8 +107,12 @@ impl Panel {
         canvas
     }
 
-    fn key(self) -> PanelKey {
-        let [w, h] = self.size;
+    fn key(self, tile: [usize; 2]) -> PanelKey {
+        // Straight runs differ by whole pixels. Retain the fractional far
+        // edge so different DPI phases never share antialias coverage.
+        let full = self.physical_size();
+        let [w, h] =
+            std::array::from_fn(|i| self.size[i] * self.scale - (full[i] - tile[i]) as f32);
         let [dx, dy] = self.origin;
         let [tl, tr, br, bl] = self.radii;
         (
@@ -119,8 +123,8 @@ impl Panel {
 
     fn image(self, frame: Option<u32>, cache: &RefCell<ShapeCache>) -> Image {
         let size = self.physical_size();
-        let [width, height] = if frame.is_some() {
-            self.wave_size(size)
+        let [width, height] = if frame.is_some() || size[0].saturating_mul(size[1]) >= 32_768 {
+            self.tile_size(size)
         } else {
             size
         };
@@ -132,7 +136,7 @@ impl Panel {
             return Image::default();
         }
         // No animation frame ever looks up or evicts a static panel.
-        let key = frame.is_none().then(|| self.key());
+        let key = frame.is_none().then(|| self.key([width, height]));
         if let Some(key) = key {
             if let Some((_, _, image)) = cache.borrow().iter().find(|(item, _, _)| *item == key) {
                 return image.clone();
@@ -248,7 +252,7 @@ mod tests {
                 ..bubble()
             };
             let [w, h] = style.physical_size();
-            let [tw, th] = style.wave_size([w, h]);
+            let [tw, th] = style.tile_size([w, h]);
             let full = style.draw([w, h], Some(1));
             let tiles = style.draw([tw, th], Some(1));
             // Measure actual subpixel coverage, not just proximity to an edge.
@@ -300,6 +304,31 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn resizing_reuses_static_tiles_without_losing_fractional_edges() {
+        let cache = RefCell::new(ShapeCache::new());
+        let panel = Panel {
+            size: [880., 680.],
+            scale: 1.5,
+            ..bubble()
+        };
+        let initial = panel.image(None, &cache);
+        assert!(initial.size().width < 100 && initial.size().height < 100);
+        for delta in 1..300 {
+            let resized = Panel {
+                size: [880. + 2. * delta as f32, 680. + 2. * delta as f32],
+                ..panel
+            };
+            assert_eq!(resized.image(None, &cache), initial);
+        }
+        Panel {
+            size: [881., 680.],
+            ..panel
+        }
+        .image(None, &cache);
+        assert_eq!(cache.borrow().len(), 2);
     }
 
     #[test]

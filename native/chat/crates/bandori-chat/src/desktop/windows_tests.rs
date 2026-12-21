@@ -30,7 +30,66 @@ fn chat_window_direct_composition() -> Result {
     })
 }
 
+#[test]
+#[ignore = "requires an interactive Windows desktop and its own event loop"]
+fn chat_window_resize_grip() -> Result {
+    use slint::platform::{PointerEventButton::Left, WindowEvent::*};
+    with_prepared_chat(
+        |ui| {
+            let win = ui.window();
+            // Native cursor updates can otherwise overwrite the simulated drag.
+            win.on_winit_window_event(|_, event| match event {
+                WindowEvent::CursorMoved { .. } => EventResult::PreventDefault,
+                _ => EventResult::Propagate,
+            });
+            let position = slint::LogicalPosition::new(867., 667.);
+            win.dispatch_event(PointerPressed {
+                position,
+                button: Left,
+            });
+            for delta in 1..=80 {
+                let position =
+                    slint::LogicalPosition::new(867. + delta as f32, 667. + delta as f32);
+                win.dispatch_event(PointerMoved { position });
+            }
+        },
+        |app, _, _| {
+            let win = app.ui.window();
+            let scale = win.scale_factor();
+            let client = || win.with_winit_window(|raw| raw.inner_size()).unwrap();
+            let size = client();
+            assert_eq!(size.width, (960. * scale).round() as u32);
+            assert_eq!(size.height, (760. * scale).round() as u32);
+            assert_eq!(
+                win.size(),
+                slint::PhysicalSize::new(size.width, size.height)
+            );
+            let frame = win.take_snapshot().unwrap();
+            assert_eq!((frame.width(), frame.height()), (size.width, size.height));
+            let bottom = app.ui.get_page_height() - app.ui.get_scroll_height();
+            assert!((app.ui.get_scroll_position() - bottom).abs() < 1.);
+            // Release before another timer tick, well outside the moved grip.
+            let position = slint::LogicalPosition::new(500., 400.);
+            win.dispatch_event(PointerMoved { position });
+            win.dispatch_event(PointerReleased {
+                position,
+                button: Left,
+            });
+            assert_eq!(client().width, (720. * scale).round() as u32);
+            assert_eq!(client().height, (600. * scale).round() as u32);
+            Ok(())
+        },
+    )
+}
+
 fn with_chat(exercise: fn(Desktop, Conversation, &Path) -> Result) -> Result {
+    with_prepared_chat(|_| {}, exercise)
+}
+
+fn with_prepared_chat(
+    prepare: fn(&ChatWindow),
+    exercise: fn(Desktop, Conversation, &Path) -> Result,
+) -> Result {
     chat_ui::configure_wgpu();
     let mut builder = EventLoop::with_user_event();
     builder.with_any_thread(true);
@@ -70,6 +129,7 @@ fn with_chat(exercise: fn(Desktop, Conversation, &Path) -> Result) -> Result {
     // Cold GPU initialization can outlast a timer started before the event loop.
     slint::spawn_local(async move {
         let _ = app.ui.window().winit_window().await;
+        prepare(&app.ui);
         slint::Timer::single_shot(Duration::from_millis(200), move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 exercise(app, first, &dir)
@@ -259,7 +319,8 @@ fn exercise_source_popup(app: &mut Desktop) -> Result {
     let (tx, rx) = mpsc::channel();
     popup.on_action(move |kind, index, _| tx.send((kind, index)).unwrap());
     let win = popup.window();
-    let _ = win.take_snapshot().expect("source layout");
+    // A newly opened WGPU popup has no render surface until the next event
+    // loop turn. Read its layout bindings directly for synchronous hit tests.
     let (w, h) = (popup.get_target_width(), popup.get_target_height());
     assert!(w <= 360. && h <= 150., "oversized source popup {w} x {h}");
     // The two 28 DIP highlights have a 32 DIP pitch and a 5 DIP bottom margin.
@@ -281,7 +342,9 @@ fn exercise_source_popup(app: &mut Desktop) -> Result {
     assert!(popup.get_target_height() <= 150.);
     // File attachments use the same menu with two plain commands and no URL.
     popup.set_rows(model(vec![item("复制路径"), item("在文件夹中显示")]));
-    let _ = win.take_snapshot().expect("attachment menu layout");
+    win.dispatch_event(WindowEvent::PointerMoved {
+        position: slint::LogicalPosition::new(5., 5.),
+    });
     assert_eq!(popup.get_target_height(), 70.);
     win.dispatch_event(WindowEvent::KeyPressed {
         text: Key::Escape.into(),

@@ -165,6 +165,26 @@ impl Desktop {
         )?;
         let ui = ChatWindow::new().map_err(|e| e.to_string())?;
         chat_ui::install_chat(&ui);
+        // Avoid Windows' modal sizing loop. Keep Slint processing redraws
+        // between size requests on the DirectComposition surface.
+        #[cfg(windows)]
+        {
+            ui.set_manual_resize(true);
+            let weak = ui.as_weak();
+            ui.on_resize_window(move |width, height| {
+                if let Some(ui) = weak.upgrade() {
+                    let window = ui.window();
+                    let scale = window.scale_factor();
+                    let size = slint::PhysicalSize::new(
+                        (width * scale).round() as u32,
+                        (height * scale).round() as u32,
+                    );
+                    if window.size() != size {
+                        window.set_size(size);
+                    }
+                }
+            });
+        }
         let rows = Rc::new(VecModel::default());
         ui.set_messages(rows.clone().into());
         let (tx, inputs) = WindowInputs::channel();

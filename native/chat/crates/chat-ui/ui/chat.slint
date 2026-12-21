@@ -13,6 +13,8 @@ export component ChatWindow inherits Window {
     private property <length> sidebar-scroll;
     in-out property <float> ratio: 0.28;
     in property <bool> framed;
+    in property <bool> manual-resize;
+    callback resize-window(length, length);
     in property <bool> busy;
     in property <bool> mic-enabled;
     in property <bool> recording;
@@ -123,6 +125,7 @@ export component ChatWindow inherits Window {
                 view := Flickable {
                     content-width: self.width;
                     content-height: max(self.height, lines.preferred-height);
+                    changed height => { if root.following { root.scroll-bottom(); } }
                     changed content-height => { if root.following { root.scroll-bottom(); } }
                     changed content-y => { if self.content-y <= self.height - self.content-height + 2px { root.following = true; } }
                     lines := VerticalLayout {
@@ -380,7 +383,53 @@ export component ChatWindow inherits Window {
                 stroke: (grip.pressed ? Palette.accent : Palette.dark ? #aab4c5 : #98a5ba)
                     .transparentize(grip.has-hover || grip.pressed ? 13.725% : 41.176%);
             }
-            grip := TouchArea { mouse-cursor: nwse-resize; pointer-event(e) => { if e.kind == PointerEventKind.down { root.action("resize",0,""); } } }
+            // Keep the press offset even when the grip moves or the window
+            // reaches its minimum. Only submit the newest sample per tick.
+            grip := TouchArea {
+                mouse-cursor: nwse-resize;
+                property <length> offset-x;
+                property <length> offset-y;
+                property <length> target-width;
+                property <length> target-height;
+                property <bool> dragging;
+                property <bool> pending;
+                function sample() {
+                    self.target-width = max(root.min-width, parent.x + self.mouse-x + self.offset-x);
+                    self.target-height = max(root.min-height, parent.y + self.mouse-y + self.offset-y);
+                    self.pending = true;
+                }
+                function apply-size() {
+                    if self.pending {
+                        self.pending = false;
+                        root.resize-window(self.target-width, self.target-height);
+                    }
+                }
+                pointer-event(e) => {
+                    if e.kind == PointerEventKind.cancel {
+                        self.dragging = false;
+                        self.pending = false;
+                    } else if e.button == PointerEventButton.left {
+                        if e.kind == PointerEventKind.down {
+                            if root.manual-resize {
+                                self.offset-x = root.width - parent.x - self.mouse-x;
+                                self.offset-y = root.height - parent.y - self.mouse-y;
+                                self.dragging = true;
+                            } else {
+                                root.action("resize",0,"");
+                            }
+                        } else if e.kind == PointerEventKind.up && self.dragging {
+                            self.dragging = false;
+                            self.sample();
+                            self.apply-size();
+                        }
+                    }
+                }
+                moved => { if self.dragging { self.sample(); } }
+                Timer {
+                    running: grip.dragging; interval: 16ms;
+                    triggered => { grip.apply-size(); }
+                }
+            }
         }
         if root.drop-active: Rectangle {
             Marker { name: "ChatAttachmentDropOverlay"; }
