@@ -41,6 +41,8 @@ mod sidebar;
 mod stream;
 #[cfg(windows)]
 mod windows_drop;
+#[cfg(windows)]
+mod windows_region;
 #[cfg(all(test, windows))]
 mod windows_tests;
 use dialogs::Dialog;
@@ -101,6 +103,8 @@ pub struct Desktop {
     // Revoke the OLE target while the native window is still alive.
     #[cfg(windows)]
     drop_target: Option<Result<windows_drop::Registration>>,
+    #[cfg(windows)]
+    region: windows_region::WindowRegion,
     ui: ChatWindow,
     view: ViewData,
     host: Host,
@@ -220,6 +224,8 @@ impl Desktop {
         let mut app = Self {
             #[cfg(windows)]
             drop_target: None,
+            #[cfg(windows)]
+            region: Default::default(),
             ui,
             view,
             host,
@@ -348,7 +354,7 @@ impl Desktop {
             }
             self.ui.invoke_scroll_bottom();
             #[cfg(windows)]
-            self.ensure_drop_target();
+            self.sync_native_window();
         }
         self.ui.window().with_winit_window(|w| {
             w.set_minimized(false);
@@ -358,7 +364,8 @@ impl Desktop {
         Ok(())
     }
     #[cfg(windows)]
-    fn ensure_drop_target(&mut self) {
+    fn sync_native_window(&mut self) {
+        self.region.sync(&self.ui);
         // show() may run before winit creates the HWND. Defer until the first
         // active event-loop tick in that case. Try only once per visible window.
         if self.drop_target.is_none() && self.ui.window().has_winit_window() {
@@ -372,7 +379,10 @@ impl Desktop {
     fn close(&mut self, force: bool) -> Result {
         self.invalidate_editor();
         #[cfg(windows)]
-        self.drop_target.take();
+        {
+            self.drop_target.take();
+            self.region = Default::default();
+        }
         if self.sender.computer.borrow().is_some() {
             self.stop_audio();
         }
@@ -631,7 +641,7 @@ impl Desktop {
         }
         if self.visible {
             #[cfg(windows)]
-            self.ensure_drop_target();
+            self.sync_native_window();
             self.scroll()?;
         }
         let interacting = self.reply.is_some()

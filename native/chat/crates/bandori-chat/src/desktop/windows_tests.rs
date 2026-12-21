@@ -8,6 +8,31 @@ use slint::winit_030::winit::{
 #[test]
 #[ignore = "requires an interactive Windows desktop"]
 fn chat_window_interactions() -> Result {
+    with_chat(exercise)
+}
+
+#[test]
+#[ignore = "requires an interactive Windows desktop and its own event loop"]
+fn chat_window_corners() -> Result {
+    with_chat(|mut app, _, _| {
+        app.poll()?;
+        check_corners(&app.ui);
+        app.ui.set_framed(true);
+        app.poll()?;
+        let hwnd = windows_region::handle(&app.ui).unwrap();
+        let mut bounds = Default::default();
+        unsafe {
+            use windows::Win32::Graphics::Gdi::*;
+            assert_eq!(GetWindowRgnBox(hwnd, &mut bounds), RGN_ERROR);
+        }
+        app.ui.set_framed(false);
+        app.poll()?;
+        check_corners(&app.ui);
+        Ok(())
+    })
+}
+
+fn with_chat(exercise: fn(Desktop, Conversation, &Path) -> Result) -> Result {
     chat_ui::configure_wgpu();
     let mut builder = EventLoop::with_user_event();
     builder.with_any_thread(true);
@@ -51,6 +76,29 @@ fn chat_window_interactions() -> Result {
     recv.recv()
         .unwrap()
         .unwrap_or_else(|e| std::panic::resume_unwind(e))
+}
+
+fn check_corners(ui: &ChatWindow) {
+    use windows::Win32::Graphics::Gdi::*;
+    let hwnd = windows_region::handle(ui).unwrap();
+    let size = ui.window().size();
+    let (right, bottom) = (size.width as i32 - 1, size.height as i32 - 1);
+    // Query the actual HWND after the first paint, including the last
+    // pixel of each straight edge to catch an off-by-one in the bounds.
+    unsafe {
+        let r = CreateRectRgn(0, 0, 0, 0);
+        assert_eq!(GetWindowRgn(hwnd, r), COMPLEXREGION);
+        for x in [0, right] {
+            for y in [0, bottom] {
+                assert!(!PtInRegion(r, x, y).as_bool());
+            }
+            assert!(PtInRegion(r, x, bottom / 2).as_bool());
+        }
+        for y in [0, bottom] {
+            assert!(PtInRegion(r, right / 2, y).as_bool());
+        }
+        assert!(DeleteObject(r.into()).as_bool());
+    }
 }
 
 fn exercise(mut app: Desktop, first: Conversation, dir: &Path) -> Result {
