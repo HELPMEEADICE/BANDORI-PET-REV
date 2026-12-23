@@ -160,7 +160,7 @@ def pipeline(monkeypatch, tmp_path):
     db = Mock()
     db.get_last_conversation.return_value = {"id": 19}
     monkeypatch.setattr(alarms, "DatabaseManager", lambda: db)
-    monkeypatch.setattr(alarms, "_TTS_AVAILABLE", False)
+    monkeypatch.setattr(alarms, "TTSPlayer", Mock(return_value=Mock(is_idle=Mock(return_value=True))))
     monkeypatch.setattr(rounds, "build_system_prompt", lambda *args: "persona")
     monkeypatch.setattr(rounds, "build_relationship_context", lambda *args: "relationship")
     services = Mock()

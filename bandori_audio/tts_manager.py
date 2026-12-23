@@ -714,6 +714,10 @@ class TTSRequestWorker(_CancelableTTSWorker):
                 return str(group.get("lora_id", "") or "").strip()
         return ""
 
+class TTSPlaybackUnavailable(RuntimeError):
+    """The native playback extension could not be loaded."""
+
+
 class TTSPlayer(QObject):
     error = Signal(str)
     level_changed = Signal(float)
@@ -725,7 +729,7 @@ class TTSPlayer(QObject):
         try:
             from bandori_core._pet_audio import NativeOutput, prepare_playback
         except ImportError as exc:
-            raise RuntimeError("Rust TTS playback is required. Run: python tools/build_audio.py") from exc
+            raise TTSPlaybackUnavailable("Rust TTS playback is required. Run: python tools/build_audio.py") from exc
         self._playback = NativeOutput()
         self._prepare_playback = prepare_playback
         self._level_timer = QTimer(self)

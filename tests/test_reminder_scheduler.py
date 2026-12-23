@@ -7,6 +7,22 @@ from bandori_core.alarm_manager import ReminderScheduler
 
 
 class ReminderSchedulerTest(unittest.TestCase):
+    def test_missing_native_audio_keeps_reminders_running(self):
+        with (
+            patch.dict("sys.modules", {"bandori_core._pet_audio": None}),
+            patch("bandori_core.alarm_manager.DatabaseManager"),
+            patch("bandori_core.alarm_manager.QTimer") as timer,
+            patch.object(ReminderScheduler, "reload"),
+            patch("bandori_core.alarm_manager.TTSRequestWorker") as worker,
+            self.assertLogs("bandori_core.alarm_manager", level="WARNING") as logs,
+        ):
+            scheduler = ReminderScheduler({"tts_enabled": True}, Mock(), Mock(), Mock())
+            timer.return_value.start.assert_called_once()
+            self.assertIn("tools/build_audio.py", logs.output[0])
+            self.assertFalse(scheduler._tts_enabled())
+            scheduler._speak_tts_text("Reminder", "test")
+            worker.assert_not_called()
+
     def test_stopped_scheduler_ignores_late_tick(self):
         scheduler = SimpleNamespace(
             _stopped=True,

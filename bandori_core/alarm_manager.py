@@ -51,8 +51,7 @@ from bandori_core.reminder_core import (
 from bandori_core.screen_round import ScreenRoundMixin, user_label
 from bandori_services.network_worker import delete_thread_when_stopped
 from bandori_audio.tts_common import SingleShotTTSCallbacksMixin, strip_tts_action_tags
-from bandori_audio.tts_manager import TTSPlayer, TTSRequestWorker, is_tts_enabled
-_TTS_AVAILABLE = True
+from bandori_audio.tts_manager import TTSPlaybackUnavailable, TTSPlayer, TTSRequestWorker, is_tts_enabled
 
 
 class ReminderScheduler(ScreenRoundMixin, SingleShotTTSCallbacksMixin, QObject):
@@ -71,8 +70,12 @@ class ReminderScheduler(ScreenRoundMixin, SingleShotTTSCallbacksMixin, QObject):
         self._tts_worker = None
         self._tts_generation = 0
         self._tts_playing_character = ""
-        self._tts_player = TTSPlayer(self) if _TTS_AVAILABLE else None
-        if self._tts_player is not None:
+        try:
+            self._tts_player = TTSPlayer(self)
+        except TTSPlaybackUnavailable as exc:
+            self._tts_player = None
+            _log.warning("Reminder voice playback disabled. %s", exc)
+        else:
             self._tts_player.mouth_pose_changed.connect(self._on_tts_mouth_pose_changed)
             self._tts_player.playback_finished.connect(self._on_tts_playback_finished)
             self._tts_player.error.connect(self._on_tts_error)
@@ -658,7 +661,7 @@ class ReminderScheduler(ScreenRoundMixin, SingleShotTTSCallbacksMixin, QObject):
         self._speak_tts_text(text, character)
 
     def _tts_enabled(self) -> bool:
-        return is_tts_enabled(_TTS_AVAILABLE, self._cfg)
+        return is_tts_enabled(self._tts_player is not None, self._cfg)
 
     def _clean_tts_payload(self, text: str, character: str) -> str:
         payload = strip_tts_action_tags(text).strip()
@@ -683,7 +686,7 @@ class ReminderScheduler(ScreenRoundMixin, SingleShotTTSCallbacksMixin, QObject):
         self._tts_playing_character = ""
 
     def _speak_tts_text(self, text: str, character: str):
-        if not self._tts_enabled() or TTSRequestWorker is None or self._tts_player is None:
+        if not self._tts_enabled():
             return
         character = self._reminder_character(character)
         payload = self._clean_tts_payload(text, character)
