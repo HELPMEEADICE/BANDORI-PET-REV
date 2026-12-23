@@ -121,6 +121,8 @@ cargo run --manifest-path native/pet_backend/Cargo.toml --example window_smoke -
 
 ## 渲染性能基准
 
+更新 Neocari 至 `e581889`。上游优化了 Cubism 动画计算和渲染性能，并改进了图集逐行上传和裁剪变化检测。
+
 2026-12-01 更新 Neocari 至 `794fbc3`。MOC 和 MOC3 在计算动画姿态时复用临时缓冲，减少逐帧内存分配。上游还提供了将 PNG 图集按行上传到 GPU 的接口。桌宠仍从解码后的纹理提取透明度，用于鼠标命中检测。
 
 2026-11-26 更新 Neocari 至 `38d2dce`，包含打包绘制批处理、离屏表面复用、姿态数据复用、纹理流式上传和离屏遮罩共享等上游优化。
@@ -185,6 +187,6 @@ cargo run --release --manifest-path native/pet_backend/Cargo.toml --example hit_
 
 ## 来源与许可
 
-原生组件参考 [BANDORI-PET-LITE](https://github.com/HELPMEEADICE/BANDORI-PET-LITE) 的 `b102c3123f1e74262b4155237d2b2ad31d5c7c6a`：模型适配、渲染、窗口、输入、行为和配置公共类型在此基础上调整，采用 GPL-3.0-only。Neocari 使用子模块固定在 `794fbc3`，参见其 `LICENSE` 和 `LICENSES/`。发布包携带这些许可；本项目不在安装包中附带角色模型。
+原生组件参考 [BANDORI-PET-LITE](https://github.com/HELPMEEADICE/BANDORI-PET-LITE) 的 `b102c3123f1e74262b4155237d2b2ad31d5c7c6a`：模型适配、渲染、窗口、输入、行为和配置公共类型在此基础上调整，采用 GPL-3.0-only。Neocari 使用子模块固定在 `e581889`，参见其 `LICENSE` 和 `LICENSES/`。发布包携带这些许可；本项目不在安装包中附带角色模型。
 
 Lua 插件仍使用 `lupa.luajit21`；安装包保留该插件运行时。旧 Live2D Lua 适配器、命中区域脚本、字节码编译和渲染源码打包已移除。

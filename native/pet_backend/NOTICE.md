@@ -6,7 +6,7 @@ This code is distributed under GPL-3.0-only, as is BANDORI-PET-REV.
 See ../../LICENSE.
 
 Neocari is included as a Git submodule at
-794fbc35d996cacac4d96eb1f8171dec0d588898.
+e581889a9be5db13a1c93765f6f4f66baa0761a0.
 https://github.com/HELPMEEADICE/Neocari
 It is GPL-3.0-only and retains the original Mocari MIT notice in LICENSES/.
 See vendor/neocari/LICENSE and vendor/neocari/LICENSES/.
