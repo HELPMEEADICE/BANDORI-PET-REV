@@ -1,6 +1,10 @@
 //! One winit loop for every character. Wake it for IPC, platform events and
 //! actual animation deadlines. Only visible X11/AppKit menus sample global
 //! buttons, at the same rate as the previous non-grabbing popup.
+#[path = "outside.rs"]
+mod outside;
+
+use outside::OutsideGate;
 use std::collections::HashMap;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
@@ -43,9 +47,8 @@ struct Popup {
     surface: Surface,
     window: Window,
     revision: Option<u64>,
-    request: u64,
+    gate: OutsideGate,
     visible: bool,
-    down: bool,
     pointer: Option<PhysicalPosition<f64>>,
     icon: CursorIcon,
 }
@@ -80,7 +83,14 @@ impl ApplicationHandler for Application {
         else {
             return;
         };
-        let Some(view) = self.host.views.get(id) else {
+        // A new SHOW can be pending while both Wayland buffers are busy.
+        // Never deliver an event from the old frame to the replacement.
+        let Some(view) = self
+            .host
+            .views
+            .get(id)
+            .filter(|v| popup.gate.current(v.request_id))
+        else {
             return;
         };
         let input = match event {
@@ -163,18 +173,16 @@ impl Application {
                     if !popup.visible {
                         continue;
                     }
-                    if let Some(view) = self
-                        .host
-                        .views
-                        .get(id)
-                        .filter(|v| v.request_id == popup.request)
-                    {
-                        let [x, y] = popup.surface.global_to_local(view, position);
-                        if down && !popup.down && !view.interactive(x, y) {
-                            self.host.input(id, Input::Outside);
-                        }
+                    let Some(view) = self.host.views.get(id) else {
+                        continue;
+                    };
+                    if !popup.gate.sample(view.request_id, down) {
+                        continue;
                     }
-                    popup.down = down;
+                    let [x, y] = popup.surface.global_to_local(view, position);
+                    if !view.interactive(x, y) {
+                        self.host.input(id, Input::Outside);
+                    }
                 }
             }
         }
@@ -214,9 +222,8 @@ impl Application {
                         window,
                         surface,
                         revision: None,
-                        request: view.request_id,
+                        gate: OutsideGate::default(),
                         visible: false,
-                        down: false,
                         pointer: None,
                         icon: CursorIcon::Default,
                     })
@@ -233,9 +240,15 @@ impl Application {
                     continue;
                 }
             }
-            if !popup.visible || popup.request != view.request_id {
-                popup.request = view.request_id;
-                popup.down = desktop.pointer().is_some_and(|(down, _)| down);
+            if !popup.visible || !popup.gate.current(view.request_id) {
+                popup.gate.show(
+                    view.request_id,
+                    desktop.pointer().is_some_and(|(down, _)| down),
+                );
+                if desktop.sample_buttons() {
+                    // Coordinates from the old window origin are no longer valid.
+                    popup.pointer = None;
+                }
                 popup.surface.show(&popup.window);
                 popup.visible = true;
             }
