@@ -12,6 +12,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     fs::create_dir_all(dir.join("native"))?;
     let mut renderer = Renderer::default();
     let mut pixels = vec![];
+    let mut costs = vec![];
     for entry in fs::read_dir(dir.join("qt"))? {
         let path = entry?.path();
         if path.extension().is_none_or(|ext| ext != "json") {
@@ -33,11 +34,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         match case["phase"].as_str() {
             Some("open") => f = Frame::open(&offsets, ms),
             Some("close") => f = f.close(&offsets, ms),
-            Some("lock") => {
-                if f.lock(ms) {
-                    locked = !locked
-                }
-            }
+            Some("lock") if f.lock(ms) => locked = !locked,
             _ => {}
         }
         assert_eq!(
@@ -59,12 +56,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             );
         }
         renderer.paint(&items, &f, hover, locked, scale, &mut pixels);
+        if case["phase"].is_string()
+            && ms > 0.
+            && ms < if case["phase"] == "close" { 120. } else { 180. }
+        {
+            for _ in 0..12 {
+                let start = std::time::Instant::now();
+                renderer.paint(&items, &f, hover, locked, scale, &mut pixels);
+                costs.push(start.elapsed().as_secs_f64() * 1000.);
+            }
+        }
         let side = (380. * scale).round() as u32;
-        for pixel in pixels.chunks_exact_mut(4) {
+        for pixel in pixels.as_chunks_mut::<4>().0 {
             let alpha = pixel[3] as u32;
             if alpha != 0 {
                 for c in &mut pixel[..3] {
-                    *c = ((*c as u32 * 255 + alpha / 2) / alpha).min(255) as u8;
+                    *c = (*c as u32 * 255 + alpha / 2)
+                        .checked_div(alpha)
+                        .unwrap_or(0)
+                        .min(255) as u8;
                 }
             }
         }
@@ -78,5 +88,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             image::ColorType::Rgba8,
         )?;
     }
+    fs::write(dir.join("native-ms.json"), serde_json::to_vec(&costs)?)?;
     Ok(())
 }

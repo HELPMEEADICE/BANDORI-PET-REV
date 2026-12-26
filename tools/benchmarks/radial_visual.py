@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from time import perf_counter_ns
 
 ROOT = Path(__file__).resolve().parents[2]
 TIMES = (0, 10, 25, 50, 75, 90, 100)
@@ -47,6 +48,7 @@ def capture_qt(legacy, dest, scale):
     app = QApplication([])
     assert abs(app.primaryScreen().devicePixelRatio() - scale) < 0.001
     dest.mkdir(parents=True, exist_ok=True)
+    costs = []
     for name, case in cases():
         widget = legacy_app._build_menu(case, [])
         widget.show_at(QPoint(250, 250))
@@ -67,6 +69,11 @@ def capture_qt(legacy, dest, scale):
         frame.fill(0)
         if widget.isVisible():
             frame = widget.grab().toImage()
+            if case.get("phase") and 0 < case["ms"] < {"open": 180, "close": 120, "lock": 180}[case["phase"]]:
+                for _ in range(12):
+                    start = perf_counter_ns()
+                    frame = widget.grab().toImage()
+                    costs.append((perf_counter_ns() - start) / 1e6)
         assert frame.save(str(dest / (name + ".png")))
         case.update(scale=scale, character_id=case.get("character_id", "kasumi"))
         metadata = dict(case=case, positions=[[p.widget.x(), p.widget.y()] for p in widget._items],
@@ -75,11 +82,45 @@ def capture_qt(legacy, dest, scale):
         (dest / (name + ".json")).write_text(json.dumps(metadata, ensure_ascii=False), "utf-8")
         widget.close()
         widget.deleteLater()
+    (dest.parent / "qt-ms.json").write_text(json.dumps(costs), "utf-8")
+
+
+def compare(folder, native):
+    import numpy as np
+    from PIL import Image, ImageChops
+
+    subprocess.run([native, folder], check=True)
+    rows = {}
+    for name, _ in cases():
+        images = [Image.open(folder / key / (name + ".png")).convert("RGBA") for key in ("qt", "native")]
+        a, b = [np.array(img.getchannel("A"), dtype=float) for img in images]
+        mask = (a > 0) | (b > 0)
+        union = ((a >= 128) | (b >= 128)).sum()
+        iou = ((a >= 128) & (b >= 128)).sum() / union if union else 1.0
+        row = dict(iou=float(iou), alpha_mae=float(abs(a - b)[mask].mean()) if mask.any() else 0)
+        for shade in (20, 245):
+            bg = Image.new("RGBA", images[0].size, (shade, shade, shade, 255))
+            old, new = [Image.alpha_composite(bg, im).convert("RGB") for im in images]
+            error = ImageChops.difference(old, new)
+            row[str(shade)] = float(np.array(error)[mask].mean()) if mask.any() else 0
+            if shade == 20:
+                w, h = old.size
+                sheet = Image.new("RGB", (w * 3, h))
+                for i, tile in enumerate((old, new, error.point(lambda x: min(255, 4 * x)))):
+                    sheet.paste(tile, (i * w, 0))
+                sheet.save(folder / (name + ".png"))
+        rows[name] = row
+    (folder / "differences.json").write_text(json.dumps(rows, indent=2), "utf-8")
+    print(folder.name, "frames", len(rows), "full open", rows["open-100"])
+    for key in ("qt", "native"):
+        ms = json.loads((folder / (key + "-ms.json")).read_text("utf-8"))
+        print(key, "render ms, p50/p95", np.percentile(ms, (50, 95)))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--legacy", type=Path)
+    parser.add_argument("--native", type=Path)
     parser.add_argument("--out", type=Path, default=ROOT / ".cache" / "radial")
     parser.add_argument("--scale", type=float)
     args = parser.parse_args()
@@ -94,6 +135,8 @@ def main():
         if args.legacy:
             subprocess.run([sys.executable, __file__, "--legacy", args.legacy, "--out", args.out,
                             "--scale", str(scale)], check=True)
+        if args.native:
+            compare(args.out / str(scale), args.native)
 
 
 if __name__ == "__main__":
