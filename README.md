@@ -53,19 +53,22 @@ QQ群：1033517952
 
 ### 1. 环境要求
 
-- **Python 3.10+**、**Rust stable 1.92+**（构建桌宠后端和聊天程序）；宠物与预览共用 Neocari，Lua 插件继续使用 LuaJIT 2.1
+- 从源码构建需要 **Python 3.10+** 和 **Rust stable 1.92+**。正式安装包已包含原生程序，无需安装 Rust。宠物与预览共用 Neocari，Lua 插件继续使用 LuaJIT 2.1。
 - Windows、macOS、Linux（原生 Wayland 或 X11）
 - Windows 宠物窗口需要 DirectX 12（支持软件适配器）；Linux 使用 Vulkan，macOS 使用 Metal
 - 宠物进程已使用 Neocari + wgpu 原生渲染，通过共享内存与主程序通信。构建、协议和平台范围见 [Neocari 后端说明](docs/NEOCARI_BACKEND.md)。
 - 主聊天窗口、附属弹窗和迷你气泡使用 Rust + Slint。`native/chat` 独立构建，主窗与气泡使用同一个程序，分别在两个进程中运行。详见[原生聊天说明](docs/rust-chat-host.md)。
+- 右键环形菜单同样使用 Rust + Slint，首次右键时启动 `bandori-radial`，所有角色共享一个菜单进程。菜单源码更新后请重新执行下方的菜单构建命令，启动桌宠时不会自动编译。
+- Linux 菜单使用系统字体。若图标或中日韩文字缺失，请安装 Noto Color Emoji 和 Noto Sans CJK。Ubuntu 上可执行 `sudo apt install fonts-noto-color-emoji fonts-noto-cjk`。
 
 ### 2. 克隆仓库
 
 ```bash
-git clone --single-branch --branch revue_starlight --recurse-submodules https://github.com/HELPMEEADICE/BANDORI-PET-REV.git
+git clone --single-branch --branch main --recurse-submodules https://github.com/HELPMEEADICE/BANDORI-PET-REV.git
 cd BANDORI-PET-REV
 cargo build --release --manifest-path native/pet_backend/Cargo.toml -p bandori-pet-native -p pet-assets --locked
 cargo build --release --manifest-path native/chat/Cargo.toml -p bandori-chat --locked
+cargo build --release --manifest-path native/chat/Cargo.toml -p bandori-radial --locked
 ```
 
 ### 可选 DLC · 少女☆歌剧 Revue Starlight -Re LIVE-

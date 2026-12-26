@@ -18,7 +18,7 @@ from bandori_core.app_info import APP_VERSION  # noqa: E402
 TARGETS = ("windows", "linux", "macos")
 ARCHES = ("x86_64", "aarch64")
 EXECUTABLES = (
-    "BandoriPet", "pet_process", "radial_menu_process", "settings_process",
+    "BandoriPet", "pet_process", "bandori-radial", "settings_process",
     "chat_process", "plugin_worker", "bandori-ai-event", "bandori-codex-runner", "bandori-pet-native",
 )
 RESOURCES = (
@@ -26,6 +26,14 @@ RESOURCES = (
     "revue_starlight_characters", "revue_starlight_audio_reference",
     "revue_starlight_band.json", "revue_starlight_outfit.json",
     "characters", "events", "lang", "outfit.json", "pixels",
+)
+# wayland.installer resolves these paths relative to the frozen launcher.
+WAYLAND_RESOURCES = (
+    "installer/linux/wayland/bandoripet-overlays.kwinrule",
+    "installer/linux/wayland/kwin/metadata.json",
+    "installer/linux/wayland/kwin/contents/code/main.js",
+    "installer/linux/wayland/gnome/bandoripet-wayland@bandoripet/metadata.json",
+    "installer/linux/wayland/gnome/bandoripet-wayland@bandoripet/extension.js",
 )
 USER_DATA = ("config.json", "data.db", "data.db-shm", "data.db-wal", "chat_attachments")
 ASSET_LIBRARIES = {"windows": "pet_assets.dll", "linux": "libpet_assets.so", "macos": "libpet_assets.dylib"}
@@ -105,12 +113,20 @@ def validate_native_extension(directory, target, arch, module, label):
 
 
 def validate_build(directory, target, arch):
+    for name in ("radial_menu_process", "radial_menu_process.exe"):
+        if (directory / name).exists():
+            raise ValueError(f"Retired Qt menu must not be packaged: {name}")
     for relative in ("third_party/Live2D-v2-Lua", "custom_hit_area_state.ljbc", "live2d_platform_manager_override.ljbc"):
         if (directory / relative).exists():
             raise ValueError(f"Retired renderer payload must not be packaged: {relative}")
     for name in (*RESOURCES, "models"):
         if not (directory / name).exists():
             raise ValueError(f"Missing frozen resource: {directory / name}")
+    if target == "linux":
+        for name in WAYLAND_RESOURCES:
+            asset = directory / name
+            if not asset.is_file() or not asset.stat().st_size:
+                raise ValueError(f"Missing Wayland companion resource: {asset}")
     for name in ("frames.json", "arisa.webp", "rana.webp"):
         asset = directory / "pixels" / name
         if not asset.is_file() or not asset.stat().st_size:
@@ -140,10 +156,24 @@ def validate_build(directory, target, arch):
                 expected = 0x8664 if arch == "x86_64" else 0xAA64
                 if signature != b"PE\0\0" or machine != expected:
                     raise ValueError(f"Wrong executable architecture: {path}")
+                if name == "bandori-radial":
+                    # Subsystem is at offset 68 of the optional header, after
+                    # the PE signature and the 20-byte COFF file header.
+                    binary.seek(struct.unpack_from("<I", header, 60)[0] + 24 + 68)
+                    if binary.read(2) != b"\x02\x00":
+                        raise ValueError(f"Expected a Windows GUI executable: {path}")
             elif target == "linux":
                 expected = 62 if arch == "x86_64" else 183
                 if header[:6] != b"\x7fELF\x02\x01" or struct.unpack_from("<H", header, 18)[0] != expected:
                     raise ValueError(f"Wrong ELF architecture: {path}")
+                if not os.access(path, os.X_OK):
+                    raise ValueError(f"Missing executable permission: {path}")
+            elif target == "macos" and name == "bandori-radial":
+                # cx_Freeze launchers may still be universal at this stage.
+                # Cargo builds the menu for a single explicit target.
+                expected = 0x01000007 if arch == "x86_64" else 0x0100000C
+                if header[:8] != struct.pack("<II", 0xFEEDFACF, expected):
+                    raise ValueError(f"Wrong Mach-O architecture: {path}")
                 if not os.access(path, os.X_OK):
                     raise ValueError(f"Missing executable permission: {path}")
 

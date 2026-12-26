@@ -41,6 +41,9 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Name: "quicklaunchicon"; Description: "{cm:CreateQuickLaunchIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 Name: "autostart"; Description: "Start with Windows"; GroupDescription: "Other:"; Flags: unchecked
 
+[InstallDelete]
+Type: files; Name: "{app}\radial_menu_process.exe"
+
 [Files]
 Source: "{BUILD_DIR}\*"; DestDir: "{app}"; Excludes: "config.json,data.db,data.db-shm,data.db-wal"; Flags: recursesubdirs ignoreversion
 

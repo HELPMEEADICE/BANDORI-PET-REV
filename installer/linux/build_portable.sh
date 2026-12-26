@@ -37,7 +37,7 @@ if [[ "$REQUESTED_ARCH" != "$HOST_ARCH" ]]; then
     exit 1
 fi
 
-VERSION="$("$PYTHON" -c 'import app_info; print(app_info.APP_VERSION)')"
+VERSION="$("$PYTHON" installer/package_release.py version)"
 BUILD_ROOT="$ROOT/BUILD"
 BUILD_DIR="$BUILD_ROOT/BANDORI-PET-REV-RELEASE-LINUX-$REQUESTED_ARCH"
 PACKAGE_NAME="BandoriPet-$VERSION-LINUX-$REQUESTED_ARCH"
@@ -60,7 +60,7 @@ required_executables=(
     BandoriPet
     bandori-pet-native
     pet_process
-    radial_menu_process
+    bandori-radial
     settings_process
     chat_process
     bandori-ai-event

@@ -70,6 +70,7 @@ Maintainer: BandoriPet <noreply@bandoripet.invalid>
 Homepage: https://github.com/HELPMEEADICE/BANDORI-PET-REV
 Installed-Size: $(du -sk "$TREE/opt/bandoripet" | cut -f1)
 Depends: libc6 (>= 2.39), libegl1, libgl1, libopengl0, libportaudio2, libsndfile1, libxkbcommon0, libxkbcommon-x11-0, libxcb-cursor0, libdbus-1-3, libxcb-icccm4, libxcb-keysyms1, libxcb-shape0, libxcb-xinerama0
+Recommends: fonts-noto-color-emoji, fonts-noto-cjk
 Description: Bandori Live2D desktop pet
  Standalone BandoriPet application. Live2D models are downloaded separately.
 DEB
@@ -93,6 +94,7 @@ URL: https://github.com/HELPMEEADICE/BANDORI-PET-REV
 BuildArch: $ARCH
 AutoReqProv: no
 Requires: glibc >= 2.39, libglvnd-egl, libglvnd-glx, libglvnd-opengl, portaudio, libsndfile, libxkbcommon, libxkbcommon-x11, xcb-util-cursor, dbus-libs, xcb-util-wm, xcb-util-keysyms, libxcb
+Recommends: google-noto-color-emoji-fonts, google-noto-sans-cjk-fonts
 
 %description
 Standalone BandoriPet application. Live2D models are downloaded separately.

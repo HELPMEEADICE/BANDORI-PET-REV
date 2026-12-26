@@ -21,10 +21,11 @@ def frozen_windows_tree(tmp_path, machine=0x8664, arch="AMD64"):
     (build / "lib").mkdir()
     (build / "lib" / "library.zip").write_bytes(b"frozen python")
     (build / "pet_assets.dll").write_bytes(b"archive library")
-    header = bytearray(70)
+    header = bytearray(160)
     header[:2] = b"MZ"
     struct.pack_into("<I", header, 60, 64)
     struct.pack_into("<4sH", header, 64, b"PE\0\0", machine)
+    struct.pack_into("<H", header, 64 + 24 + 68, 2)  # IMAGE_SUBSYSTEM_WINDOWS_GUI
     for name in release.EXECUTABLES:
         (build / f"{name}.exe").write_bytes(header)
     (build / "lib" / "bandori_core").mkdir()
@@ -78,10 +79,37 @@ def test_windows_zip_unpacks_at_executable_root_and_preserves_resources(
     assert (output / f"BandoriPet-{version}-{suffix}-setup.exe").read_bytes() == b"inno"
     with zipfile.ZipFile(output / f"BandoriPet-{version}-{suffix}.zip") as archive:
         assert archive.read("BandoriPet.exe") == (build / "BandoriPet.exe").read_bytes()
+        assert archive.read("bandori-radial.exe") == (build / "bandori-radial.exe").read_bytes()
+        assert "radial_menu_process.exe" not in archive.namelist()
         assert archive.read("lib/library.zip") == b"frozen python"
         assert "models/" in archive.namelist()
         assert ".bandoripet-managed-files" in archive.namelist()
         assert all(name not in archive.namelist() for name in release.USER_DATA)
+
+
+def test_packaging_requires_a_gui_menu_of_the_correct_architecture(tmp_path):
+    build = frozen_windows_tree(tmp_path)
+    menu = build / "bandori-radial.exe"
+    header = bytearray(menu.read_bytes())
+    struct.pack_into("<H", header, 68, 0xAA64)
+    menu.write_bytes(header)
+    with pytest.raises(ValueError, match="architecture.*bandori-radial"):
+        release.validate_build(build, "windows", "x86_64")
+    struct.pack_into("<H", header, 68, 0x8664)
+    struct.pack_into("<H", header, 64 + 24 + 68, 3)  # IMAGE_SUBSYSTEM_WINDOWS_CUI
+    menu.write_bytes(header)
+    with pytest.raises(ValueError, match="Windows GUI.*bandori-radial"):
+        release.validate_build(build, "windows", "x86_64")
+    menu.unlink()
+    with pytest.raises(FileNotFoundError, match="bandori-radial"):
+        release.validate_build(build, "windows", "x86_64")
+
+
+def test_packaging_rejects_leftover_qt_menu(tmp_path):
+    build = frozen_windows_tree(tmp_path)
+    (build / "radial_menu_process.exe").touch()
+    with pytest.raises(ValueError, match="Retired Qt menu"):
+        release.validate_build(build, "windows", "x86_64")
 
 
 @pytest.mark.parametrize("name", release.USER_DATA)
@@ -180,14 +208,8 @@ def test_packaging_requires_matching_rust_config(tmp_path):
         release.validate_build(build, "windows", "x86_64")
 
 
-@pytest.mark.parametrize("target,arch", [
-    ("windows", "x86_64"), ("windows", "aarch64"),
-    ("linux", "x86_64"), ("linux", "aarch64"),
-    ("macos", "x86_64"), ("macos", "aarch64"),
-])
-def test_database_extension_header_validation_for_all_release_targets(tmp_path, target, arch):
+def binary_header(target, arch):
     header = bytearray(70)
-    suffix = ".pyd" if target == "windows" else ".abi3.so"
     if target == "windows":
         header[:2] = b"MZ"
         struct.pack_into("<I", header, 60, 64)
@@ -198,8 +220,45 @@ def test_database_extension_header_validation_for_all_release_targets(tmp_path, 
     else:
         header[:4] = b"\xcf\xfa\xed\xfe"
         struct.pack_into("<I", header, 4, 0x01000007 if arch == "x86_64" else 0x0100000C)
+    return header
+
+
+@pytest.mark.parametrize("target,arch", [
+    ("windows", "x86_64"), ("windows", "aarch64"),
+    ("linux", "x86_64"), ("linux", "aarch64"),
+    ("macos", "x86_64"), ("macos", "aarch64"),
+])
+def test_database_extension_header_validation_for_all_release_targets(tmp_path, target, arch):
+    header = binary_header(target, arch)
+    suffix = ".pyd" if target == "windows" else ".abi3.so"
     path = tmp_path / ("_pet_db" + suffix)
     path.write_bytes(header)
     assert release.validate_db_extension(tmp_path, target, arch) == path
     with pytest.raises(ValueError, match="architecture"):
         release.validate_db_extension(tmp_path, target, "aarch64" if arch == "x86_64" else "x86_64")
+
+
+@pytest.mark.parametrize("target", ["linux", "macos"])
+@pytest.mark.parametrize("arch", ["x86_64", "aarch64"])
+def test_unix_packaging_requires_matching_radial_binary(tmp_path, target, arch):
+    build = frozen_windows_tree(tmp_path)
+    header = binary_header(target, arch)
+    (build / "pet_assets.dll").rename(build / release.ASSET_LIBRARIES[target])
+    for path in build.rglob("*.pyd"):
+        path.rename(path.with_suffix(".abi3.so")).write_bytes(header)
+    for path in build.glob("*.exe"):
+        program = path.rename(path.with_suffix(""))
+        program.write_bytes(header)
+        program.chmod(0o755)
+    if target == "linux":
+        with pytest.raises(ValueError, match="Missing Wayland companion"):
+            release.validate_build(build, target, arch)
+        for name in release.WAYLAND_RESOURCES:
+            path = build / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes((release.ROOT / name).read_bytes())
+    release.validate_build(build, target, arch)
+    other = "aarch64" if arch == "x86_64" else "x86_64"
+    (build / "bandori-radial").write_bytes(binary_header(target, other))
+    with pytest.raises(ValueError, match="architecture.*bandori-radial"):
+        release.validate_build(build, target, arch)
