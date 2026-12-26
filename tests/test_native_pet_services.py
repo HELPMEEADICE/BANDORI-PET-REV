@@ -1,9 +1,11 @@
 import copy
 import json
+import os
 from unittest.mock import Mock
 
 import pytest
 from PySide6.QtCore import QCoreApplication
+from PySide6.QtWidgets import QApplication
 
 from bandori_ui.native_pet_services import NativePetServices
 from bandori_core.owned_processes import OwnedProcesses
@@ -31,7 +33,11 @@ class Config:
 
 @pytest.fixture
 def services(monkeypatch):
-    app = QCoreApplication.instance() or QCoreApplication([])
+    # Other desktop tests create widgets in this interpreter. Qt cannot
+    # promote a QCoreApplication to QApplication once it has been created.
+    if not os.getenv("QT_QPA_PLATFORM"):
+        monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
     monkeypatch.setattr(NativePetServices, "_connect_plugins", lambda *args: None)
     cfg = Config({"models": [{"character": "kasumi", "costume": "live_default", "default_motion": "idle", "pet_mode": "live2d"}], "secret_key": "preserve"})
     broadcast = Mock()
@@ -311,10 +317,10 @@ def _external_service_quit(directory, late_chat):
     chat = """import json, sys
 sys.path.insert(0, sys.argv[1])
 from PySide6.QtCore import QCoreApplication, QTimer
-from bandori_core.ipc_bus import ChatSubscription
+from tests.chat_peer import ChatPeer
 from bandori_core.shared_memory_ipc import decode_ipc_envelope, make_peer_id
 app = QCoreApplication([])
-sub = ChatSubscription(make_peer_id('chat'), 'kasumi')
+sub = ChatPeer(make_peer_id('chat'), 'kasumi')
 late = sys.argv[2] == 'late'
 if not late:
     assert sub.attach()

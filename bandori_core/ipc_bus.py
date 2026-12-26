@@ -106,8 +106,6 @@ def is_reliable_ipc_line(line: str) -> bool:
         "SCREEN_SETTINGS_QUERY\t",
         "PEER_OFFLINE\t",
         "PEER_DRAG_END\t",
-        "RADIAL_MENU_OPEN\t",
-        "RADIAL_MENU_CLOSED\t",
         "MODEL\t",
         "LAUNCH",
         "EXIT",
@@ -231,25 +229,6 @@ def attach_main_ipc_queues(ipc: dict) -> bool:
                 queue.close()
             ipc[key] = None
         return False
-
-
-class ChatSubscription:
-    """Announce the actual control cursor, never an unattached oneshot sender."""
-
-    def __init__(self, peer, character):
-        self.queues = {}
-        self._control = None
-        self._register = encode_ipc_envelope(peer, f"REGISTER\tCHAT\t{character}", reliable=True)
-
-    def attach(self, *, heartbeat=False):
-        if not attach_main_ipc_queues(self.queues):
-            return False
-        control = self.queues["control"]
-        if heartbeat or control is not self._control:
-            if not self.queues["reliable_inbound"].publish(self._register):
-                return False
-            self._control = control
-        return True
 
 
 def start_ipc_heartbeat(app, send_heartbeat_fn, poll_fn):

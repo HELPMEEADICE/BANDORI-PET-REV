@@ -264,8 +264,8 @@ def test_reliable_classifier_covers_control_and_user_visible_events():
         "UNREGISTER\tPET\tkasumi",
         "PEER_OFFLINE\t{}",
         "PEER_DRAG_END\t{}",
-        "RADIAL_MENU_OPEN\t{}",
-        "RADIAL_MENU_CLOSED\t{}",
+        'NATIVE_EVENT\t{"event":"context_menu"}',
+        "FOCUS_CHAT\tkasumi",
         "SETTINGS\t{}",
         "SCREEN_STATUS\t{}",
         "SCREEN_HISTORY\t{}",
@@ -311,6 +311,7 @@ def test_pending_registration_after_control_becomes_available(monkeypatch, kind)
     from contextlib import ExitStack, closing
     from threading import Lock
     from bandori_core import ipc_bus as bus
+    from tests.chat_peer import ChatPeer
     from bandori_core.settings_bus import SettingsRelay, SettingsSender
     from bandori_core.shared_memory_ipc import SharedMemoryLineQueue, decode_ipc_envelope, encode_ipc_envelope
 
@@ -323,7 +324,7 @@ def test_pending_registration_after_control_becomes_available(monkeypatch, kind)
         inbound = create(bus.ipc_reliable_inbound_queue_key)
         create(bus.ipc_broadcast_queue_key)
         if kind == "CHAT":
-            chat = bus.ChatSubscription(peer, "test")
+            chat = ChatPeer(peer, "test")
             queues = chat.queues
             def heartbeat():
                 chat.attach(heartbeat=True)

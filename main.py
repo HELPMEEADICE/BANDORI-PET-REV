@@ -1162,15 +1162,6 @@ def main():
                 broadcast_ipc_line(line)
         elif line.startswith("PREVIEW_MOTION\t"):
             broadcast_ipc_line(line)
-        elif line.startswith("LAYER_ORDER\t"):
-            if is_registered_pet_peer(source_peer_id):
-                broadcast_ipc_line(line)
-        elif line.startswith("RADIAL_MENU_OPEN\t"):
-            if is_registered_pet_peer(source_peer_id):
-                broadcast_ipc_line(line)
-        elif line.startswith("RADIAL_MENU_CLOSED\t"):
-            if is_registered_pet_peer(source_peer_id):
-                broadcast_ipc_line(line)
         elif line.startswith("OUTFIT_DESCRIPTION\t"):
             try:
                 entry = json.loads(line.split("\t", 1)[1])
@@ -1192,8 +1183,6 @@ def main():
             descriptions.update(normalized)
             cfg.set(OUTFIT_DESCRIPTIONS_KEY, descriptions)
             cfg.save()
-        elif line == "FOCUS_CHAT" or line.startswith("FOCUS_CHAT\t"):
-            broadcast_ipc_line(line, exclude_peer_id=source_peer_id)
         elif line == "FOCUS_SETTINGS":
             broadcast_ipc_line(line, exclude_peer_id=source_peer_id)
         elif line.startswith("OPEN_SETTINGS"):

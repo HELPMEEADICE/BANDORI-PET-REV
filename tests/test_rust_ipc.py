@@ -429,8 +429,8 @@ def test_all_reliable_commands_preserve_envelope_and_failed_publish_semantics(mo
     from bandori_core import ipc_bus
     commands = ["SHUTDOWN", "SETTINGS\t{}", "FOCUS_CHAT", "FOCUS_SETTINGS", "OPEN_CHAT",
                 "SHOW_COSTUMES", "REGISTER\tPET\t愛音", "UNREGISTER\tPET\t愛音",
-                "PEER_OFFLINE\t{}", "PEER_DRAG_END\t{}", "RADIAL_MENU_OPEN\t{}",
-                "RADIAL_MENU_CLOSED\t{}", "MODEL\t愛音", "LAUNCH", "EXIT", "OPEN_SETTINGS",
+                "PEER_OFFLINE\t{}", "PEER_DRAG_END\t{}", 'NATIVE_EVENT\t{"event":"context_menu"}',
+                "CHAT_INTERACTION\t[]", "MODEL\t愛音", "LAUNCH", "EXIT", "OPEN_SETTINGS",
                 "POKE_USER\t愛音", "CHAT_EVENT\t{}", "REMINDER_EVENT\t{}", "NATIVE_EVENT\t{}",
                 "NATIVE_CONTROL\t{\"command\":\"snapshot\"}", "OUTFIT_DESCRIPTION\t{}"]
     reliable = Queue.create(key(), slot_count=len(commands), slot_size=256)
