@@ -25,7 +25,8 @@ _VERSION_RE = re.compile(r"\d+(?:\.\d+){0,3}")
 _PROCESS_NAMES = (
     APP_NAME,
     "pet_process",
-    "radial_menu_process",
+    "bandori-radial",
+    "radial_menu_process",  # A previous installation may still have its Qt menu running.
     "settings_process",
     "chat_process",
     "plugin_worker",
@@ -1138,7 +1139,7 @@ def _launch_linux_zip_updater(archive_path: Path) -> None:
     process_names = " ".join(shlex.quote(Path(name).stem) for name in _PROCESS_NAMES)
     executable_names = " ".join(
         shlex.quote(name)
-        for name in ("BandoriPet", "pet_process", "radial_menu_process", "settings_process", "chat_process")
+        for name in ("BandoriPet", "pet_process", "bandori-radial", "settings_process", "chat_process")
     )
     script = f"""#!/usr/bin/env bash
 set -Eeuo pipefail

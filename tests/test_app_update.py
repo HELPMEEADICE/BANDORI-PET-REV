@@ -43,6 +43,7 @@ class AppUpdateTests(unittest.TestCase):
                     self.assertIsNone(app_update._select_release_asset([other], channel))
 
     def test_updater_stops_every_packaged_gui_process(self):
+        self.assertIn("bandori-radial", app_update._PROCESS_NAMES)
         self.assertIn("radial_menu_process", app_update._PROCESS_NAMES)
         self.assertIn("settings_process", app_update._PROCESS_NAMES)
         self.assertIn("chat_process", app_update._PROCESS_NAMES)
@@ -510,6 +511,8 @@ class AppUpdateTests(unittest.TestCase):
         self.assertIn('old_manifest="$target/.bandoripet-managed-files"', script)
         self.assertIn('obsolete_names+=("$name")', script)
         self.assertIn('readlink -f "/proc/$pid/exe"', script)
+        self.assertRegex(script, r"for process_name in .*\bbandori-radial\b")
+        self.assertRegex(script, r"for executable in .*\bbandori-radial\b")
         self.assertIn('"$target"/*) kill "$pid"', script)
         popen.assert_called_once()
 
