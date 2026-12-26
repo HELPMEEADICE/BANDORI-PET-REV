@@ -10,8 +10,8 @@ installed silently.
   reaches the application through permission-checked JSON-RPC capabilities. Managed
   Python blocks common direct imports and operations, but this is defense in depth,
   not an adversarial Python sandbox.
-- `native`: Python only. An entrypoint is imported in each named target process and is
-  given its `QApplication`, window/controller and selected host objects. Native code
+- `native`: Python only. An entrypoint runs in its Python host and receives the
+  `QApplication`, window/controller and selected host objects. Native code
   has complete host authority. Enable, disable, update, and rollback take effect after
   the target process restarts.
 
@@ -117,6 +117,20 @@ optional `description`, and `children`.
 Supported control types are `group`, `text`, `switch`, `number`, `select`, `color`,
 `file`, and `button`. Changes emit `ui.changed` with plugin/component/control IDs and
 the JSON value. Radial items accept `label`, `glyph`, RGB `color`, and `enabled`.
+
+The desktop controller collects `radial_menu` contributions on each open. It calls
+`radial.action.before` with `action` and `character` before dispatch. A plugin
+can cancel the action or patch the action name. The original character remains
+the recipient. Plugin actions have the form `plugin:<plugin_id>:<item_id>` and
+trigger `radial.action`.
+
+Native Python `radial` entrypoints load once in the desktop controller on first
+use. The shared Rust menu does not load Python. `host.controller(payload)` and
+`host.objects["show_payload"](payload)` accept menu data. Set `character_id`
+for multi-pet sessions and provide an `items` array with `action` and the fields
+above. Call `host.objects["close_menu"](character_id)` to dismiss that menu.
+The former `attach_menu(QWidget)` hook has no Qt window to replace. Use the
+declarative radial contribution API or send structured menu data instead.
 
 Native Python receives `activate_native(host)`. `host.api` is the regular SDK and
 `host.application`, `host.controller`, `host.window`, and `host.objects` expose the

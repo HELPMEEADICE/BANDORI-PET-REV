@@ -15,8 +15,8 @@
 | `settings_process.py` | 四通道附加；可靠消息暂存与重试；已有 stdout 启动后备路径 | 保留既有队列及失败处理 |
 | `pet_process.py` | 原生进程兼容启动入口 | 经 `native_pet.py` 传递相同映射路径 |
 | `native/pet_backend/src/ipc.rs` | 四通道附加，JSON Envelope，发送／读取路由 | 直接依赖 `pet-ipc::Queue` |
-| `bandori_ui/native_pet_services.py` | 每个径向菜单的命令／事件队列；READY 后发送待处理命令 | 相同 8×8192／8×4096 队列参数 |
-| `radial_menu_process.py` | 附加菜单通道、批量读命令、发事件、退出关闭 | 自动使用 Rust 队列；原 stdio 模式保持 |
+| `bandori_ui/native_pet_services.py`、`bandori_core/native_radial.py` | 所有角色共用一个环形菜单子进程，READY 后发送待处理命令 | 单个 8×32768 命令队列，私有管道负责唤醒与回执 |
+| `native/chat/crates/bandori-radial` | 附加菜单通道、接收命令、发送事件、退出关闭 | 直接使用 `pet-ipc::Queue`，按角色和请求编号管理各个窗口 |
 | `bandori_core/native_pet.py`、原生测试与 smoke 工具 | 将 `queue_file_path(key)` 传入原生程序 | 路径哈希算法保持 |
 | `shared_memory_ipc.py` | Envelope、key、位置合并和 Python 队列接口 | 纯 Python 业务辅助函数保留；所有队列存储访问转发 PyO3 |
 | `mapped_memory.py` | 旧 lock/data/unlock 存储接口与文件名算法 | Rust 存储事务适配；应用队列直接使用 NativeQueue |
@@ -47,7 +47,7 @@
 JSON Envelope 字段仍是 `sender`、`exclude`、`line`、`message_id`、`reliable`。
 Python 的编码／宽容解码规则保持；Rust 的 Envelope 使用 serde。未改变
 `ACTION`、`LIP`、`EMOTION`、`SETTINGS`、`SHUTDOWN`、`NATIVE_EVENT`、
-`NATIVE_CONTROL` 和菜单消息内容。
+`NATIVE_CONTROL`。环形菜单使用下述独立协议。
 
 | 主通道 | 默认参数 | 用途 |
 | --- | --- | --- |
@@ -69,6 +69,30 @@ main 进入退出流程时向已订阅者广播 `SHUTDOWN`。聊天、设置和�
 退出期间每个 peer 首次注册时，main 在同一控制通道发布当前的 `SHUTDOWN`，不重放设置。
 重复心跳不会重复发布，也没有定时重发。正常运行的注册不会触发退出。
 径向菜单不订阅该控制通道；main 在菜单自己的命令队列发送 `EXIT`，等进程结束后才关闭队列。
+
+### 环形菜单独立通道
+
+首次右键请求时，主程序创建私有映射文件，并通过 `--commands PATH --parent-pid PID`
+启动 `bandori-radial`。Rust 从最早保留的命令开始读取。父进程等到 stdout 的
+`READY` 后再按序发布已暂存的请求。每批最多七条，留一个槽给退出请求。
+发布完成后，父进程为每条命令向 stdin 写入一行 `WAKE`。子进程消费命令后从 stdout
+返回 `ACK`，父进程收到整批回执后才发布下一批。ACK 用于释放槽位，窗口打开和关闭
+另有状态事件。空闲期间无需定时轮询。父进程以原有的 OwnedProcesses 等待退出和回收映射。
+
+除 `EXIT`、`WAKE`、`READY`、`ACK` 外，消息使用命令名、制表符和 UTF-8 JSON 对象。
+对象有 `version: 1`。窗口消息同时携带 `character_id` 和 `request_id`。
+
+| 方向 | 消息 | 语义 |
+| --- | --- | --- |
+| 父 → 子 | SHOW | 新请求取代同角色的上次请求。传递菜单项、锁定值、原始点击坐标与坐标空间、输出标识和工作区 |
+| 父 → 子 | CLOSE / DROP | 关闭对应请求 / 移除已离线角色的窗口 |
+| 父 → 子 | SYNC / SCREENS | 同步全局拖动锁 / 输出列表、缩放、工作区和备用鼠标位置。仅在有活动菜单时发送 |
+| 子 → 父 | STATE | `state` 为 `OPEN` 或 `CLOSED` |
+| 子 → 父 | ACT / LOCK | `action` 为当前可用动作标识，`locked` 为布尔值 |
+
+动作只在当前窗口已打开且请求编号匹配时执行一次。插件可以取消或改写动作，
+无法通过事件补丁把点击转给别的角色。设置保存失败时，父进程向菜单回传已保存的锁定值。
+角色移除、桌宠重启或菜单子进程退出后，旧请求失效。菜单进程崩溃后再次右键会启动新进程。
 
 ## 发现与修复的问题
 
