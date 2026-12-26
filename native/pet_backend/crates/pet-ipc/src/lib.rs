@@ -129,6 +129,13 @@ impl Queue {
         self.storage.close()
     }
 
+    /// Close after an IPC peer disconnects. Allow a bounded grace period for
+    /// OS-level owner and lease locks to be released during process teardown.
+    /// Never wait indefinitely or remove a file still mapped by another peer.
+    pub fn close_after_disconnect(&mut self) -> Result<()> {
+        self.storage.close_after_disconnect()
+    }
+
     /// Publish one UTF-8 line; the sequence counter is committed last. Exhaustion
     /// returns an error rather than wrapping into an ambiguous generation.
     pub fn publish(&mut self, line: &str) -> Result<()> {

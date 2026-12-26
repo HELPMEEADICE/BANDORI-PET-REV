@@ -2,6 +2,7 @@
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use fs2::FileExt;
 use memmap2::MmapMut;
@@ -42,6 +43,19 @@ fn try_exclusive(file: &File) -> Result<()> {
             Error::Io(error)
         }
     })
+}
+
+// A pipe can reach EOF while the exiting peer still holds file locks.
+// Only disconnected peers use a bounded grace period; normal close stays nonblocking.
+fn try_exclusive_until(file: &File, deadline: Option<Instant>) -> Result<()> {
+    loop {
+        match try_exclusive(file) {
+            Err(Error::InUse) if deadline.is_some_and(|until| Instant::now() < until) => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            result => return result,
+        }
+    }
 }
 
 impl<'a> Lock<'a> {
@@ -180,18 +194,32 @@ impl Storage {
     }
 
     pub fn close(&mut self) -> Result<()> {
+        self.close_with_deadline(None)
+    }
+
+    pub fn close_after_disconnect(&mut self) -> Result<()> {
+        self.close_with_deadline(Some(Instant::now() + Duration::from_secs(1)))
+    }
+
+    fn close_with_deadline(&mut self, deadline: Option<Instant>) -> Result<()> {
         if self.map.take().is_none() {
             return Ok(());
         }
         // Windows requires unmap and file close before unlink. Keep the lease
         // until both are finished, then acquire owner -> exclusive lease.
         self.file.take();
-        self.lease.take();
+        let mut shared_lease = self.lease.take();
+        if deadline.is_none() {
+            shared_lease.take();
+        }
+        // During disconnect recovery retain our old generation's shared lease
+        // until owner acquisition. A new owner cannot recreate its data while
+        // we wait for the crashed owner's OS-level lock release.
         let owner = match self.owner.take() {
             Some(owner) => owner,
             None => {
                 let candidate = open(&sidecar(&self.path, ".owner"), true)?;
-                match try_exclusive(&candidate) {
+                match try_exclusive_until(&candidate, deadline) {
                     Ok(()) => {}
                     Err(Error::InUse) => return Ok(()),
                     Err(error) => return Err(error),
@@ -199,8 +227,9 @@ impl Storage {
                 candidate
             }
         };
+        drop(shared_lease);
         let lease = open(&sidecar(&self.path, ".lease"), true)?;
-        match try_exclusive(&lease) {
+        match try_exclusive_until(&lease, deadline) {
             Ok(()) => match std::fs::remove_file(&self.path) {
                 Ok(()) => {}
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}

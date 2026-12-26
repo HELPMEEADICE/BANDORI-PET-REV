@@ -157,3 +157,57 @@ fn threads_and_separate_handles_serialize_writes() {
         400
     );
 }
+
+#[test]
+fn disconnect_cleanup_waits_for_crashed_owner_and_lease_release() {
+    use std::time::Duration;
+
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("queue");
+    let mut owner = Queue::create(&path, 2, 64).unwrap();
+    let mut reader = Queue::attach(&path, false).unwrap();
+    owner.close().unwrap();
+
+    // Simulate EOF occurring before the exiting process releases its locks.
+    // Leave the data file behind, as an abrupt exit would.
+    let owner_lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(temp.path().join("queue.owner"))
+        .unwrap();
+    fs2::FileExt::lock_exclusive(&owner_lock).unwrap();
+    let lease_lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(temp.path().join("queue.lease"))
+        .unwrap();
+    fs2::FileExt::lock_shared(&lease_lock).unwrap();
+    let exiting = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(50));
+        drop(owner_lock);
+        std::thread::sleep(Duration::from_millis(50));
+        drop(lease_lock);
+    });
+    reader.close_after_disconnect().unwrap();
+    exiting.join().unwrap();
+    assert!(!path.exists());
+    reader.close_after_disconnect().unwrap();
+}
+
+#[test]
+fn disconnect_cleanup_preserves_a_live_owner() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("queue");
+    let mut owner = Queue::create(&path, 2, 64).unwrap();
+    let mut reader = Queue::attach(&path, false).unwrap();
+
+    reader.close_after_disconnect().unwrap();
+    assert!(path.exists());
+    assert!(!reader.is_attached());
+    owner.publish("still alive").unwrap();
+    let mut next = Queue::attach(&path, false).unwrap();
+    assert_eq!(next.read().unwrap(), ["still alive"]);
+    next.close().unwrap();
+    owner.close().unwrap();
+    assert!(!path.exists());
+}
