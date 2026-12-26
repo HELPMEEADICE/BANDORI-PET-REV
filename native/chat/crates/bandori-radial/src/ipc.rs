@@ -54,8 +54,17 @@ pub fn start(
         let tx = tx.clone();
         let wake = wake.clone();
         let queue = queue.clone();
-        move || {
-            drop(queue.lock().unwrap().take());
+        move |disconnected: bool| {
+            if let Some(mut queue) = queue.lock().unwrap().take() {
+                let result = if disconnected {
+                    queue.close_after_disconnect()
+                } else {
+                    queue.close()
+                };
+                if let Err(error) = result {
+                    eprintln!("radial: command queue cleanup failed: {error}");
+                }
+            }
             let _ = tx.send("EXIT".into());
             wake();
         }
@@ -68,7 +77,7 @@ pub fn start(
         let stop = stop.clone();
         thread::spawn(move || {
             if pet_process::windows::wait(&handle) {
-                stop()
+                stop(true)
             }
         });
     }
@@ -85,7 +94,7 @@ pub fn start(
         let mut out = io::stdout().lock();
         for line in events {
             if writeln!(out, "{line}").and_then(|_| out.flush()).is_err() {
-                disconnected();
+                disconnected(true);
                 break;
             }
         }
@@ -109,14 +118,15 @@ pub fn start(
                 line
             };
             if command == "EXIT" {
-                break;
+                stop(false);
+                return;
             }
             if tx.send(command).is_err() {
                 break;
             }
             wake();
         }
-        stop();
+        stop(true);
     });
     Ok(rx)
 }
