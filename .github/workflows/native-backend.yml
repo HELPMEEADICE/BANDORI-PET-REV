@@ -12,7 +12,7 @@ jobs:
   native-chat-check:
     name: Rust chat / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -22,15 +22,39 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
       - name: Install stable Rust
-        run: rustup toolchain install stable --profile minimal
-      - name: Install Linux font discovery headers
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Install Linux font discovery and X11 test dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y pkg-config libfontconfig1-dev
-      - name: Check platform-specific chat code and test targets
+          sudo apt-get install --no-install-recommends -y pkg-config libfontconfig1-dev \
+            libegl1 libgl1 libopengl0 \
+            libxkbcommon-x11-0 libx11-dev libxrandr-dev xauth xvfb fonts-noto-color-emoji fonts-noto-cjk
+      - name: Check platform-specific chat and radial targets
         run: cargo +stable check --manifest-path native/chat/Cargo.toml --workspace --all-targets --locked
+      - name: Build standalone radial host and IPC binding
+        run: |
+          cargo build --manifest-path native/chat/Cargo.toml -p bandori-radial --locked
+          python -m pip install pytest PySide6 packaging platformdirs psutil
+          python tools/build_ipc.py --debug
+      - name: Test standalone radial host and multi-character desktop lifecycle
+        shell: bash
+        env:
+          BANDORI_RUST_RADIAL_EXE: ${{ github.workspace }}/native/chat/target/debug/bandori-radial
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          display=()
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            display=(xvfb-run -a)
+          fi
+          "${display[@]}" cargo test --manifest-path native/chat/Cargo.toml -p bandori-radial --locked
+          "${display[@]}" python -m pytest tests/test_native_radial.py -q
 
   native-chat:
     name: Rust chat / Windows
@@ -51,22 +75,28 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt --component clippy
           rustup default stable
-      - name: Check chat formatting
+      - name: Check Slint workspace formatting
         run: cargo fmt --manifest-path native/chat/Cargo.toml --all -- --check
-      - name: Lint chat targets
+      - name: Lint chat and radial targets
         run: cargo clippy --manifest-path native/chat/Cargo.toml --workspace --all-targets --locked --no-deps -- -D warnings
+      - name: Test Slint workspace components
+        run: cargo test --manifest-path native/chat/Cargo.toml --workspace --all-targets --locked
       - name: Build both modes of the chat executable
         run: cargo build --manifest-path native/chat/Cargo.toml -p bandori-chat --locked
-      - name: Test chat components
-        run: cargo test --manifest-path native/chat/Cargo.toml --workspace --all-targets --locked
+      - name: Build the standalone radial executable
+        run: cargo build --manifest-path native/chat/Cargo.toml -p bandori-radial --locked
       - name: Build the desktop controller IPC binding
         run: |
-          python -m pip install pytest PySide6 packaging platformdirs
+          python -m pip install pytest PySide6 packaging platformdirs psutil
           python tools/build_ipc.py --debug
       - name: Exercise chat discovery, packaging and the isolated two-process protocol
         env:
           BANDORI_CHAT_TEST_EXE: native/chat/target/debug/bandori-chat.exe
         run: python -m pytest tests/test_native_chat.py tests/test_native_chat_package.py tests/test_native_chat_processes.py -q
+      - name: Exercise the shared radial host and desktop service lifecycle
+        env:
+          BANDORI_RUST_RADIAL_EXE: ${{ github.workspace }}/native/chat/target/debug/bandori-radial.exe
+        run: python -m pytest tests/test_native_radial.py tests/test_native_pet_services.py -q
   database-python-abi:
     name: Database ABI / Python ${{ matrix.python-version }}
     runs-on: ubuntu-24.04
