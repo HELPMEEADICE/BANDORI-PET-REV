@@ -18,6 +18,9 @@ swash = "0.2"
 fontdb = { version = "0.24", default-features = false, features = ["fs", "memmap"] }
 tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
 
+[build-dependencies]
+slint-build = "=1.18.1"
+
 [dev-dependencies]
 image.workspace = true
 tempfile.workspace = true

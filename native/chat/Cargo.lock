@@ -335,6 +335,7 @@ dependencies = [
  "serde",
  "serde_json",
  "slint",
+ "slint-build",
  "smithay-client-toolkit",
  "swash",
  "tempfile",

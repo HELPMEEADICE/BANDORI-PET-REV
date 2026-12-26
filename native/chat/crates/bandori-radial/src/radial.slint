@@ -1,0 +1,89 @@
+// A button is composed once per appearance. Applying opacity to the finished
+// layer keeps overlapping text, rim, highlight and shadow at the same alpha.
+export component ButtonLayer inherits Window {
+    background: transparent;
+    width: 80px;
+    height: 80px;
+    in property <image> art;
+    in property <string> family;
+    in property <string> label;
+    in property <string> glyph;
+    in property <bool> badge;
+    in property <bool> available;
+    Image { width: 80px; height: 80px; source: root.art; image-fit: fill; }
+    if badge: Rectangle {
+        y: 27.76px;
+        width: clamp(badge-label.preferred-width + 18px, 30.96px, 43.92px);
+        height: 24px;
+        border-radius: 9px;
+        background: root.available ? #ffffff2e : #ffffff18;
+        border-color: root.available ? #ffffff80 : #ffffff40;
+        border-width: 1px;
+        badge-label := Text {
+            text: root.glyph;
+            font-family: root.family;
+            font-size: root.glyph.character-count <= 3 ? 16px : 13px;
+            font-weight: 700;
+            color: root.available ? #fffffff2 : #ffffffaa;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    if !badge && glyph != "": Text {
+        text: root.glyph;
+        font-size: 28px;
+        color: root.available ? #fffffff0 : #ffffffaa;
+        horizontal-alignment: center;
+        vertical-alignment: top;
+        y: 38px - self.font-metrics.ascent;
+    }
+    Text {
+        width: 51px;
+        text: root.label;
+        color: root.available ? #ffffffe8 : #ffffffaa;
+        font-size: 11px;
+        font-family: root.family;
+        font-weight: 700;
+        overflow: elide;
+        horizontal-alignment: center;
+        vertical-alignment: top;
+        y: 60px - self.font-metrics.ascent;
+    }
+}
+
+export struct OrbitItem { left: int, top: int, art: image }
+export component RadialMenu inherits Window {
+    background: transparent;
+    width: 380px;
+    height: 380px;
+    in property <[OrbitItem]> buttons;
+    in property <float> reveal;
+    in property <image> hub;
+    in property <float> hub-opacity;
+    in property <string> hub-text;
+    Image {
+        source: root.hub;
+        image-fit: fill;
+        width: 80px;
+        height: 80px;
+        opacity: root.hub-opacity;
+    }
+    if hub-text != "": Text {
+        text: root.hub-text;
+        color: #ffffffc8;
+        font-size: 24px;
+        y: 196px - self.font-metrics.ascent;
+        horizontal-alignment: center;
+        vertical-alignment: top;
+        opacity: root.hub-opacity;
+    }
+    for button in buttons: Image {
+        source: button.art;
+        image-fit: fill;
+        x: button.left * 1px;
+        y: button.top * 1px;
+        width: 80px;
+        height: 80px;
+        opacity: root.reveal;
+    }
+}
