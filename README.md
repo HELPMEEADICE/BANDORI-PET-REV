@@ -8,6 +8,7 @@
   <a href="https://www.python.org/"><img alt="Python" src="https://img.shields.io/badge/Python-3.10+-3776AB?logo=python&logoColor=white"></a>
   <a href="https://www.rust-lang.org/"><img alt="Rust 1.92+" src="https://img.shields.io/badge/Rust-1.92%2B-DEA584?logo=rust&logoColor=white"></a>
   <a href="https://www.qt.io/qt-for-python"><img alt="PySide6" src="https://img.shields.io/badge/GUI-PySide6-41CD52?logo=qt&logoColor=white"></a>
+  <a href="https://slint.dev/"><img alt="Slint" src="https://img.shields.io/badge/GUI-Slint-2379F4"></a>
   <a href="https://wgpu.rs/"><img alt="wgpu" src="https://img.shields.io/badge/Renderer-wgpu-4B8BBE"></a>
   <a href="#1-环境要求"><img alt="Platforms: Windows, macOS and Linux" src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-6A5ACD"></a>
   <a href="https://www.live2d.com/"><img alt="Live2D" src="https://img.shields.io/badge/Live2D-Cubism%20v2-EE82EE?logo=data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PHBhdGggZmlsbD0id2hpdGUiIGQ9Ik0xMiAyQzYuNDggMiAyIDYuNDggMiAxMnM0LjQ4IDEwIDEwIDEwIDEwLTQuNDggMTAtMTBTMTcuNTIgMiAxMiAyem0tMSAxNy45M2MtMy45NS0uNDktNy0zLjg1LTctNy45M3MzLjA1LTcuNDQgNy03LjkzdjE1Ljg2em0yLTE1Ljg2YzMuOTUuNDkgNyAzLjg1IDcgNy45M3MtMy4wNSA3LjQ0LTcgNy45M1Y0LjA3eiIvPjwvc3ZnPg=="></a>
@@ -412,6 +413,7 @@ Release 标签必须高于旧版 `APP_VERSION`；不要只替换同一版本 Rel
 | 技术 | 用途 |
 |------|------|
 | **PySide6** | Qt for Python 主框架 |
+| **Slint** | Rust 聊天窗口、迷你气泡和右键环形菜单的 UI 框架 |
 | **lupa** | LuaJIT 插件运行时 |
 | **PyQt-Fluent-Widgets** | Win11 风格 Fluent Design 组件库 |
 | **PyOpenGL** | OpenGL 渲染后端 |
