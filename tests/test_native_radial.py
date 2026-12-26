@@ -437,7 +437,8 @@ def _crash_parent():
 
 
 @pytest.mark.skipif(not os.getenv("BANDORI_RUST_RADIAL_EXE"), reason="Desktop test requires BANDORI_RUST_RADIAL_EXE")
-def test_abrupt_parent_exit_releases_process_and_mapping(application):
+@pytest.mark.parametrize("_trial", range(10) if sys.platform == "linux" else range(1))
+def test_abrupt_parent_exit_releases_process_and_mapping(application, _trial):
     import psutil
 
     result = subprocess.run(
