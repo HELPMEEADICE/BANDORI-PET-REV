@@ -432,3 +432,88 @@ def test_abrupt_parent_exit_releases_process_and_mapping(application):
     assert result.returncode == 42, (result.stdout, result.stderr)
     pid, path = json.loads(result.stdout)
     wait_until(lambda: not psutil.pid_exists(pid) and not Path(path).exists())
+
+
+@pytest.mark.skipif(sys.platform != "win32" or not os.getenv("BANDORI_RUST_RADIAL_EXE"),
+                    reason="Exercises the Win32 layered window adapter")
+def test_windows_popup_reuse_placement_and_clicks(application):
+    """Exercise only the test process's windows. Never move the user's pointer."""
+    import ctypes as ct
+    from ctypes import wintypes as win
+    import queue
+    import threading
+
+    user = ct.WinDLL("user32")
+    user.FindWindowExW.restype = win.HWND
+    user.SetThreadDpiAwarenessContext.restype = win.HANDLE
+    previous = user.SetThreadDpiAwarenessContext(win.HANDLE(-4))
+    lines = queue.Queue()
+    process = subprocess.Popen([os.environ["BANDORI_RUST_RADIAL_EXE"], "--stdio"],
+                               stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+
+    def reader():
+        for line in process.stdout:
+            lines.put(line.decode().strip())
+
+    def expect(kind):
+        line = lines.get(timeout=10)
+        command, _, raw = line.partition("\t")
+        assert command == kind, line
+        return json.loads(raw) if raw else None
+
+    def owned_window():
+        hwnd = win.HWND()
+        pid = win.DWORD()
+        while True:
+            hwnd = win.HWND(user.FindWindowExW(None, hwnd, "BandoriPet.Radial", None))
+            if not hwnd:
+                return None
+            user.GetWindowThreadProcessId(hwnd, ct.byref(pid))
+            if pid.value == process.pid and user.IsWindowVisible(hwnd):
+                return hwnd
+
+    def geometry():
+        hwnd = owned_window()
+        if hwnd:
+            r = win.RECT()
+            assert user.GetWindowRect(hwnd, ct.byref(r))
+            return (r.left, r.top, r.right - r.left, r.bottom - r.top)
+
+    def click(hwnd, x, y):
+        for msg in (0x200, 0x201, 0x202):  # move, press, release
+            assert user.PostMessageW(hwnd, msg, 0, x | (y << 16))
+
+    try:
+        threading.Thread(target=reader, daemon=True).start()
+        expect("READY")
+        first = None
+        for request, (x, y) in enumerate([(0, 0), (799, 0), (0, 599), (799, 599)], 1):
+            screen = dict(name="test", geometry=[0, 0, 800, 600], available=[0, 0, 800, 600], scale=1.5)
+            session = dict(character_id="香澄", request_id=request, version=1)
+            items = [dict(action=action, label=action, color=[80, 100, 120])
+                     for action in ("chat", "costume", "motion", "pixel")]
+            payload = dict(session, x=x, y=y, items=items, screens=[screen])
+            process.stdin.write(("SHOW\t" + json.dumps(payload) + "\n").encode())
+            process.stdin.flush()
+            assert expect("STATE") == dict(session, state="OPEN")
+            expect("ACK")
+            target = (690 if x else -60, 390 if y else -60, 570, 570)
+            wait_until(lambda: geometry() == target)
+            hwnd = owned_window()
+            first = first or hwnd
+            assert first.value == hwnd.value
+            flags = user.GetWindowLongW(hwnd, -20)
+            assert flags & 0x80000 and flags & 0x80 and flags & 0x8000000 and flags & 8
+        time.sleep(.25)
+        click(hwnd, 285, 285)
+        assert expect("LOCK") == dict(session, locked=True)
+        click(hwnd, 285, 120)
+        click(hwnd, 285, 120)
+        assert expect("ACT") == dict(session, action="chat")
+        assert expect("STATE") == dict(session, state="CLOSED")
+        wait_until(lambda: not owned_window())
+    finally:
+        user.SetThreadDpiAwarenessContext(win.HANDLE(previous))
+        process.stdin.close()
+        process.wait(timeout=10)
+    assert process.returncode == 0
