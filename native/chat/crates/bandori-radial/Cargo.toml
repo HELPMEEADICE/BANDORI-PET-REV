@@ -11,6 +11,7 @@ rust-version.workspace = true
 slint = { version = "=1.18.1", default-features = false, features = ["std", "compat-1-18", "renderer-software"] }
 pet-ipc.workspace = true
 pet-process.workspace = true
+chat-host = { path = "../chat-host" }
 serde.workspace = true
 serde_json.workspace = true
 bytemuck = "1"

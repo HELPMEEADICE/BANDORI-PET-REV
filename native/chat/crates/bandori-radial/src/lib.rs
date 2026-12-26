@@ -1,5 +1,6 @@
 //! Radial menu layout, interaction and software composition.
 pub mod animation;
+mod chat;
 mod emoji;
 pub mod geometry;
 pub mod host;

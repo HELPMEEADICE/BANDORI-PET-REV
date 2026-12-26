@@ -93,6 +93,9 @@ pub fn start(
     emit("READY".into());
     thread::spawn(move || {
         for line in io::stdin().lock().lines().map_while(Result::ok) {
+            if crate::chat::private(&line) {
+                continue;
+            }
             let command = if let Some(q) = queue.lock().unwrap().as_mut() {
                 if line != "WAKE" {
                     continue;

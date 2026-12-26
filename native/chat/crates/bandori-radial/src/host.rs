@@ -1,6 +1,7 @@
 //! Request-scoped application state. A new SHOW replaces only its own character.
 use crate::{
     animation::{Frame, HIDE, LOCK, SHOW},
+    chat,
     geometry::{hit, offsets, Hit, Placement, Point, Position, Screen},
     ipc,
     render::{Item, Renderer},
@@ -22,6 +23,7 @@ struct Message {
     #[serde(default)]
     items: Vec<Item>,
     locked: Option<bool>,
+    chat: Option<chat::Context>,
     #[serde(flatten)]
     position: Position,
 }
@@ -54,6 +56,7 @@ pub struct View {
     offsets: Vec<Point>,
     frame: Frame,
     items: Vec<Item>,
+    chat: Option<chat::Context>,
     hover: Hit,
     pointer: Option<[f64; 2]>,
     pressed: Option<usize>,
@@ -139,6 +142,7 @@ impl View {
 pub struct Host {
     pub views: HashMap<String, View>,
     sessions: HashMap<String, u64>,
+    awaiting_hook: std::collections::HashSet<String>,
     renderer: Option<Renderer>,
     revision: u64,
     spare: Vec<u8>,
@@ -167,6 +171,7 @@ impl Host {
         let current = self.sessions.get(&id).copied();
         match cmd {
             "SHOW" if !id.is_empty() && request > current.unwrap_or(0) && !msg.items.is_empty() => {
+                self.awaiting_hook.remove(&id);
                 let offsets = offsets(msg.items.len());
                 let placement = msg.position.place(&offsets);
                 let pixels = self
@@ -185,6 +190,7 @@ impl Host {
                     frame: Frame::open(&offsets, 0.),
                     offsets,
                     items: msg.items,
+                    chat: msg.chat,
                     hover: Hit::Outside,
                     pointer: None,
                     pressed: None,
@@ -206,14 +212,23 @@ impl Host {
                 self.views.insert(id, view);
             }
             "CLOSE" if current == Some(request) => {
+                self.awaiting_hook.remove(&id);
                 if let Some(v) = self.views.get_mut(&id) {
                     v.close(now)
                 }
             }
             "DROP" if current == Some(request) => {
+                self.awaiting_hook.remove(&id);
                 self.sessions.remove(&id);
                 if self.views.remove(&id).is_some() {
                     state(&id, request, "CLOSED");
+                }
+            }
+            // A plugin can approve or redirect an action after the close
+            // animation, but never after a newer SHOW, explicit CLOSE or DROP.
+            "CHAT" if current == Some(request) && self.awaiting_hook.remove(&id) => {
+                if let Some(context) = msg.chat {
+                    chat::open(&id, context);
                 }
             }
             "SCREENS" => self.relayout(msg.position.screens, msg.position.cursor),
@@ -272,7 +287,13 @@ impl Host {
             },
             Input::Up => {
                 if let Some(i) = v.pressed.take() {
-                    event("ACT", id, v.request_id, "action", json!(v.items[i].action));
+                    let action = &v.items[i].action;
+                    if let Some(context) = v.chat.take().filter(|c| action == "chat" && !c.hook) {
+                        chat::open(id, context);
+                    } else {
+                        self.awaiting_hook.insert(id.into());
+                        event("ACT", id, v.request_id, "action", json!(action));
+                    }
                     v.close(now);
                 }
             }
