@@ -81,17 +81,6 @@ def resolve_theme_dark(theme_value) -> bool:
     return False
 
 
-def _default_ui_font_family() -> str:
-    if sys.platform == "darwin":
-        return "PingFang SC"
-    if sys.platform.startswith("linux"):
-        return "Noto Sans CJK SC"
-    return "Microsoft YaHei UI"
-
-
-BANDORI_UI_FONT_FAMILY = _default_ui_font_family()
-
-
 def platform_ui_font_families() -> list[str]:
     if sys.platform == "darwin":
         return ["PingFang SC", "Helvetica Neue", "Arial Unicode MS"]
