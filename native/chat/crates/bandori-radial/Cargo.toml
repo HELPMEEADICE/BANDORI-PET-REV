@@ -1,0 +1,49 @@
+[package]
+name = "bandori-radial"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+slint = { version = "=1.18.1", default-features = false, features = ["std", "compat-1-18", "renderer-software"] }
+pet-ipc.workspace = true
+pet-process.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+bytemuck = "1"
+swash = "0.2"
+fontdb = { version = "0.24", default-features = false, features = ["fs", "memmap"] }
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
+
+[dev-dependencies]
+image.workspace = true
+tempfile.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader",
+    "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging", "Win32_Media",
+] }
+
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+winit = "0.30.13"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { workspace = true, features = ["randr", "shape"] }
+wayland-client = { version = "0.31.15", features = ["system", "dlopen"] }
+smithay-client-toolkit = { version = "0.19.2", default-features = false }
+zbus = "5.19"
+getrandom = "0.4"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSEvent", "NSResponder", "NSScreen", "NSView", "NSWindow", "NSGraphics", "objc2-core-foundation", "objc2-quartz-core"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSEnumerator", "NSGeometry", "NSDictionary", "NSValue", "NSString"] }
+objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "CALayer", "CATransaction", "objc2-core-foundation"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFData"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "objc2", "CGImage", "CGColorSpace", "CGDataProvider"] }

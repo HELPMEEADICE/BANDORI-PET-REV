@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/bandori-chat",
+    "crates/bandori-radial",
     "crates/chat-core",
     "crates/chat-host",
     "crates/chat-services",
