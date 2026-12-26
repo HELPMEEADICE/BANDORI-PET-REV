@@ -1,25 +1,23 @@
 """UI-side services for native pets. Lives in main.py's process, never in Rust.
 
-Owns menus, the Rust chat process handles, plugin services, and persistence.
+Owns the Rust menu and chat process handles, plugin services, and persistence.
 The native process owns all pet pixels, animation, input and window behavior.
 """
 import json
 import random
 import uuid
 
-from PySide6.QtCore import QObject, QProcess, QRect, QTimer, Signal
+from PySide6.QtCore import QObject, QRect, Signal
 from PySide6.QtGui import QGuiApplication
 
-from bandori_core.ipc_bus import radial_command_queue_key, radial_event_queue_key
-from bandori_core import native_chat
-from bandori_core.process_utils import app_base_dir, process_program_and_args
-from bandori_core.shared_memory_ipc import SharedMemoryLineQueue
+from bandori_core import native_chat, native_radial
+from bandori_core.process_utils import app_base_dir
 
 
 class NativePetServices(QObject):
     screen_conditions_changed = Signal()
 
-    def __init__(self, app, config, manager, broadcast, open_settings, children):
+    def __init__(self, app, config, manager, broadcast, open_settings, children, *, plugins=None):
         super().__init__(app)
         self._children = children
         self.cfg = config
@@ -27,7 +25,9 @@ class NativePetServices(QObject):
         self.broadcast = broadcast
         self.open_settings = open_settings
         self.roles = {}
-        self._menus = {}
+        self.rust_radial = native_radial.RadialRuntime(self, children)
+        self._plugins = plugins
+        self._radial_plugins = None
         self._overlays = {}
         self.rust_chat = native_chat.RustChatRuntime(self, children)
         self._plugin_bridge = None
@@ -36,9 +36,6 @@ class NativePetServices(QObject):
         self._closed = False
         self._captures = {}
         self._outfit_workers = {}
-        self._timer = QTimer(self)
-        self._timer.setInterval(30)
-        self._timer.timeout.connect(self._poll)
         self._connect_plugins(app)
 
     def _connect_plugins(self, app):
@@ -65,14 +62,15 @@ class NativePetServices(QObject):
 
     def configure_models(self, models):
         active = {model.get("character"): model for model in models}
+        # launch_pet replaces every process, even when the costume name stays
+        # the same. No menu click may cross the instance boundary.
+        for char in self.roles:
+            self.rust_radial.dismiss(char, drop=True)
         for char in set(self.roles) - set(active):
             self.roles.pop(char, None)
             overlay = self._overlays.pop(char, None)
             if overlay:
                 overlay.close()
-            state = self._menus.get(char)
-            if state:
-                self._children.retire(state["process"])
         for char, model in active.items():
             role = self.roles.setdefault(char, {"character": char})
             role.update(visible=False, pressed=False, instance="", position={})
@@ -152,6 +150,8 @@ class NativePetServices(QObject):
         if kind in ("ready", "mode") and data.get("pet_mode") in ("pixel", "live2d"):
             role["mode"] = data["pet_mode"]
         if kind == "ready":
+            if role.get("instance") and role["instance"] != event.get("instance"):
+                self.rust_radial.dismiss(char, drop=True)
             if role.get("instance") != event.get("instance") and char in self._overlays:
                 self._overlays[char].invalidate_screen_history()
             role.update(instance=event.get("instance", ""), visible=False, pressed=False, position={})
@@ -185,7 +185,7 @@ class NativePetServices(QObject):
             mode = placement.pop("pet_mode", None)
             role["placement"] = placement
             self._save_placement(char, event.get("costume", ""), placement, mode)
-        elif kind == "context_menu":
+        elif kind == "context_menu" and (not role.get("instance") or event.get("instance") == role["instance"]):
             self.show_menu(char, data)
         elif kind == "double_click":
             from bandori_core.action_bus import publish_user_poke
@@ -213,6 +213,8 @@ class NativePetServices(QObject):
         if not isinstance(data, dict):
             return
         if command == "SETTINGS":
+            if "drag_locked" in data:
+                self.rust_radial.sync_locked(data["drag_locked"])
             self._sync_music(data)
             from bandori_core.relationship_memory import user_key_from_config
             self.rust_chat.sync_settings()
@@ -234,6 +236,7 @@ class NativePetServices(QObject):
             return
         char = str(data.get("character") or data.get("target_character") or "")
         if command == "PEER_OFFLINE":
+            self.rust_radial.dismiss(char, drop=True)
             self.roles.pop(char, None)
             self._sync_music()
             overlay = self._overlays.pop(char, None)
@@ -402,66 +405,112 @@ class NativePetServices(QObject):
         self.rust_chat.open_chat(args, focus=char)
 
     def show_menu(self, char, position):
-        if self._closed or self._children.shutting_down:
+        if self._closed or self._children.shutting_down or char not in self.roles:
             return
         from bandori_core.i18n_manager import tr
-        state = self._menus.get(char)
-        if state is None:
-            name = "neocari-menu-" + uuid.uuid4().hex
-            commands = SharedMemoryLineQueue.create(radial_command_queue_key(name), slot_count=8, slot_size=8192)
-            events = SharedMemoryLineQueue.create(radial_event_queue_key(name), slot_count=8, slot_size=4096)
-            program, args = process_program_and_args(str(app_base_dir()), "radial_menu_process.py", ["--channel-name", name])
-            process = QProcess(self._children)
-            process.setProgram(program)
-            process.setArguments(args)
-            process.setWorkingDirectory(str(app_base_dir()))
-            state = {"commands": commands, "events": events, "process": process, "ready": False, "pending": None}
-            self._menus[char] = state
-            self._timer.start()
-            self._children.start(process, lambda _: self._menu_finished(char, state),
-                                 request_stop=lambda: commands.publish("EXIT"))
+        if self._plugins and self._radial_plugins is None:
+            self._load_radial_plugins()
         items = []
-        for action, glyph, color in (("chat", "💬", [138,43,226]), ("costume", "👗", [220,50,120]), ("motion", "🎬", [30,144,255]), ("pixel", "2D", [124,92,210])):
+        for action, glyph, color in (
+            ("chat", "💬", [138, 43, 226]), ("costume", "👗", [220, 50, 120]),
+            ("motion", "🎬", [30, 144, 255]), ("pixel", "2D", [124, 92, 210]),
+        ):
             if action == "pixel" and self.roles.get(char, {}).get("mode") != "pixel" and not all(
                 (app_base_dir() / "pixels" / name).is_file() for name in (char + ".webp", "frames.json")
             ):
                 continue
             items.append({"action": action, "label": tr("PetWindow.radial_" + action), "glyph": glyph, "color": color, "enabled": True})
-        # The menu process converts the captured native point with its own Qt
-        # screen geometry. Keep the monitor metadata through this relay.
-        payload = dict(position)
-        payload.update(locked=bool(self.cfg.get("drag_locked", False)), items=items)
-        state["pending"] = "SHOW\t" + json.dumps(payload, ensure_ascii=False)
+        self._show_payload(dict(position, character_id=char, items=items))
 
-    def _menu_finished(self, char, state):
-        if self._menus.get(char) is state:
-            self._menus.pop(char, None)
-        if not self._menus:
-            self._timer.stop()
-        state["commands"].close()
-        state["events"].close()
+    def _load_radial_plugins(self):
+        # Keep plugin code and permissions on the Python side. A separate
+        # component transport preserves callback IDs for multi-target plugins.
+        from plugin_system.bridge import PluginComponentBridge
+        from plugin_system.native import NativePluginLoader
 
-    def _poll(self):
-        if self._children.shutting_down:
+        self._radial_bridge = PluginComponentBridge("radial", self)
+        self._radial_plugins = NativePluginLoader(
+            "radial", paths=self._plugins.paths, transport_factory=self._radial_bridge.native_transport,
+            application=self.parent(), controller=self._show_payload, safe_mode=self._plugins.safe_mode,
+            objects={"show_payload": self._show_payload, "close_menu": self._close_menu},
+        )
+        self._radial_plugins.load_all()
+
+    def _close_menu(self, character_id=None):
+        if not character_id and len(self.roles) == 1:
+            character_id = next(iter(self.roles))
+        if character_id in self.roles:
+            self.rust_radial.dismiss(character_id)
+
+    def _show_payload(self, payload):
+        char = payload.get("character_id")
+        if not char and len(self.roles) == 1:
+            char = next(iter(self.roles))
+        if char not in self.roles:
             return
-        for char, state in list(self._menus.items()):
-            for line in state["events"].read_available():
-                if line == "READY":
-                    state["ready"] = True
-                elif line.startswith("ACT\t"):
-                    action = line.split("\t", 1)[1]
-                    if action == "chat": self.open_chat(char)
-                    elif action == "costume": self.open_settings(f"OPEN_SETTINGS\tcostumes\t{char}")
-                    elif action == "motion": self.control(char, "motion")
-                    elif action == "pixel": self._toggle_pixel(char)
-                elif line.startswith("LOCK\t"):
-                    locked = line.endswith("1")
-                    self.cfg.load()
-                    self.cfg.set("drag_locked", locked)
-                    self.cfg.save()
-                    self.broadcast("SETTINGS\t" + json.dumps({"drag_locked": locked}))
-            if state["ready"] and state["pending"] and state["commands"].publish(state["pending"]):
-                state["pending"] = None
+        items = []
+        for item in payload.get("items") or []:
+            if not isinstance(item, dict):
+                continue
+            action = str(item.get("action") or "").strip()
+            color = item.get("color") or [80, 80, 80]
+            if not action or not isinstance(color, (tuple, list)) or len(color) != 3:
+                continue
+            try:
+                rgb = [int(channel) for channel in color]
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if all(0 <= channel <= 255 for channel in rgb):
+                items.append(dict(action=action, label=str(item.get("label") or ""), glyph=str(item.get("glyph") or ""),
+                                  color=rgb, enabled=bool(item.get("enabled", True))))
+        if self._plugins:
+            for entry in self._plugins.contributions.list("ui", location="radial_menu"):
+                spec = entry.get("spec", {})
+                if not isinstance(spec, dict):
+                    continue
+                color = spec.get("color")
+                if not (isinstance(color, list) and len(color) == 3
+                        and all(type(c) is int and 0 <= c <= 255 for c in color)):
+                    color = [91, 91, 116]
+                items.append({
+                    "action": f"plugin:{entry['plugin_id']}:{entry['id']}",
+                    "label": str(spec.get("label", entry["id"]) or ""),
+                    "glyph": str(spec.get("glyph", "") or ""),
+                    "color": color, "enabled": bool(spec.get("enabled", True)),
+                })
+        if items:
+            position = {key: payload[key] for key in ("x", "y", "coordinate_space", "screen_name", "screen_geometry")
+                        if key in payload}
+            self.rust_radial.show(char, dict(position, locked=bool(self.cfg.get("drag_locked", False)), items=items))
+
+    def menu_action(self, char, action, session):
+        if self._plugins:
+            result = self._plugins.dispatch_event("radial.action.before", {"character": char, "action": action})
+            child = self.rust_radial.child
+            if result.get("cancelled") or not child or child.sessions.get(char) is not session:
+                return
+            action = str(result.get("payload", {}).get("action") or action)
+        if self._closed or self._children.shutting_down or char not in self.roles:
+            return
+        if action == "chat":
+            self.open_chat(char)
+        elif action == "costume":
+            self.open_settings(f"OPEN_SETTINGS\tcostumes\t{char}")
+        elif action == "motion":
+            self.control(char, "motion")
+        elif action == "pixel":
+            self._toggle_pixel(char)
+        elif action.startswith("plugin:") and self._plugins:
+            self._plugins.notify_event("radial.action", {"character": char, "action": action})
+
+    def menu_lock(self, locked):
+        if self._closed or self._children.shutting_down:
+            return
+        patch = {"drag_locked": locked}
+        if not self.cfg.save(patch=patch):
+            self.rust_radial.sync_locked(self.cfg.get("drag_locked", False))
+            return
+        self.broadcast("SETTINGS\t" + json.dumps(patch))
 
     def _toggle_pixel(self, char):
         import copy
@@ -510,12 +559,13 @@ class NativePetServices(QObject):
         for path in self._captures:
             Path(path).unlink(missing_ok=True)
         self._captures.clear()
-        self._timer.stop()
+        self.rust_radial.close()
+        if self._radial_plugins:
+            self._radial_plugins.close()
+            self._radial_bridge.close()
         self._music.close()
         for overlay in list(self._overlays.values()): overlay.close()
         self._overlays.clear()
         self.rust_chat.close()
-        for state in tuple(self._menus.values()):
-            self._children.retire(state["process"])
         if self._plugin_bridge:
             self._plugin_bridge.close()

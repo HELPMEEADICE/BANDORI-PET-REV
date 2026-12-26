@@ -215,6 +215,8 @@ def test_main_and_radial_ipc_fit_macos_shared_memory_budget():
         MAIN_CONTROL_SLOT_COUNT,
         MAIN_IPC_SLOT_SIZE,
         MAIN_RELIABLE_INBOUND_SLOT_COUNT,
+        RADIAL_SLOT_COUNT,
+        RADIAL_SLOT_SIZE,
     )
     from bandori_core.shared_memory_ipc import (
         _DEFAULT_SLOT_COUNT,
@@ -233,7 +235,7 @@ def test_main_and_radial_ipc_fit_macos_shared_memory_budget():
             MAIN_IPC_SLOT_SIZE,
         )
     )
-    radial_ipc_bytes = _queue_memory_size(8, 8192) + _queue_memory_size(8, 4096)
+    radial_ipc_bytes = _queue_memory_size(RADIAL_SLOT_COUNT, RADIAL_SLOT_SIZE)
 
     assert main_ipc_bytes + radial_ipc_bytes < 4 * 1024 * 1024
 
@@ -424,7 +426,7 @@ def test_internal_process_ipc_no_longer_uses_qt_local_sockets():
         "settings_process.py",
         "bandori_core/native_chat.py",
         "native/pet_backend/src/ipc.rs",
-        "radial_menu_process.py",
+        "bandori_core/native_radial.py",
     ]
 
     for file_name in internal_ipc_files:

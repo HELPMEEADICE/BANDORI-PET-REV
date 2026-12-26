@@ -23,8 +23,10 @@ class Config:
     def set(self, key, value):
         self.data[key] = value
 
-    def save(self):
+    def save(self, *, patch=None):
+        self.data.update(patch or {})
         self.saved += 1
+        return True
 
 
 @pytest.fixture
@@ -126,9 +128,10 @@ def test_music_settings_only_manage_service_and_never_send_scales(services, monk
     running.assert_called_with(True)
     broadcast.reset_mock()
     for _ in range(100):
-        service._poll()
+        QCoreApplication.processEvents()
     broadcast.assert_not_called()
-    assert not service._timer.isActive()
+    assert not hasattr(service, "_timer")
+    assert service.rust_radial.child is None
     service.handle_line('SETTINGS\t{"music_bounce_enabled":false}')
     running.assert_called_with(False)
 
@@ -158,14 +161,15 @@ def test_music_source_changes_use_reliable_control_lane(services):
     assert json.loads(line.split("\t", 1)[1]) == {"path": "session-level.shm"}
 
 
-def test_menu_relay_preserves_the_native_click_monitor(services):
+def test_menu_relay_preserves_the_native_click_monitor(services, monkeypatch):
     service, _, _ = services
-    state = {"pending": None, "commands": Mock(), "process": Mock()}
-    service._menus["kasumi"] = state
+    show = Mock()
+    monkeypatch.setattr(service.rust_radial, "show", show)
     position = {"x": 2720, "y": 600, "coordinate_space": "native_physical",
                 "screen_name": "secondary", "screen_geometry": [1920, 0, 2560, 1440]}
     service.show_menu("kasumi", position)
-    payload = json.loads(state["pending"].split("\t", 1)[1])
+    char, payload = show.call_args.args
+    assert char == "kasumi"
     assert {key: payload[key] for key in position} == position
 
 
@@ -197,29 +201,30 @@ def test_screen_target_requires_matching_presented_instance(services):
 
 
 def test_failed_service_launch_releases_menu_channels_and_chat(services, monkeypatch, tmp_path, capsys):
-    from bandori_core.ipc_bus import radial_command_queue_key
     from bandori_core.shared_memory_ipc import SharedMemoryLineQueue
     service, _, _ = services
     names = []
-    def missing(_base, script, args):
-        if script == "radial_menu_process.py":
-            names.append(args[1])
-        return str(tmp_path / script), []
+    def missing(key):
+        names.append(key)
+        return str(tmp_path / "missing-radial"), []
     monkeypatch.setattr("bandori_ui.native_pet_services.app_base_dir", lambda: tmp_path)
-    monkeypatch.setattr("bandori_ui.native_pet_services.process_program_and_args", missing)
+    monkeypatch.setattr("bandori_core.native_radial.program_and_args", missing)
     monkeypatch.setattr("bandori_core.native_chat.program_and_args", lambda *_args, **_kwargs: (str(tmp_path / "missing"), []))
     failures = []
     service.rust_chat.launch_failed.connect(failures.append)
+    radial_failures = []
+    service.rust_radial.launch_failed.connect(radial_failures.append)
     service.handle_line("OPEN_CHAT\tkasumi")
     service.handle_event(dict(character="kasumi", costume="live_default", event="context_menu", data={}))
     if service.rust_chat.chat:
         assert not service.rust_chat.chat.process.waitForStarted(2000)
-    for p in tuple(s["process"] for s in service._menus.values()):
-        assert not p.waitForStarted(2000)
-    assert service.rust_chat.chat is None and not service._menus and not service._timer.isActive()
+    if service.rust_radial.child:
+        assert not service.rust_radial.child.process.waitForStarted(2000)
+    assert service.rust_chat.chat is None and service.rust_radial.child is None and not hasattr(service, "_timer")
     assert len(failures) == 1 and "missing" in failures[0]
+    assert len(radial_failures) == 1 and "missing-radial" in radial_failures[0]
     with pytest.raises(RuntimeError):
-        SharedMemoryLineQueue.attach(radial_command_queue_key(names[0]))
+        SharedMemoryLineQueue.attach(names[0])
     assert capsys.readouterr().err.count("Cannot start ") == 2
 
 
@@ -252,7 +257,7 @@ def _external_service_quit(directory, late_chat):
     from pathlib import Path
     from unittest.mock import patch
     from PySide6.QtCore import QProcess, QTimer
-    from bandori_core import ipc_bus
+    from bandori_core import ipc_bus, native_radial
     from bandori_core.settings_bus import SettingsRelay
     from bandori_core.shared_memory_ipc import SharedMemoryLineQueue, decode_ipc_envelope, encode_ipc_envelope
 
@@ -285,23 +290,30 @@ for q in sub.queues.values():
 assert seen == (['SHUTDOWN'] if late else ['SETTINGS\\t{\"fps\": 81}', 'SHUTDOWN']), seen
 print('received SHUTDOWN', file=sys.stderr)
 """
-    # Observe READY on stdout only after the real menu has published it.
-    # The production command reader, close path, and Qt event loop are unchanged.
+    # Desktop CI uses the real binary. A queue peer exercises the same parent
+    # lifecycle in the portable Python suite without a built Slint workspace.
     menu = """import sys
-sys.path.insert(0, sys.argv.pop(1))
-import radial_menu_process as radial
-publish = radial._emit
-def emit(line):
-    publish(line)
-    if line == 'READY':
-        print(line, flush=True)
-radial._emit = emit
-sys.exit(radial.main())
+sys.path.insert(0, sys.argv[1])
+from bandori_core.shared_memory_ipc import SharedMemoryLineQueue
+commands = SharedMemoryLineQueue.attach(sys.argv[2], start_at_tail=False)
+print('READY', flush=True)
+for wake in sys.stdin:
+    assert wake.strip() == 'WAKE'
+    line, = commands.read_available(max_messages=1)
+    if line == 'EXIT':
+        break
+    assert line.startswith('SHOW\\t')
+    print('ACK', flush=True)
+else:
+    raise AssertionError('missing EXIT')
+commands.close()
 """
-    def program(_base, script, args):
+    original = native_radial.program_and_args
+    def program(key):
+        if os.environ.get("BANDORI_RUST_RADIAL_EXE"):
+            return original(key)
         root = str(Path(__file__).resolve().parents[1])
-        assert script == "radial_menu_process.py"
-        return sys.executable, ["-I", "-u", "-c", menu, root, *args]
+        return sys.executable, ["-I", "-u", "-c", menu, root, key]
     def chat_program(args, *, compact):
         assert not compact and args[args.index("--character") + 1] == "kasumi"
         root = str(Path(__file__).resolve().parents[1])
@@ -335,45 +347,43 @@ sys.exit(radial.main())
          patch("bandori_core.native_chat.app_base_dir", return_value=Path(directory)), \
          patch("bandori_core.native_chat.program_and_args", chat_program), \
          patch("bandori_core.native_chat_gateway.Gateway"), \
-         patch("bandori_ui.native_pet_services.process_program_and_args", program):
+         patch("bandori_core.native_radial.program_and_args", program):
         service = NativePetServices(app, Config({}), Mock(), Mock(), Mock(), owner)
         service.handle_line("OPEN_CHAT\tkasumi")
         service.handle_event(dict(character="kasumi", event="context_menu", data={"x": 4, "y": 5}))
-        state = service._menus["kasumi"]
-        processes.extend([service.rust_chat.chat.process, state["process"]])
-        observed_menu = None
+        state = service.rust_radial.child
+        processes.extend([service.rust_chat.chat.process, state.process])
+        observed_menu = SharedMemoryLineQueue.attach(state.commands.key, start_at_tail=False)
         try:
             for p in processes:
                 if p is processes[0]:
                     assert service.rust_chat.chat.ready or p.waitForReadyRead(3000)
                     assert service.rust_chat.chat.ready
                 else:
-                    assert p.canReadLine() or p.waitForReadyRead(3000)
-                    assert bytes(p.readLine()).strip() == b"READY"
+                    assert state.ready or p.waitForReadyRead(3000)
+                    assert state.ready and not state.pending
                 p.finished.connect(lambda code, status: exits.append((code, status)))
                 for error in (QProcess.ProcessError.ReadError, QProcess.ProcessError.WriteError):
                     p.errorOccurred.emit(error)
-            # External quit after READY, before the first SHOW: no desktop window is needed.
-            assert state["events"].read_available() == ["READY"]
-            observed_menu = SharedMemoryLineQueue.attach(state["commands"].key)
+            show, = observed_menu.read_available()
+            assert show.startswith("SHOW\t") and json.loads(show.split("\t")[1])["character_id"] == "kasumi"
             read_joins()
             assert bool(registry["peers"]) == (not late_chat)
             app.processEvents()
-            assert service.rust_chat.chat.process is processes[0] and service._menus["kasumi"] is state
+            assert service.rust_chat.chat.process is processes[0] and service.rust_radial.child is state
             def close():
-                at_close.append((bool(service._menus), bool(service.rust_chat.chat), state["commands"].is_attached(),
-                                 state["events"].is_attached(), len(exits)))
+                at_close.append((bool(service.rust_radial.child), bool(service.rust_chat.chat),
+                                 state.commands.is_attached(), len(exits)))
                 service.close()
             app.aboutToQuit.connect(close)
             QTimer.singleShot(0, app.quit)
             rc = owner.exit_code(app.exec())
-            assert at_close == [(False, False, False, False, 2)], at_close
+            assert at_close == [(False, False, False, 2)], at_close
             assert exits == [(0, QProcess.ExitStatus.NormalExit)] * 2, exits
             assert observed_menu.read_available() == ["EXIT"]
             return rc
         finally:
-            if observed_menu is not None:
-                observed_menu.close()
+            observed_menu.close()
             from shiboken6 import isValid
             for p in processes:
                 if isValid(p) and p.state() != QProcess.ProcessState.NotRunning:

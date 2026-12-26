@@ -9,7 +9,7 @@ from .protocol import RpcPeer, connect_local_peer
 
 
 class PluginComponentBridge(QObject):
-    """RPC adapter used by pet/chat/settings/radial child processes."""
+    """RPC adapter for Python component services and plugin hooks."""
 
     connected_changed = Signal(bool)
     contributions_changed = Signal()

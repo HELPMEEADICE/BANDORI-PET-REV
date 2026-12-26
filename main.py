@@ -1370,6 +1370,10 @@ def main():
         if not show_system_notification(APP_NAME, title, message):
             QMessageBox.critical(None, title, message)
 
+    def radial_launch_failed(message):
+        if not show_system_notification(APP_NAME, APP_NAME, message):
+            QMessageBox.critical(None, APP_NAME, message)
+
     def launch_chat_process(show=True):
         if children.shutting_down:
             return
@@ -1521,10 +1525,11 @@ def main():
 
     from bandori_ui.native_pet_services import NativePetServices
     native_services_ref["services"] = NativePetServices(
-        app, cfg, mgr, broadcast_ipc_line, handle_open_settings_request, children,
+        app, cfg, mgr, broadcast_ipc_line, handle_open_settings_request, children, plugins=plugin_supervisor,
     )
     native_services_ref["services"].screen_conditions_changed.connect(screen_conditions_changed)
     native_services_ref["services"].rust_chat.launch_failed.connect(chat_launch_failed)
+    native_services_ref["services"].rust_radial.launch_failed.connect(radial_launch_failed)
 
     model_valid = bool(
         char and costume
