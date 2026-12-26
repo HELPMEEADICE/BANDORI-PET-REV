@@ -1,6 +1,7 @@
 """Offline checks for the Rust chat launcher and its private RPC pipe."""
 import base64
 from concurrent.futures import Future
+import json
 import os
 import sys
 import time
@@ -440,3 +441,107 @@ def test_qprocess_handles_fragmented_frames_and_eof(tmp_path, monkeypatch):
         runtime.close()
         wait_until(lambda: runtime.compact is None)
     assert services._overlays == {}
+
+
+@pytest.mark.parametrize("delegated", [False, True])
+def test_only_delegated_instance_can_exit_without_a_handshake(monkeypatch, delegated):
+    services = QObject()
+    runtime = native_chat.RustChatRuntime(services, OwnedProcesses(services))
+    failures = []
+    runtime.launch_failed.connect(failures.append)
+    frame = json.dumps({"kind": "delegated", "compact": False})
+    script = f"print({frame!r})" if delegated else "pass"
+    monkeypatch.setattr(native_chat, "program_and_args", lambda *a, **kw: (sys.executable, ["-c", script]))
+    runtime.open_chat([])
+    wait_until(lambda: runtime.chat is None)
+    if delegated:
+        assert not failures
+    else:
+        assert len(failures) == 1 and "startup handshake" in failures[0]
+
+
+def test_private_chat_gateway_follows_only_the_current_radial_child(monkeypatch):
+    from bandori_core import native_radial
+
+    services = QObject()
+    services.cfg = {}
+    children = OwnedProcesses(services)
+    runtime = services.rust_chat = native_chat.RustChatRuntime(services, children)
+    radial = native_radial.RadialRuntime(services, children)
+    menu = radial.child = native_radial.Child(radial)
+    menu.commands = Mock()
+    pipe = menu.process = Mock()
+    pipe.bytesToWrite.return_value = 0
+    written = []
+    pipe.write.side_effect = lambda data: written.append(data) or len(data)
+    monkeypatch.setattr("bandori_core.native_chat_gateway.PluginComponentBridge.connect", lambda *_: None)
+    monkeypatch.setattr(native_chat, "program_and_args", Mock(side_effect=FileNotFoundError("missing chat")))
+    failures = []
+    runtime.launch_failed.connect(failures.append)
+
+    def receive(kind, **data):
+        pipe.canReadLine.side_effect = [True, False]
+        pipe.readLine.return_value = kind.encode() + b"\t" + json.dumps(data).encode() + b"\n"
+        menu.read(pipe)
+
+    def sent():
+        command, payload = written.pop().split(b"\t", 1)
+        assert command == b"CHAT_FRAME" and payload.endswith(b"\n")
+        return json.loads(payload)
+
+    pipe.canReadLine.side_effect = [True, False]
+    pipe.readLine.return_value = b"READY\n"
+    menu.read(pipe)
+    assert written.pop() == b'CHAT_CONFIG\t{"error": "missing chat"}\n'
+    assert not failures
+    receive("CHAT_ERROR", message="missing chat")
+    assert failures == ["missing chat"]
+
+    ready = {"kind": "ready", "compact": False}
+    receive("CHAT_FRAME", generation=True, frame=ready)
+    receive("CHAT_FRAME", generation=1, frame={"kind": "delegated", "compact": False})
+    receive("CHAT_FRAME", generation=2, frame={"kind": "ready", "compact": True})
+    assert runtime.chat is None
+    tray = runtime.chat = native_chat.Child(runtime, compact=False)
+    receive("CHAT_FRAME", generation=2, frame=ready)
+    first = runtime.chat
+    tray.receive({"kind": "delegated", "compact": False})
+    tray.finished(tray.process)
+    assert runtime.chat is first and failures == ["missing chat"]
+    assert first.ready and first.process is None and first.gateway
+    runtime.open_chat([], focus="香澄")
+    assert sent() == {"generation": 2, "frame": {"kind": "focus", "character": "香澄"}}
+    assert not first.post(kind="event", text="a" * native_chat.MAX_FRAME)
+    pipe.bytesToWrite.return_value = 3 * native_chat.MAX_FRAME
+    assert not first.post(kind="event")
+    pipe.bytesToWrite.return_value = 0
+    pending = first.gateway._send("plugin", "chat.info", {})
+    assert sent()["generation"] == 2 and not pending.done()
+    receive("CHAT_FRAME", generation=3, frame=ready)
+    assert first.retired and pending.done()
+    with pytest.raises(CompanionProtocolError, match="UNAVAILABLE"):
+        pending.result()
+    assert not first.post(kind="focus")
+    second = runtime.chat
+    receive("CHAT_EXIT", generation=2)
+    receive("CHAT_FRAME", generation=2, frame=ready)
+    assert runtime.chat is second and second is not first
+    response = second.gateway._send("plugin", "chat.info", {})
+    current = sent()
+    frame = {"kind": "response", "id": current["frame"]["id"], "result": {"character": "香澄"}}
+    receive("CHAT_FRAME", generation=2, frame=frame)
+    assert current["generation"] == 3 and not response.done()
+    receive("CHAT_FRAME", generation=3, frame=frame)
+    assert response.result() == frame["result"]
+    receive("CHAT_EXIT", generation=3)
+    receive("CHAT_FRAME", generation=3, frame=ready)
+    assert runtime.chat is None and second.retired and not written
+    menu.commands.publish.assert_not_called()
+    receive("CHAT_FRAME", generation=4, frame=ready)
+    gateway = runtime.chat.gateway
+    menu.stop()
+    assert written.pop() == b"WAKE\n"
+    assert sent() == {"generation": 4, "frame": {"kind": "shutdown"}}
+    menu.commands.publish.assert_called_once_with("EXIT")
+    menu.finished(pipe)
+    assert gateway.closed and runtime.chat is radial.child is None

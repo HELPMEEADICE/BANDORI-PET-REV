@@ -392,14 +392,25 @@ class NativePetServices(QObject):
                 self.cfg.save()
                 return
 
+    def _chat_context(self, char, *, hook=False):
+        pos = self.roles.get(char, {}).get("position", {})
+        pet = []
+        for key, default in (("x", 100), ("y", 100), ("w", 400), ("h", 500)):
+            try:
+                value = int(pos.get(key, default))
+            except (TypeError, ValueError, OverflowError):
+                value = default
+            pet.append(value if -(2**31) <= value < 2**31 else default)
+        return {"pet": pet, "group_characters": [c for c in self.roles if isinstance(c, str) and c], "hook": hook}
+
     def open_chat(self, char):
         if self._closed or self._children.shutting_down:
             return
-        pos = self.roles.get(char, {}).get("position", {})
+        context = self._chat_context(char)
+        x, y, w, h = context["pet"]
         args = [
-            "--character", char, "--pet-x", str(int(pos.get("x", 100))),
-            "--pet-y", str(int(pos.get("y", 100))), "--pet-w", str(int(pos.get("w", 400))),
-            "--pet-h", str(int(pos.get("h", 500))), "--group-characters", json.dumps(list(self.roles)),
+            "--character", char, "--pet-x", str(x), "--pet-y", str(y), "--pet-w", str(w),
+            "--pet-h", str(h), "--group-characters", json.dumps(context["group_characters"]),
             "--start-private-chat",
         ]
         self.rust_chat.open_chat(args, focus=char)
@@ -481,6 +492,9 @@ class NativePetServices(QObject):
         if items:
             position = {key: payload[key] for key in ("x", "y", "coordinate_space", "screen_name", "screen_geometry")
                         if key in payload}
+            if any(item["action"] == "chat" for item in items):
+                hook = bool(self._plugins and self._plugins.events.subscriptions("radial.action.before"))
+                position["chat"] = self._chat_context(char, hook=hook)
             self.rust_radial.show(char, dict(position, locked=bool(self.cfg.get("drag_locked", False)), items=items))
 
     def menu_action(self, char, action, session):
@@ -493,7 +507,11 @@ class NativePetServices(QObject):
         if self._closed or self._children.shutting_down or char not in self.roles:
             return
         if action == "chat":
-            self.open_chat(char)
+            # Only approval or redirection from a plugin comes back through
+            # ACT. The request owner in Rust performs the launch or focus.
+            child = self.rust_radial.child
+            if child and child.sessions.get(char) is session:
+                child.post("CHAT", character_id=char, request_id=session.request_id, chat=self._chat_context(char))
         elif action == "costume":
             self.open_settings(f"OPEN_SETTINGS\tcostumes\t{char}")
         elif action == "motion":

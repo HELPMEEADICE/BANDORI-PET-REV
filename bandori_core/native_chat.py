@@ -72,14 +72,25 @@ def program_and_args(args, *, compact=False):
     return str(binary), flags
 
 
+def child_environment():
+    """A directly launched Chat and one inherited through Radial need the same environment."""
+    env = QProcessEnvironment.systemEnvironment()
+    configure_chat_audio(env)
+    # Only the parent gateway talks to the authenticated plugin supervisor.
+    for key in ("BANDORI_PLUGIN_COMPONENT_TOKEN", "BANDORI_PLUGIN_RPC_TOKEN"):
+        env.remove(key)
+    return env
+
+
 class Child(QObject):
     """One generation. Parent and child exchange bounded JSON lines via private pipes."""
 
-    def __init__(self, runtime, *, compact):
+    def __init__(self, runtime, *, compact, relay=None):
         super().__init__(runtime)
         self.runtime = runtime
         self.compact = compact
-        self.process = QProcess(self)
+        self.relay = relay
+        self.process = QProcess(self) if relay is None else None
         self.buffer = bytearray()
         self.ready = False
         self.retired = False
@@ -93,12 +104,7 @@ class Child(QObject):
         process.setArguments(arguments)
         process.setWorkingDirectory(str(app_base_dir()))
         process.setProcessChannelMode(QProcess.ProcessChannelMode.SeparateChannels)
-        env = QProcessEnvironment.systemEnvironment()
-        configure_chat_audio(env)
-        # Only the parent gateway talks to the authenticated plugin supervisor.
-        for key in ("BANDORI_PLUGIN_COMPONENT_TOKEN", "BANDORI_PLUGIN_RPC_TOKEN"):
-            env.remove(key)
-        process.setProcessEnvironment(env)
+        process.setProcessEnvironment(child_environment())
         self.runtime.children.start(process, self.finished, stdout=self.read, request_stop=self.stop)
 
     def post(self, **frame):
@@ -108,7 +114,11 @@ class Child(QObject):
             data = (json.dumps(frame, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n").encode("utf-8")
         except (TypeError, ValueError, RecursionError):
             return False
-        if len(data) > MAX_FRAME or self.process.bytesToWrite() + len(data) > 2 * MAX_FRAME:
+        if len(data) > MAX_FRAME:
+            return False
+        if self.relay is not None:
+            return self.relay(data)
+        if self.process.bytesToWrite() + len(data) > 2 * MAX_FRAME:
             return False
         return self.process.write(data) == len(data)
 
@@ -127,34 +137,52 @@ class Child(QObject):
                 msg = json.loads(line)
             except (ValueError, UnicodeError):
                 continue
-            if not isinstance(msg, dict):
-                continue
-            kind = msg.get("kind")
-            if kind == "ready" and msg.get("compact") is self.compact and not self.ready:
-                self.ready = True
-                if not self.compact:
-                    from bandori_core.native_chat_gateway import Gateway
-                    self.gateway = Gateway(self, self.runtime.services.cfg)
-                    self.gateway.start()
-            elif kind == "compact" and self.compact and self.ready:
-                char = msg.get("character")
-                data = msg.get("data")
-                if isinstance(char, str) and char in self.proxies and isinstance(data, dict):
-                    self.proxies[char].receive(msg.get("command"), data)
-            elif self.gateway:
-                self.gateway.receive(msg)
+            self.receive(msg)
+
+    def receive(self, msg):
+        if self.retired or not isinstance(msg, dict):
+            return
+        kind = msg.get("kind")
+        if kind == "delegated" and not self.ready and not self.compact and msg.get("compact") is False:
+            # Another launcher won the instance lock and handled this request.
+            self.retired = True
+        elif kind == "ready" and msg.get("compact") is self.compact and not self.ready:
+            self.ready = True
+            if not self.compact:
+                from bandori_core.native_chat_gateway import Gateway
+                self.gateway = Gateway(self, self.runtime.services.cfg)
+                self.gateway.start()
+        elif kind == "compact" and self.compact and self.ready:
+            char = msg.get("character")
+            data = msg.get("data")
+            if isinstance(char, str) and char in self.proxies and isinstance(data, dict):
+                self.proxies[char].receive(msg.get("command"), data)
+        elif self.gateway:
+            self.gateway.receive(msg)
 
     def stop(self):
         if not self.retired:
             self.post(kind="shutdown")
             self.retired = True
-            self.process.closeWriteChannel()
+            if self.process is not None:
+                self.process.closeWriteChannel()
+
+    def retire(self):
+        if self.process is not None:
+            self.runtime.children.retire(self.process)
+        else:
+            self.stop()
+
+    def close_gateway(self):
+        if self.gateway:
+            gateway, self.gateway = self.gateway, None
+            gateway.close()
 
     def finished(self, process):
         failed_start = not self.ready and not self.retired and not self.runtime.children.shutting_down
         self.retired = True
-        if self.gateway:
-            self.gateway.close()
+        self.close_gateway()
+        self.relay = None
         if self.runtime.chat is self:
             self.runtime.chat = None
         if self.runtime.compact is self:
@@ -215,6 +243,16 @@ class RustChatRuntime(QObject):
             raise
         return None if child.retired else child
 
+    def adopt(self, relay):
+        """Radial's Chat holds the instance lock. Attach services without another launch."""
+        previous = self.chat
+        if previous is not None:
+            # A simultaneous tray launch can still be waiting for its delegated exit.
+            previous.retire()
+            previous.close_gateway()
+        self.chat = Child(self, compact=False, relay=relay)
+        return self.chat
+
     def open_chat(self, args, focus=""):
         if self.chat is not None and not self.chat.retired:
             if "--headless" not in args:
@@ -237,7 +275,7 @@ class RustChatRuntime(QObject):
     def close(self):
         for child in (self.chat, self.compact):
             if child is not None:
-                self.children.retire(child.process)
+                child.retire()
 
 
 class CompactProxy:

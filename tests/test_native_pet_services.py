@@ -173,6 +173,53 @@ def test_menu_relay_preserves_the_native_click_monitor(services, monkeypatch):
     assert {key: payload[key] for key in position} == position
 
 
+def test_menu_supplies_chat_context_from_role_and_only_hooks_subscribers(services, monkeypatch):
+    service, _, _ = services
+    service.roles["香澄"] = {"position": {"x": -1620, "y": 11, "w": 220, "h": 431}}
+    show = Mock()
+    monkeypatch.setattr(service.rust_radial, "show", show)
+    plugins = service._plugins = Mock()
+    plugins.contributions.list.return_value = []
+    service._radial_plugins = service._radial_bridge = Mock()
+    for subscriptions in ([], [Mock()]):
+        plugins.events.subscriptions.return_value = subscriptions
+        service.show_menu("香澄", {"x": 0, "y": 10, "chat": {"group_characters": ["forged"]}})
+        plugins.events.subscriptions.assert_called_with("radial.action.before")
+        assert show.call_args.args[1]["chat"] == {
+            "pet": [-1620, 11, 220, 431], "group_characters": ["kasumi", "香澄"], "hook": bool(subscriptions),
+        }
+    service._show_payload({"character_id": "香澄", "items": [{"action": "motion"}]})
+    assert "chat" not in show.call_args.args[1]
+
+
+def test_chat_approval_stays_in_current_rust_menu_after_plugin_dispatch(services):
+    from bandori_core.native_radial import Session
+
+    service, _, _ = services
+    plugins = service._plugins = Mock()
+    service.open_chat = Mock()
+    service.rust_chat.open_chat = Mock()
+    menu = service.rust_radial.child = Mock()
+    session = Session(7, {"chat", "motion"}, opened=True, acted=True)
+    menu.sessions = {"kasumi": session}
+    plugins.dispatch_event.return_value = {"cancelled": True}
+    service.menu_action("kasumi", "chat", session)
+    menu.post.assert_not_called()
+    plugins.dispatch_event.return_value = {"payload": {"action": "chat", "character": "other"}}
+    # The animation may finish in the plugin's nested event loop.
+    session.closed = True
+    service.menu_action("kasumi", "motion", session)
+    menu.post.assert_called_once_with(
+        "CHAT", character_id="kasumi", request_id=7,
+        chat={"pet": [100, 100, 400, 500], "group_characters": ["kasumi"], "hook": False},
+    )
+    menu.sessions["kasumi"] = Session(8, {"chat"})
+    service.menu_action("kasumi", "chat", session)
+    assert menu.post.call_count == 1
+    service.open_chat.assert_not_called()
+    service.rust_chat.open_chat.assert_not_called()
+
+
 def test_screen_target_requires_matching_presented_instance(services):
     service, cfg, _ = services
     def event(kind, instance, **data):
@@ -292,11 +339,13 @@ print('received SHUTDOWN', file=sys.stderr)
 """
     # Desktop CI uses the real binary. A queue peer exercises the same parent
     # lifecycle in the portable Python suite without a built Slint workspace.
-    menu = """import sys
+    menu = """import json, sys
 sys.path.insert(0, sys.argv[1])
 from bandori_core.shared_memory_ipc import SharedMemoryLineQueue
 commands = SharedMemoryLineQueue.attach(sys.argv[2], start_at_tail=False)
 print('READY', flush=True)
+kind, raw = input().split('\\t', 1)
+assert kind == 'CHAT_CONFIG' and json.loads(raw)['program'] == sys.executable
 for wake in sys.stdin:
     assert wake.strip() == 'WAKE'
     line, = commands.read_available(max_messages=1)
@@ -314,8 +363,10 @@ commands.close()
             return original(key)
         root = str(Path(__file__).resolve().parents[1])
         return sys.executable, ["-I", "-u", "-c", menu, root, key]
-    def chat_program(args, *, compact):
-        assert not compact and args[args.index("--character") + 1] == "kasumi"
+    chat_args = []
+    def chat_program(args, *, compact=False):
+        assert not compact
+        chat_args.append(args)
         root = str(Path(__file__).resolve().parents[1])
         return sys.executable, ["-I", "-u", "-c", chat, root, "late" if late_chat else "ready"]
     app = QCoreApplication([])
@@ -367,6 +418,8 @@ commands.close()
                     p.errorOccurred.emit(error)
             show, = observed_menu.read_available()
             assert show.startswith("SHOW\t") and json.loads(show.split("\t")[1])["character_id"] == "kasumi"
+            direct, radial = chat_args
+            assert direct[direct.index("--character") + 1] == "kasumi" and radial == []
             read_joins()
             assert bool(registry["peers"]) == (not late_chat)
             app.processEvents()

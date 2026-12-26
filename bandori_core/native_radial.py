@@ -14,9 +14,10 @@ import sys
 import time
 import uuid
 
-from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QTimer, Signal
+from PySide6.QtCore import QObject, QProcess, QTimer, Signal
 from PySide6.QtGui import QCursor, QGuiApplication
 
+from bandori_core import native_chat
 from bandori_core.ipc_bus import RADIAL_SLOT_COUNT, RADIAL_SLOT_SIZE, radial_command_queue_key
 from bandori_core.mapped_memory import queue_file_path
 from bandori_core.process_utils import app_base_dir
@@ -92,6 +93,8 @@ class Child(QObject):
         self.pending = deque()
         self.inflight = 0
         self.sessions = {}
+        self.chat = None
+        self.chat_generation = -1
         self.deadline = QTimer(self)
         self.deadline.setSingleShot(True)
         self.deadline.setInterval(10000)
@@ -106,10 +109,7 @@ class Child(QObject):
         self.process.setProgram(program)
         self.process.setArguments(arguments)
         self.process.setWorkingDirectory(str(app_base_dir()))
-        env = QProcessEnvironment.systemEnvironment()
-        for key in ("BANDORI_PLUGIN_COMPONENT_TOKEN", "BANDORI_PLUGIN_RPC_TOKEN"):
-            env.remove(key)
-        self.process.setProcessEnvironment(env)
+        self.process.setProcessEnvironment(native_chat.child_environment())
         self.deadline.start()
         self.runtime.children.start(self.process, self.finished, stdout=self.read, request_stop=self.stop)
 
@@ -117,6 +117,58 @@ class Child(QObject):
         if not self.retired:
             self.runtime.children.retire(self.process)
             self.runtime.report_failure(message)
+
+    def _configure_chat(self):
+        # Program paths and service traffic are private. The mapped menu queue
+        # only carries display context, never an executable or a service frame.
+        try:
+            program, args = native_chat.program_and_args([])
+            config = {"program": program, "args": args}
+        except (OSError, RuntimeError) as exc:
+            # Keep the other actions usable. Rust reports this on a chat click.
+            config = {"error": str(exc)}
+        data = b"CHAT_CONFIG\t" + json.dumps(config).encode("ascii") + b"\n"
+        if self.process.write(data) != len(data):
+            self.fail("Cannot configure Chat in Rust radial menu.")
+
+    def _post_chat(self, generation, line):
+        if self.retired or generation != self.chat_generation or self.chat is None:
+            return False
+        # Wrap an already bounded, encoded line without re-encoding the payload.
+        data = b'CHAT_FRAME\t{"generation":%d,"frame":' % generation + line[:-1] + b"}\n"
+        if self.process.bytesToWrite() + len(data) > 2 * (native_chat.MAX_FRAME + 1024):
+            return False
+        return self.process.write(data) == len(data)
+
+    def _disconnect_chat(self):
+        if self.chat is not None:
+            chat, self.chat = self.chat, None
+            chat.finished(None)
+
+    def _chat_event(self, kind, data):
+        runtime = self.runtime.services.rust_chat
+        if kind == b"CHAT_ERROR":
+            if isinstance(data.get("message"), str):
+                runtime.report_failure(data["message"])
+            return
+        generation = data.get("generation")
+        if type(generation) is not int or not 0 <= generation < 2**64:
+            return
+        if kind == b"CHAT_EXIT":
+            if generation == self.chat_generation:
+                self._disconnect_chat()
+            return
+        frame = data.get("frame")
+        if kind != b"CHAT_FRAME" or not isinstance(frame, dict):
+            return
+        if frame.get("kind") == "ready":
+            if generation <= self.chat_generation or frame.get("compact") is not False:
+                return
+            self._disconnect_chat()
+            self.chat_generation = generation
+            self.chat = runtime.adopt(lambda line: self._post_chat(generation, line))
+        if generation == self.chat_generation and self.chat:
+            self.chat.receive(frame)
 
     def post(self, command, **payload):
         if self.retired or self.runtime.children.shutting_down:
@@ -159,18 +211,24 @@ class Child(QObject):
             if line == b"READY" and not self.ready:
                 self.ready = True
                 self.deadline.stop()
+                self._configure_chat()
                 self.flush()
             elif line == b"ACK" and self.inflight:
                 self.inflight -= 1
                 self.deadline.stop()
                 self.flush()
             elif self.ready and not self.runtime.children.shutting_down:
+                if len(line) > native_chat.MAX_FRAME + 1024:
+                    continue
                 kind, _, raw = line.partition(b"\t")
                 try:
                     data = json.loads(raw)
                 except (ValueError, UnicodeError, RecursionError):
                     continue
-                self.receive(kind, data)
+                if kind.startswith(b"CHAT_") and isinstance(data, dict):
+                    self._chat_event(kind, data)
+                else:
+                    self.receive(kind, data)
 
     def receive(self, kind, data):
         if (self.retired or not isinstance(data, dict)
@@ -203,6 +261,8 @@ class Child(QObject):
     def stop(self):
         if self.retired:
             return
+        if self.chat:
+            self.chat.stop()
         self.retired = True
         self.deadline.stop()
         self.pending.clear()
@@ -215,6 +275,7 @@ class Child(QObject):
         self.retired = True
         self.deadline.stop()
         self.commands.close()
+        self._disconnect_chat()
         if self.runtime.child is self:
             self.runtime.child = None
         if failed:
