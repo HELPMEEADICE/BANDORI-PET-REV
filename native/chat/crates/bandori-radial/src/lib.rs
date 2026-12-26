@@ -5,7 +5,6 @@ pub mod geometry;
 pub mod host;
 pub mod ipc;
 mod paint;
-pub mod render;
 #[cfg(target_os = "linux")]
 #[path = "platform/linux.rs"]
 pub mod platform;
@@ -15,3 +14,4 @@ pub mod platform;
 #[cfg(windows)]
 #[path = "platform/windows.rs"]
 pub mod platform;
+pub mod render;

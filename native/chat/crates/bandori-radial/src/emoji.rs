@@ -70,7 +70,7 @@ impl Emoji {
                 .render(&mut scaler, glyph)?;
                 let pos = bitmap.placement;
                 if matches!(bitmap.source, Source::ColorBitmap(_)) {
-                    for pixel in bitmap.data.chunks_exact_mut(4) {
+                    for pixel in bitmap.data.as_chunks_mut::<4>().0 {
                         let a = pixel[3] as u16;
                         for c in &mut pixel[..3] {
                             *c = ((*c as u16 * a + 127) / 255) as u8;

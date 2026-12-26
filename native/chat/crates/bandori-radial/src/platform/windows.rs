@@ -24,6 +24,10 @@ use windows_sys::{
         UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
 };
+#[path = "outside.rs"]
+mod outside;
+use outside::OutsideGate;
+
 const CLASS: *const u16 = w!("BandoriPet.Radial");
 const WAKE: u32 = WM_APP + 1;
 const MOUSE_LEAVE: u32 = 0x02a3;
@@ -98,9 +102,8 @@ struct Popup {
     hwnd: HWND,
     dib: Dib,
     revision: u64,
-    session: u64,
+    gate: OutsideGate,
     visible: bool,
-    down: bool,
 }
 impl Drop for Popup {
     fn drop(&mut self) {
@@ -142,9 +145,8 @@ impl Popup {
             hwnd,
             dib,
             revision: 0,
-            session: 0,
+            gate: OutsideGate::default(),
             visible: false,
-            down: false,
         })
     }
     fn present(&mut self, v: &View) -> io::Result<()> {
@@ -173,7 +175,13 @@ impl Popup {
         // no Win32 drawing is pending. ULW copies its source before returning.
         unsafe {
             let dst = std::slice::from_raw_parts_mut(self.dib.bits, (side * side * 4) as usize);
-            for (src, dst) in v.pixels.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+            for (src, dst) in v
+                .pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(dst.as_chunks_mut::<4>().0)
+            {
                 dst.copy_from_slice(&[src[2], src[1], src[0], src[3]]);
             }
             if UpdateLayeredWindow(
@@ -190,9 +198,8 @@ impl Popup {
             {
                 return Err(io::Error::last_os_error());
             }
-            if self.session != v.request_id || !self.visible {
-                self.down = pressed();
-                self.session = v.request_id;
+            if !self.gate.current(v.request_id) || !self.visible {
+                self.gate.show(v.request_id, pressed());
                 SetWindowPos(
                     self.hwnd,
                     HWND_TOPMOST,
@@ -210,7 +217,7 @@ impl Popup {
     }
     fn message(&self, host: &mut Host, id: &str, msg: &MSG) {
         let Some(v) = host.views.get(id) else { return };
-        if v.request_id != self.session {
+        if !self.gate.current(v.request_id) {
             return;
         }
         let scale = v.placement.screen.scale;
@@ -307,12 +314,12 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let Some(view) = host.views.get(id) else {
                     continue;
                 };
-                if !popup.visible || popup.session != view.request_id {
+                if !popup.visible || !popup.gate.current(view.request_id) {
                     continue;
                 }
                 if escape {
                     host.input(id, Input::Escape);
-                } else if down && !popup.down {
+                } else if popup.gate.sample(view.request_id, down) {
                     let mut point = POINT::default();
                     unsafe {
                         GetCursorPos(&mut point);
@@ -323,7 +330,6 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         host.input(id, Input::Outside);
                     }
                 }
-                popup.down = down;
             }
         }
         let delay = host.tick();
