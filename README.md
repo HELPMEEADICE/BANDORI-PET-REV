@@ -11,7 +11,7 @@
   <a href="https://slint.dev/"><img alt="Slint" src="https://img.shields.io/badge/GUI-Slint-2379F4?logo=slint&logoColor=white"></a>
   <a href="https://wgpu.rs/"><img alt="wgpu" src="https://img.shields.io/badge/Renderer-wgpu-4B8BBE"></a>
   <a href="#1-环境要求"><img alt="Platforms: Windows, macOS and Linux" src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-6A5ACD"></a>
-  <a href="https://www.live2d.com/"><img alt="Live2D" src="https://img.shields.io/badge/Live2D-Cubism%20v2--v6-EE82EE?logo=data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PHBhdGggZmlsbD0id2hpdGUiIGQ9Ik0xMiAyQzYuNDggMiAyIDYuNDggMiAxMnM0LjQ4IDEwIDEwIDEwIDEwLTQuNDggMTAtMTBTMTcuNTIgMiAxMiAyem0tMSAxNy45M2MtMy45NS0uNDktNy0zLjg1LTctNy45M3MzLjA1LTcuNDQgNy03LjkzdjE1Ljg2em0yLTE1Ljg2YzMuOTUuNDkgNyAzLjg1IDcgNy45M3MtMy4wNSA3LjQ0LTcgNy45M1Y0LjA3eiIvPjwvc3ZnPg=="></a>
+  <a href="https://www.live2d.com/"><img alt="Live2D" src="https://img.shields.io/badge/Live2D-Cubism%202--5.3-EE82EE?logo=data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PHBhdGggZmlsbD0id2hpdGUiIGQ9Ik0xMiAyQzYuNDggMiAyIDYuNDggMiAxMnM0LjQ4IDEwIDEwIDEwIDEwLTQuNDggMTAtMTBTMTcuNTIgMiAxMiAyem0tMSAxNy45M2MtMy45NS0uNDktNy0zLjg1LTctNy45M3MzLjA1LTcuNDQgNy03LjkzdjE1Ljg2em0yLTE1Ljg2YzMuOTUuNDkgNyAzLjg1IDcgNy45M3MtMy4wNSA3LjQ0LTcgNy45M1Y0LjA3eiIvPjwvc3ZnPg=="></a>
   <a href="https://github.com/HELPMEEADICE/BANDORI-PET-REV"><img alt="Last Commit" src="https://img.shields.io/github/last-commit/HELPMEEADICE/BANDORI-PET-REV?color=green"></a>
 </p>
 
@@ -21,7 +21,7 @@
 
 **现在，你的梦想实现了！！！**
 
-BandoriPet 是一个基于 Live2D Cubism SDK 和 PySide6 的开源桌面宠物项目，支持 **51+ 位** BanG Dream! 角色、**305+ 套**服装，让你的桌面一秒变成 CiRCLE 排练室！
+BandoriPet 是一个使用 Neocari、wgpu、PySide6 和 Slint 的开源桌面宠物项目，支持 **51+ 位** BanG Dream! 角色、**305+ 套**服装，让你的桌面一秒变成 CiRCLE 排练室！
 
 QQ群：1033517952
 
@@ -355,8 +355,8 @@ Linux 桌面伴侣需按 [Wayland 指南](docs/WAYLAND_NATIVE.md)
 - Linux、Windows / Python 3.12：安装运行依赖，使用 Qt offscreen 模式运行完整
   pytest 测试集，并保存 JUnit XML 报告 14 天。
 
-测试任务会自动检出固定版本的 Live2D 与 PySide6 Fluent Widgets 源码；更新
-这些第三方依赖时，请同步调整工作流内的 `ref`。语法检查只检查本仓库跟踪的
+测试任务会检出固定修订的 Neocari 子模块和 PySide6 Fluent Widgets 源码；更新
+Fluent Widgets 时，请同步调整相关工作流内的 `ref`。语法检查只检查本仓库跟踪的
 文件，不会扫描本机虚拟环境、模型或第三方目录。
 
 按照上文准备第三方源码后，可在虚拟环境中运行：
@@ -394,12 +394,11 @@ python -m pytest tests -q
 发布新版本时请同步修改 `bandori_core/app_info.py` 中的 `APP_VERSION`，并在 GitHub Release 上传匹配当前平台的资产，例如：
 
 ```text
-BandoriPet-3.0.1-WIN-AMD64.zip
-BandoriPet-3.0.1-WIN-AMD64.7z
-BandoriPet-3.0.1-WIN-AMD64.msi
-BandoriPet-3.0.1-winamd64-setup.exe
-BandoriPet-3.0.1-macos-arm64.dmg
-BandoriPet-3.0.1-macos-x86_64.dmg
+BandoriPet-3.3.0-win-x86_64.zip
+BandoriPet-3.3.0-win-x86_64.msi
+BandoriPet-3.3.0-win-x86_64-setup.exe
+BandoriPet-3.3.0-macos-arm64.dmg
+BandoriPet-3.3.0-macos-x86_64.dmg
 ```
 
 Release 标签必须高于旧版 `APP_VERSION`；不要只替换同一版本 Release 的资产，否则已安装客户端会判定为无更新。
@@ -414,12 +413,13 @@ Release 标签必须高于旧版 `APP_VERSION`；不要只替换同一版本 Rel
 |------|------|
 | **PySide6** | Qt for Python 主框架 |
 | **Slint** | Rust 聊天窗口、迷你气泡和右键环形菜单的 UI 框架 |
+| **Neocari / wgpu / winit** | Live2D 模型运行时与原生宠物窗口渲染 |
 | **lupa** | LuaJIT 插件运行时 |
 | **PyQt-Fluent-Widgets** | Win11 风格 Fluent Design 组件库 |
-| **PyOpenGL** | OpenGL 渲染后端 |
-| **cx_Freeze** | 打包为独立 exe |
-| **OpenAI / MCP SDK** | LLM API 接入 & MCP 协议扩展 |
-| **sounddevice / soundfile** | TTS 语音合成播放 |
+| **PyOpenGL** | Python OpenGL 绑定 |
+| **cx_Freeze** | 打包独立应用 |
+| **OpenAI 兼容 API / MCP** | LLM 接入与工具协议扩展 |
+| **Rust 音频模块 / sounddevice / soundfile** | TTS 播放、ASR 录音及音频解码 |
 
 ---
 
