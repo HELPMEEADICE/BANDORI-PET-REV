@@ -1,0 +1,417 @@
+"""Controller/queue tests and the shared desktop host integration contract."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+from types import SimpleNamespace
+from unittest.mock import Mock
+import uuid
+
+import pytest
+from PySide6.QtCore import QCoreApplication, QPoint, QRect
+from PySide6.QtWidgets import QApplication
+
+from bandori_core import native_radial as radial
+from bandori_core.mapped_memory import queue_file_path
+from bandori_core.owned_processes import OwnedProcesses
+from bandori_core.shared_memory_ipc import SharedMemoryLineQueue
+from bandori_ui.native_pet_services import NativePetServices
+
+
+@pytest.fixture(scope="module")
+def application():
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    return QCoreApplication.instance() or QApplication([])
+
+
+@pytest.mark.parametrize("platform", ["win32", "linux", "darwin"])
+def test_source_and_frozen_discovery(tmp_path, monkeypatch, platform):
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setattr(sys, "frozen", False, raising=False)
+    monkeypatch.delenv("CARGO_TARGET_DIR", raising=False)
+    monkeypatch.delenv("BANDORI_RUST_RADIAL_EXE", raising=False)
+    name = "bandori-radial.exe" if platform == "win32" else "bandori-radial"
+    with pytest.raises(FileNotFoundError, match="native/chat/Cargo.toml -p bandori-radial"):
+        radial.executable(tmp_path)
+    for profile in ("debug", "release"):
+        path = tmp_path / "native" / "chat" / "target" / profile / name
+        path.parent.mkdir(parents=True)
+        path.touch()
+        assert radial.executable(tmp_path) == path.resolve()
+    monkeypatch.chdir(tmp_path)
+    target = Path("编译 目录")
+    monkeypatch.setenv("CARGO_TARGET_DIR", str(target))
+    binary = target / "debug" / name
+    binary.parent.mkdir(parents=True)
+    binary.touch()
+    assert radial.executable(tmp_path) == binary.resolve()
+    override = tmp_path / "custom"
+    monkeypatch.setenv("BANDORI_RUST_RADIAL_EXE", str(override))
+    with pytest.raises(FileNotFoundError, match="BANDORI_RUST_RADIAL_EXE"):
+        radial.executable(tmp_path)
+    override.touch()
+    assert radial.executable(tmp_path) == override
+    monkeypatch.setattr(sys, "frozen", True)
+    with pytest.raises(FileNotFoundError, match="Reinstall"):
+        radial.executable(tmp_path)
+    (tmp_path / name).touch()
+    assert radial.executable(tmp_path) == tmp_path / name
+
+
+def test_snapshot_keeps_primary_first_and_mixed_dpi_offsets(monkeypatch):
+    def screen(name, x, scale):
+        return SimpleNamespace(name=lambda: name, geometry=lambda: QRect(x, -100, 1280, 720),
+                               availableGeometry=lambda: QRect(x, -100, 1280, 680), devicePixelRatio=lambda: scale)
+
+    first, second = screen("first", 0, 1), screen("second", -2560, 2)
+    app = Mock(spec=radial.QGuiApplication, screens=lambda: [second, first], primaryScreen=lambda: first)
+    monkeypatch.setattr(radial.QGuiApplication, "instance", lambda: app)
+    monkeypatch.setattr(radial.QCursor, "pos", lambda: QPoint(-300, 120))
+    payload = radial.desktop_snapshot()
+    assert payload["cursor"] == [-300, 120]
+    assert payload["screens"][0]["name"] == "first"
+    assert payload["screens"][1] == dict(name="second", geometry=(-2560, -100, 1280, 720),
+                                        available=(-2560, -100, 1280, 680), scale=2)
+
+
+class Peer:
+    """Drive the real mapped ring while controlling the pipe and child lifetime."""
+
+    shutting_down = False
+    process = None
+    generation = 0
+
+    def start(self, process, finished, *, stdout, request_stop):
+        assert self.process is None
+        self.process = process
+        self.generation += 1
+        self.finish = finished
+        self.stop = request_stop
+        self.stdout = stdout
+        self.buffer = bytearray()
+        self.wakes = []
+        process.write = lambda data: self.wakes.append(data) or len(data)
+        process.closeWriteChannel = Mock()
+        process.canReadLine = lambda: b"\n" in self.buffer
+        process.readLine = self.read_line
+        self.queue = SharedMemoryLineQueue.attach(process.arguments()[0], start_at_tail=False)
+
+    def read_line(self):
+        end = self.buffer.index(b"\n") + 1
+        line = self.buffer[:end]
+        del self.buffer[:end]
+        return line
+
+    def emit(self, data):
+        self.buffer.extend(data)
+        self.stdout(self.process)
+
+    def event(self, command, char, request, **data):
+        frame = dict(data, character_id=char, request_id=request)
+        frame.setdefault("version", 1)
+        self.emit(command.encode() + b"\t" + json.dumps(frame, ensure_ascii=False).encode() + b"\n")
+
+    def read(self):
+        commands = self.queue.read_available()
+        assert b"".join(self.wakes) == b"WAKE\n" * len(commands)
+        self.wakes.clear()
+        return [(kind, json.loads(data)) for kind, data in (line.split("\t", 1) for line in commands)]
+
+    def retire(self, process):
+        assert process is self.process
+        self.stop()
+        self.process = None
+        self.queue.close()
+        self.finish(process)
+
+
+@pytest.fixture
+def service(application, monkeypatch, tmp_path):
+    monkeypatch.setattr(radial, "program_and_args", lambda key: ("radial", [key]))
+    monkeypatch.setattr(NativePetServices, "_connect_plugins", lambda *_: None)
+    monkeypatch.setattr("bandori_ui.native_pet_services.app_base_dir", lambda: tmp_path)
+    owner = Peer()
+    cfg = Mock(get={}.get)
+    services = NativePetServices(application, cfg, Mock(), Mock(), Mock(), owner)
+    services.configure_models([dict(character="愛音"), dict(character="bob", pet_mode="pixel")])
+    yield services, owner
+    services.close()
+    services.deleteLater()
+
+
+def test_lazy_start_flood_before_ready_and_idle_after_ack(service):
+    svc, peer = service
+    assert svc.rust_radial.child is None
+    for i in range(200):
+        svc.show_menu("愛音" if i % 2 else "bob", {"x": -i, "y": 3, "screen_geometry": []})
+    child = svc.rust_radial.child
+    assert peer.generation == 1 and child.deadline.isActive()
+    peer.emit(b"REA")
+    assert not peer.read()
+    peer.emit(b"DY\r\n")
+    commands = []
+    while child.inflight:
+        batch = peer.read()
+        assert 0 < len(batch) < peer.queue.slot_count
+        commands.extend(batch)
+        peer.emit(b"ACK\n" * len(batch))
+    assert not child.pending and not child.deadline.isActive() and not peer.queue.dropped_messages
+    assert len(commands) == 200
+    for i, (kind, data) in enumerate(commands):
+        assert kind == "SHOW" and data["version"] == 1 and data["request_id"] == i + 1
+        assert data["character_id"] == ("愛音" if i % 2 else "bob") and data["x"] == -i
+        assert "screen_geometry" not in data
+        assert [item["action"] for item in data["items"]] == ["chat", "costume", "motion"] + ([] if i % 2 else ["pixel"])
+
+
+def test_exit_slot_survives_stalled_consumer(service):
+    svc, peer = service
+    for _ in range(50):
+        svc.show_menu("愛音", {})
+    peer.emit(b"READY\n")
+    child = svc.rust_radial.child
+    child.stop()
+    batch = peer.queue.read_available()
+    assert len(batch) == peer.queue.slot_count and batch[-1] == "EXIT"
+    assert peer.queue.dropped_messages == 0 and child.retired and not child.pending
+    assert not child.post("CLOSE", character_id="愛音", request_id=50)
+    peer.process.closeWriteChannel.assert_called_once()
+
+
+def test_role_session_routing_rejects_stale_actions_and_duplicate_events(service):
+    svc, peer = service
+    svc.open_chat = Mock()
+    svc.show_menu("愛音", {})
+    svc.show_menu("bob", {})
+    svc.show_menu("愛音", {})
+    peer.emit(b"READY\n")
+    peer.event("STATE", "bob", 2, state="OPEN")
+    peer.event("STATE", "愛音", 3, state="OPEN")
+    peer.event("STATE", "愛音", 1, state="CLOSED")
+    for char, req in [("愛音", 1), ("bob", 3), ("愛音", 2), ("bob", True), ("bob", 2.0)]:
+        peer.event("ACT", char, req, action="chat")
+        peer.event("LOCK", char, req, locked=True)
+    peer.event("ACT", "bob", 2, version=2, action="chat")
+    peer.event("ACT", "愛音", 3, action="pixel")
+    svc.cfg.save.assert_not_called()
+    svc.open_chat.assert_not_called()
+    peer.event("ACT", "bob", 2, action="chat")
+    peer.event("ACT", "bob", 2, action="chat")
+    peer.event("ACT", "愛音", 3, action="costume")
+    svc.open_chat.assert_called_once_with("bob")
+    svc.open_settings.assert_called_once_with("OPEN_SETTINGS\tcostumes\t愛音")
+    svc.show_menu("愛音", {})
+    peer.event("STATE", "愛音", 4, state="OPEN")
+    peer.event("ACT", "愛音", 4, action="motion")
+    control, = svc.broadcast.call_args.args
+    assert json.loads(control.split("\t")[1]) == {"command": "motion", "character": "愛音"}
+    svc.show_menu("bob", {})
+    svc._toggle_pixel = Mock()
+    peer.event("STATE", "bob", 5, state="OPEN")
+    peer.event("ACT", "bob", 5, action="pixel")
+    svc._toggle_pixel.assert_called_once_with("bob")
+
+
+def test_lock_persistence_sync_and_relayout_only_while_visible(service):
+    svc, peer = service
+    svc.show_menu("bob", {})
+    peer.emit(b"READY\n")
+    peer.event("STATE", "bob", 1, state="OPEN")
+    peer.event("LOCK", "bob", 1, locked=True)
+    svc.cfg.save.assert_called_once_with(patch={"drag_locked": True})
+    svc.broadcast.assert_called_once_with('SETTINGS\t{"drag_locked": true}')
+    svc.handle_line(svc.broadcast.call_args.args[0])
+    svc.cfg.save.return_value = False
+    peer.event("LOCK", "bob", 1, locked=True)
+    assert svc.broadcast.call_count == 1
+    for _ in range(10):
+        svc.rust_radial._schedule_relayout()
+    QCoreApplication.processEvents()
+    peer.emit(b"ACK\n")
+    show, sync, rollback, screens = peer.read()
+    assert show[0] == "SHOW" and screens[0] == "SCREENS"
+    assert sync == ("SYNC", {"version": 1, "locked": True})
+    assert rollback == ("SYNC", {"version": 1, "locked": False})
+    peer.event("STATE", "bob", 1, state="CLOSED")
+    peer.event("STATE", "bob", 1, state="OPEN")
+    peer.event("LOCK", "bob", 1, locked=False)
+    svc.rust_radial._schedule_relayout()
+    svc.rust_radial.sync_locked(False)
+    QCoreApplication.processEvents()
+    assert svc.cfg.save.call_count == 2 and peer.read() == []
+
+
+def test_retiring_a_role_keeps_others_open(service):
+    svc, peer = service
+    svc.show_menu("愛音", {})
+    svc.show_menu("bob", {})
+    peer.emit(b"READY\n")
+    peer.event("STATE", "愛音", 1, state="OPEN")
+    peer.event("STATE", "bob", 2, state="OPEN")
+    svc.handle_line('PEER_OFFLINE\t{"character":"愛音"}')
+    peer.emit(b"ACK\nACK\n")
+    peer.event("ACT", "愛音", 1, action="costume")
+    svc.open_settings.assert_not_called()
+    peer.event("ACT", "bob", 2, action="costume")
+    svc.open_settings.assert_called_once_with("OPEN_SETTINGS\tcostumes\tbob")
+    assert peer.read()[-1] == ("DROP", dict(version=1, character_id="愛音", request_id=1))
+    assert peer.generation == 1 and set(svc.rust_radial.child.sessions) == {"bob"}
+
+
+def test_plugin_buttons_hooks_and_role_identity(service):
+    svc, peer = service
+    svc._radial_plugins = svc._radial_bridge = Mock()
+    plugins = svc._plugins = Mock()
+    plugins.contributions.list.return_value = [
+        {"plugin_id": "example", "id": "one", "spec": {"label": "我的按钮", "glyph": "🪄"}},
+        {"plugin_id": "example", "id": "two", "spec": {"color": [0, 70, 255], "enabled": False}},
+    ]
+    plugins.dispatch_event.side_effect = [
+        {"cancelled": True},
+        {"payload": {"action": "costume", "character": "bob"}},
+        {"payload": {"action": "plugin:example:one"}},
+    ]
+    for req in range(1, 4):
+        svc.show_menu("愛音", {})
+        if req == 1:
+            peer.emit(b"READY\n")
+        peer.event("STATE", "愛音", req, state="OPEN")
+        peer.event("ACT", "愛音", req, action="plugin:example:two")
+        peer.event("ACT", "愛音", req, action="plugin:example:one")
+    buttons = peer.read()[-1][1]["items"]
+    assert buttons[-2] == dict(action="plugin:example:one", label="我的按钮", glyph="🪄", color=[91, 91, 116], enabled=True)
+    assert not buttons[-1]["enabled"] and buttons[-1]["color"] == [0, 70, 255]
+    assert plugins.dispatch_event.call_count == 3
+    svc.open_settings.assert_called_once_with("OPEN_SETTINGS\tcostumes\t愛音")
+    plugins.notify_event.assert_called_once_with("radial.action", {"character": "愛音", "action": "plugin:example:one"})
+
+
+@pytest.mark.parametrize("safe_mode", [False, True])
+def test_native_radial_extension_respects_safe_mode_and_loads_once(service, monkeypatch, tmp_path, safe_mode):
+    from plugin_system.supervisor import PluginSupervisor
+
+    svc, peer = service
+    monkeypatch.setenv("BANDORI_PET_IPC_SERVER_NAME", "test-radial-" + uuid.uuid4().hex)
+    monkeypatch.setenv("BANDORI_PET_PLUGIN_HOME", str(tmp_path / "plugins"))
+    for key in ("BANDORI_PLUGIN_RPC_NAME", "BANDORI_PLUGIN_COMPONENT_TOKEN"):
+        monkeypatch.delenv(key, raising=False)
+        monkeypatch.setenv(key, "")
+    plugins = svc._plugins = PluginSupervisor(safe_mode=safe_mode)
+    plugin_id = "com.example.menu"
+    manifest = {
+        "id": plugin_id, "name": "Menu", "version": "1.0.0", "schema_version": 1,
+        "language": "python", "execution": "native", "api": ">=1.0,<2.0", "app": ">=3.1.4,<4.0",
+        "entrypoints": {"radial": "menu.py"}, "permissions": {}, "platforms": ["windows", "macos", "linux"],
+    }
+    (tmp_path / "menu.py").write_text("""
+def activate_native(host):
+    host.api.ui.register({"location":"radial_menu", "id":"extra", "glyph":"+"})
+    def before(data):
+        return {"patch": {"action":"costume"}} if data["action"].endswith(":extra") else None
+    host.api.events.on("radial.action.before", before)
+""", encoding="utf-8")
+    plugins.state.set_plugin(plugin_id, {
+        "execution": "native", "enabled": True, "active_version": "1.0.0",
+        "versions": {"1.0.0": {"manifest": manifest, "path": str(tmp_path)}},
+    })
+    try:
+        svc.show_menu("愛音", {})
+        svc.show_menu("bob", {})
+        peer.emit(b"READY\n")
+        if safe_mode:
+            assert not svc._radial_plugins.loaded
+            assert all(not item["action"].startswith("plugin:") for _, data in peer.read() for item in data["items"])
+            return
+        assert len(svc._radial_plugins.loaded) == 1, plugins.state.plugin(plugin_id)
+        action = "plugin:com.example.menu:extra"
+        assert [cmd[1]["items"][-1]["action"] for cmd in peer.read()] == [action, action]
+        peer.event("STATE", "bob", 2, state="OPEN")
+        peer.event("ACT", "bob", 2, action=action)
+        svc.open_settings.assert_called_once_with("OPEN_SETTINGS\tcostumes\tbob")
+    finally:
+        svc.close()
+        plugins.close()
+
+
+def wait_until(predicate):
+    end = time.monotonic() + 15
+    while time.monotonic() < end:
+        QCoreApplication.processEvents()
+        if predicate():
+            return
+        time.sleep(0.005)
+    pytest.fail("Timed out waiting for the shared Rust radial host")
+
+
+@pytest.mark.skipif(not os.getenv("BANDORI_RUST_RADIAL_EXE"), reason="Desktop test requires BANDORI_RUST_RADIAL_EXE")
+def test_shared_desktop_host_reopen_drop_crash_and_restart(application, monkeypatch):
+    import psutil
+
+    monkeypatch.setattr(NativePetServices, "_connect_plugins", lambda *_: None)
+    owner = OwnedProcesses()
+    svc = NativePetServices(application, {}, Mock(), Mock(), Mock(), owner)
+    chars = [f"角色{i}" for i in range(10)]
+    svc.configure_models([dict(character=c) for c in chars])
+    errors = []
+    svc.rust_radial.launch_failed.connect(errors.append)
+    try:
+        for i in range(50):
+            char = chars[i % len(chars)]
+            svc.show_menu(char, {"x": 160 + i * 15, "y": 400})
+            if i < 40:
+                svc.rust_radial.dismiss(char)
+        child = svc.rust_radial.child
+        wait_until(lambda: child.ready and not child.pending and not child.inflight
+                   and all(s.opened and not s.closed for s in child.sessions.values()))
+        assert not errors and len(owner._children) == 1 and set(child.sessions) == set(chars)
+        proc = psutil.Process(child.process.processId())
+        assert Path(proc.exe()).resolve() == Path(os.environ["BANDORI_RUST_RADIAL_EXE"]).resolve()
+        assert not proc.children()
+        if sys.platform == "win32":
+            modules = [Path(area.path).name.lower() for area in proc.memory_maps()]
+            assert not any(name.startswith(("qt6", "python", "pyside6")) for name in modules)
+        assert not child.deadline.isActive()
+        svc.handle_line("PEER_OFFLINE\t" + json.dumps({"character": chars[0]}))
+        wait_until(lambda: not child.inflight)
+        assert chars[0] not in child.sessions
+        old_path = queue_file_path(child.commands.key)
+        child.process.kill()
+        wait_until(lambda: svc.rust_radial.child is None)
+        assert not old_path.exists()
+        svc.show_menu(chars[1], {"x": 500, "y": 400})
+        new = svc.rust_radial.child
+        wait_until(lambda: new.sessions[chars[1]].opened)
+        assert new is not child and not errors
+    finally:
+        svc.close()
+        wait_until(lambda: not owner._children)
+        svc.deleteLater()
+
+
+def _crash_parent():
+    """Exit with an open desktop menu and a live mapping, bypassing Qt cleanup."""
+    app = QCoreApplication([])
+    owner = OwnedProcesses()
+    svc = NativePetServices(app, {}, Mock(), Mock(), Mock(), owner)
+    svc.configure_models([dict(character="orphan-test")])
+    svc.show_menu("orphan-test", {"x": 500, "y": 400})
+    child = svc.rust_radial.child
+    wait_until(lambda: child.sessions["orphan-test"].opened)
+    print(json.dumps([child.process.processId(), str(queue_file_path(child.commands.key))]), flush=True)
+    os._exit(42)
+
+
+@pytest.mark.skipif(not os.getenv("BANDORI_RUST_RADIAL_EXE"), reason="Desktop test requires BANDORI_RUST_RADIAL_EXE")
+def test_abrupt_parent_exit_releases_process_and_mapping(application):
+    import psutil
+
+    result = subprocess.run(
+        [sys.executable, "-c", "from tests.test_native_radial import _crash_parent; _crash_parent()"],
+        capture_output=True, text=True, timeout=20,
+        env={**os.environ, "BANDORI_PLUGIN_RPC_NAME": "", "BANDORI_PLUGIN_COMPONENT_TOKEN": ""},
+    )
+    assert result.returncode == 42, (result.stdout, result.stderr)
+    pid, path = json.loads(result.stdout)
+    wait_until(lambda: not psutil.pid_exists(pid) and not Path(path).exists())
