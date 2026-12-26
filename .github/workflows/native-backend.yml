@@ -113,6 +113,7 @@ jobs:
         run: python -m pytest tests/test_native_chat.py tests/test_native_chat_package.py tests/test_native_chat_processes.py -q
       - name: Exercise the shared radial host and desktop service lifecycle
         env:
+          BANDORI_CHAT_TEST_EXE: ${{ github.workspace }}/native/chat/target/debug/bandori-chat.exe
           BANDORI_RUST_RADIAL_EXE: ${{ github.workspace }}/native/chat/target/debug/bandori-radial.exe
         run: python -m pytest tests/test_native_radial.py tests/test_native_pet_services.py -q
   database-python-abi:

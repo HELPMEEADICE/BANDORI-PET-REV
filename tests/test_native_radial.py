@@ -92,11 +92,20 @@ class Peer:
         self.stdout = stdout
         self.buffer = bytearray()
         self.wakes = []
-        process.write = lambda data: self.wakes.append(data) or len(data)
+        self.chat_config = None
+        process.write = self.write
         process.closeWriteChannel = Mock()
         process.canReadLine = lambda: b"\n" in self.buffer
         process.readLine = self.read_line
         self.queue = SharedMemoryLineQueue.attach(process.arguments()[0], start_at_tail=False)
+
+    def write(self, data):
+        if data.startswith(b"CHAT_CONFIG\t"):
+            assert self.chat_config is None and not self.wakes
+            self.chat_config = json.loads(data.partition(b"\t")[2])
+        else:
+            self.wakes.append(data)
+        return len(data)
 
     def read_line(self):
         end = self.buffer.index(b"\n") + 1
@@ -159,10 +168,14 @@ def test_lazy_start_flood_before_ready_and_idle_after_ack(service):
         peer.emit(b"ACK\n" * len(batch))
     assert not child.pending and not child.deadline.isActive() and not peer.queue.dropped_messages
     assert len(commands) == 200
+    assert peer.chat_config and ("program" in peer.chat_config or "error" in peer.chat_config)
     for i, (kind, data) in enumerate(commands):
         assert kind == "SHOW" and data["version"] == 1 and data["request_id"] == i + 1
         assert data["character_id"] == ("愛音" if i % 2 else "bob") and data["x"] == -i
         assert "screen_geometry" not in data
+        assert "program" not in data["chat"] and "args" not in data["chat"]
+        assert data["chat"]["group_characters"] == ["愛音", "bob"]
+        assert not data["chat"]["hook"]
         assert [item["action"] for item in data["items"]] == ["chat", "costume", "motion"] + ([] if i % 2 else ["pixel"])
 
 
@@ -183,6 +196,7 @@ def test_exit_slot_survives_stalled_consumer(service):
 def test_role_session_routing_rejects_stale_actions_and_duplicate_events(service):
     svc, peer = service
     svc.open_chat = Mock()
+    svc._toggle_pixel = Mock()
     svc.show_menu("愛音", {})
     svc.show_menu("bob", {})
     svc.show_menu("愛音", {})
@@ -197,10 +211,12 @@ def test_role_session_routing_rejects_stale_actions_and_duplicate_events(service
     peer.event("ACT", "愛音", 3, action="pixel")
     svc.cfg.save.assert_not_called()
     svc.open_chat.assert_not_called()
-    peer.event("ACT", "bob", 2, action="chat")
-    peer.event("ACT", "bob", 2, action="chat")
+    svc._toggle_pixel.assert_not_called()
+    peer.event("ACT", "bob", 2, action="pixel")
+    peer.event("ACT", "bob", 2, action="pixel")
     peer.event("ACT", "愛音", 3, action="costume")
-    svc.open_chat.assert_called_once_with("bob")
+    svc._toggle_pixel.assert_called_once_with("bob")
+    svc.open_chat.assert_not_called()
     svc.open_settings.assert_called_once_with("OPEN_SETTINGS\tcostumes\t愛音")
     svc.show_menu("愛音", {})
     peer.event("STATE", "愛音", 4, state="OPEN")
@@ -492,7 +508,8 @@ def test_windows_popup_reuse_placement_and_clicks(application):
             session = dict(character_id="香澄", request_id=request, version=1)
             items = [dict(action=action, label=action, color=[80, 100, 120])
                      for action in ("chat", "costume", "motion", "pixel")]
-            payload = dict(session, x=x, y=y, items=items, screens=[screen])
+            chat = dict(pet=[0, 0, 400, 500], group_characters=["香澄"], hook=True)
+            payload = dict(session, x=x, y=y, items=items, screens=[screen], chat=chat)
             process.stdin.write(("SHOW\t" + json.dumps(payload) + "\n").encode())
             process.stdin.flush()
             assert expect("STATE") == dict(session, state="OPEN")
@@ -512,8 +529,133 @@ def test_windows_popup_reuse_placement_and_clicks(application):
         assert expect("ACT") == dict(session, action="chat")
         assert expect("STATE") == dict(session, state="CLOSED")
         wait_until(lambda: not owned_window())
+        # A slow plugin can still approve this click. An old request and a
+        # duplicate approval must never reach the launcher. No config is set
+        # in this standalone host, so a valid launch emits exactly one error.
+        for request in (3, 4, 4):
+            approval = dict(session, request_id=request, chat=chat)
+            process.stdin.write(("CHAT\t" + json.dumps(approval) + "\n").encode())
+        process.stdin.flush()
+        replies = [lines.get(timeout=5) for _ in range(4)]
+        assert replies.count("ACK") == 3
+        assert sum(line.startswith("CHAT_ERROR\t") and "Missing Rust chat" in line for line in replies) == 1
     finally:
         user.SetThreadDpiAwarenessContext(win.HANDLE(previous))
         process.stdin.close()
         process.wait(timeout=10)
     assert process.returncode == 0
+    assert lines.empty()
+
+
+@pytest.mark.skipif(sys.platform != "win32" or not os.getenv("BANDORI_RUST_RADIAL_EXE")
+                    or not os.getenv("BANDORI_CHAT_TEST_EXE"), reason="Requires both Windows native binaries")
+@pytest.mark.parametrize("headless", [False, True], ids=["cold", "existing"])
+def test_direct_chat_without_controller_dispatch(application, monkeypatch, tmp_path, headless):
+    """Stop pumping Qt during the click. No action handler or Python bus is available."""
+    import ctypes as ct
+    from ctypes import wintypes as win
+    from contextlib import ExitStack
+
+    import psutil
+
+    from bandori_chat import chat_runtime
+    from bandori_core import mapped_memory, native_chat
+    from bandori_core._pet_ipc import NativeQueue
+
+    binary = Path(os.environ["BANDORI_CHAT_TEST_EXE"]).resolve(strict=True)
+    monkeypatch.setenv("BANDORI_RUST_CHAT_EXE", str(binary))
+    monkeypatch.setenv("NO_PROXY", "*")
+    monkeypatch.delenv("BANDORI_PLUGIN_RPC_NAME", raising=False)
+    monkeypatch.delenv("BANDORI_PLUGIN_COMPONENT_TOKEN", raising=False)
+    monkeypatch.setattr(chat_runtime, "chat_lock_path", lambda: tmp_path / "chat.lock")
+    monkeypatch.setattr(native_chat, "app_data_dir", lambda: tmp_path)
+    monkeypatch.setattr(native_chat, "app_base_dir", lambda: tmp_path)
+    monkeypatch.setattr(mapped_memory, "queue_file_path", lambda key: tmp_path / key)
+    monkeypatch.setattr(NativePetServices, "_connect_plugins", lambda *_: None)
+    monkeypatch.setattr(radial, "desktop_snapshot", lambda: {"screens": [
+        dict(name="test", geometry=[0, 0, 800, 600], available=[0, 0, 800, 600], scale=1.0),
+    ]})
+    user = ct.WinDLL("user32")
+    user.FindWindowExW.restype = win.HWND
+    user.SetThreadDpiAwarenessContext.restype = win.HANDLE
+    owner = OwnedProcesses()
+    cfg = dict(user_name="guest", companion_enabled=False, character="a")
+    (tmp_path / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
+    svc = NativePetServices(application, cfg, Mock(), Mock(), Mock(), owner)
+    svc.configure_models([dict(character="a"), dict(character="bob")])
+    svc.roles["bob"]["position"] = dict(x=-1900, y=10, w=420, h=500)
+    svc.open_chat = Mock()
+    svc.menu_action = Mock()
+    runtime = svc.rust_chat
+    errors = []
+    runtime.launch_failed.connect(errors.append)
+    svc.rust_radial.launch_failed.connect(errors.append)
+
+    def click(char):
+        svc.show_menu(char, {"x": 400, "y": 300})
+        menu = svc.rust_radial.child
+        wait_until(lambda: menu.sessions[char].opened and not menu.inflight)
+        time.sleep(.25)
+        hwnd = win.HWND()
+        pid = win.DWORD()
+        while True:
+            hwnd = win.HWND(user.FindWindowExW(None, hwnd, "BandoriPet.Radial", None))
+            assert hwnd, "No visible menu for test process"
+            user.GetWindowThreadProcessId(hwnd, ct.byref(pid))
+            if pid.value == menu.process.processId() and user.IsWindowVisible(hwnd):
+                break
+        for msg in (0x200, 0x201, 0x202):
+            assert user.PostMessageW(hwnd, msg, 0, 190 | (80 << 16))
+        return psutil.Process(pid.value)
+
+    def expect_role(char):
+        wait_until(lambda: runtime.chat and runtime.chat.gateway)
+        gateway = runtime.chat.gateway
+        wait_until(lambda: gateway._plugin_call("chat.info", {})["character"] == char)
+        assert not errors
+        svc.menu_action.assert_not_called()
+        svc.open_chat.assert_not_called()
+        svc.broadcast.assert_not_called()
+        return gateway
+
+    with ExitStack() as stack:
+        # PostMessage scales pointer coordinates between awareness modes.
+        previous = user.SetThreadDpiAwarenessContext(win.HANDLE(-4))
+        stack.callback(user.SetThreadDpiAwarenessContext, win.HANDLE(previous))
+        _, args = native_chat.program_and_args([])
+        for key in ("--inbound", "--reliable-inbound", "--broadcast", "--control"):
+            queue = NativeQueue.create(Path(args[args.index(key) + 1]), 64, 4096)
+            stack.callback(queue.close)
+        chat = None
+        try:
+            if headless:
+                runtime.open_chat(["--character", "a", "--headless"])
+                expect_role("a")
+                chat = psutil.Process(runtime.chat.process.processId())
+            menu = click("bob")
+            if not headless:
+                # Deliberately avoid processEvents: the menu itself must spawn Chat.
+                until = time.monotonic() + 8
+                while not menu.children() and time.monotonic() < until:
+                    time.sleep(.01)
+                if not menu.children():
+                    QCoreApplication.processEvents()
+                    pytest.fail(f"No Chat child: {errors}, {svc.menu_action.call_args}, {svc.rust_radial.child.sessions}")
+                chat, = menu.children()
+                assert Path(chat.exe()).resolve() == binary
+                flags = chat.cmdline()
+                assert flags[flags.index("--character") + 1] == "bob" and "--start-private-chat" in flags
+                assert flags[flags.index("--pet-x") + 1] == "-1900"
+                assert json.loads(flags[flags.index("--group-characters") + 1]) == ["a", "bob"]
+            gateway = expect_role("bob")
+            assert click("a") == menu
+            assert expect_role("a") is gateway
+            assert chat.is_running() and menu.children() == ([] if headless else [chat])
+            assert len(owner._children) == (2 if headless else 1)
+            if not headless:
+                svc.rust_radial.child.process.kill()
+                wait_until(lambda: not chat.is_running() and runtime.chat is None)
+        finally:
+            svc.close()
+            wait_until(lambda: not owner._children and (not chat or not chat.is_running()))
+            svc.deleteLater()
