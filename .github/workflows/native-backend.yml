@@ -34,7 +34,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y pkg-config libfontconfig1-dev \
-            libegl1 libgl1 libopengl0 \
+            libegl1 libgl1 libopengl0 weston dbus-daemon \
             libxkbcommon-x11-0 libx11-dev libxrandr-dev xauth xvfb fonts-noto-color-emoji fonts-noto-cjk
       - name: Check platform-specific chat and radial targets
         run: cargo +stable check --manifest-path native/chat/Cargo.toml --workspace --all-targets --locked
@@ -55,6 +55,24 @@ jobs:
           fi
           "${display[@]}" cargo test --manifest-path native/chat/Cargo.toml -p bandori-radial --locked
           "${display[@]}" python -m pytest tests/test_native_radial.py -q
+      - name: Show and dismiss a native Wayland popup without XWayland
+        if: runner.os == 'Linux'
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          unset DISPLAY
+          XDG_RUNTIME_DIR="$(mktemp -d)"
+          export XDG_RUNTIME_DIR WAYLAND_DISPLAY=wayland-radial
+          weston --backend=headless --renderer=pixman --no-config --socket="$WAYLAND_DISPLAY" &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true; wait "$server" || true' EXIT
+          for _ in {1..100}; do
+            [[ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]] && break
+            kill -0 "$server"
+            sleep 0.05
+          done
+          test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
+          dbus-run-session -- python tools/smoke_frozen_radial.py native/chat/target/debug --show
 
   native-chat:
     name: Rust chat / Windows
