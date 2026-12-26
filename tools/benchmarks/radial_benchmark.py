@@ -23,6 +23,7 @@ from PySide6.QtWidgets import QApplication
 from radial_visual import items, ROOT
 
 sys.path.insert(0, str(ROOT))
+from bandori_core import native_chat
 from bandori_core.ipc_bus import radial_command_queue_key, RADIAL_SLOT_SIZE
 from bandori_core.mapped_memory import queue_file_path
 from bandori_core.native_radial import desktop_snapshot
@@ -59,6 +60,13 @@ class Peer:
         if not legacy:
             Thread(target=self._reader, daemon=True).start()
         self.ready = until(lambda: self.expect("READY"))
+        if not legacy:
+            try:
+                program, arguments = native_chat.program_and_args([])
+                config = {"program": program, "args": arguments}
+            except (OSError, RuntimeError) as exc:
+                config = {"error": str(exc)}
+            self.proc.stdin.write(b"CHAT_CONFIG\t" + json.dumps(config).encode("ascii") + b"\n")
 
     def _reader(self):
         for line in self.proc.stdout:
@@ -151,6 +159,7 @@ def bench(legacy, exe, cycles, idle):
         payload = dict(x=x, y=y, items=content, locked=False)
         if not legacy:
             payload.update(**snapshot, character_id=str(char), version=1, request_id=request)
+            payload["chat"] = dict(pet=[x, y, 400, 500], group_characters=list(map(str, range(10))), hook=False)
         peer.send("SHOW", payload)
         visible_time = until(visible)
         until(lambda: peer.expect("OPEN"))

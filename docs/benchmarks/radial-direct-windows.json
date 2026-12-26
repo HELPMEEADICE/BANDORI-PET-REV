@@ -1,0 +1,61 @@
+{
+  "dpr": 1.5,
+  "cycles": 20,
+  "idle_s": 5.0,
+  "qt": {
+    "ready_ms": 216.51,
+    "visible_ms": 301.79,
+    "visible_cpu": 0.0,
+    "gpu": null,
+    "hidden_cpu": 0.0,
+    "before": {
+      "rss": 75.03,
+      "private": 42.29
+    },
+    "cycle_cpu": 2.08,
+    "reopen_ms": 30.02,
+    "1": {
+      "count": 1,
+      "rss": 76.46,
+      "private": 43.42
+    },
+    "5": {
+      "count": 5,
+      "rss": 376.39,
+      "private": 212.98
+    },
+    "10": {
+      "count": 10,
+      "rss": 749.63,
+      "private": 423.13
+    }
+  },
+  "native": {
+    "ready_ms": 6.02,
+    "visible_ms": 33.44,
+    "visible_cpu": 0.0,
+    "gpu": null,
+    "hidden_cpu": 0.0,
+    "before": {
+      "rss": 13.68,
+      "private": 5.43
+    },
+    "cycle_cpu": 4.4,
+    "reopen_ms": 7.88,
+    "1": {
+      "count": 1,
+      "rss": 13.78,
+      "private": 5.49
+    },
+    "5": {
+      "count": 1,
+      "rss": 23.77,
+      "private": 10.48
+    },
+    "10": {
+      "count": 1,
+      "rss": 36.27,
+      "private": 16.72
+    }
+  }
+}
