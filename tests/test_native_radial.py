@@ -243,6 +243,21 @@ def test_lock_persistence_sync_and_relayout_only_while_visible(service):
     assert svc.cfg.save.call_count == 2 and peer.read() == []
 
 
+def test_center_flip_finishes_during_item_dismiss_only_for_current_session(service):
+    svc, peer = service
+    svc.show_menu("bob", {})
+    peer.emit(b"READY\n")
+    peer.event("STATE", "bob", 1, state="OPEN")
+    peer.event("ACT", "bob", 1, action="costume")
+    peer.event("ACT", "bob", 1, action="costume")
+    peer.event("LOCK", "bob", 1, locked=True)
+    peer.event("STATE", "bob", 1, state="CLOSED")
+    peer.event("LOCK", "bob", 1, locked=False)
+    svc.open_settings.assert_called_once_with("OPEN_SETTINGS\tcostumes\tbob")
+    svc.cfg.save.assert_called_once_with(patch={"drag_locked": True})
+    svc.broadcast.assert_called_once_with('SETTINGS\t{"drag_locked": true}')
+
+
 def test_retiring_a_role_keeps_others_open(service):
     svc, peer = service
     svc.show_menu("愛音", {})

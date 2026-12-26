@@ -187,15 +187,17 @@ class Child(QObject):
             elif data.get("state") == "CLOSED":
                 session.closed = True
             return
-        if not session.opened or session.acted:
+        if not session.opened:
             return
-        if kind == b"ACT":
+        if kind == b"ACT" and not session.acted:
             action = data.get("action")
             if isinstance(action, str) and action in session.actions:
                 # Dispatch can enter a nested Qt event loop for a plugin hook.
                 session.acted = True
                 self.runtime.services.menu_action(char, action, session)
         elif kind == b"LOCK" and type(data.get("locked")) is bool:
+            # A center flip can reach its midpoint during the item's dismiss
+            # animation. It still belongs to this session until CLOSED.
             self.runtime.services.menu_lock(data["locked"])
 
     def stop(self):
