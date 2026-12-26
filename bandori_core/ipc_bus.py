@@ -171,10 +171,6 @@ def radial_command_queue_key(name: str) -> str:
     return make_shared_memory_key(name, "radial-cmd")
 
 
-def radial_event_queue_key(name: str) -> str:
-    return make_shared_memory_key(name, "radial-event")
-
-
 def send_ipc_message(message: str) -> bool:
     if not message:
         return False
