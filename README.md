@@ -38,7 +38,7 @@ QQ群：1033517952
 - 数据迁移只导出已保存的屏幕感知设置和主／辅助模型接收方，不会因导出而应用草稿或运行测试。导入时，配置保存成功后才导入好感度与记忆；若这一步失败，可单独重试，不覆盖之后修改的配置。
 - 🎨 **像素风桌面宠物** — 也可以切成像素小人的形态，CPU 友好，可爱不减！
 - 🎵 **节奏蹦迪** — 在“设置 → 显示设置”开启，角色就会跟随 Windows 默认播放设备的音乐像弹簧一样纵向压缩、拉伸，重拍压扁、拉伸回弹带余振；宽度与窗口位置不变，支持 Live2D 和像素模式，拖动时暂停，安静后恢复原比例。默认关闭，无需额外依赖。
-- 🌓 **Fluent Design 设置面板** — 暗色/亮色主题切换，图形化选角选装界面。支持简中、繁中、英文、日文、葡萄牙语、西班牙语、法语、德语、俄语 i18n 国际化。
+- 🌓 **Fluent Design 设置面板** — 暗色/亮色主题切换，图形化选角选装界面。支持简中、繁中、英文、日文、韩文、葡萄牙语、西班牙语、法语、德语、俄语 i18n 国际化。
 - 📌 **始终置顶 + 无边框** — 趴在你的窗口上方，赶都赶不走（误）。
 - 🔔 **系统托盘** — 右键一键切角色 / 开设置 / 优雅退场。
 - 🔊 **TTS 语音合成** — 接入 Qwen3TTS 后端，角色说话时自动语音播放 + Live2D 口型同步，支持中日英多语言。
@@ -58,11 +58,14 @@ QQ群：1033517952
 - Windows、macOS、Linux（原生 Wayland 或 X11）
 - Windows 宠物窗口需要 DirectX 12（支持软件适配器）；Linux 使用 Vulkan，macOS 使用 Metal
 - 宠物进程已使用 Neocari + wgpu 原生渲染，通过共享内存与主程序通信。构建、协议和平台范围见 [Neocari 后端说明](docs/NEOCARI_BACKEND.md)。
+- Neocari 支持 Cubism 2 的 `.moc` 和最高 Cubism 5.3 的 `.moc3` 格式；具体模型特性和渲染限制见 [Neocari 后端说明](docs/NEOCARI_BACKEND.md)。
 - 主聊天窗口、附属弹窗和迷你气泡使用 Rust + Slint。`native/chat` 独立构建，主窗与气泡使用同一个程序，分别在两个进程中运行。详见[原生聊天说明](docs/rust-chat-host.md)。
 - 右键环形菜单同样使用 Rust + Slint，首次右键时启动 `bandori-radial`，所有角色共享一个菜单进程。菜单源码更新后请重新执行下方的菜单构建命令，启动桌宠时不会自动编译。详见[环形菜单说明](docs/rust-radial.md)。
 - Linux 菜单使用系统字体。若图标或中日韩文字缺失，请安装 Noto Color Emoji 和 Noto Sans CJK。Ubuntu 上可执行 `sudo apt install fonts-noto-color-emoji fonts-noto-cjk`。
 
 ### 2. 克隆仓库
+
+Linux 源码构建聊天程序需要 `pkg-config` 和 Fontconfig 开发文件；Ubuntu 可先运行 `sudo apt install pkg-config libfontconfig1-dev`。
 
 ```bash
 git clone --single-branch --branch main --recurse-submodules https://github.com/HELPMEEADICE/BANDORI-PET-REV.git
@@ -173,7 +176,12 @@ pip install -e third_party/PyQt-Fluent-Widgets
 
 **Python 包（macOS 源码运行）：**
 
-macOS 使用 `installer/macos/install_source_dependencies.sh` 安装依赖并构建原生后端。
+macOS 在激活虚拟环境后运行以下命令。安装脚本会安装依赖并构建原生程序和大部分扩展；数据库扩展需单独构建。
+
+```bash
+bash installer/macos/install_source_dependencies.sh
+python tools/build_db.py
+```
 
 ### 5. 启动！
 
@@ -215,13 +223,13 @@ BandoriPet 支持接入本地 Qwen3TTS 推理后端，让角色用声音回应�
 BandoriPet 集成了 **MCP（Model Context Protocol）** 和 **Computer Use** 能力，让 LLM 角色可以调用本地工具与你互动。
 
 ### MCP 服务器
-- **文件系统操作** — 角色可以读取/创建项目文件、管理目录
+- **文件系统操作** — 可通过配置的 MCP 服务器读取或操作授权目录；项目自带的文件系统服务器为只读
 - **计算机操控** — 角色可以操控鼠标键盘、截屏（需要手动授权）
-- **可扩展** — 支持加载任意 MCP 服务器
+- **可扩展** — 可配置 stdio、HTTP 或服务商支持的原生 MCP 服务器，具体能力取决于服务器和模型接口
 
 ### 使用方式
 
-在设置面板 → **MCP 配置** 中启用需要的工具。详细说明见 [MCP_COMPUTER_USE_GUIDE.md](MCP_COMPUTER_USE_GUIDE.md)。
+在设置面板 → **屏幕感知与工具控制** 中配置并启用需要的工具。详细说明见 [MCP_COMPUTER_USE_GUIDE.md](MCP_COMPUTER_USE_GUIDE.md)。
 
 ---
 
@@ -390,6 +398,8 @@ python -m pytest tests -q
 | Inno Setup EXE 安装包 | 从 GitHub Release 下载最新 `.exe`，校验安装结果后重启 |
 | MSI 安装包 | 从 GitHub Release 下载最新 `.msi`，启动安装器完成升级 |
 | macOS App | 按 CPU 架构下载 `.dmg` 或 `.zip`，替换当前 `.app`、重新签名并重启 |
+
+源码更新后，如 Neocari 子模块或 Rust 源码发生变化，需运行 `git submodule update --init --recursive`，并按上方源码构建步骤重新构建相应原生程序和扩展；更新器不会自动执行这些构建。
 
 发布新版本时请同步修改 `bandori_core/app_info.py` 中的 `APP_VERSION`，并在 GitHub Release 上传匹配当前平台的资产，例如：
 
