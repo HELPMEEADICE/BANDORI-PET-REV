@@ -308,7 +308,9 @@ def test_native_radial_extension_respects_safe_mode_and_loads_once(service, monk
     from plugin_system.supervisor import PluginSupervisor
 
     svc, peer = service
-    monkeypatch.setenv("BANDORI_PET_IPC_SERVER_NAME", "test-radial-" + uuid.uuid4().hex)
+    # Leave room for macOS's per-user temporary directory and "-plugin-rpc"
+    # in the local socket path.
+    monkeypatch.setenv("BANDORI_PET_IPC_SERVER_NAME", "r-" + uuid.uuid4().hex[:12])
     monkeypatch.setenv("BANDORI_PET_PLUGIN_HOME", str(tmp_path / "plugins"))
     for key in ("BANDORI_PLUGIN_RPC_NAME", "BANDORI_PLUGIN_COMPONENT_TOKEN"):
         monkeypatch.delenv(key, raising=False)
