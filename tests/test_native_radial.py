@@ -447,7 +447,20 @@ def test_abrupt_parent_exit_releases_process_and_mapping(application):
     )
     assert result.returncode == 42, (result.stdout, result.stderr)
     pid, path = json.loads(result.stdout)
-    wait_until(lambda: not psutil.pid_exists(pid) and not Path(path).exists())
+    try:
+        wait_until(lambda: not psutil.pid_exists(pid) and not Path(path).exists())
+    except pytest.fail.Exception:
+        try:
+            proc = psutil.Process(pid)
+            status = proc.status()
+            parent_pid = proc.ppid()
+        except psutil.NoSuchProcess:
+            status = "gone"
+            parent_pid = None
+        pytest.fail(
+            f"Radial cleanup did not finish: pid={pid}, status={status}, "
+            f"ppid={parent_pid}, mapping_exists={Path(path).exists()}"
+        )
 
 
 @pytest.mark.skipif(sys.platform != "win32" or not os.getenv("BANDORI_RUST_RADIAL_EXE"),
