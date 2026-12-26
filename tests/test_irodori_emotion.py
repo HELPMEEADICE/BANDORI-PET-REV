@@ -4,12 +4,11 @@ from unittest.mock import patch
 
 import pytest
 
-from bandori_chat.chat_config_snapshots import tool_config_snapshot
 from bandori_llm.llm_manager import LLMStreamWorker, ResponsesStreamWorker
 
 
 def make_worker(cls, enabled=True, preset="irodori"):
-    config = tool_config_snapshot({"tts_enabled": enabled, "tts_preset": preset}, include_chat_keys=True)
+    config = {"tts_enabled": enabled, "tts_preset": preset}
     return cls("https://example.com/v1", "key", "main-model", [], tool_config=config)
 
 
