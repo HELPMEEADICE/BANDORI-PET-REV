@@ -6,6 +6,7 @@ user's desktop or moving the cursor. Keep the benchmark area unobstructed.
 """
 import argparse
 import ctypes
+import ctypes.wintypes
 import json
 import os
 from pathlib import Path
@@ -106,6 +107,21 @@ def memory(peers):
     return {key: round(sum(getattr(m, key) for m in info) / 2**20, 2) for key in ("rss", "private")}
 
 
+def gpu(pid):
+    """No WDDM counter instance is different from a measurement of zero."""
+    query = (
+        "Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUProcessMemory "
+        f"-Filter \"Name LIKE 'pid_{pid}_%'\" | Where-Object Name -like 'pid_{pid}_*' "
+        "| Select-Object Name,DedicatedUsage,SharedUsage | ConvertTo-Json -Compress"
+    )
+    try:
+        result = subprocess.run(["powershell.exe", "-NoProfile", "-Command", query],
+                                timeout=10, capture_output=True, check=True)
+        return json.loads(result.stdout) if result.stdout.strip() else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
 def bench(legacy, exe, cycles, idle):
     snapshot = desktop_snapshot()
     screen = snapshot["screens"][0]
@@ -162,6 +178,7 @@ def bench(legacy, exe, cycles, idle):
             if i == 0:
                 result.update(ready_ms=round(1000 * (peer.ready - peer.start), 2),
                               visible_ms=round(1000 * (first - start), 2), visible_cpu=idle_percent())
+                result["gpu"] = gpu(peer.proc.pid)
             close(i)
             if i == 0:
                 result["hidden_cpu"] = idle_percent()
@@ -196,11 +213,11 @@ def main():
         parser.error("This benchmark uses Win32 layered window hit testing.")
     app = QApplication([])
     result = dict(dpr=app.primaryScreen().devicePixelRatio(), cycles=args.cycles, idle_s=args.idle)
+    args.out.parent.mkdir(parents=True, exist_ok=True)
     for name, old in (("qt", args.legacy.resolve()), ("native", None)):
         result[name] = bench(old, args.exe.resolve(), args.cycles, args.idle)
         args.out.write_text(json.dumps(result, indent=2), "utf-8")
 
 
 if __name__ == "__main__":
-    import ctypes.wintypes
     main()
