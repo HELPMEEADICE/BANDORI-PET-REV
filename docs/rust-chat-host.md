@@ -24,6 +24,7 @@ python main.py
 ## 进程边界
 
 - 主窗可用 `--headless` 启动，收到 `FOCUS_CHAT` 后显示。主窗和气泡各持有单独的锁。设置页导入聊天库前会检查两把锁。
+- [环形菜单](rust-radial.md#从菜单打开聊天)可以直接启动主窗，也可以聚焦托盘已启动的实例。运行目录内的零字节文件 `.chat-startup` 串行化主窗启动和探测，避免探测期间的临时锁被误判为运行中的实例。重复启动的主窗在私有管道返回 `delegated` 后退出。
 - 启动器传递资源目录、数据目录、父进程 PID 与四条共享队列路径。角色动作、焦点、设置变化、聊天交互状态和历史更新沿用 [现有共享队列](rust-ipc.md)。历史通知只包含角色、用户标识和会话编号，接收端从 SQLite 读取。
 - `--stdio` 启用私有管道，收发以换行分隔的 UTF-8 JSON，每帧最多 2 MiB。气泡展示结果按请求编号确认，只有成功显示后才计入冷却和朗读。已显示但未保存的回复会在发送下一条消息前检查会话和历史尾部，再尝试补写。
 - 桌面主程序保留 Android 的 TLS、配对、设备撤销和权限检查。聊天进程核对当前用户，拒绝读取其他用户的历史。仅有已连接的设备时才轮询状态。支持 `state.get`、`history.list`、`history.messages`、`history.delete_conversation`、`chat.select`、`chat.new`、`chat.send`、`chat.stop`、`chat.retry` 和 `tts.replay`。
