@@ -58,7 +58,7 @@ QQ群：1033517952
 - Windows 宠物窗口需要 DirectX 12（支持软件适配器）；Linux 使用 Vulkan，macOS 使用 Metal
 - 宠物进程已使用 Neocari + wgpu 原生渲染，通过共享内存与主程序通信。构建、协议和平台范围见 [Neocari 后端说明](docs/NEOCARI_BACKEND.md)。
 - 主聊天窗口、附属弹窗和迷你气泡使用 Rust + Slint。`native/chat` 独立构建，主窗与气泡使用同一个程序，分别在两个进程中运行。详见[原生聊天说明](docs/rust-chat-host.md)。
-- 右键环形菜单同样使用 Rust + Slint，首次右键时启动 `bandori-radial`，所有角色共享一个菜单进程。菜单源码更新后请重新执行下方的菜单构建命令，启动桌宠时不会自动编译。
+- 右键环形菜单同样使用 Rust + Slint，首次右键时启动 `bandori-radial`，所有角色共享一个菜单进程。菜单源码更新后请重新执行下方的菜单构建命令，启动桌宠时不会自动编译。详见[环形菜单说明](docs/rust-radial.md)。
 - Linux 菜单使用系统字体。若图标或中日韩文字缺失，请安装 Noto Color Emoji 和 Noto Sans CJK。Ubuntu 上可执行 `sudo apt install fonts-noto-color-emoji fonts-noto-cjk`。
 
 ### 2. 克隆仓库
