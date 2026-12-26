@@ -2,7 +2,7 @@
 mod args;
 mod host;
 mod pipe;
-pub use host::Host;
+pub use host::{focus_existing, Host};
 
 use serde_json::Value;
 use std::path::PathBuf;

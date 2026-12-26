@@ -44,6 +44,15 @@ fn read_frames(mut reader: impl BufRead, tx: SyncSender<Value>) -> io::Result<()
 }
 
 impl Pipe {
+    // A duplicate launcher exits before opening a Pipe. Flush this one frame
+    // synchronously so the controller can distinguish it from failed startup.
+    pub(crate) fn delegated(mut output: impl Write) -> Result<(), String> {
+        output
+            .write_all(b"{\"kind\":\"delegated\",\"compact\":false}\n")
+            .and_then(|_| output.flush())
+            .map_err(|e| e.to_string())
+    }
+
     pub(crate) fn open() -> Self {
         let (input, read) = mpsc::sync_channel(MAX_EVENTS);
         let (write, output) = mpsc::sync_channel::<Vec<u8>>(MAX_EVENTS);
@@ -224,6 +233,18 @@ fn now_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duplicate_launch_acknowledgement_is_flushed_before_exit() {
+        let mut writer = io::BufWriter::new(Vec::new());
+        Pipe::delegated(&mut writer).unwrap();
+        let bytes = writer.get_ref();
+        assert_eq!(bytes.last(), Some(&b'\n'));
+        assert_eq!(
+            serde_json::from_slice::<Value>(bytes).unwrap(),
+            json!({"kind": "delegated", "compact": false})
+        );
+    }
 
     fn fixture() -> (Pipe, SyncSender<Value>, Receiver<Vec<u8>>) {
         let (tx, read) = mpsc::sync_channel(10);

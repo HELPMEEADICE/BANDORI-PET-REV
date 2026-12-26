@@ -114,6 +114,25 @@ impl Bus {
     }
 }
 
+// A probe briefly acquires the same exclusive lock as an owner. Serialize
+// that interval with real startup so neither another probe nor a new chat
+// can mistake it for a running process. One stable file per runtime directory,
+// independent of session ids; unlinking it would split concurrent waiters.
+fn startup_guard(path: &Path) -> Result<File> {
+    let dir = path.parent().ok_or("invalid chat lock path")?;
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let gate = dir.join(".chat-startup");
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&gate)
+        .map_err(|e| format!("cannot open chat startup guard {}: {e}", gate.display()))?;
+    fs2::FileExt::lock_exclusive(&file).map_err(|e| e.to_string())?;
+    Ok(file)
+}
+
 fn acquire_lock(path: &Path) -> Result<Option<File>> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -144,6 +163,44 @@ fn acquire_lock(path: &Path) -> Result<Option<File>> {
     }
 }
 
+fn publish_focus(control: &mut Queue, character: &str) -> Result<()> {
+    let line = match character.trim() {
+        "" => "FOCUS_CHAT".to_owned(),
+        name => format!("FOCUS_CHAT\t{name}"),
+    };
+    let message = Envelope {
+        sender: format!("chat-focus-{}", std::process::id()),
+        line,
+        reliable: true,
+        ..Default::default()
+    };
+    control
+        .publish(&serde_json::to_string(&message).map_err(|e| e.to_string())?)
+        .map_err(|e| format!("cannot publish chat focus: {e}"))
+}
+
+/// Publish directly to the running desktop chat's control queue. False means
+/// the caller should launch chat. True means enqueued, not a UI acknowledgement.
+/// This may wait on file locks and must run off the menu's UI thread.
+pub fn focus_existing(lock: &Path, control: &Path, character: &str) -> Result<bool> {
+    {
+        let _guard = startup_guard(lock)?;
+        // Avoid creating a stale lock file when there has never been an owner.
+        // On Windows a live owner's deny-sharing handle may block metadata too.
+        if matches!(lock.try_exists(), Ok(false)) || acquire_lock(lock)?.is_some() {
+            return Ok(false);
+        }
+    }
+    let mut queue = Queue::attach(control, true).map_err(|e| {
+        format!(
+            "cannot attach chat control queue {}: {e}",
+            control.display()
+        )
+    })?;
+    publish_focus(&mut queue, character)?;
+    Ok(true)
+}
+
 fn watch_parent(pid: u32) -> Result<std::sync::mpsc::Receiver<()>> {
     let (tx, rx) = std::sync::mpsc::channel();
     #[cfg(windows)]
@@ -162,25 +219,37 @@ fn watch_parent(pid: u32) -> Result<std::sync::mpsc::Receiver<()>> {
 }
 
 impl Host {
-    /// None means the existing owner received the focus request.
+    /// None means another instance owns this chat session.
     pub fn open(args: &Args) -> Result<Option<Self>> {
+        // Establish our control cursor before claiming ownership. From the
+        // instant the lock becomes busy, even a concurrent focus is readable.
         let mut bus = Bus::open(args)?;
         let lock = if let Some(path) = &args.lock {
-            if let Some(file) = acquire_lock(path)? {
+            let instance = {
+                let _guard = (!args.compact).then(|| startup_guard(path)).transpose()?;
+                acquire_lock(path)?
+            };
+            if let Some(file) = instance {
                 Some(file)
             } else {
                 if args.compact {
                     return Err("another compact instance is already running".into());
                 }
                 if !args.headless {
-                    let focus = if args.start_private_chat {
-                        format!("FOCUS_CHAT\t{}", args.character)
-                    } else {
-                        "FOCUS_CHAT".to_owned()
-                    };
-                    bus.as_mut()
-                        .ok_or("chat is already running; no focus channel")?
-                        .send(&focus)?;
+                    let bus = bus
+                        .as_mut()
+                        .ok_or("chat is already running; no focus channel")?;
+                    publish_focus(
+                        &mut bus.control,
+                        if args.start_private_chat {
+                            &args.character
+                        } else {
+                            ""
+                        },
+                    )?;
+                }
+                if args.stdio {
+                    Pipe::delegated(std::io::stdout().lock())?;
                 }
                 return Ok(None);
             }
@@ -333,10 +402,9 @@ impl Drop for Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Barrier;
 
-    #[test]
-    fn ownership_focus_and_control_roundtrip() {
-        let tmp = tempfile::tempdir().unwrap();
+    fn session(tmp: &tempfile::TempDir) -> (Args, Vec<Queue>) {
         let mut args = Args {
             character: "test".to_string(),
             lock: Some(tmp.path().join("chat.lock")),
@@ -349,6 +417,13 @@ mod tests {
             queues.push(Queue::create(&name, 8, 1024).unwrap());
             *path = Some(name);
         }
+        (args, queues)
+    }
+
+    #[test]
+    fn ownership_focus_and_control_roundtrip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (args, mut queues) = session(&tmp);
         let mut host = Host::open(&args).unwrap().unwrap();
         assert!(Host::open(&args).unwrap().is_none());
         let lines = queues[1].read().unwrap();
@@ -356,7 +431,13 @@ mod tests {
             .iter()
             .map(|s| serde_json::from_str::<Envelope>(s).unwrap().line)
             .collect::<Vec<_>>();
-        assert_eq!(messages, ["REGISTER\tCHAT\ttest", "FOCUS_CHAT\ttest"]);
+        assert_eq!(messages, ["REGISTER\tCHAT\ttest"]);
+        let commands = queues[3].read().unwrap();
+        assert_eq!(commands.len(), 1);
+        let focus: Envelope = serde_json::from_str(&commands[0]).unwrap();
+        assert!(focus.reliable);
+        assert_eq!(focus.line, "FOCUS_CHAT\ttest");
+        assert_eq!(host.poll(), [Event::Focus("test".into())]);
         host.send("LIP\ttest\t0.430\t0.200").unwrap();
         assert!(queues[1].read().unwrap().is_empty());
         let poses = queues[0].read().unwrap();
@@ -387,5 +468,106 @@ mod tests {
         assert_eq!(host.poll(), [Event::Shutdown]);
         drop(host);
         assert!(Host::open(&args).unwrap().is_some());
+    }
+
+    #[test]
+    fn radial_focus_skips_cold_chat_and_delivers_without_an_inbound_relay() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (args, mut queues) = session(&tmp);
+        let lock = args.lock.as_deref().unwrap();
+        let control = args.queues[3].as_deref().unwrap();
+        let missing = tmp.path().join("missing");
+        assert!(!focus_existing(lock, &missing, "雪").unwrap());
+        assert!(!lock.exists());
+        File::create(lock).unwrap();
+        assert!(!focus_existing(lock, control, "雪").unwrap());
+        assert!(queues[3].read().unwrap().is_empty());
+
+        let mut host = Host::open(&args).unwrap().unwrap();
+        assert_eq!(queues[1].read().unwrap().len(), 1);
+        assert!(focus_existing(lock, &missing, "雪").is_err());
+        assert!(focus_existing(lock, control, &"x".repeat(1024)).is_err());
+        assert!(focus_existing(lock, control, "雪").unwrap());
+        assert!(focus_existing(lock, control, "").unwrap());
+        assert_eq!(
+            host.poll(),
+            [Event::Focus("雪".into()), Event::Focus(String::new())]
+        );
+        assert!(host.poll().is_empty());
+        for queue in &mut queues[..3] {
+            assert!(queue.read().unwrap().is_empty());
+        }
+        drop(host);
+        assert!(!focus_existing(lock, control, "雪").unwrap());
+    }
+
+    #[test]
+    fn compact_and_headless_collisions_never_raise_the_main_window() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut args, mut queues) = session(&tmp);
+        let mut chat = Host::open(&args).unwrap().unwrap();
+        args.headless = true;
+        assert!(Host::open(&args).unwrap().is_none());
+        args.compact = true;
+        args.headless = false;
+        args.lock = Some(tmp.path().join("chat.compact.lock"));
+        let mut compact = Host::open(&args).unwrap().unwrap();
+        assert!(Host::open(&args).is_err());
+        assert!(queues[3].read().unwrap().is_empty());
+        args.compact = false;
+        args.start_private_chat = false;
+        args.lock = Some(tmp.path().join("chat.lock"));
+        assert!(Host::open(&args).unwrap().is_none());
+        assert!(compact.poll().is_empty());
+        assert_eq!(chat.poll(), [Event::Focus(String::new())]);
+    }
+
+    #[test]
+    fn racing_launchers_have_one_owner_and_each_duplicate_focuses_it_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (args, _queues) = session(&tmp);
+        let barrier = Barrier::new(5);
+        std::thread::scope(|scope| {
+            let launches: Vec<_> = (0..4)
+                .map(|_| {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        let host = Host::open(&args);
+                        // Keep the winner alive through the last direct publish.
+                        barrier.wait();
+                        host.unwrap().map(|mut host| host.poll())
+                    })
+                })
+                .collect();
+            barrier.wait();
+            let focused = focus_existing(
+                args.lock.as_deref().unwrap(),
+                args.queues[3].as_deref().unwrap(),
+                "radial",
+            );
+            barrier.wait();
+            let owners: Vec<_> = launches
+                .into_iter()
+                .filter_map(|join| join.join().unwrap())
+                .collect();
+            assert_eq!(owners.len(), 1);
+            let events = &owners[0];
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|e| **e == Event::Focus("test".into()))
+                    .count(),
+                3
+            );
+            let radial = usize::from(focused.unwrap());
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|e| **e == Event::Focus("radial".into()))
+                    .count(),
+                radial
+            );
+            assert_eq!(events.len(), 3 + radial);
+        });
     }
 }
