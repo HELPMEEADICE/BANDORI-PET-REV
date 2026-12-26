@@ -45,8 +45,9 @@ fn radial(y: f32, r: f32, mid: f32, stops: [Rgb; 3]) -> Shader<'static> {
 fn circle(radius: f32, y: f32) -> Path {
     PathBuilder::from_circle(40., y, radius).unwrap()
 }
-fn layer(p: &mut Pixmap, path: Path, shader: Shader<'_>, width: f32) {
-    let transform = Transform::from_scale(p.width() as f32 / 80., p.height() as f32 / 80.);
+fn layer(p: &mut Pixmap, offset: [i8; 2], path: Path, shader: Shader<'_>, width: f32) {
+    let transform = Transform::from_scale(p.width() as f32 / 80., p.height() as f32 / 80.)
+        .post_translate(offset[0] as f32 / 4., offset[1] as f32 / 4.);
     let paint = Paint {
         shader,
         anti_alias: true,
@@ -67,7 +68,7 @@ fn layer(p: &mut Pixmap, path: Path, shader: Shader<'_>, width: f32) {
         p.fill_path(&path, &paint, FillRule::Winding, transform, None);
     }
 }
-pub fn button(item: &Item, hover: bool, size: u32) -> Pixmap {
+pub fn button(item: &Item, hover: bool, size: u32, offset: [i8; 2]) -> Pixmap {
     let mut p = Pixmap::new(size, size).unwrap();
     let base = if !item.enabled {
         [120; 3]
@@ -78,12 +79,14 @@ pub fn button(item: &Item, hover: bool, size: u32) -> Pixmap {
     };
     layer(
         &mut p,
+        offset,
         circle(36., 42.),
         Shader::SolidColor(solid([0; 3], if item.enabled { 34 } else { 18 })),
         0.,
     );
     layer(
         &mut p,
+        offset,
         circle(36., 40.),
         radial(
             29.2,
@@ -95,6 +98,7 @@ pub fn button(item: &Item, hover: bool, size: u32) -> Pixmap {
     );
     layer(
         &mut p,
+        offset,
         circle(35., 40.),
         Shader::SolidColor(solid([255; 3], if item.enabled { 92 } else { 42 })),
         1.4,
@@ -102,17 +106,19 @@ pub fn button(item: &Item, hover: bool, size: u32) -> Pixmap {
     let shine = PathBuilder::from_oval(Rect::from_xywh(17., 17., 46., 30.).unwrap()).unwrap();
     layer(
         &mut p,
+        offset,
         shine,
         Shader::SolidColor(solid([255; 3], if hover && item.enabled { 46 } else { 22 })),
         0.,
     );
     p
 }
-pub fn center(radius: f32, hover: bool, size: u32) -> Pixmap {
+pub fn center(radius: f32, hover: bool, size: u32, offset: [i8; 2]) -> Pixmap {
     let mut p = Pixmap::new(size, size).unwrap();
     let base = if hover { [58; 3] } else { [42; 3] };
     layer(
         &mut p,
+        offset,
         circle(radius, 40.),
         radial(
             40. - 0.2 * radius,
@@ -124,6 +130,7 @@ pub fn center(radius: f32, hover: bool, size: u32) -> Pixmap {
     );
     layer(
         &mut p,
+        offset,
         circle(radius, 40.),
         Shader::SolidColor(solid([85; 3], 255)),
         2.,

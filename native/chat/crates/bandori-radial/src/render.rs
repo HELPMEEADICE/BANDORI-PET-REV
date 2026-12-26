@@ -63,6 +63,19 @@ fn image(p: &tiny_skia::Pixmap) -> Image {
     ))
 }
 
+// At full opacity Qt paints directly at fractional coordinates. While
+// fading, its offscreen opacity effect instead snaps whole tiles to pixels.
+// Keep four subpixel phases per axis for the common quarter-step DPIs.
+fn phase(origin: [i32; 2], scale: f64) -> [i8; 2] {
+    origin.map(|x| {
+        let pos = x as f64 * scale;
+        ((pos - pos.round()) * 4.).round() as i8
+    })
+}
+
+#[derive(Clone, Hash, Eq, PartialEq)]
+struct TileKey(Item, bool, u32, [i8; 2]);
+
 pub struct Renderer {
     emoji: Emoji,
     button: ButtonLayer,
@@ -70,7 +83,7 @@ pub struct Renderer {
     menu: RadialMenu,
     scene: Rc<Window>,
     model: Rc<VecModel<OrbitItem>>,
-    buttons: HashMap<(Item, bool, u32), Image>,
+    buttons: HashMap<TileKey, Image>,
     hubs: HashMap<(bool, bool, u32, i32), (Image, String)>,
 }
 impl Default for Renderer {
@@ -109,14 +122,21 @@ impl Default for Renderer {
 }
 
 impl Renderer {
-    fn button_image(&mut self, item: &Item, hover: bool, size: u32, scale: f64) -> Image {
+    fn button_image(
+        &mut self,
+        item: &Item,
+        hover: bool,
+        size: u32,
+        scale: f64,
+        offset: [i8; 2],
+    ) -> Image {
         if self.buttons.len() >= 128 {
             self.buttons.clear();
         }
         self.buttons
-            .entry((item.clone(), hover, size))
+            .entry(TileKey(item.clone(), hover, size, offset))
             .or_insert_with(|| {
-                let mut p = paint::button(item, hover, size);
+                let mut p = paint::button(item, hover, size, offset);
                 let glyph = item.glyph.trim();
                 let badge = !glyph.is_empty()
                     && glyph.len() <= 5
@@ -159,7 +179,12 @@ impl Renderer {
             .hubs
             .entry((locked, hover == Hit::Center, size, radius))
             .or_insert_with(|| {
-                let mut p = paint::center(radius as f32, hover == Hit::Center, size);
+                let mut p = paint::center(
+                    radius as f32,
+                    hover == Hit::Center,
+                    size,
+                    phase([150, 150], scale),
+                );
                 let glyph = if locked { "🔒" } else { "🔓" };
                 let text = if self.emoji.draw(&mut p, glyph, 24., 46.) {
                     String::new()
@@ -177,7 +202,12 @@ impl Renderer {
             self.model.remove(self.model.row_count() - 1);
         }
         for (i, (item, &[left, top])) in items.iter().zip(&frame.positions).enumerate() {
-            let art = self.button_image(item, hover == Hit::Item(i), size, scale);
+            let shift = if frame.opacity == 1. {
+                phase([left, top], scale)
+            } else {
+                [0; 2]
+            };
+            let art = self.button_image(item, hover == Hit::Item(i), size, scale, shift);
             let row = OrbitItem { left, top, art };
             if i == self.model.row_count() {
                 self.model.push(row);
