@@ -51,6 +51,28 @@ def test_chat_release_uses_current_cargo_artifact_in_custom_target(tmp_path, mon
     assert "env" not in options  # Inherit CARGO_TARGET_DIR and the release toolchain.
 
 
+@pytest.mark.parametrize("target", [None, "aarch64-apple-darwin", "x86_64-apple-darwin"])
+def test_radial_release_uses_its_own_target_artifact(tmp_path, monkeypatch, target):
+    binary = tmp_path / "构建目录" / (target or "") / "release" / "bandori-radial"
+    binary.parent.mkdir(parents=True)
+    binary.touch()
+    other = tmp_path / "bandori-chat"
+    other.touch()
+    monkeypatch.setenv("BANDORI_RUST_RADIAL_EXE", str(other))
+    run = cargo_output(monkeypatch, artifact(other), artifact(binary, name="bandori-radial"))
+    assert native_chat.build_radial(tmp_path, target=target) == binary
+    command = run.call_args.args[0]
+    assert command[command.index("-p") + 1] == command[command.index("--bin") + 1] == "bandori-radial"
+    assert {"--locked", "--release", "--message-format=json-render-diagnostics"} <= set(command)
+    if target:
+        assert command[command.index("--target") + 1] == target
+    else:
+        assert "--target" not in command
+    cargo_output(monkeypatch, artifact(other), artifact(binary, name="bandori-radial", kind="example"))
+    with pytest.raises(RuntimeError, match="Expected one bandori-radial release"):
+        native_chat.build_radial(tmp_path, target=target)
+
+
 @pytest.mark.parametrize("mode", ["no-binary", "missing", "ambiguous"])
 def test_chat_release_never_falls_back_to_earlier_builds(tmp_path, monkeypatch, mode):
     for workspace in ("pet_backend", "chat"):
