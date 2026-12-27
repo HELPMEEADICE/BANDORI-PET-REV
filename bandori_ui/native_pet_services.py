@@ -14,6 +14,32 @@ from bandori_core import native_chat, native_radial
 from bandori_core.process_utils import app_base_dir
 
 
+def _compact_rect(pos):
+    """Convert the initial native snapshot to the same logical units as Compact."""
+    defaults = (100, 100, 400, 0)
+    scale = pos.get("wayland_scale")
+    origin = (0, 0)
+    if not isinstance(scale, (int, float)) or scale <= 0:
+        scale = pos.get("scale")
+        output = pos.get("output_origin")
+        if (isinstance(scale, (int, float)) and scale > 0
+                and isinstance(output, (list, tuple)) and len(output) == 2
+                and all(isinstance(n, int) for n in output)):
+            origin = output
+        else:
+            scale = 1
+    try:
+        rect = []
+        for key, default, offset in zip(("x", "y", "w", "h"), defaults, (*origin, 0, 0)):
+            value = int(pos.get(key, default))
+            value = offset + round((value - offset) / scale)
+            # Match the native compact consumer and keep QRect arithmetic safe.
+            rect.append(max(-1_000_000, min(value, 1_000_000)))
+        return tuple(rect)
+    except (TypeError, ValueError, OverflowError):
+        return defaults
+
+
 class NativePetServices(QObject):
     screen_conditions_changed = Signal()
 
@@ -106,7 +132,7 @@ class NativePetServices(QObject):
         role = self.roles.get(char, {})
         pos = role.get("position", {})
         if (role.get("visible") and role.get("instance") and pos.get("instance") == role["instance"]
-                and pos.get("w", 0) > 0 and pos.get("h", 0) > 0):
+                and all(isinstance(pos.get(k), (int, float)) and pos[k] > 0 for k in ("w", "h"))):
             return role["instance"]
         return None
 
@@ -335,18 +361,7 @@ class NativePetServices(QObject):
             self._position_overlay(char, overlay)
 
     def _position_overlay(self, char, overlay, *, pos=None):
-        if pos is None:
-            pos = self._position(char)
-        x, y = int(pos.get("x", 100)), int(pos.get("y", 100))
-        w, h = int(pos.get("w", 400)), int(pos.get("h", 0))
-        scale = pos.get("wayland_scale")
-        if isinstance(scale, (int, float)) and scale > 0:
-            x, y, w, h = (round(value / scale) for value in (x, y, w, h))
-        elif pos.get("output_origin") and pos.get("scale", 0) > 0:
-            ox, oy = pos["output_origin"]
-            scale = pos["scale"]
-            x, y = ox + round((x - ox) / scale), oy + round((y - oy) / scale)
-            w, h = round(w / scale), round(h / scale)
+        x, y, w, h = _compact_rect(self._position(char) if pos is None else pos)
         app = QGuiApplication.instance()
         screen = None
         if isinstance(app, QGuiApplication):

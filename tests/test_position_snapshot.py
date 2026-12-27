@@ -79,6 +79,23 @@ def test_snapshot_cannot_replace_a_different_instance(service, value):
     assert ui._pet_info("missing") == {}
 
 
+@pytest.mark.parametrize(("raw", "expected"), [
+    (position(40, output_origin=[0], scale=1.5), (40, 30, 240, 360)),
+    (position(40, output_origin=["bad", 0], scale=2), (40, 30, 240, 360)),
+    (position(2**48), (1_000_000, 30, 240, 360)),
+    (position(40, w=None), (100, 100, 400, 0)),
+    (position({"invalid": 30}), (100, 100, 400, 0)),
+])
+def test_invalid_snapshot_fields_cannot_abort_binding(service, raw, expected):
+    ui, lookup = service
+    lookup.return_value = raw
+    overlay = ui._overlays["a"] = Mock()
+    ui.handle_line("PEER_POS\t" + raw)
+    assert overlay.position.call_args.args == expected
+    if json.loads(raw)["w"] is None:
+        assert ui.screen_instance("a") is None
+
+
 def test_private_open_and_screen_change_keep_logical_geometry(service):
     ui, lookup = service
     QCoreApplication.processEvents()
