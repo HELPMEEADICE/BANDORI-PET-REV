@@ -398,11 +398,18 @@ class SettingsApplySaveSemanticsTest(unittest.TestCase):
             try:
                 page._on_nav_selected("llm")
                 page._llm_model_id.setText("test-model")
-                page._on_nav_selected("asr")
+                with (
+                    patch("bandori_audio.asr_manager.ASRDeviceQuery.start"),
+                    patch("bandori_audio.asr_manager.ASRMicrophoneQuery.start"),
+                ):
+                    page._on_nav_selected("asr")
                 page._asr_enabled.setChecked(True)
                 card = "vulkan:10de:27a0:0000:01:00.0"
-                page._asr_devices_found([(card, "Test GPU")])
+                page._asr_device_combo.update_devices([(card, "Test GPU")])
                 page._asr_device_combo.setCurrentIndex(page._asr_device_combo.findData(card))
+                mic = "mic:usb"
+                page._asr_microphone_combo.update_devices([(mic, "Test microphone")])
+                page._asr_microphone_combo.setCurrentIndex(page._asr_microphone_combo.findData(mic))
                 page._asr_language.setCurrentIndex(page._asr_language.findData("yue"))
                 page._asr_insert_mode.setCurrentIndex(page._asr_insert_mode.findData("replace"))
                 page._asr_streaming.setChecked(False)
@@ -417,6 +424,7 @@ class SettingsApplySaveSemanticsTest(unittest.TestCase):
                 self.assertEqual(reloaded.get("llm_model_id"), "test-model")
                 self.assertTrue(reloaded.get("asr_enabled"))
                 self.assertEqual(reloaded.get("asr_device"), card)
+                self.assertEqual(reloaded.get("asr_microphone"), mic)
                 self.assertEqual(reloaded.get("asr_language"), "yue")
                 self.assertEqual(reloaded.get("asr_insert_mode"), "replace")
                 self.assertIs(reloaded.get("asr_streaming"), False)

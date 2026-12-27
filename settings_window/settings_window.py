@@ -697,7 +697,7 @@ class SettingsWindow(
         worker_attrs = (
             '_test_worker', '_fetch_worker', '_mcp_test_worker',
             '_update_check_worker', '_update_apply_worker', '_tts_test_worker',
-            '_asr_test_session', '_asr_download_worker', '_asr_device_query',
+            '_asr_test_session', '_asr_download_worker', '_asr_device_query', '_asr_microphone_query',
             '_model_download_worker', '_model_detail_image_worker',
             '_model_detail_metadata_worker',
             '_download_manager_scan_worker',

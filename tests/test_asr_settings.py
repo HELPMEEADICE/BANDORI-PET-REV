@@ -73,6 +73,7 @@ class ASRSettingsTest(unittest.TestCase):
         backend = patch.multiple(
             asr_manager, model_ready=self.ready, last_device=self.last_device,
             ASRDownloadWorker=_Download, ASRTestSession=_TestSession, ASRDeviceQuery=_DeviceQuery,
+            ASRMicrophoneQuery=_DeviceQuery,
         )
         backend.start()
         self.addCleanup(backend.stop)
@@ -95,7 +96,7 @@ class ASRSettingsTest(unittest.TestCase):
             h._load_asr_config()
             self.assertEqual(h._current_asr_config(), {
                 "asr_enabled": False, "asr_language": "auto", "asr_insert_mode": "append",
-                "asr_device": "auto",
+                "asr_device": "auto", "asr_microphone": "default",
                 "asr_streaming": True, "asr_auto_send": False, "asr_max_record_seconds": expected,
             })
 
@@ -145,7 +146,7 @@ class ASRSettingsTest(unittest.TestCase):
         h._asr_max_record_seconds.setValue(22)
         h._asr_test_button.click()
         session = h._asr_test_session
-        session.start.assert_called_once_with("ko", True, 22, "auto")
+        session.start.assert_called_once_with("ko", True, 22, "auto", "default")
         self.assertFalse(h._asr_download_button.isEnabled())
         session.recording.emit()
         session.partial.emit("안")
@@ -183,7 +184,7 @@ class ASRSettingsTest(unittest.TestCase):
         h._asr_device_combo.setCurrentIndex(h._asr_device_combo.findData("cpu"))
         h._asr_test_button.click()
         session = h._asr_test_session
-        session.start.assert_called_once_with("auto", False, 60, "cpu")
+        session.start.assert_called_once_with("auto", False, 60, "cpu", "default")
         session.error.emit("no input device")
         session.finished.emit()
         self.assertIn("no input device", h._asr_test_result.toPlainText())
@@ -214,7 +215,7 @@ class ASRSettingsTest(unittest.TestCase):
         self.assertEqual(combo.currentText(), "GPU B")
         self.assertEqual(h._current_asr_config()["asr_device"], "vulkan:two")
         h._asr_test_button.click()
-        h._asr_test_session.start.assert_called_once_with("auto", True, 60, "vulkan:two")
+        h._asr_test_session.start.assert_called_once_with("auto", True, 60, "vulkan:two", "default")
         h._asr_test_session.finished.emit()
         h._cfg.save.assert_not_called()
         with patch("settings_window.pages.asr.InfoBar.success"):
@@ -257,14 +258,87 @@ class ASRSettingsTest(unittest.TestCase):
             self.assertTrue(h._asr_test_button.isEnabled())
             self.assertEqual(h._current_asr_config()["asr_device"], choice)
 
-    def test_shutdown_cancels_device_query(self):
+    def test_microphone_refresh_and_test_use_unsaved_id_independent_of_gpu(self):
+        h = self.h
+        self.ready.return_value = True
+        combo = h._asr_microphone_combo
+        self.assertIsNone(h._asr_microphone_query)
+        h.page.show()
+        query = h._asr_microphone_query
+        query.start.assert_called_once()
+        self.assertFalse(h._asr_microphone_refresh_button.isEnabled())
+        self.assertEqual(combo.currentData(), "default")
+        mics = [("mic:built-in", "Array"), ("mic:usb", "Headset")]
+        query.devices.emit(mics)
+        query.finished.emit()
+        self.assertEqual(combo.count(), 3)
+        combo.setCurrentIndex(combo.findData("mic:usb"))
+        h._asr_device_combo.setCurrentIndex(h._asr_device_combo.findData("cpu"))
+        h._asr_microphone_refresh_button.click()
+        h._asr_microphone_query.devices.emit(list(reversed(mics)))
+        h._asr_microphone_query.finished.emit()
+        self.assertEqual(combo.currentText(), "Headset")
+        self.assertEqual(h._current_asr_config()["asr_microphone"], "mic:usb")
+        h._asr_test_button.click()
+        h._asr_test_session.start.assert_called_once_with("auto", True, 60, "cpu", "mic:usb")
+        h._asr_test_session.finished.emit()
+        h._cfg.save.assert_not_called()
+        with patch("settings_window.pages.asr.InfoBar.success"):
+            self.assertTrue(h._save_asr_config())
+        self.assertEqual(h.updates[0]["asr_microphone"], "mic:usb")
+
+    def test_missing_microphone_retained_until_reconnected_or_explicitly_reset(self):
+        h = self.h
+        self.ready.return_value = True
+        h.data.update(asr_microphone="mic:usb")
+        h._load_asr_config()
+        h.page.show()
+        combo = h._asr_microphone_combo
+        self.assertEqual(combo.currentData(), "mic:usb")
+        self.assertFalse(h._asr_test_button.isEnabled())
+        h._asr_microphone_query.devices.emit([("mic:built-in", "Array")])
+        h._asr_microphone_query.finished.emit()
+        h._asr_device_query.devices.emit([])
+        h._asr_device_query.finished.emit()
+        self.assertFalse(h._asr_test_button.isEnabled())
+        self.assertEqual(h._asr_test_button.toolTip(), combo.currentText())
+        self.assertTrue(h._save_asr_config(show_info=False))
+        h._cfg.set.assert_any_call("asr_microphone", "mic:usb")
+        h._asr_microphone_refresh_button.click()
+        h._asr_microphone_query.devices.emit([("mic:usb", "Headset")])
+        h._asr_microphone_query.finished.emit()
+        self.assertEqual(combo.currentText(), "Headset")
+        self.assertTrue(h._asr_test_button.isEnabled())
+        h._asr_microphone_refresh_button.click()
+        h._asr_microphone_query.error.emit("enumeration failed")
+        h._asr_microphone_query.finished.emit()
+        self.assertEqual(combo.notice.toolTip(), "enumeration failed")
+        self.assertEqual(combo.currentData(), "mic:usb")
+        self.assertFalse(h._asr_test_button.isEnabled())
+        combo.setCurrentIndex(combo.findData("default"))
+        self.assertTrue(h._asr_test_button.isEnabled())
+        self.assertEqual(h._current_asr_config()["asr_microphone"], "default")
+
+    def test_microphone_labels_remain_selectable_even_when_they_match_the_default(self):
+        combo = self.h._asr_microphone_combo
+        name = combo.currentText()
+        combo.update_devices([("mic:first", name), ("mic:second", f" {name}")])
+        for i, key in enumerate(("default", "mic:first", "mic:second")):
+            item = combo.findText(combo.itemText(i).lstrip())
+            self.assertEqual(combo.itemData(item), key)
+
+    def test_shutdown_cancels_both_device_queries(self):
         h = self.h
         h.page.show()
         query = h._asr_device_query
+        mic_query = h._asr_microphone_query
         self.assertFalse(h._cleanup_workers())
         query.cancel.assert_called_once()
+        mic_query.cancel.assert_called_once()
         query.finished.emit()
+        mic_query.finished.emit()
         self.assertIsNone(h._asr_device_query)
+        self.assertIsNone(h._asr_microphone_query)
 
     def test_device_reflects_chat_and_the_current_test(self):
         h = self.h

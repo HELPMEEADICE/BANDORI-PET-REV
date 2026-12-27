@@ -60,13 +60,109 @@ def _switch_row(card, layout, title, hint=None):
     return switch
 
 
+class _DeviceCombo(OpaqueDropDownComboBox):
+    """A preferred device can be temporarily disconnected or still being queried."""
+
+    availabilityChanged = Signal()
+
+    def __init__(self, parent, key, builtins, query_type):
+        super().__init__(parent)
+        self._key = key
+        self._builtins = builtins
+        self._query_type = query_type
+        self._devices = None
+        self.query = None
+        self.missing = False
+        self.setAccessibleName(_tr(key))
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.setFixedHeight(34)
+        self.setMaxVisibleItems(6)
+        self.currentIndexChanged.connect(self._selection_changed)
+
+        self.refresh_button = PushButton(FluentIcon.SYNC, _tr("SettingsWindow.asr_device_refresh"), parent)
+        self.refresh_button.setAccessibleName(f"{self.refresh_button.text()} {_tr(key)}")
+        self.refresh_button.clicked.connect(self.refresh)
+        self.notice = _caption("", parent)
+        self.notice.hide()
+
+    def add_to(self, layout):
+        row = QHBoxLayout()
+        row.setSpacing(12)
+        row.addWidget(BodyLabel(self.accessibleName(), self.parentWidget()))
+        row.addWidget(self, 1)
+        row.addWidget(self.refresh_button)
+        layout.addLayout(row)
+        layout.addWidget(self.notice)
+
+    def refresh(self):
+        if self.query is not None:
+            return
+        self.notice.hide()
+        self.refresh_button.setEnabled(False)
+        self.refresh_button.setText(_tr("SettingsWindow.asr_device_searching"))
+        self.query = self._query_type(self)
+        self.query.devices.connect(self.update_devices)
+        self.query.error.connect(self._failed)
+        self.query.finished.connect(self._finished)
+        self.query.start()
+
+    def update_devices(self, devices):
+        self._devices = dict(devices)
+        # A user can change the selection while the native query is running.
+        self.load(self.currentData())
+        self.notice.setText(_tr(f"{self._key}_none"))
+        self.notice.setToolTip("")
+        self.notice.setVisible(not devices)
+
+    def _failed(self, message):
+        self.update_devices([])
+        self.notice.setText(_tr(f"{self._key}_failed"))
+        self.notice.setToolTip(message)
+
+    def _finished(self):
+        self.query.deleteLater()
+        self.query = None
+        self.refresh_button.setText(_tr("SettingsWindow.asr_device_refresh"))
+        self.refresh_button.setEnabled(True)
+
+    def load(self, selected):
+        if not isinstance(selected, str) or not selected:
+            selected = next(iter(self._builtins))
+        with QSignalBlocker(self):
+            self._closeComboMenu()
+            self.clear()
+            for key, name in self._builtins.items():
+                self.addItem(name, userData=key)
+            for key, name in (self._devices or {}).items():
+                # The Fluent menu resolves a click by its left-trimmed text.
+                # A device can even be named like the localized default option.
+                label = name.strip()
+                suffix = 1
+                while self.findText(label) >= 0:
+                    suffix += 1
+                    label = f"{name.strip()} ({suffix})"
+                self.addItem(label, userData=key)
+            if self.findData(selected) < 0:
+                # Preserve this exact ID on Save or Apply. Never switch inputs implicitly.
+                label = _tr("SettingsWindow.asr_device_searching" if self._devices is None
+                            else f"{self._key}_unavailable")
+                self.addItem(label, userData=selected)
+                self.setItemEnabled(self.count() - 1, False)
+            self.setCurrentIndex(self.findData(selected))
+        self._selection_changed()
+
+    def _selection_changed(self):
+        selected = self.currentData()
+        self.missing = selected not in self._builtins and selected not in (self._devices or {})
+        self.setToolTip(selected if self.missing else self.currentText())
+        self.availabilityChanged.emit()
+
+
 class ASRPageMixin:
     def _build_asr_page(self):
         page = self._make_theme_widget(_ASRPage())
         self._asr_download_worker = None
         self._asr_test_session = None
-        self._asr_device_query = None
-        self._asr_gpus = None
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
@@ -77,7 +173,6 @@ class ASRPageMixin:
         save.clicked.connect(lambda: self._save_asr_config())
         header.addWidget(save)
         layout.addLayout(header)
-        layout.addWidget(_wrap_label(BodyLabel(_tr("SettingsWindow.asr_subtitle"), page)))
 
         model, content = _card(page, layout)
         content.setSpacing(8)
@@ -87,6 +182,7 @@ class ASRPageMixin:
         details.addWidget(StrongBodyLabel("SenseVoice Small  ·  FP32", model))
         self._asr_model_status = _caption("", model)
         details.addWidget(self._asr_model_status)
+        details.addWidget(_caption(_tr("SettingsWindow.asr_subtitle"), model))
         row.addLayout(details, 1)
         row.addWidget(HyperlinkLabel(
             QUrl("https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE"),
@@ -96,24 +192,14 @@ class ASRPageMixin:
         self._asr_download_button.clicked.connect(self._toggle_asr_download)
         row.addWidget(self._asr_download_button)
         content.addLayout(row)
-        select = QHBoxLayout()
-        select.setSpacing(12)
-        device_title = _tr("SettingsWindow.asr_device")
-        select.addWidget(BodyLabel(device_title, model))
-        self._asr_device_combo = OpaqueDropDownComboBox(model)
-        self._asr_device_combo.setAccessibleName(device_title)
-        self._asr_device_combo.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        self._asr_device_combo.setFixedHeight(34)
-        self._asr_device_combo.setMaxVisibleItems(6)
-        self._asr_device_combo.currentIndexChanged.connect(self._asr_device_changed)
-        select.addWidget(self._asr_device_combo, 1)
-        self._asr_refresh_button = PushButton(FluentIcon.SYNC, _tr("SettingsWindow.asr_device_refresh"), model)
-        self._asr_refresh_button.clicked.connect(self._query_asr_devices)
-        select.addWidget(self._asr_refresh_button)
-        content.addLayout(select)
-        self._asr_device_notice = _caption("", model)
-        self._asr_device_notice.hide()
-        content.addWidget(self._asr_device_notice)
+        self._asr_device_combo = _DeviceCombo(
+            model, "SettingsWindow.asr_device",
+            {"auto": _tr("SettingsWindow.asr_device_auto"), "cpu": "CPU"},
+            asr_manager.ASRDeviceQuery,
+        )
+        self._asr_device_combo.add_to(content)
+        self._asr_refresh_button = self._asr_device_combo.refresh_button
+        self._asr_device_notice = self._asr_device_combo.notice
         device = QHBoxLayout()
         device.setSpacing(12)
         self._asr_device_label = BodyLabel(model)
@@ -133,6 +219,13 @@ class ASRPageMixin:
 
         settings, content = _card(page, layout)
         self._asr_enabled = _switch_row(settings, content, _tr("SettingsWindow.asr_enabled"))
+        self._asr_microphone_combo = _DeviceCombo(
+            settings, "SettingsWindow.asr_microphone",
+            {"default": _tr("SettingsWindow.asr_microphone_default")},
+            asr_manager.ASRMicrophoneQuery,
+        )
+        self._asr_microphone_combo.add_to(content)
+        self._asr_microphone_refresh_button = self._asr_microphone_combo.refresh_button
         self._asr_language = OpaqueDropDownComboBox(settings)
         for code, key in (
             ("auto", "auto"), ("zh", "chinese"), ("en", "english"),
@@ -189,7 +282,7 @@ class ASRPageMixin:
         self._asr_test_result.setAccessibleName(_tr("SettingsWindow.asr_test_title"))
         self._asr_test_result.setReadOnly(True)
         self._asr_test_result.setPlaceholderText(_tr("SettingsWindow.asr_test_placeholder"))
-        self._asr_test_result.setFixedHeight(86)
+        self._asr_test_result.setFixedHeight(72)
         content.addWidget(self._asr_test_result)
         layout.addStretch()
 
@@ -199,7 +292,9 @@ class ASRPageMixin:
         self._refresh_asr_device()
         page.shown.connect(self._refresh_asr_model)
         page.shown.connect(self._refresh_asr_device)
-        page.shown.connect(self._query_asr_devices)
+        for combo in (self._asr_device_combo, self._asr_microphone_combo):
+            combo.availabilityChanged.connect(self._refresh_asr_model)
+            page.shown.connect(combo.refresh)
         page.hidden.connect(self._cancel_asr_test)
         return page
 
@@ -231,13 +326,15 @@ class ASRPageMixin:
             # Legacy automatic detection used an empty string.
             combo.setCurrentIndex(max(0, combo.findData(cfg.get(key))))
         self._asr_max_record_seconds.setValue(clamp_int(cfg.get("asr_max_record_seconds"), 3, 300, 60))
-        selected = cfg.get("asr_device")
-        self._set_asr_device_choices(selected if isinstance(selected, str) and selected else "auto")
+        self._asr_device_combo.load(cfg.get("asr_device"))
+        self._asr_microphone_combo.load(cfg.get("asr_microphone"))
+        self._refresh_asr_model()
 
     def _current_asr_config(self):
         return {
             "asr_enabled": self._asr_enabled.isChecked(),
             "asr_device": self._asr_device_combo.currentData(),
+            "asr_microphone": self._asr_microphone_combo.currentData(),
             "asr_language": self._asr_language.currentData(),
             "asr_insert_mode": self._asr_insert_mode.currentData(),
             "asr_streaming": self._asr_streaming.isChecked(),
@@ -282,65 +379,18 @@ class ASRPageMixin:
         self._asr_download_button.setText(label)
         self._asr_download_button.setIcon(FluentIcon.SYNC if ready else FluentIcon.DOWNLOAD)
         self._asr_download_button.setEnabled(True)
-        unavailable = self._asr_device_combo.currentText() if self._asr_device_missing else ""
-        self._asr_test_button.setEnabled(ready and not self._asr_device_missing)
-        self._asr_test_button.setToolTip(unavailable if ready else status)
+        missing = [combo.currentText() for combo in (self._asr_device_combo, self._asr_microphone_combo)
+                   if combo.missing]
+        self._asr_test_button.setEnabled(ready and not missing)
+        self._asr_test_button.setToolTip("\n".join(missing) if ready else status)
 
-    def _query_asr_devices(self):
-        if self._asr_device_query is not None:
-            return
-        self._asr_device_notice.hide()
-        self._asr_refresh_button.setEnabled(False)
-        self._asr_refresh_button.setText(_tr("SettingsWindow.asr_device_searching"))
-        query = self._asr_device_query = asr_manager.ASRDeviceQuery(self)
-        query.devices.connect(self._asr_devices_found)
-        query.error.connect(self._asr_devices_error)
-        query.finished.connect(self._asr_devices_finished)
-        query.start()
+    @property
+    def _asr_device_query(self):
+        return self._asr_device_combo.query
 
-    def _asr_devices_found(self, devices):
-        self._asr_gpus = dict(devices)
-        # Preserve edits made while the native process was enumerating GPUs.
-        self._set_asr_device_choices(self._asr_device_combo.currentData())
-        if not devices:
-            self._asr_device_notice.setText(_tr("SettingsWindow.asr_device_none"))
-            self._asr_device_notice.setToolTip("")
-            self._asr_device_notice.show()
-
-    def _asr_devices_error(self, message):
-        self._asr_devices_found([])
-        self._asr_device_notice.setText(_tr("SettingsWindow.asr_device_failed"))
-        self._asr_device_notice.setToolTip(message)
-
-    def _asr_devices_finished(self):
-        self._asr_device_query.deleteLater()
-        self._asr_device_query = None
-        self._asr_refresh_button.setText(_tr("SettingsWindow.asr_device_refresh"))
-        self._asr_refresh_button.setEnabled(True)
-
-    def _set_asr_device_choices(self, selected):
-        combo = self._asr_device_combo
-        with QSignalBlocker(combo):
-            combo._closeComboMenu()
-            combo.clear()
-            combo.addItem(_tr("SettingsWindow.asr_device_auto"), userData="auto")
-            combo.addItem("CPU", userData="cpu")
-            for key, name in (self._asr_gpus or {}).items():
-                combo.addItem(name, userData=key)
-            if combo.findData(selected) < 0:
-                # A disconnected GPU must not silently become an automatic choice on Apply.
-                label = _tr("SettingsWindow.asr_device_searching" if self._asr_gpus is None
-                            else "SettingsWindow.asr_device_unavailable")
-                combo.addItem(label, userData=selected)
-                combo.setItemEnabled(combo.count() - 1, False)
-            combo.setCurrentIndex(combo.findData(selected))
-        self._asr_device_changed()
-
-    def _asr_device_changed(self):
-        selected = self._asr_device_combo.currentData()
-        self._asr_device_missing = selected not in ("auto", "cpu") and selected not in (self._asr_gpus or {})
-        self._asr_device_combo.setToolTip(selected if self._asr_device_missing else self._asr_device_combo.currentText())
-        self._refresh_asr_model()
+    @property
+    def _asr_microphone_query(self):
+        return self._asr_microphone_combo.query
 
     def _refresh_asr_device(self):
         if self._asr_test_session is None:
@@ -414,6 +464,7 @@ class ASRPageMixin:
             self._asr_streaming.isChecked(),
             self._asr_max_record_seconds.value(),
             self._asr_device_combo.currentData(),
+            self._asr_microphone_combo.currentData(),
         )
 
     def _asr_test_recording(self):
