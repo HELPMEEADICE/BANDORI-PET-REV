@@ -6,11 +6,14 @@ use crate::{
     realtime::{self, Qwen, Source},
     CancelToken, ChatService, Result, SpeechInput,
 };
+#[cfg(unix)]
 use libloading::Library;
 use pet_audio::{DevicePlayback, PlaybackPacket, SndFileApi};
 use serde_json::{json, Value};
+#[cfg(unix)]
+use std::path::PathBuf;
 use std::{
-    path::{Path, PathBuf},
+    path::Path,
     sync::{
         mpsc::{self, Receiver, Sender},
         OnceLock,
@@ -112,25 +115,10 @@ fn library(assets: &Path, device: bool) -> Result<(Library, PathBuf)> {
     Err(format!("找不到音频运行库 {}", names[0]))
 }
 
-pub(crate) fn portaudio(assets: &Path) -> Result<&'static Path> {
-    // Keep PortAudio initialized across devices and serialize the first startup.
-    static PA: OnceLock<Result<(Library, PathBuf)>> = OnceLock::new();
-    PA.get_or_init(|| {
-        let (lib, path) = library(assets, true)?;
-        // SAFETY: Pa_Initialize takes no arguments and returns a PaError.
-        // The library handle stays alive for the remainder of this process.
-        let status = unsafe {
-            lib.get::<unsafe extern "C" fn() -> i32>(b"Pa_Initialize\0")
-                .map_err(|e| e.to_string())?()
-        };
-        if status != 0 {
-            return Err(format!("初始化录音与播放设备失败：{status}"));
-        }
-        Ok((lib, path))
-    })
-    .as_ref()
-    .map(|(_, p)| p.as_path())
-    .map_err(Clone::clone)
+pub(crate) fn portaudio(assets: &Path) -> Result<pet_audio::AudioSession> {
+    let (lib, path) = library(assets, true)?;
+    // SAFETY: library() selects the trusted PortAudio binary for this platform.
+    unsafe { pet_audio::AudioSession::initialize(lib, path) }
 }
 
 fn decode(assets: &Path, data: &[u8]) -> Result<PlaybackPacket> {
@@ -293,6 +281,8 @@ impl ChatService {
     ) -> Result<()> {
         // Keep device work and lip-sync sampling on the worker thread. The
         // interval also advances while HTTP/WS waits for the next packet.
+        // Drop the player before releasing the audio session, including on cancellation.
+        let device = std::cell::OnceCell::new();
         let player = std::cell::RefCell::new(DevicePlayback::default());
         let set_playing = playback_notifier(tx);
         let mut ticks = tokio::time::interval(Duration::from_millis(33));
@@ -330,9 +320,12 @@ impl ChatService {
                 lip_text = text.to_owned();
                 Some((delta, language, append))
             };
-            let device = portaudio(assets)?;
-            // SAFETY: PortAudio remains initialized until the process exits.
-            if unsafe { player.enqueue(packet, lip_sync, Some(device))? } {
+            let audio = device
+                .get_or_init(|| portaudio(assets))
+                .as_ref()
+                .map_err(Clone::clone)?;
+            // SAFETY: The session owns a PortAudio reference until after player drops.
+            if unsafe { player.enqueue(packet, lip_sync, Some(audio.path()))? } {
                 set_playing(true);
             }
             Ok(())

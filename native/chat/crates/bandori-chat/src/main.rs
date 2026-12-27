@@ -50,6 +50,10 @@ fn run() -> Result {
         println!("{}", chat_services::asr_devices()?);
         return Ok(());
     }
+    if args.extra == ["--asr-microphones"] && args.stdio {
+        println!("{}", chat_services::asr_microphones(&args.base_dir)?);
+        return Ok(());
+    }
     if args.extra == ["--asr-test"] && args.stdio {
         // Settings uses a dedicated, one-shot pair of anonymous pipes. Never
         // open a conversation, the single-instance lock or the chat database.

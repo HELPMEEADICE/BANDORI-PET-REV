@@ -44,6 +44,22 @@ def test_asr_device_inventory_works_without_config_or_weights(tmp_path):
     assert not list(tmp_path.iterdir())
 
 
+def test_asr_microphone_inventory_without_config_or_weights(tmp_path):
+    from bandori_core.native_chat import child_environment
+
+    audio = child_environment()
+    if os.name == "nt" and not audio.contains("BANDORI_CHAT_PORTAUDIO_DLL"):
+        pytest.skip("No source PortAudio wheel installed")
+    cli = [str(Path(EXE).resolve()), "--asr-microphones", "--stdio", "--assets-root", str(tmp_path)]
+    result = subprocess.run(cli, cwd=tmp_path, env={key: audio.value(key) for key in audio.keys()},
+                            stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=TIMEOUT)
+    devices = json.loads(result.stdout)["devices"]
+    assert isinstance(devices, list)
+    assert all(item["id"].startswith("mic:") and item["name"] for item in devices)
+    assert len({item["id"] for item in devices}) == len(devices)
+    assert not list(tmp_path.iterdir())
+
+
 def test_asr_test_mode_needs_no_chat_or_network_and_creates_no_history(tmp_path):
     # A missing model must fail before microphone access, without touching
     # the normal chat process, credentials, database, or conversation.

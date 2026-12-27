@@ -442,6 +442,7 @@ DEFAULTS = {
     "tts_use_reference_text": False,
     "asr_enabled": False,
     "asr_device": "auto",
+    "asr_microphone": "default",
     "asr_language": "auto",
     "asr_streaming": True,
     "asr_auto_send": False,

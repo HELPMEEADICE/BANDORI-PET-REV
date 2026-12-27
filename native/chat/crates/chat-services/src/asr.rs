@@ -25,6 +25,7 @@ struct Options {
     model: PathBuf,
     language: Language,
     selection: String,
+    microphone: String,
     streaming: bool,
     seconds: f64,
 }
@@ -48,6 +49,11 @@ impl Options {
                 .filter(|s| !s.is_empty())
                 .unwrap_or("auto")
                 .into(),
+            microphone: cfg["asr_microphone"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("default")
+                .into(),
             streaming: cfg["asr_streaming"].as_bool().unwrap_or(true),
             seconds: cfg["asr_max_record_seconds"]
                 .as_f64()
@@ -69,6 +75,16 @@ impl ChatService {
             Ok(Options::new(&svc.inner.assets, root, &cfg))
         })
     }
+}
+
+/// Enumerate input endpoints without opening a stream or loading a model.
+pub fn asr_microphones(assets: &Path) -> Result<Value> {
+    let microphones = portaudio(assets)?.microphones()?;
+    let devices: Vec<_> = microphones
+        .into_iter()
+        .map(|mic| serde_json::json!({"id":mic.id,"name":mic.name}))
+        .collect();
+    Ok(serde_json::json!({"devices":devices}))
 }
 
 /// Settings can try unsaved recognition options without enabling chat input.
@@ -274,17 +290,16 @@ fn capture(
     if cancel.is_cancelled() || cancel.stop_recording.load(Ordering::Acquire) {
         return Ok(String::new());
     }
-    let library = portaudio(&opts.assets)?;
     // Bounded by the 300 s recording limit (19.2 MB of PCM at most).
     let (pcm, chunks) = mpsc::channel();
     let halt = AtomicBool::new(false);
     thread::scope(|scope| {
         let recording = scope.spawn(|| {
             let mut started = false;
-            // SAFETY: portaudio() retains the initialized library for the process lifetime.
-            let result = unsafe {
-                pet_audio::stream_microphone(
-                    library,
+            // Resolve the microphone per recording, independently of the model cache.
+            let result = portaudio(&opts.assets).and_then(|audio| {
+                audio.stream_microphone(
+                    &opts.microphone,
                     opts.seconds,
                     |delay| {
                         if !started && !delay.is_zero() {
@@ -300,7 +315,7 @@ fn capture(
                     },
                     |chunk| pcm.send(chunk).map_err(|_| "录音已结束".to_owned()),
                 )
-            };
+            });
             if result.is_ok() && !cancel.is_cancelled() {
                 let _ = tx.send(VoiceEvent::Transcribing);
             }
@@ -394,6 +409,7 @@ mod tests {
             let opts = Options::new(root, root, &json!({"asr_language": name}));
             assert_eq!(opts.language, expected);
             assert_eq!(opts.selection, "auto");
+            assert_eq!(opts.microphone, "default");
             assert!(opts.streaming);
             assert_eq!(opts.seconds, 60.);
         }
