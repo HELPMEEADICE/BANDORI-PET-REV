@@ -7,8 +7,8 @@ from PySide6.QtWidgets import (
 )
 
 from settings_window.constants import (
-    BodyLabel, ComboBox, FluentIcon, Slider, StrongBodyLabel, SwitchButton, TitleLabel,
-    _tr, accent_color, isDarkTheme,
+    BodyLabel, ComboBox, FluentIcon, LineEdit, Slider, SpinBox, StrongBodyLabel, SwitchButton, TitleLabel,
+    _tr, isDarkTheme,
 )
 from settings_window.widgets import OpaqueDropDownComboBox, connect_theme_changed_weak
 from qfluentwidgets import IconWidget
@@ -85,8 +85,18 @@ class _Expander(QAbstractButton):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover)
+        self._keyboard_focus = False
+
+    def focusInEvent(self, event):
+        self._keyboard_focus = event.reason() != Qt.FocusReason.MouseFocusReason
+        super().focusInEvent(event)
+
+    def mousePressEvent(self, event):
+        self._keyboard_focus = False
+        super().mousePressEvent(event)
 
     def keyPressEvent(self, event):
+        self._keyboard_focus = True
         if event.key() in (Qt.Key.Key_Enter, Qt.Key.Key_Return):
             self.click()
             event.accept()
@@ -94,11 +104,13 @@ class _Expander(QAbstractButton):
             super().keyPressEvent(event)
 
     def paintEvent(self, event):
-        if not self.hasFocus() and not self.underMouse():
+        focus = self.hasFocus() and self._keyboard_focus
+        if not focus and not self.underMouse():
             return
         with QPainter(self) as painter:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            painter.setPen(QPen(QColor(accent_color(isDarkTheme())), 2) if self.hasFocus() else Qt.PenStyle.NoPen)
+            ink = QColor("#e4e4e4" if isDarkTheme() else "#303030")
+            painter.setPen(QPen(ink, 2) if focus else Qt.PenStyle.NoPen)
             if self.underMouse():
                 painter.setBrush(QColor(255, 255, 255, 12) if isDarkTheme() else QColor(0, 0, 0, 9))
             painter.drawRoundedRect(QRectF(self.rect()).adjusted(2, 2, -2, -2), 6, 6)
@@ -108,6 +120,8 @@ def _label_control(control, title, hint):
     control.setAccessibleName(title)
     if hint:
         control.setAccessibleDescription(hint)
+    if isinstance(control, (LineEdit, SpinBox)):
+        control.setCustomFocusedBorderColor("#54595f", "#c2c6cb")
     if isinstance(control, SwitchButton):
         control.setOnText(_tr("ChatCommand.state_on"))
         control.setOffText(_tr("ChatCommand.state_off"))

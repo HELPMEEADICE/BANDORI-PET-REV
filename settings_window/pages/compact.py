@@ -210,9 +210,8 @@ class CompactPageMixin:
 
     def _style_compact_controls(self):
         dark = isDarkTheme()
-        accent = accent_color(dark)
         idle = "#64646a" if dark else "#c6c6c9"
-        focus = "#ffffff" if dark else "#171717"
+        hover = "#a5a5aa" if dark else "#76767a"
         for btn in self._compact_bg_color_btns + self._compact_text_color_btns:
             color = QColor(btn.property("compact_color"))
             ink = "#000000" if _luminance(color) > 0.179 else "#ffffff"
@@ -226,8 +225,8 @@ class CompactPageMixin:
                     font-weight: 700;
                     padding: 0;
                 }}
-                QPushButton:checked, QPushButton:hover {{ border: 2px solid {accent}; }}
-                QPushButton:focus {{ border: 2px solid {focus}; }}
+                QPushButton:hover {{ border: 2px solid {hover}; }}
+                QPushButton:focus {{ border: 2px solid {ink}; }}
             """)
 
     def _build_compact_integrations(self, layout):

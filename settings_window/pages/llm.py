@@ -475,8 +475,8 @@ class LLMPageMixin:
         input_bg = "#282828" if dark else "#ffffff"
         input_border = "#505050" if dark else "#d0d0d0"
         text_color = "#e8e8e8" if dark else "#000000"
-        style = f"""
-            QLineEdit {{
+        base_style = f"""
+            QLineEdit, QTextEdit {{
                 background: {input_bg};
                 color: {text_color};
                 border: 1px solid {input_border};
@@ -484,22 +484,13 @@ class LLMPageMixin:
                 padding: 4px 10px;
                 font-size: 13px;
             }}
-            QLineEdit:focus {{
-                border-color: {BANDORI_PRIMARY_DARK if dark else BANDORI_PRIMARY};
-            }}
             QTextEdit {{
-                background: {input_bg};
-                color: {text_color};
-                border: 1px solid {input_border};
-                border-radius: 6px;
                 padding: 6px 10px;
-                font-size: 13px;
-            }}
-            QTextEdit:focus {{
-                border-color: {BANDORI_PRIMARY_DARK if dark else BANDORI_PRIMARY};
             }}
             {_fluent_scrollbar_qss(dark=dark)}
         """
+        focus = "#c2c6cb" if dark else "#54595f"
+        style = base_style + f"QLineEdit:focus, QTextEdit:focus {{ border-color: {focus}; }}"
         self._llm_api_url.setStyleSheet(style)
         self._llm_api_key.setStyleSheet(style)
         self._llm_model_id.setStyleSheet(style)
@@ -521,11 +512,13 @@ class LLMPageMixin:
                     color: {text_color};
                 }}
                 QPushButton:hover, QPushButton:focus {{
-                    background: {BANDORI_PRIMARY_SOFT_DARK_HOVER if dark else BANDORI_PRIMARY_SOFT_HOVER};
+                    background: {"#414141" if dark else "#ebebeb"};
                 }}
             """)
-        self._user_name.setStyleSheet(style)
-        self._pov_custom_prompt.setStyleSheet(style)
+        pov_focus = BANDORI_PRIMARY_DARK if dark else BANDORI_PRIMARY
+        pov_style = base_style + f"QLineEdit:focus, QTextEdit:focus {{ border-color: {pov_focus}; }}"
+        self._user_name.setStyleSheet(pov_style)
+        self._pov_custom_prompt.setStyleSheet(pov_style)
         self._style_avatar_buttons()
         self._update_user_avatar_preview()
 
