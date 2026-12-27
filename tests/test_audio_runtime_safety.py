@@ -90,6 +90,48 @@ class AudioRuntimeSafetyTest(unittest.TestCase):
         self.assertTrue(player.is_idle())
         self.assertFalse(player._level_timer.isActive())
 
+    def test_reminder_lip_binding_owns_its_clock_and_releases_each_session(self):
+        from bandori_core._pet_audio import NativeOutput
+        from bandori_core._pet_ipc import NativeQueue
+
+        player = NativeOutput()
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "reminder.shm"
+            for character in ("", "bad\tname", "bad\nname", "bad\rname"):
+                with self.assertRaises(ValueError):
+                    player.bind_lips(path, "oneshot-test", character)
+            for _ in range(10):
+                queue = NativeQueue.create(path, 8, 512)
+                player.bind_lips(path, "oneshot-test", "香澄")
+                with self.assertRaisesRegex(RuntimeError, "clocked in Rust"):
+                    player.tick()
+                player.finish_input()
+                player.reset()
+                self.assertEqual([], queue.read_available())
+                queue.close()
+                self.assertFalse(path.exists())
+            self.assertEqual((0, 0, 0, False), player.tick())
+
+    def test_reminder_device_failure_does_not_leave_a_timer_or_lip_worker(self):
+        from bandori_core._pet_ipc import NativeQueue
+
+        player = TTSPlayer()
+        errors = []
+        player.error.connect(errors.append)
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "reminder.shm"
+            queue = NativeQueue.create(path, 8, 512)
+            with (patch("sounddevice._libname", str(Path(temp) / "missing-portaudio")),
+                  patch("bandori_core.mapped_memory.queue_file_path", return_value=path)):
+                player.enqueue(b"\x00\x01", QWEN_PCM_MEDIA_TYPE, character="香澄")
+            self.assertEqual(1, len(errors))
+            self.assertTrue(errors[0].startswith("TTS playback failed:"))
+            self.assertTrue(player.is_idle())
+            self.assertFalse(player._level_timer.isActive())
+            self.assertEqual([], queue.read_available())
+            queue.close()
+            self.assertFalse(path.exists())
+
     def test_tts_qt_signals_follow_native_lip_sync_and_completion(self):
         player = TTSPlayer()
         poses = []

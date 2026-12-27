@@ -2,9 +2,6 @@ import json
 import logging
 import re
 
-from bandori_core.action_bus import publish_lip_sync
-
-
 _ACTION_TAG_RE = re.compile(r"\[(?:DONE|[A-Za-z0-9_.\-]+)\]")
 _PARTIAL_ACTION_TAG_RE = re.compile(r"\[[A-Za-z0-9_.\-]*$")
 _SOURCE_KEYS = ("web_search_sources", "search_sources", "sources")
@@ -70,7 +67,7 @@ class SingleShotTTSCallbacksMixin:
         if generation != self._tts_generation or self.sender() is not self._tts_worker:
             return
         if self._tts_worker is not None and self._tts_player is not None:
-            self._tts_player.enqueue(audio, media_type, lip_sync)
+            self._tts_player.enqueue(audio, media_type, lip_sync, character=self._tts_playing_character)
 
     def _on_tts_error(self, error_msg: str):
         logging.getLogger(type(self).__module__).warning("TTS error: %s", error_msg)
@@ -78,15 +75,7 @@ class SingleShotTTSCallbacksMixin:
     def _on_tts_worker_finished(self):
         if self.sender() is self._tts_worker:
             self._tts_worker = None
-            if self._tts_player is not None and self._tts_player.is_idle():
-                self._on_tts_playback_finished()
-
-    def _on_tts_mouth_pose_changed(self, level: float, form: float):
-        if self._tts_playing_character:
-            publish_lip_sync(self._tts_playing_character, level, form)
-
-    def _on_tts_playback_finished(self):
-        if self._tts_playing_character:
-            publish_lip_sync(self._tts_playing_character, 0.0)
-        if self._tts_worker is None:
+            # NativeOutput owns the target through the last rendered sample.
+            if self._tts_player is not None:
+                self._tts_player.finish_input()
             self._tts_playing_character = ""

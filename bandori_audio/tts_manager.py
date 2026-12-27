@@ -732,6 +732,7 @@ class TTSPlayer(QObject):
             raise TTSPlaybackUnavailable("Rust TTS playback is required. Run: python tools/build_audio.py") from exc
         self._playback = NativeOutput()
         self._prepare_playback = prepare_playback
+        self._lip_target = ""
         self._level_timer = QTimer(self)
         self._level_timer.setInterval(33)
         self._level_timer.timeout.connect(self._emit_level)
@@ -739,10 +740,18 @@ class TTSPlayer(QObject):
     def stop(self):
         self._playback.reset()
         self._level_timer.stop()
+        if self._lip_target:
+            self._lip_target = ""
+            return
         self.level_changed.emit(0.0)
         self.mouth_pose_changed.emit(0.0, 0.0)
 
-    def enqueue(self, audio: bytes, media_type: str = "wav", lip_sync: tuple[str, str, bool] | None = None):
+    def finish_input(self):
+        if self._lip_target:
+            self._playback.finish_input()
+
+    def enqueue(self, audio: bytes, media_type: str = "wav", lip_sync: tuple[str, str, bool] | None = None,
+                *, character: str = ""):
         if not audio:
             return
         try:
@@ -755,14 +764,25 @@ class TTSPlayer(QObject):
             return
 
         layout = self._playback.layout()
-        if layout is not None and layout != packet.layout:
+        changed_target = self._lip_target != character and (self._lip_target or self._level_timer.isActive())
+        if changed_target or (layout is not None and layout != packet.layout):
             self.stop()
         try:
+            if character and self._lip_target != character:
+                from bandori_core.ipc_bus import ipc_inbound_queue_key
+                from bandori_core.mapped_memory import queue_file_path
+                from bandori_core.shared_memory_ipc import make_peer_id
+                self._playback.bind_lips(queue_file_path(ipc_inbound_queue_key()), make_peer_id("oneshot"), character)
+                self._lip_target = character
             queued = self._playback.enqueue(packet, lip_sync)
         except Exception as exc:
+            if self._lip_target:
+                self.stop()
             self.error.emit(f"TTS playback failed: {exc}")
             return
-        if queued and not self._level_timer.isActive():
+        # Preview players retain their public Qt meter and completion signals.
+        # Bound reminder players advance and reset their own mouth in Rust.
+        if queued and not self._lip_target and not self._level_timer.isActive():
             self._level_timer.start()
 
     def is_idle(self) -> bool:

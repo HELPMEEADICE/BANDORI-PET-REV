@@ -8,7 +8,6 @@ from PySide6.QtCore import QObject, QTimer
 
 _log = logging.getLogger(__name__)
 
-from bandori_core.action_bus import publish_lip_sync
 from bandori_core.app_info import APP_NAME
 from bandori_chat.chat_config_snapshots import memory_extraction_api_config, tts_config_snapshot
 from bandori_core.database_manager import DatabaseManager
@@ -76,8 +75,6 @@ class ReminderScheduler(ScreenRoundMixin, SingleShotTTSCallbacksMixin, QObject):
             self._tts_player = None
             _log.warning("Reminder voice playback disabled. %s", exc)
         else:
-            self._tts_player.mouth_pose_changed.connect(self._on_tts_mouth_pose_changed)
-            self._tts_player.playback_finished.connect(self._on_tts_playback_finished)
             self._tts_player.error.connect(self._on_tts_error)
         self._pending_contexts: list[dict] = []
         self._active_generations: dict[NonStreamWorker, tuple[dict, QTimer]] = {}
@@ -681,8 +678,6 @@ class ReminderScheduler(ScreenRoundMixin, SingleShotTTSCallbacksMixin, QObject):
             self._park_cancelled_tts_worker(worker)
         if self._tts_player is not None:
             self._tts_player.stop()
-        if self._tts_playing_character:
-            publish_lip_sync(self._tts_playing_character, 0.0)
         self._tts_playing_character = ""
 
     def _speak_tts_text(self, text: str, character: str):

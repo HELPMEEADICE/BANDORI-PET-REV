@@ -1,6 +1,9 @@
+mod lip;
+
+use lip::{LipClock, Output};
 use pet_audio::{
-    frame_bytes, record_microphone, DecodedAudio, DevicePlayback, Playback, PlaybackPacket,
-    SampleFormat, SndFileApi,
+    frame_bytes, record_microphone, DecodedAudio, Playback, PlaybackPacket, SampleFormat,
+    SndFileApi,
 };
 use pyo3::{
     exceptions::{PyRuntimeError, PyValueError},
@@ -10,7 +13,7 @@ use pyo3::{
 };
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 
 fn portaudio_path(py: Python<'_>) -> PyResult<PathBuf> {
     // Use the initialized library and platform-specific DLL selected by sounddevice.
@@ -117,7 +120,8 @@ fn decode_pcm16<'py>(py: Python<'py>, audio: &[u8]) -> PyResult<(Bound<'py, PyBy
 #[pyclass(module = "bandori_core._pet_audio")]
 #[derive(Default)]
 struct NativeOutput {
-    device: Mutex<DevicePlayback>,
+    output: Arc<Output>,
+    clock: Option<LipClock>,
 }
 
 #[pymethods]
@@ -127,6 +131,22 @@ impl NativeOutput {
         Self::default()
     }
 
+    fn bind_lips(
+        &mut self,
+        py: Python<'_>,
+        path: PathBuf,
+        sender: String,
+        character: String,
+    ) -> PyResult<()> {
+        if sender.is_empty() || character.is_empty() || character.contains(['\r', '\n', '\t']) {
+            return Err(PyValueError::new_err("Invalid TTS lip target"));
+        }
+        self.reset(py);
+        self.clock =
+            Some(py.detach(|| LipClock::start(Arc::clone(&self.output), path, sender, character))?);
+        Ok(())
+    }
+
     #[pyo3(signature = (packet, lip_sync=None))]
     fn enqueue(
         &mut self,
@@ -134,9 +154,8 @@ impl NativeOutput {
         mut packet: PyRefMut<'_, NativePacket>,
         lip_sync: Option<(&str, &str, bool)>,
     ) -> PyResult<bool> {
-        let device = self.device.get_mut().unwrap();
-        let library = device
-            .layout()
+        let library = self
+            .layout(py)
             .is_none()
             .then(|| portaudio_path(py))
             .transpose()?;
@@ -145,31 +164,48 @@ impl NativeOutput {
             .take()
             .ok_or_else(|| PyValueError::new_err("TTS packet already queued"))?;
         py.detach(move || {
+            let mut state = self.output.state.lock().unwrap();
             // SAFETY: sounddevice holds the initialized PortAudio library.
-            unsafe { device.enqueue(packet, lip_sync, library.as_deref()) }
+            let queued = unsafe { state.device.enqueue(packet, lip_sync, library.as_deref()) }?;
+            if queued && self.clock.is_some() {
+                self.output.queued(&mut state);
+            }
+            Ok::<_, String>(queued)
         })
         .map_err(PyRuntimeError::new_err)
     }
 
-    fn layout(&self) -> Option<(u32, usize)> {
-        self.device.lock().unwrap().layout()
+    fn layout(&self, py: Python<'_>) -> Option<(u32, usize)> {
+        py.detach(|| self.output.state.lock().unwrap().device.layout())
     }
 
     fn tick(&mut self, py: Python<'_>) -> PyResult<(f32, f32, f32, bool)> {
-        let device = self.device.get_mut().unwrap();
+        if self.clock.is_some() {
+            return Err(PyRuntimeError::new_err("Lip playback is clocked in Rust"));
+        }
         let (level, pose, finished) = py
-            .detach(move || device.tick())
+            .detach(|| self.output.state.lock().unwrap().device.tick())
             .map_err(PyRuntimeError::new_err)?;
         Ok((level, pose.open, pose.form, finished))
     }
 
-    fn is_idle(&self) -> bool {
-        self.device.lock().unwrap().is_idle()
+    fn is_idle(&self, py: Python<'_>) -> bool {
+        py.detach(|| self.output.state.lock().unwrap().device.is_idle())
+    }
+
+    fn finish_input(&self, py: Python<'_>) {
+        if self.clock.is_some() {
+            py.detach(|| self.output.finish_input());
+        }
     }
 
     fn reset(&mut self, py: Python<'_>) {
-        let device = self.device.get_mut().unwrap();
-        py.detach(move || device.reset());
+        py.detach(|| {
+            // Join after releasing the GIL. Drop the old target before any
+            // new stream can publish, including a switch to another role.
+            self.clock.take();
+            *self.output.state.lock().unwrap() = lip::State::default();
+        });
     }
 }
 
