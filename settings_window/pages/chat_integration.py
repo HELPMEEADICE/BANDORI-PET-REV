@@ -1,9 +1,50 @@
+import json
+import os
 import secrets
+import urllib.parse
 
-from bandori_core.process_utils import clamp_int
-from settings_window.constants import *
-from settings_window.widgets import *
-from settings_window.workers import *
+from PySide6.QtCore import QTimer, QUrl, Qt
+from PySide6.QtGui import QDesktopServices, QIntValidator, QKeySequence
+from PySide6.QtNetwork import QNetworkAccessManager, QNetworkProxy, QNetworkReply, QNetworkRequest
+from PySide6.QtWidgets import (
+    QApplication, QHBoxLayout, QMessageBox, QSizePolicy, QWidget,
+)
+from qfluentwidgets import (
+    FluentIcon, InfoBar, InfoBarPosition, LineEdit, PasswordLineEdit, PrimaryPushButton,
+    PushButton, SpinBox, SwitchButton, ToolButton, isDarkTheme,
+)
+
+from bandori_core.database_manager import DatabaseManager
+from bandori_core.process_utils import app_base_dir, clamp_int
+from settings_window.constants import _fluent_scrollbar_qss, _require_config_saved, _tr
+from settings_window.setting_cards import (
+    SettingsComboBox, SettingsGroup, SettingsNameComboBox, page_layout, setting_hint,
+)
+from settings_window.widgets import FluentContextLineEdit, JsonCodeEdit
+
+
+def _tool_button(parent, icon, text, callback):
+    button = ToolButton(icon, parent)
+    button.setFixedSize(36, 36)
+    button.setAccessibleName(text)
+    button.setToolTip(text)
+    button.clicked.connect(callback)
+    return button
+
+
+def _token_edit(parent, placeholder):
+    token = PasswordLineEdit(parent)
+    token.setContextMenuPolicy(Qt.ContextMenuPolicy.DefaultContextMenu)
+    token.setPlaceholderText(placeholder)
+    token.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+    token.setFixedHeight(36)
+    reveal = token.viewButton
+    reveal.setAccessibleName(_tr("SettingsWindow.ai_status_reveal_token"))
+    reveal.setToolTip(reveal.accessibleName())
+    reveal.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+    reveal.pressed.connect(lambda: token.setPasswordVisible(True))
+    reveal.released.connect(lambda: token.setPasswordVisible(False))
+    return token
 
 
 class ChatIntegrationPageMixin:
@@ -11,210 +52,217 @@ class ChatIntegrationPageMixin:
     def _build_chat_integration_page(self):
         page = self._make_theme_widget(QWidget())
         page.setObjectName("chatIntegrationPage")
-        page.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        page.setMinimumWidth(0)
-        page.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(16)
-
-        title = _wrap_label(TitleLabel(_tr("SettingsWindow.chat_integration_title", default="聊天接入"), page))
-        layout.addWidget(title)
-        subtitle = _wrap_label(SubtitleLabel(_tr(
-            "SettingsWindow.chat_integration_subtitle",
-            default="接收外部聊天软件或脚本推送的消息，写入本地上下文，并在桌宠悬浮窗显示未读摘要。",
-        ), page))
-        layout.addWidget(subtitle)
-
-        self._chat_integration_enabled = SwitchButton(page)
-        self._add_switch_row(
-            layout,
-            page,
-            _tr("SettingsWindow.chat_integration_enabled", default="启用本地聊天接入端口"),
-            self._chat_integration_enabled,
+        guide = PushButton(FluentIcon.INFO, _tr("SettingsWindow.chat_integration_open_guide"), page)
+        guide.setFixedHeight(36)
+        guide.clicked.connect(self._open_chat_integration_guide)
+        layout = page_layout(
+            page, _tr("SettingsWindow.chat_integration_title"), _tr("SettingsWindow.chat_integration_subtitle"),
+            accent="#14b8a6", name="ChatIntegration", header_action=guide,
         )
+        page.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        self._build_chat_receiver(layout)
+        self._build_chat_quick_setup(layout)
+        self._build_napcat_connection(layout)
+        self._build_chat_notifications(layout)
+        self._build_napcat_replies(layout)
+        self._build_napcat_records(layout)
 
-        self._chat_integration_overlay_enabled = SwitchButton(page)
-        self._add_switch_row(
-            layout,
-            page,
-            _tr("SettingsWindow.chat_integration_overlay_enabled", default="收到消息时显示悬浮窗摘要"),
-            self._chat_integration_overlay_enabled,
+        save = self._chat_integration_save_btn = PrimaryPushButton(
+            FluentIcon.SAVE, _tr("SettingsWindow.chat_integration_save"), page,
         )
-
-        self._chat_integration_include_context = SwitchButton(page)
-        self._add_switch_row(
-            layout,
-            page,
-            _tr("SettingsWindow.chat_integration_include_context", default="允许模型读取最近外部聊天上下文"),
-            self._chat_integration_include_context,
-        )
-
-        layout.addWidget(SubtitleLabel(_tr(
-            "SettingsWindow.chat_integration_quick_setup",
-            default="快速配置",
-        ), page))
-
-        endpoint_field = QWidget(page)
-        endpoint_field.setMinimumWidth(0)
-        endpoint_field.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        endpoint_layout = QVBoxLayout(endpoint_field)
-        endpoint_layout.setContentsMargins(0, 0, 0, 0)
-        endpoint_layout.setSpacing(5)
-        endpoint_layout.addWidget(_wrap_label(BodyLabel(_tr(
-            "SettingsWindow.chat_integration_endpoint",
-            default="接收地址",
-        ), endpoint_field)))
-        endpoint_row = QHBoxLayout()
-        endpoint_row.setContentsMargins(0, 0, 0, 0)
-        endpoint_row.setSpacing(8)
-        self._chat_integration_endpoint_input = FluentContextLineEdit(page)
-        self._chat_integration_endpoint_input.setReadOnly(True)
-        self._chat_integration_endpoint_input.setFixedHeight(36)
-        self._chat_integration_endpoint_input.setMinimumWidth(0)
-        self._chat_integration_endpoint_input.setSizePolicy(
-            QSizePolicy.Policy.Ignored,
-            self._chat_integration_endpoint_input.sizePolicy().verticalPolicy(),
-        )
-        copy_endpoint_btn = PushButton(FluentIcon.COPY, _tr(
-            "SettingsWindow.chat_integration_copy_endpoint",
-            default="复制地址",
-        ), page)
-        copy_endpoint_btn.setMinimumWidth(0)
-        copy_endpoint_btn.clicked.connect(self._copy_chat_integration_endpoint)
-        endpoint_row.addWidget(self._chat_integration_endpoint_input, 1)
-        endpoint_row.addWidget(copy_endpoint_btn)
-        endpoint_layout.addLayout(endpoint_row)
-        layout.addWidget(endpoint_field)
-
-        config_grid = QGridLayout()
-        config_grid.setContentsMargins(0, 0, 0, 0)
-        config_grid.setHorizontalSpacing(12)
-        config_grid.setVerticalSpacing(8)
-        config_grid.setColumnStretch(0, 1)
-        config_grid.setColumnStretch(1, 2)
-
-        port_field = QWidget(page)
-        port_field.setMinimumWidth(0)
-        port_field.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        port_layout = QVBoxLayout(port_field)
-        port_layout.setContentsMargins(0, 0, 0, 0)
-        port_layout.setSpacing(5)
-        port_layout.addWidget(_wrap_label(BodyLabel(
-            _tr("SettingsWindow.chat_integration_port_number", default="端口"),
-            port_field,
-        )))
-        self._chat_integration_port_input = LineEdit(page)
-        self._chat_integration_port_input.setFixedHeight(36)
-        self._chat_integration_port_input.setMinimumWidth(0)
-        self._chat_integration_port_input.setValidator(QIntValidator(1024, 65535, self))
-        self._chat_integration_port_input.setPlaceholderText("38473")
-        port_layout.addWidget(self._chat_integration_port_input)
-
-        token_field = QWidget(page)
-        token_field.setMinimumWidth(0)
-        token_field.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        token_layout = QVBoxLayout(token_field)
-        token_layout.setContentsMargins(0, 0, 0, 0)
-        token_layout.setSpacing(5)
-        token_layout.addWidget(_wrap_label(BodyLabel(
-            _tr("SettingsWindow.chat_integration_token", default="Token"),
-            token_field,
-        )))
-        self._chat_integration_token_input = LineEdit(page)
-        self._chat_integration_token_input.setFixedHeight(36)
-        self._chat_integration_token_input.setMinimumWidth(0)
-        self._chat_integration_token_input.setPlaceholderText(_tr(
-            "SettingsWindow.chat_integration_token_placeholder",
-            default="可留空；给第三方脚本使用时建议填写",
-        ))
-        token_layout.addWidget(self._chat_integration_token_input)
-        config_grid.addWidget(port_field, 0, 0)
-        config_grid.addWidget(token_field, 0, 1)
-        layout.addLayout(config_grid)
-
-        token_actions = QGridLayout()
-        token_actions.setContentsMargins(0, 0, 0, 0)
-        token_actions.setHorizontalSpacing(8)
-        token_actions.setVerticalSpacing(8)
-        token_actions.setColumnStretch(0, 1)
-        token_actions.setColumnStretch(1, 1)
-        generate_token_btn = PushButton(FluentIcon.SYNC, _tr(
-            "SettingsWindow.chat_integration_generate_token",
-            default="生成 Token",
-        ), page)
-        generate_token_btn.clicked.connect(self._generate_chat_integration_token)
-        copy_token_btn = PushButton(FluentIcon.COPY, _tr(
-            "SettingsWindow.chat_integration_copy_token",
-            default="复制 Token",
-        ), page)
-        copy_token_btn.clicked.connect(self._copy_chat_integration_token)
-        for column, button in enumerate((generate_token_btn, copy_token_btn)):
-            button.setMinimumWidth(0)
-            button.setSizePolicy(QSizePolicy.Policy.Expanding, button.sizePolicy().verticalPolicy())
-            token_actions.addWidget(button, 0, column)
-        layout.addLayout(token_actions)
-
-        hint = _wrap_label(BodyLabel(_tr(
-            "SettingsWindow.chat_integration_hint",
-            default="开启后监听 127.0.0.1，可接收 JSON、表单、纯文本或 URL 参数。外部消息会进入本地数据库；开启上下文后，下一次角色聊天会看到最近消息。",
-        ), page))
-        layout.addWidget(hint)
-
-        self._chat_integration_preview = JsonCodeEdit(page)
-        self._chat_integration_preview.setReadOnly(True)
-        self._chat_integration_preview.setFixedHeight(170)
-        self._chat_integration_preview.setMinimumWidth(0)
-        self._chat_integration_preview.setSizePolicy(
-            QSizePolicy.Policy.Ignored,
-            self._chat_integration_preview.sizePolicy().verticalPolicy(),
-        )
-        layout.addWidget(self._chat_integration_preview)
-
-        btn_grid = QGridLayout()
-        btn_grid.setContentsMargins(0, 0, 0, 0)
-        btn_grid.setHorizontalSpacing(8)
-        btn_grid.setVerticalSpacing(8)
-        btn_grid.setColumnStretch(0, 1)
-        btn_grid.setColumnStretch(1, 1)
-        save_btn = PrimaryPushButton(FluentIcon.ACCEPT, _tr("SettingsWindow.chat_integration_save", default="保存聊天接入配置"), page)
-        save_btn.clicked.connect(lambda: self._save_chat_integration_config(show_info=True, emit_update=True))
-        copy_setup_btn = PushButton(FluentIcon.COPY, _tr(
-            "SettingsWindow.chat_integration_copy_setup",
-            default="复制接入信息",
-        ), page)
-        copy_setup_btn.clicked.connect(self._copy_chat_integration_setup)
-        test_btn = PushButton(FluentIcon.WIFI, _tr(
-            "SettingsWindow.chat_integration_test",
-            default="发送测试消息",
-        ), page)
-        test_btn.clicked.connect(self._test_chat_integration)
-        guide_btn = PushButton(FluentIcon.INFO, _tr(
-            "SettingsWindow.chat_integration_open_guide",
-            default="打开教程",
-        ), page)
-        guide_btn.clicked.connect(self._open_chat_integration_guide)
-        for index, button in enumerate((save_btn, copy_setup_btn, test_btn, guide_btn)):
-            button.setMinimumWidth(0)
-            button.setSizePolicy(QSizePolicy.Policy.Expanding, button.sizePolicy().verticalPolicy())
-            btn_grid.addWidget(button, index // 2, index % 2)
-        layout.addLayout(btn_grid)
-
-        apply_hint = _wrap_label(BodyLabel(_tr(
-            "SettingsWindow.chat_integration_apply_hint",
-            default="保存后会立即通知正在运行的桌宠刷新端口；如果没有启动桌宠，请启动后再测试。",
-        ), page))
-        layout.addWidget(apply_hint)
-
-        self._build_napcat_section(layout, page)
-        layout.addStretch()
+        save.setFixedHeight(36)
+        save.setShortcut(QKeySequence.StandardKey.Save)
+        save.setToolTip(save.shortcut().toString(QKeySequence.SequenceFormat.NativeText))
+        save.clicked.connect(lambda: self._save_chat_integration_config(show_info=True, emit_update=True))
+        layout.addWidget(save)
 
         self._chat_integration_port_input.textChanged.connect(self._update_chat_integration_quick_setup)
         self._chat_integration_token_input.textChanged.connect(self._update_chat_integration_quick_setup)
-        self._load_chat_integration_config()
-        self._style_chat_integration_page(page)
-        self._connect_theme_changed(lambda: self._style_chat_integration_page(page))
+        if self._cfg:
+            self._load_chat_integration_config()
+        else:
+            self._update_chat_integration_quick_setup()
+        self._style_chat_integration_page()
+        self._connect_theme_changed(self._style_chat_integration_page)
         return page
+
+    def _build_chat_receiver(self, layout):
+        group = SettingsGroup(layout, _tr("SettingsWindow.chat_integration_http"), FluentIcon.CONNECT)
+        self._chat_integration_enabled = SwitchButton(group.body)
+        group.add_row(
+            _tr("SettingsWindow.chat_integration_enabled"), self._chat_integration_enabled,
+            _tr("SettingsWindow.chat_integration_hint"),
+        )
+        group.divider()
+        endpoint = self._chat_integration_endpoint_input = FluentContextLineEdit(group.body)
+        endpoint.setReadOnly(True)
+        endpoint.setFixedHeight(36)
+        endpoint.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        copy = self._chat_integration_copy_endpoint_btn = _tool_button(
+            group.body, FluentIcon.COPY, _tr("SettingsWindow.chat_integration_copy_endpoint"),
+            self._copy_chat_integration_endpoint,
+        )
+        group.add_field(_tr("SettingsWindow.chat_integration_endpoint"), endpoint, action=copy)
+        actions = QHBoxLayout()
+        actions.setSpacing(12)
+        hint = setting_hint(_tr("SettingsWindow.chat_integration_apply_hint"), group.body)
+        actions.addWidget(hint, 1)
+        test = self._chat_integration_test_btn = PushButton(
+            FluentIcon.SEND, _tr("SettingsWindow.chat_integration_test"), group.body,
+        )
+        test.setAccessibleDescription(hint.text())
+        test.setFixedHeight(36)
+        test.clicked.connect(self._test_chat_integration)
+        actions.addWidget(test)
+        group.body_layout.addLayout(actions)
+
+    def _build_chat_quick_setup(self, layout):
+        group = self._chat_setup_group = SettingsGroup(
+            layout, _tr("SettingsWindow.chat_integration_quick_setup"), FluentIcon.CODE, collapsible=True,
+        )
+        port = self._chat_integration_port_input = LineEdit(group.body)
+        port.setFixedSize(128, 36)
+        port.setValidator(QIntValidator(1024, 65535, port))
+        port.setPlaceholderText("38473")
+        group.add_row(_tr("SettingsWindow.chat_integration_port_number"), port, "1024–65535")
+        group.divider()
+        token = self._chat_integration_token_input = _token_edit(
+            group.body, _tr("SettingsWindow.chat_integration_token_placeholder"),
+        )
+        actions = QWidget(group.body)
+        row = QHBoxLayout(actions)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(8)
+        generate = self._chat_integration_generate_btn = _tool_button(
+            actions, FluentIcon.SYNC, _tr("SettingsWindow.chat_integration_generate_token"),
+            self._generate_chat_integration_token,
+        )
+        copy = self._chat_integration_copy_token_btn = _tool_button(
+            actions, FluentIcon.COPY, _tr("SettingsWindow.chat_integration_copy_token"),
+            self._copy_chat_integration_token,
+        )
+        row.addWidget(generate)
+        row.addWidget(copy)
+        group.add_field(_tr("SettingsWindow.chat_integration_token"), token, action=actions)
+
+        preview = self._chat_integration_preview = JsonCodeEdit(group.body)
+        preview.setReadOnly(True)
+        preview.setTabChangesFocus(True)
+        preview.setFixedHeight(190)
+        preview.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        group.add_field(
+            _tr("SettingsWindow.chat_integration_sample"), preview,
+            _tr("SettingsWindow.chat_integration_sample_hint"),
+        )
+        copy_setup = self._chat_integration_copy_setup_btn = PushButton(
+            FluentIcon.COPY, _tr("SettingsWindow.chat_integration_copy_setup"), group.body,
+        )
+        copy_setup.setFixedHeight(36)
+        copy_setup.setAccessibleDescription(_tr("SettingsWindow.chat_integration_sample_hint"))
+        copy_setup.clicked.connect(self._copy_chat_integration_setup)
+        group.body_layout.addWidget(copy_setup)
+
+    def _build_napcat_connection(self, layout):
+        group = SettingsGroup(layout, _tr("SettingsWindow.napcat_title"), FluentIcon.CHAT)
+        self._napcat_enabled = SwitchButton(group.body)
+        group.add_row(_tr("SettingsWindow.napcat_enabled"), self._napcat_enabled, _tr("SettingsWindow.napcat_desc"))
+        group.divider()
+        url = self._napcat_ws_url_input = LineEdit(group.body)
+        url.setFixedHeight(36)
+        url.setPlaceholderText("ws://127.0.0.1:3001")
+        group.add_field(_tr("SettingsWindow.napcat_ws_url"), url)
+        token = self._napcat_token_input = _token_edit(group.body, _tr("SettingsWindow.napcat_token_placeholder"))
+        group.add_field(_tr("SettingsWindow.napcat_token"), token)
+        self._napcat_status_label = setting_hint("", group.body)
+        actions = QHBoxLayout()
+        actions.addWidget(self._napcat_status_label, 1)
+        test = self._napcat_test_btn = PushButton(FluentIcon.WIFI, _tr("SettingsWindow.napcat_test"), group.body)
+        test.setFixedHeight(36)
+        test.clicked.connect(self._test_napcat_connection)
+        actions.addWidget(test)
+        group.body_layout.addLayout(actions)
+        url.textChanged.connect(self._napcat_status_label.clear)
+        token.textChanged.connect(self._napcat_status_label.clear)
+
+    def _build_chat_notifications(self, layout):
+        group = SettingsGroup(layout, _tr("SettingsWindow.chat_integration_messages"), FluentIcon.RINGER)
+        self._chat_integration_overlay_enabled = SwitchButton(group.body)
+        group.add_row(_tr("SettingsWindow.chat_integration_overlay_enabled"), self._chat_integration_overlay_enabled)
+        self._chat_integration_include_context = SwitchButton(group.body)
+        group.add_row(
+            _tr("SettingsWindow.chat_integration_include_context"), self._chat_integration_include_context,
+            _tr("SettingsWindow.chat_integration_context_hint"),
+        )
+
+    def _build_napcat_replies(self, layout):
+        group = self._napcat_reply_group = SettingsGroup(
+            layout, _tr("SettingsWindow.napcat_replies"), FluentIcon.ROBOT, collapsible=True,
+        )
+        self._napcat_auto_reply_enabled = SwitchButton(group.body)
+        group.add_row(_tr("SettingsWindow.napcat_auto_reply_enabled"), self._napcat_auto_reply_enabled)
+        self._napcat_reply_private = SwitchButton(group.body)
+        group.add_row(_tr("SettingsWindow.napcat_reply_private"), self._napcat_reply_private)
+        self._napcat_reply_group_at_only = SwitchButton(group.body)
+        group.add_row(
+            _tr("SettingsWindow.napcat_reply_group_at_only"), self._napcat_reply_group_at_only,
+            _tr("SettingsWindow.napcat_at_hint"),
+        )
+        self._napcat_reply_mention_sender = SwitchButton(group.body)
+        group.add_row(_tr("SettingsWindow.napcat_reply_mention_sender"), self._napcat_reply_mention_sender)
+        self._napcat_auto_reply_enabled.checkedChanged.connect(self._refresh_napcat_reply_summary)
+        self._napcat_reply_group_at_only.checkedChanged.connect(self._refresh_napcat_reply_summary)
+        self._refresh_napcat_reply_summary()
+
+    def _refresh_napcat_reply_summary(self):
+        if not self._napcat_auto_reply_enabled.isChecked():
+            key = "ChatCommand.state_off"
+        elif self._napcat_reply_group_at_only.isChecked():
+            key = "SettingsWindow.napcat_reply_group_at_only"
+        else:
+            key = "SettingsWindow.napcat_at_hint"
+        self._napcat_reply_group.setSummary(_tr(key))
+
+    def _build_napcat_records(self, layout):
+        group = self._napcat_record_group = SettingsGroup(
+            layout, _tr("SettingsWindow.napcat_record_title"), FluentIcon.HISTORY, collapsible=True,
+        )
+        policy = self._napcat_save_policy_combo = SettingsNameComboBox(group.body)
+        for key, choice in (("all", "all"), ("private", "private_only"), ("overlay", "overlay_only")):
+            policy.addItem(_tr(f"SettingsWindow.napcat_save_policy_{key}"), userData=choice)
+        group.add_field(_tr("SettingsWindow.napcat_save_policy"), policy, _tr("SettingsWindow.napcat_retention_hint"))
+        policy.currentTextChanged.connect(group.setSummary)
+        group.setSummary(policy.currentText())
+        self._napcat_group_retention_mode_combo, self._napcat_group_retention_days_spin = (
+            self._build_napcat_retention_row(group, "group", self._napcat_delete_group_records)
+        )
+        self._napcat_private_retention_mode_combo, self._napcat_private_retention_days_spin = (
+            self._build_napcat_retention_row(group, "private", self._napcat_delete_private_records)
+        )
+
+    def _build_napcat_retention_row(self, group, kind, on_delete):
+        group.divider()
+        label = _tr(f"SettingsWindow.napcat_{kind}_retention")
+        mode = SettingsComboBox(group.body)
+        mode.setFixedHeight(36)
+        mode.addItem(_tr("SettingsWindow.napcat_retention_auto"), userData="auto")
+        mode.addItem(_tr("SettingsWindow.napcat_retention_manual"), userData="manual")
+        days = SpinBox(group.body)
+        days.setFixedSize(126, 36)
+        days.setRange(1, 3650)
+        days.setCustomFocusedBorderColor("#54595f", "#c2c6cb")
+        days.setAccessibleName(f"{label} ({_tr('SettingsWindow.napcat_retention_days_unit')})")
+        delete = _tool_button(group.body, FluentIcon.DELETE, _tr(f"SettingsWindow.napcat_delete_{kind}"), on_delete)
+        actions = QWidget(group.body)
+        row = QHBoxLayout(actions)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(6)
+        row.addWidget(days)
+        row.addWidget(setting_hint(_tr("SettingsWindow.napcat_retention_days_unit"), actions))
+        row.addWidget(delete)
+        mode.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        group.add_field(label, mode, action=actions)
+        mode.currentIndexChanged.connect(lambda: days.setEnabled(mode.currentData() == "auto"))
+        return mode, days
 
     def _chat_integration_widgets_ready(self) -> bool:
         return all(
@@ -230,103 +278,22 @@ class ChatIntegrationPageMixin:
             )
         )
 
-    def _style_chat_integration_page(self, page: QWidget):
+    def _style_chat_integration_page(self):
         dark = isDarkTheme()
-        page_bg = _BG_DARK if dark else _BG_LIGHT
-        text_border = "#4a4a4a" if dark else "#d8d8d8"
-        input_bg = "#2b2b2b" if dark else "#ffffff"
-        text = "#f7f7fb" if dark else "#1f2328"
-        readonly_bg = "#242424" if dark else "#f8f8f8"
-        control_hover_bg = "#333333" if dark else "#f9fafb"
-        control_pressed_bg = "#262626" if dark else "#f3f4f6"
-        disabled_bg = "#252525" if dark else "#f5f6f8"
-        disabled_text = "#b7beca" if dark else "#4b5563"
-        disabled_border = "#3a3a3a" if dark else "#d9dee8"
-        page.setStyleSheet(f"""
-            QWidget#chatIntegrationPage {{
-                background: {page_bg};
-            }}
-            QLineEdit {{
-                color: {text};
-                background: {input_bg};
-                border: 1px solid {text_border};
+        readonly = f"""
+            QLineEdit, QPlainTextEdit {{
+                color: {"#e8e8e8" if dark else "#1f2328"};
+                background: {"#242424" if dark else "#f8f8f8"};
+                border: 1px solid {"#505050" if dark else "#d0d0d0"};
                 border-radius: 6px;
-                padding: 6px;
             }}
-            QLineEdit[readOnly="true"] {{
-                background: {readonly_bg};
-            }}
-            QPlainTextEdit#JsonCodeEdit {{
-                color: {text};
-                background: {readonly_bg};
-                border: 1px solid {text_border};
-                border-radius: 6px;
-                padding-left: 0px;
-                selection-background-color: {BANDORI_PRIMARY};
-            }}
+            QLineEdit {{ padding: 0 10px; }}
+            QLineEdit:focus, QPlainTextEdit:focus {{ border-color: {"#c2c6cb" if dark else "#54595f"}; }}
             {_fluent_scrollbar_qss(dark=dark)}
-            #NapcatRecordCombo {{
-                color: {text};
-                background-color: {input_bg};
-                border: 1px solid {text_border};
-                border-radius: 6px;
-                border-bottom: 1px solid {text_border};
-                padding: 5px 31px 6px 11px;
-                text-align: left;
-            }}
-            #NapcatRecordCombo:hover {{
-                background-color: {control_hover_bg};
-            }}
-            #NapcatRecordCombo:pressed {{
-                color: {text};
-                background-color: {control_pressed_bg};
-                border-bottom: 1px solid {text_border};
-            }}
-            #NapcatRecordDaysSpin {{
-                color: {text};
-                background-color: {input_bg};
-                border: 1px solid {text_border};
-                border-bottom: 1px solid {text_border};
-                border-radius: 6px;
-                padding: 0px 76px 0px 12px;
-                selection-background-color: {BANDORI_PRIMARY};
-            }}
-            #NapcatRecordDaysSpin:hover,
-            #NapcatRecordDaysSpin:focus {{
-                color: {text};
-                background-color: {control_hover_bg};
-                border: 1px solid {text_border};
-                border-bottom: 1px solid {text_border};
-            }}
-            #NapcatRecordDaysSpin:disabled {{
-                color: {disabled_text};
-                background-color: {disabled_bg};
-                border: 1px solid {disabled_border};
-                border-bottom: 1px solid {disabled_border};
-            }}
-            QLineEdit#NapcatRecordDaysSpinEdit {{
-                color: {text};
-                background: transparent;
-                border: none;
-                padding: 0px;
-                selection-background-color: {BANDORI_PRIMARY};
-            }}
-            QLineEdit#NapcatRecordDaysSpinEdit:hover,
-            QLineEdit#NapcatRecordDaysSpinEdit:focus {{
-                color: {text};
-                background: transparent;
-                border: none;
-                padding: 0px;
-            }}
-            QLineEdit#NapcatRecordDaysSpinEdit:disabled {{
-                color: {disabled_text};
-                background: transparent;
-                border: none;
-                padding: 0px;
-            }}
-        """)
-        self._refresh_theme_widget_styles(page)
-        self._refresh_json_code_edit_theme(getattr(self, "_chat_integration_preview", None))
+        """
+        self._chat_integration_endpoint_input.setStyleSheet(readonly)
+        self._chat_integration_preview.setStyleSheet(readonly)
+        self._refresh_json_code_edit_theme(self._chat_integration_preview)
 
     def _chat_integration_endpoint_url(self) -> str:
         if self._chat_integration_widgets_ready():
@@ -341,44 +308,45 @@ class ChatIntegrationPageMixin:
         return {
             "platform": "qq",
             "thread_id": "default",
-            "thread_name": "接入测试",
-            "sender_name": "测试用户",
-            "text": "这是一条从聊天软件推送到 BandoriPet 的测试消息。",
+            "thread_name": "BandoriPet",
+            "sender_name": _tr("SettingsWindow.chat_integration_sample_sender"),
+            "text": _tr("SettingsWindow.chat_integration_sample_text"),
         }
 
-    def _chat_integration_setup_text(self) -> str:
+    def _chat_integration_setup_text(self, *, masked=False) -> str:
         endpoint = self._chat_integration_endpoint_url()
         token = self._chat_integration_token_input.text().strip() if self._chat_integration_widgets_ready() else ""
         headers = "Content-Type: application/json"
+        payload = self._chat_integration_sample_event()
+        query = urllib.parse.urlencode(payload)
         if token:
-            headers += f"\nAuthorization: Bearer {token}"
-        sample = json.dumps(self._chat_integration_sample_event(), ensure_ascii=False, indent=2)
-        url_sample = (
-            f"{endpoint}?platform=qq&thread_id=default&thread_name=接入测试"
-            f"&sender_name=发送人&text=消息内容"
-        )
-        if token:
-            url_sample += f"&token={token}"
+            headers += f"\nAuthorization: Bearer {'••••••' if masked else token}"
+            query += "&token=" + ("••••••" if masked else urllib.parse.quote(token, safe=""))
         return "\n".join([
-            "BandoriPet 聊天接入信息",
-            f"接收地址: {endpoint}",
-            "请求方式: POST（推荐）或 GET URL 参数；支持 JSON、表单和纯文本正文",
+            f"POST {endpoint}",
             headers,
             "",
-            "最小 JSON:",
-            sample,
+            json.dumps(payload, ensure_ascii=False, indent=2),
             "",
-            "URL 参数模式:",
-            url_sample,
+            f"GET {endpoint}?{query}",
             "",
-            "字段对应：text=消息内容，sender_name=发送人，thread_name=群聊/私聊名称。",
+            _tr("SettingsWindow.chat_integration_fields"),
         ])
 
     def _update_chat_integration_quick_setup(self, *_args):
         if not self._chat_integration_widgets_ready():
             return
-        self._chat_integration_endpoint_input.setText(self._chat_integration_endpoint_url())
-        self._chat_integration_preview.setPlainText(self._chat_integration_setup_text())
+        endpoint = self._chat_integration_endpoint_url()
+        self._chat_integration_endpoint_input.setText(endpoint)
+        self._chat_integration_endpoint_input.setCursorPosition(0)
+        self._chat_integration_endpoint_input.setToolTip(endpoint)
+        self._chat_integration_preview.setPlainText(self._chat_integration_setup_text(masked=True))
+        state = ("SettingsWindow.chat_integration_token_set" if self._chat_integration_token_input.text().strip()
+                 else "SettingsWindow.chat_integration_token_auto")
+        self._chat_setup_group.setSummary(
+            f"{_tr('SettingsWindow.chat_integration_port_number')} {QUrl(endpoint).port()}  ·  "
+            + _tr(state)
+        )
 
     def _copy_chat_integration_endpoint(self):
         if not self._chat_integration_widgets_ready():
@@ -397,8 +365,8 @@ class ChatIntegrationPageMixin:
             return
         self._chat_integration_token_input.setText(secrets.token_urlsafe(18))
         InfoBar.success(
-            _tr("SettingsWindow.chat_integration_token_generated_title", default="已生成 Token"),
-            _tr("SettingsWindow.chat_integration_token_generated_content", default="请保存配置后，把 Token 一起填到聊天软件或转发插件里。"),
+            _tr("SettingsWindow.chat_integration_token_generated_title"),
+            _tr("SettingsWindow.chat_integration_token_generated_content"),
             duration=2200,
             position=InfoBarPosition.TOP,
             parent=self,
@@ -410,8 +378,8 @@ class ChatIntegrationPageMixin:
         token = self._chat_integration_token_input.text().strip()
         if not token:
             InfoBar.warning(
-                _tr("SettingsWindow.chat_integration_token_empty_title", default="没有 Token"),
-                _tr("SettingsWindow.chat_integration_token_empty_content", default="当前 Token 为空，可以先点击\u201c生成 Token\u201d。"),
+                _tr("SettingsWindow.chat_integration_token_empty_title"),
+                _tr("SettingsWindow.chat_integration_token_empty_content"),
                 duration=2200,
                 position=InfoBarPosition.TOP,
                 parent=self,
@@ -420,7 +388,7 @@ class ChatIntegrationPageMixin:
         QApplication.clipboard().setText(token)
         InfoBar.success(
             _tr("SettingsWindow.chat_integration_token_copied_title", default="已复制"),
-            _tr("SettingsWindow.chat_integration_token_copied_content", default="Token 已复制。"),
+            _tr("SettingsWindow.chat_integration_token_copied_content"),
             duration=1600,
             position=InfoBarPosition.TOP,
             parent=self,
@@ -443,47 +411,58 @@ class ChatIntegrationPageMixin:
         QDesktopServices.openUrl(QUrl.fromLocalFile(path))
 
     def _test_chat_integration(self):
-        if not self._chat_integration_widgets_ready():
+        if not self._chat_integration_widgets_ready() or not self._chat_integration_test_btn.isEnabled():
             return
-        if not self._chat_integration_enabled.isChecked():
-            self._chat_integration_enabled.setChecked(True)
-        self._save_chat_integration_config(show_info=False, emit_update=True)
-        QTimer.singleShot(350, self._send_chat_integration_test_request)
-
-    def _send_chat_integration_test_request(self):
-        endpoint = self._chat_integration_endpoint_url()
-        token = self._chat_integration_token_input.text().strip() if self._chat_integration_widgets_ready() else ""
-        data = json.dumps(self._chat_integration_sample_event(), ensure_ascii=False).encode("utf-8")
-        headers = {"Content-Type": "application/json"}
+        was_enabled = self._chat_integration_enabled.isChecked()
+        self._chat_integration_enabled.setChecked(True)
+        if not self._save_chat_integration_config(show_info=False, emit_update=True):
+            self._chat_integration_enabled.setChecked(was_enabled)
+            return
+        # Test the saved endpoint, even if the user edits the form while the
+        # desktop pet restarts the listener. Do not block the settings window.
+        button = self._chat_integration_test_btn
+        button.setEnabled(False)
+        button.setText(_tr("SettingsWindow.napcat_status_connecting"))
+        request = QNetworkRequest(QUrl(self._chat_integration_endpoint_url()))
+        request.setRawHeader(b"Content-Type", b"application/json")
+        token = self._chat_integration_token_input.text().strip()
         if token:
-            headers["Authorization"] = f"Bearer {token}"
-        req = urllib.request.Request(endpoint, data=data, headers=headers, method="POST")
+            request.setRawHeader(b"Authorization", f"Bearer {token}".encode("utf-8"))
+        request.setTransferTimeout(2500)
+        request.setAttribute(
+            QNetworkRequest.Attribute.RedirectPolicyAttribute, QNetworkRequest.RedirectPolicy.ManualRedirectPolicy,
+        )
+        QTimer.singleShot(350, button, lambda: self._send_chat_integration_test_request(request))
+
+    def _send_chat_integration_test_request(self, request):
+        data = json.dumps(self._chat_integration_sample_event(), ensure_ascii=False).encode("utf-8")
+        client = QNetworkAccessManager(self._chat_integration_test_btn)
+        client.setProxy(QNetworkProxy(QNetworkProxy.ProxyType.NoProxy))
+        client.finished.connect(self._chat_integration_test_finished)
+        client.post(request, data)
+
+    def _chat_integration_test_finished(self, reply):
+        self._chat_integration_test_btn.setEnabled(True)
+        self._chat_integration_test_btn.setText(_tr("SettingsWindow.chat_integration_test"))
+        reply.manager().deleteLater()
+        body = bytes(reply.read(4096)).decode("utf-8", errors="replace")
         try:
-            with urllib.request.urlopen(req, timeout=2.5) as resp:
-                body = resp.read(4096).decode("utf-8", errors="replace")
-            payload = json.loads(body) if body else {}
-            if isinstance(payload, dict) and payload.get("ok"):
-                InfoBar.success(
-                    _tr("SettingsWindow.chat_integration_test_success_title", default="测试成功"),
-                    _tr("SettingsWindow.chat_integration_test_success_content", default="BandoriPet 已收到测试消息，悬浮摘要和上下文接入可用。"),
-                    duration=2600,
-                    position=InfoBarPosition.TOP,
-                    parent=self,
-                )
-                return
-            raise RuntimeError(body or "empty response")
-        except urllib.error.HTTPError as exc:
-            body = exc.read(4096).decode("utf-8", errors="replace")
-            detail = body or str(exc)
-        except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, RuntimeError) as exc:
-            detail = str(exc)
+            payload = json.loads(body)
+        except json.JSONDecodeError:
+            payload = {}
+        if reply.error() == QNetworkReply.NetworkError.NoError and isinstance(payload, dict) and payload.get("ok"):
+            InfoBar.success(
+                _tr("SettingsWindow.chat_integration_test_success_title"),
+                _tr("SettingsWindow.chat_integration_test_success_content"),
+                duration=2600,
+                position=InfoBarPosition.TOP,
+                parent=self,
+            )
+            return
+        detail = str(payload.get("error") or "") if isinstance(payload, dict) else ""
         InfoBar.error(
-            _tr("SettingsWindow.chat_integration_test_failed_title", default="测试失败"),
-            _tr(
-                "SettingsWindow.chat_integration_test_failed_content",
-                default="没有连上本地接入口。请确认桌宠正在运行，并已保存/应用聊天接入配置。错误：{error}",
-                error=detail,
-            ),
+            _tr("SettingsWindow.chat_integration_test_failed_title"),
+            _tr("SettingsWindow.chat_integration_test_failed_content", error=detail or reply.errorString()),
             duration=4500,
             position=InfoBarPosition.TOP,
             parent=self,
@@ -516,8 +495,11 @@ class ChatIntegrationPageMixin:
     def _save_chat_integration_config(self, show_info: bool = True, emit_update: bool = False) -> bool:
         if not self._cfg or not self._chat_integration_widgets_ready():
             return True
+        deferred = self._config_save_deferred()
+        previous = {} if deferred else self._chat_integration_settings_data()
         enabled = self._chat_integration_enabled.isChecked()
-        token = self._chat_integration_token_input.text().strip()
+        original = self._chat_integration_token_input.text()
+        token = original.strip()
         if enabled and not token:
             # Never persist an enabled port without a token: an unauthenticated
             # loopback port can be driven by any local process or web page.
@@ -530,20 +512,13 @@ class ChatIntegrationPageMixin:
         self._cfg.set("chat_integration_token", token)
         self._save_napcat_into_cfg()
         try:
-            if not self._config_save_deferred():
+            if not deferred:
                 _require_config_saved(self._cfg)
-            if emit_update:
-                self.settings_changed.emit(self._chat_integration_settings_data())
-            if show_info:
-                InfoBar.success(
-                    _tr("SettingsWindow.chat_integration_saved_title", default="已保存"),
-                    _tr("SettingsWindow.chat_integration_saved_content", default="聊天接入配置已保存。"),
-                    duration=2000,
-                    position=InfoBarPosition.TOP,
-                    parent=self,
-                )
-            return True
         except Exception as exc:
+            # Avoid enabling a rejected listener during a later, unrelated save.
+            for key, value in previous.items():
+                self._cfg.set(key, value)
+            self._chat_integration_token_input.setText(original)
             InfoBar.error(
                 _tr("SettingsWindow.chat_integration_failed_title", default="保存失败"),
                 str(exc),
@@ -552,202 +527,17 @@ class ChatIntegrationPageMixin:
                 parent=self,
             )
             return False
-
-    def _build_napcat_section(self, layout, page):
-        layout.addWidget(SubtitleLabel(_tr(
-            "SettingsWindow.napcat_title",
-            default="NapCat 适配（正向 WebSocket）",
-        ), page))
-        napcat_desc = _wrap_label(BodyLabel(_tr(
-            "SettingsWindow.napcat_desc",
-            default="像 AstrBot 那样主动连接 NapCat。请先在 NapCat WebUI 开启 WebSocket 服务器，再在下方填写地址。",
-        ), page))
-        layout.addWidget(napcat_desc)
-
-        self._napcat_enabled = SwitchButton(page)
-        self._add_switch_row(
-            layout,
-            page,
-            _tr("SettingsWindow.napcat_enabled", default="启用 NapCat 连接"),
-            self._napcat_enabled,
-        )
-
-        url_grid = QGridLayout()
-        url_grid.setContentsMargins(0, 0, 0, 0)
-        url_grid.setHorizontalSpacing(12)
-        url_grid.setVerticalSpacing(8)
-        url_grid.setColumnStretch(0, 1)
-        url_grid.setColumnStretch(1, 1)
-        self._napcat_ws_url_input = LineEdit(page)
-        self._napcat_ws_url_input.setFixedHeight(36)
-        self._napcat_ws_url_input.setMinimumWidth(0)
-        self._napcat_ws_url_input.setPlaceholderText("ws://127.0.0.1:3001")
-        self._napcat_token_input = LineEdit(page)
-        self._napcat_token_input.setFixedHeight(36)
-        self._napcat_token_input.setMinimumWidth(0)
-        self._napcat_token_input.setPlaceholderText(_tr(
-            "SettingsWindow.napcat_token_placeholder",
-            default="Access Token，可留空",
-        ))
-        for column, (label, control) in enumerate((
-            (_tr("SettingsWindow.napcat_ws_url", default="WS 地址"), self._napcat_ws_url_input),
-            (_tr("SettingsWindow.napcat_token", default="Token"), self._napcat_token_input),
-        )):
-            field = QWidget(page)
-            field.setMinimumWidth(0)
-            field.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-            field_layout = QVBoxLayout(field)
-            field_layout.setContentsMargins(0, 0, 0, 0)
-            field_layout.setSpacing(5)
-            field_layout.addWidget(_wrap_label(BodyLabel(label, field)))
-            field_layout.addWidget(control)
-            url_grid.addWidget(field, 0, column)
-        layout.addLayout(url_grid)
-
-        self._napcat_auto_reply_enabled = SwitchButton(page)
-        self._add_switch_row(
-            layout,
-            page,
-            _tr("SettingsWindow.napcat_auto_reply_enabled", default="启用自动回复（AI 生成并发回 QQ）"),
-            self._napcat_auto_reply_enabled,
-        )
-        self._napcat_reply_private = SwitchButton(page)
-        self._add_switch_row(
-            layout,
-            page,
-            _tr("SettingsWindow.napcat_reply_private", default="私聊自动回复"),
-            self._napcat_reply_private,
-        )
-        self._napcat_reply_group_at_only = SwitchButton(page)
-        self._add_switch_row(
-            layout,
-            page,
-            _tr("SettingsWindow.napcat_reply_group_at_only", default="群聊仅在 @机器人 时回复"),
-            self._napcat_reply_group_at_only,
-        )
-        self._napcat_reply_mention_sender = SwitchButton(page)
-        self._add_switch_row(
-            layout,
-            page,
-            _tr("SettingsWindow.napcat_reply_mention_sender", default="回复开头 @ 发消息的人"),
-            self._napcat_reply_mention_sender,
-        )
-
-        layout.addWidget(SubtitleLabel(_tr(
-            "SettingsWindow.napcat_record_title",
-            default="聊天记录管理",
-        ), page))
-
-        policy_field = QWidget(page)
-        policy_field.setMinimumWidth(0)
-        policy_field.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        policy_layout = QVBoxLayout(policy_field)
-        policy_layout.setContentsMargins(0, 0, 0, 0)
-        policy_layout.setSpacing(5)
-        policy_layout.addWidget(_wrap_label(BodyLabel(_tr(
-            "SettingsWindow.napcat_save_policy",
-            default="聊天记录保存策略",
-        ), policy_field)))
-        self._napcat_save_policy_combo = OpaqueDropDownComboBox(page)
-        self._napcat_save_policy_combo.setObjectName("NapcatRecordCombo")
-        self._napcat_save_policy_combo.addItem(_tr(
-            "SettingsWindow.napcat_save_policy_all", default="全部保存（群聊和私聊）",
-        ), userData="all")
-        self._napcat_save_policy_combo.addItem(_tr(
-            "SettingsWindow.napcat_save_policy_private", default="只保存私聊",
-        ), userData="private_only")
-        self._napcat_save_policy_combo.addItem(_tr(
-            "SettingsWindow.napcat_save_policy_overlay", default="仅悬浮窗提示，不保存",
-        ), userData="overlay_only")
-        self._napcat_save_policy_combo.setMinimumWidth(0)
-        self._napcat_save_policy_combo.setSizePolicy(
-            QSizePolicy.Policy.Expanding,
-            self._napcat_save_policy_combo.sizePolicy().verticalPolicy(),
-        )
-        policy_layout.addWidget(self._napcat_save_policy_combo)
-        layout.addWidget(policy_field)
-
-        (
-            self._napcat_group_retention_mode_combo,
-            self._napcat_group_retention_days_spin,
-        ) = self._build_napcat_retention_row(
-            layout,
-            page,
-            label=_tr("SettingsWindow.napcat_group_retention", default="群聊记录保留"),
-            delete_label=_tr("SettingsWindow.napcat_delete_group", default="删除群聊记录"),
-            on_delete=self._napcat_delete_group_records,
-        )
-        (
-            self._napcat_private_retention_mode_combo,
-            self._napcat_private_retention_days_spin,
-        ) = self._build_napcat_retention_row(
-            layout,
-            page,
-            label=_tr("SettingsWindow.napcat_private_retention", default="私聊记录保留"),
-            delete_label=_tr("SettingsWindow.napcat_delete_private", default="删除私聊记录"),
-            on_delete=self._napcat_delete_private_records,
-        )
-
-        napcat_btn_row = QHBoxLayout()
-        napcat_btn_row.setContentsMargins(0, 0, 0, 0)
-        test_conn_btn = PushButton(FluentIcon.WIFI, _tr(
-            "SettingsWindow.napcat_test", default="测试连接",
-        ), page)
-        test_conn_btn.clicked.connect(self._test_napcat_connection)
-        self._napcat_status_label = BodyLabel("", page)
-        self._napcat_status_label.setWordWrap(True)
-        self._napcat_status_label.setMinimumWidth(0)
-        self._napcat_status_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        test_conn_btn.setMinimumWidth(0)
-        napcat_btn_row.addWidget(test_conn_btn)
-        napcat_btn_row.addWidget(self._napcat_status_label, 1)
-        layout.addLayout(napcat_btn_row)
-
-    def _build_napcat_retention_row(self, layout, page, *, label, delete_label, on_delete):
-        field = QWidget(page)
-        field.setMinimumWidth(0)
-        field.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        row = QGridLayout(field)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setHorizontalSpacing(8)
-        row.setVerticalSpacing(5)
-        row.setColumnStretch(0, 1)
-        row.setColumnStretch(1, 1)
-        row.setColumnStretch(2, 1)
-        row.addWidget(_wrap_label(BodyLabel(label, field)), 0, 0, 1, 3)
-        mode_combo = OpaqueDropDownComboBox(page)
-        mode_combo.setObjectName("NapcatRecordCombo")
-        mode_combo.addItem(_tr("SettingsWindow.napcat_retention_auto", default="自动删除"), userData="auto")
-        mode_combo.addItem(_tr("SettingsWindow.napcat_retention_manual", default="手动删除"), userData="manual")
-        mode_combo.setMinimumWidth(0)
-        mode_combo.setSizePolicy(QSizePolicy.Policy.Expanding, mode_combo.sizePolicy().verticalPolicy())
-        row.addWidget(mode_combo, 1, 0)
-        days_field = QWidget(field)
-        days_field.setMinimumWidth(0)
-        days_layout = QHBoxLayout(days_field)
-        days_layout.setContentsMargins(0, 0, 0, 0)
-        days_layout.setSpacing(6)
-        days_spin = SpinBox(page)
-        days_spin.setObjectName("NapcatRecordDaysSpin")
-        days_spin.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-        days_spin.lineEdit().setObjectName("NapcatRecordDaysSpinEdit")
-        days_spin.lineEdit().setFrame(False)
-        days_spin.setRange(1, 3650)
-        days_spin.setMinimumWidth(0)
-        days_spin.setSizePolicy(QSizePolicy.Policy.Expanding, days_spin.sizePolicy().verticalPolicy())
-        days_layout.addWidget(days_spin, 1)
-        days_layout.addWidget(BodyLabel(_tr("SettingsWindow.napcat_retention_days_unit", default="天"), days_field))
-        row.addWidget(days_field, 1, 1)
-        delete_btn = PushButton(FluentIcon.DELETE, delete_label, page)
-        delete_btn.setMinimumWidth(0)
-        delete_btn.setSizePolicy(QSizePolicy.Policy.Expanding, delete_btn.sizePolicy().verticalPolicy())
-        delete_btn.clicked.connect(on_delete)
-        row.addWidget(delete_btn, 1, 2)
-        layout.addWidget(field)
-        mode_combo.currentIndexChanged.connect(
-            lambda _i, c=mode_combo, s=days_spin: s.setEnabled((c.itemData(c.currentIndex()) or "") == "auto")
-        )
-        return mode_combo, days_spin
+        if emit_update:
+            self.settings_changed.emit(self._chat_integration_settings_data())
+        if show_info:
+            InfoBar.success(
+                _tr("SettingsWindow.chat_integration_saved_title", default="已保存"),
+                _tr("SettingsWindow.chat_integration_saved_content", default="聊天接入配置已保存。"),
+                duration=2000,
+                position=InfoBarPosition.TOP,
+                parent=self,
+            )
+        return True
 
     def _set_combo_by_data(self, combo, value):
         for i in range(combo.count()):
@@ -760,20 +550,14 @@ class ChatIntegrationPageMixin:
         self._napcat_delete_records(
             "group",
             _tr("SettingsWindow.napcat_delete_group_confirm_title", default="删除群聊记录"),
-            _tr(
-                "SettingsWindow.napcat_delete_group_confirm_content",
-                default="确定要删除全部已保存的 QQ 群聊记录吗？此操作不可撤销。",
-            ),
+            _tr("SettingsWindow.napcat_delete_group_confirm_content"),
         )
 
     def _napcat_delete_private_records(self):
         self._napcat_delete_records(
             "private",
             _tr("SettingsWindow.napcat_delete_private_confirm_title", default="删除私聊记录"),
-            _tr(
-                "SettingsWindow.napcat_delete_private_confirm_content",
-                default="确定要删除全部已保存的 QQ 私聊记录吗？此操作不可撤销。",
-            ),
+            _tr("SettingsWindow.napcat_delete_private_confirm_content"),
         )
 
     def _napcat_delete_records(self, chat_type: str, title: str, content: str):
@@ -892,7 +676,6 @@ class ChatIntegrationPageMixin:
     def _test_napcat_connection(self):
         if not self._napcat_widgets_ready():
             return
-        from PySide6.QtNetwork import QNetworkRequest
         from PySide6.QtWebSockets import QWebSocket
 
         ws_url = self._napcat_ws_url_input.text().strip()
@@ -908,8 +691,9 @@ class ChatIntegrationPageMixin:
         token = self._napcat_token_input.text().strip()
         self._napcat_status_label.setText(_tr("SettingsWindow.napcat_status_connecting", default="连接中…"))
 
-        socket = QWebSocket()
-        timer = QTimer(self)
+        self._napcat_test_btn.setEnabled(False)
+        socket = QWebSocket(parent=self._napcat_test_btn)
+        timer = QTimer(socket)
         timer.setSingleShot(True)
         timer.setInterval(4000)
         state = {"done": False}
@@ -924,8 +708,12 @@ class ChatIntegrationPageMixin:
             except RuntimeError:
                 pass
             socket.deleteLater()
+            self._napcat_test_btn.setEnabled(True)
+            if (ws_url != self._napcat_ws_url_input.text().strip()
+                    or token != self._napcat_token_input.text().strip()):
+                return
             if ok:
-                self._napcat_status_label.setText(_tr("SettingsWindow.napcat_status_connected", default="已连接 ✓"))
+                self._napcat_status_label.setText(_tr("SettingsWindow.napcat_status_connected"))
                 InfoBar.success(
                     _tr("SettingsWindow.napcat_test_success_title", default="连接成功"),
                     _tr("SettingsWindow.napcat_test_success_content", default="已成功连接到 NapCat WebSocket 服务器。"),
@@ -934,6 +722,8 @@ class ChatIntegrationPageMixin:
                     parent=self,
                 )
             else:
+                if token:
+                    detail = detail.replace(urllib.parse.quote(token, safe=""), "••••••").replace(token, "••••••")
                 self._napcat_status_label.setText(_tr("SettingsWindow.napcat_status_failed", default="连接失败 ✗"))
                 InfoBar.error(
                     _tr("SettingsWindow.napcat_test_failed_title", default="连接失败"),
@@ -949,8 +739,8 @@ class ChatIntegrationPageMixin:
 
         url = QUrl(ws_url)
         if token:
-            query = url.query()
-            token_param = f"access_token={token}"
+            query = url.query(QUrl.ComponentFormattingOption.FullyEncoded)
+            token_param = "access_token=" + urllib.parse.quote(token, safe="")
             url.setQuery(f"{query}&{token_param}" if query else token_param)
         request = QNetworkRequest(url)
         if token:

@@ -137,6 +137,7 @@ def test_reveal_respects_disabled_motion_and_uses_neutral_input_focus(window, mo
 @pytest.mark.parametrize(("key", "index"), [
     ("llm", 0), ("compact_window", 0), ("quality", 0), ("pov", 0), ("character_persona", 0),
     ("asr", 0), ("asr", 1),
+    ("chat_integration", 0), ("chat_integration", 1), ("chat_integration", 2), ("companion", 0),
 ])
 def test_reveal_never_paints_a_partially_updated_layout(window, monkeypatch, key, index):
     if key == "asr":
@@ -144,6 +145,7 @@ def test_reveal_never_paints_a_partially_updated_layout(window, monkeypatch, key
         monkeypatch.setattr(asr_manager, "model_ready", lambda: True)
         monkeypatch.setattr(asr_manager, "last_device", lambda: "")
         monkeypatch.setattr(asr_manager.ASRDeviceQuery, "start", lambda query: query.finished.emit())
+    if key in {"asr", "companion"}:
         # Keep the collapsed form taller than the viewport so each pixel
         # revealed also moves the bottom of the scroll area content.
         window._page_scroll.setFixedHeight(400)

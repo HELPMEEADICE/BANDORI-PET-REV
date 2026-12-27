@@ -38,7 +38,7 @@ def setting_hint(text: str, parent: QWidget) -> BodyLabel:
     return label
 
 
-def page_layout(page, title, subtitle, *, accent, name="SettingsPage"):
+def page_layout(page, title, subtitle, *, accent, name="SettingsPage", header_action=None):
     page.setProperty("sectionAccent", accent)
     # Let the scroll area use heightForWidth throughout the reveal. A static
     # minimum based on wrapped labels would change the range again at the end.
@@ -52,7 +52,14 @@ def page_layout(page, title, subtitle, *, accent, name="SettingsPage"):
     label = TitleLabel(title, page)
     label.setWordWrap(True)
     label.setObjectName(name + "Title")
-    heading.addWidget(label)
+    if header_action is None:
+        heading.addWidget(label)
+    else:
+        row = QHBoxLayout()
+        row.setSpacing(12)
+        row.addWidget(label, 1)
+        row.addWidget(header_action, 0, Qt.AlignmentFlag.AlignVCenter)
+        heading.addLayout(row)
     if subtitle:
         description = setting_hint(subtitle, page)
         description.setObjectName(name + "Subtitle")
