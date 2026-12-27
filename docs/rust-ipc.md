@@ -1,32 +1,115 @@
-# Rust IPC 迁移、审计与验证
+# Rust 原生 IPC 路由与进程边界
 
-本次迁移以 `10a804c` 为基线。Python 和原生桌宠的队列读写现在都由
-`native/pet_backend/crates/pet-ipc` 实现。`pet-ipc-python` 只负责 PyO3 适配，
-`native/pet_backend/src/ipc.rs` 只负责四通道路由和 Envelope 过滤。
-没有改变 UI、Neocari 渲染器、角色行为、消息分类或配置格式。
+主程序创建一个 `pet_ipc::router::Router`。它在主进程的 Rust 线程上独立运行，直接持有四个 v1 映射，不需要 Python 回调或 Qt 定时器。Rust 测试程序也能直接构造同一个 Router。没有新增守护进程、端口、运行时或安装服务。主进程消失时会话结束。
 
-## 审计范围与调用链
+## 迁移前后
 
-| 入口／模块 | 队列和职责 | 迁移后的处理 |
+基线为 `888f7592b5d4ebf5f1f168db93121979ce3266bf`。当时队列的映射和锁已迁入 Rust，进程之间仍由 Qt 主线程转发。
+
+```text
+旧
+Chat / Pet ──→ main-in 或 main-reliable-in
+                    ↓ PyO3 读队列
+        main.py Qt 定时器 → Envelope 解码、合并、登记、过滤、广播
+                    ↓ PyO3 逐条写入
+              main-out 或 main-control ──→ 各原生消费者
+提醒播放 ──→ Python 电平回调 ──→ LIP
+
+现
+Chat / Compact / Pet / 提醒音频工作线程
+         ↓ BDIPC01! + 提交后唤醒
+     pet-ipc Router ──→ main-out / main-control ──→ Pet / Compact / Chat
+         │       ↑                                  设置窗口只读控制
+         │       └── PyO3 主动命令、已提交设置、实例所有权
+         ↓ 有订阅才投递
+     Rust 业务队列 → wait_ready → Qt 排队信号 → drain → Python UI / 服务
+
+音乐源 ──→ BDLEVEL! ──→ Pet             Radial ──→ 启动或聚焦 Chat
+```
+
+映射环允许多个进程从独立游标消费同一条广播。Router 只写一次，接收端过滤 `exclude`、命令目标和角色。单独的音频电平映射、窗口私有管道和菜单回执各有既存的权限或生命周期语义，保留这些边界可避免把设备音频、插件参数或用户历史放入全局广播。
+
+## 源码职责与审计分类
+
+| 分类 | 路径 | 当前职责 |
 | --- | --- | --- |
-| `main.py` | 创建四条主通道，定时批量读取入站消息，广播位置／控制命令，退出时关闭 | 调用原 `SharedMemoryLineQueue` 接口 |
-| `bandori_core/ipc_bus.py` | key、可靠消息分类、一次性发送锁、连接缓存、Qt 自适应定时器 | 分类、锁顺序、返回值和计时器保持原样 |
-| `native/chat/crates/chat-host` | 主窗与迷你气泡分别附加四条队列，发送注册、聊天和动作消息，读取广播和控制消息 | 直接使用 `pet-ipc`，另有私有管道处理伴侣和托管插件请求 |
-| `settings_process.py` | 四通道附加；可靠消息暂存与重试；已有 stdout 启动后备路径 | 保留既有队列及失败处理 |
-| `pet_process.py` | 原生进程兼容启动入口 | 经 `native_pet.py` 传递相同映射路径 |
-| `native/pet_backend/src/ipc.rs` | 四通道附加，JSON Envelope，发送／读取路由 | 直接依赖 `pet-ipc::Queue` |
-| `bandori_ui/native_pet_services.py`、`bandori_core/native_radial.py` | 所有角色共用一个环形菜单子进程，READY 后发送待处理命令 | 单个 8×32768 命令队列，私有管道负责唤醒与回执 |
-| `native/chat/crates/bandori-radial` | 附加菜单通道、接收命令、发送事件、退出关闭 | 直接使用 `pet-ipc::Queue`，按角色和请求编号管理各个窗口 |
-| `bandori_core/native_pet.py`、原生测试与 smoke 工具 | 将 `queue_file_path(key)` 传入原生程序 | 路径哈希算法保持 |
-| `shared_memory_ipc.py` | Envelope、key、位置合并和 Python 队列接口 | 纯 Python 业务辅助函数保留；所有队列存储访问转发 PyO3 |
-| `mapped_memory.py` | 旧 lock/data/unlock 存储接口与文件名算法 | Rust 存储事务适配；应用队列直接使用 NativeQueue |
+| A 原生数据 | `native/pet_backend/crates/pet-ipc/src/{lib,storage,wake,message,lip}.rs`、`router/` | 内存布局、通知、Envelope、投递策略、注册表、批处理、快照、订阅和统计。两个 Cargo 工作区复用同一源码 |
+| A 原生消费者 | `native/pet_backend/src/{ipc,main}.rs` | Pet 绑定实例，处理控制、模型动作、视线、拖动、位置与口型。Live2D、VRM、Pixel 共用入口 |
+| A 聊天及音频 | `native/chat/crates/{chat-host,chat-services,bandori-chat}`、`pet-audio`、`pet-audio-python/src/lip.rs` | Chat 和 Compact 独立注册。语音线程直接写帧，Compact 自行定位，提醒播放按音频进度发送口型 |
+| B 业务订阅 | `bandori_core/main_ipc.py`、`main.py`、`bandori_ui/native_pet_services.py` | 以当前 QProcess 和配置验证 UI 事件，保存位置、菜单、服装、屏幕条件、外部 AI 和气泡业务 |
+| C 主动命令 | `bandori_core/{ipc_bus,native_pet,native_chat,native_chat_gateway,native_radial}.py`、`bandori_audio/`、`bandori_core/alarm_manager.py` | 构造启动参数、请求设备和配置、决定展示与授权、发送指令。Python 不采样原生语音口型 |
+| D 兼容 | `settings_process.py`、`settings_bus.py`、`shared_memory_ipc.py`、`mapped_memory.py`、`plugin_worker.py`、`plugin_system/` | 设置子进程收据及管道后备、旧 API、插件权限和独立工作进程 RPC |
+| E 已接管 | `pet-ipc-python/src/router.rs` 绑定上述 Rust 服务 | 取消原主线程定时读包、通用转发分支和 Python peer 字典。原消息分类、Envelope 辅助、位置合并与一次性发送缓存使用 Rust |
+| 独立服务 | `pet-process`、`pet-screen`、`pet-scheduler`、`bandori_services/`、`bandori_chat/` | 子进程回收、屏幕采集、调度和外部业务。屏幕请求、数据库提交、MCP、Android TLS、插件授权等保留服务自身边界 |
 
-搜索了仓库内全部 `SharedMemoryLineQueue`、`MappedMemory`、`queue_file_path`、
-游标、槽参数、丢包和发布错误的调用，以及单元测试、GitHub Actions、
-`setup.py`、Windows MSI／Inno、Linux portable／AppImage／DEB／RPM 和 macOS DMG 流程。
-除原实现内部外，没有生产调用方依赖 `_memory`、`_cursor` 或直接构造队列对象。
-保留 `key`、`slot_count`、`slot_size`、可读写的 `dropped_messages`、
-`last_publish_error`，新增 `last_read_error` 诊断。
+`pet_process.py` 等旧入口不能作为第二个会话所有者。原生启动器传递四条相同会话的路径，原生端在自身渲染或 Slint 循环中读映射。主聊天窗口跳过普通广播读取，Compact 读取位置，设置窗口不取普通环。进程内部仍存在原生窗口事件循环、设备时钟以及低频的设置 UI 心跳。
+
+## 消息和路由表
+
+出站“控制”表示独立可靠环，“普通”表示可覆盖环。入站生产者可以选更强的通道，例如 Chat 的非口型命令使用可靠入站。出站由 `message::is_reliable` 对消息正文重新分类，不信任生产者提供的可靠标志和排除目标。
+
+| 消息 | 来源、路由和接收者 | Python 参与 |
+| --- | --- | --- |
+| `REGISTER`、`UNREGISTER` | 可靠入站。PET、CHAT、COMPACT、SETTINGS 建立或续期，按 sender 删除。仅新注册触发重放 | 默认无 |
+| `LIP` | Chat、Compact、提醒音频或兼容发送者 → 普通 → 指定角色。有限数值，原 v1 按角色寻址，同角色各实例共用口型 | 无逐帧路径 |
+| `PEER_POS` | 已登记 PET → 普通，排除本人 → 其他 Pet、Compact。保存每实例最新 JSON | 仅初次可用性及变化通知，或显式快照查询 |
+| `PEER_DRAG`、`PEER_DRAG_END` | PET → 普通累计位移、控制终值，均排除本人。按实例与拖动编号隔离，终值之后丢弃同次迟到采样 | 无 |
+| `PEER_OFFLINE` | 注销、超时、进程结束 → 控制。仍有同角色时携带离线实例，最后一个离线时按角色清理 | 仅最后一个实例的 UI 清理 |
+| `ACTION`、`EMOTION`、`PREVIEW_MOTION` | Chat 或兼容命令 → 普通 → 对应 Pet | 无转发 |
+| `NATIVE_CONTROL` | 控制，按角色及可选实例执行。保留旧 `music_scale` 的普通分类 | 可主动发指令 |
+| `NATIVE_EVENT` | 已登记 PET → 校验角色及实例。双击检查 owner 和服装后原生生成 `POKE_USER`。其他事件如 ready、placement、presentation、右键由 UI 处理 | QProcess 校验、持久化、菜单和业务监听 |
+| `POKE_USER` | 控制。Chat 已在本地显示的 `llm_tool/to_user` 排除来源。兼容发送及双击走相同广播 | 仅开启气泡时订阅 |
+| `AI_EVENT`、`CHAT_EVENT`、`REMINDER_EVENT` | 普通、控制、控制。入站由 Rust 原生广播。主程序产生的事件直接发布 | 按配置订阅展示、冷却、朗读及插件业务 |
+| `CHAT_INTERACTION` | CHAT 可靠上报四元组。Rust 去重并缓存忙碌状态，会话切换派生 `CONVERSATION_LEFT` | 屏幕感知条件和旧会话取消 |
+| `SCREEN_HISTORY` | CHAT 或 COMPACT → 控制，排除发送者。仅允许 user_key、character 字符串与整数 conv_id。接收端读 SQLite | 原生同步无需 Python。需确认显示的气泡由 Python 核对请求和当前实例后主动通知 |
+| `SETTINGS`、`MODEL`、`LAUNCH`、`EXIT` | 入站为业务请求。仅已接受的配置或导入字段名列表可向控制环重放 | 设置检查、保存、模型切换、首启或退出 |
+| `SCREEN_SETTINGS_QUERY`、`SCREEN_STATUS`、`SCREEN_SETTINGS_ACK` | 请求进入业务层。状态和回执由主程序写控制环及设置专管道。只缓存已提交状态，不重放操作 | 设置操作编号、幂等回执和测试任务 |
+| `OPEN_CHAT`、`FOCUS_CHAT` | 主程序主动打开或已有 Chat 直接收控制环聚焦命令 | 创建窗口或已有插件决策 |
+| `OPEN_SETTINGS`、`FOCUS_SETTINGS`、`SHOW_COSTUMES`、`OUTFIT_DESCRIPTION` | 打开窗口、切页、保存描述。聚焦直接走控制并排除发送者 | 窗口及配置业务 |
+| `NATIVE_MUSIC_SOURCE` | 控制通知切换来源，Rust Pet 直接读 [共享电平](native-music-bounce.md) | 仅来源生命周期 |
+| `SHUTDOWN` | 主程序 → 控制。退出期间仅向初次注册的 peer 补发一次，不再重放设置 | 主动退出，等待和回收子进程 |
+
+`POSITION_READY` 是内部订阅标志，以 `PEER_POS` 兼容行返回最新位置。`SETTINGS_DRAINED` 是子进程结束后下一次可靠入站读取完成的内部通知。它和 `CONVERSATION_LEFT` 均不能从外部入站伪造。
+
+## 运行、订阅与故障恢复
+
+1. 主程序为会话选择独立 key，在子进程前创建四个映射和两条入站唤醒通道。创建失败时尝试较小槽数，遇到在用的会话不重置其内容。Python 只持有服务句柄、受管 QProcess 和它们的业务权限。
+2. 各端附加输出环后发送注册并周期续期。Router 限制 512 个活动 peer、身份和角色字段各 1024 字节。已登记身份不能中途更改种类或冒用其他 Pet 实例。定期检查超过 8 秒无活动的 peer，检查间隔约 500 ms。超时清除快照、拖动及该发送者仍拥有的口型，后续心跳可重新登记。
+3. `own_pet` 绑定进程实例、角色和服装。替换派发按实例的 shutdown 后调用 `retire_pet`，短期记录退役 ID，忽略延迟到达的旧帧。新进程重新绑定。相同角色只在最后一只离线后清除整角色状态。身份检查沿用同一用户、私有会话路径的信任模型。能任意写映射的同用户进程不在隔离边界内。
+4. `settings_process.py` 使用主程序分配的 `owned-settings-…` 代号。stdout UTF-8 分帧和共享队列共用身份，发送失败才走命令管道。首启进程退出后，`settings_exited` 请求 Rust 完成一次可靠入站快照，再判定是否收到 LAUNCH。即使队列锁长时间被占用，UI 也不必等锁，已替换代的通知自动失效。
+5. 主程序主动发送 SHUTDOWN，`OwnedProcesses` 等待、超时终止与回收。菜单走独立 EXIT。Qt 结束时调用 `MainIpc.close`，唤醒订阅者、停止并 join 路由线程、断开 Qt 连接、关闭插件和一次性发送句柄。退出钩子兜底。进程被强制结束后操作系统释放文件锁，下一次创建可恢复。
+
+### 数据与 UI 边界
+
+- `NativeRouter(paths, owner, topics, slots=None)` 启动服务。`subscribe` 替换所需主题。空订阅无需为原生流构造 Python 对象。主程序常驻订阅由 `BUSINESS_TOPICS` 声明，气泡类订阅随已应用配置更新。
+- `wait_ready` 在释放 GIL 后阻塞。后台监听线程只发一个待处理的 Qt 排队信号，由 GUI 线程 `drain` 批量接收 `(sender, line)`。慢 UI 不推进原生路由。单条业务处理失败记录主题并继续分发。重新启动的会话不处理上一代 Qt 通知。
+- `position(instance)` 按需读快照，`has_pet`、`chat_busy`、`peers`、`stats` 用于状态判断、插件兼容和诊断。`sync` 用于测试、`sync_settings` 用于可靠尾部快照，等待上限 500 ms。两者都不读取队列。插件映射按需另附独立游标，托管原始广播仍需 `ipc.raw` 权限。
+- `publish` 写出主程序命令，不回灌入站队列。`replay=True` 只允许缓存已接受的 SETTINGS 和 SCREEN_STATUS。Python 的 SettingsRelay 保留业务回执、测试操作和导入去重，重新注册时的重放由 Rust 完成。`NativeSender.send` 批量处理 Python 主动发送的兼容命令。旧 `SharedMemoryLineQueue`、`MappedMemory`、宽容 Envelope 解码与合并 API 保留给调用者。
+- 聊天、Compact 的私有管道携带请求代次、配对和插件权限、确认或取消、显示器拓扑变更及初次几何绑定。连续位移无需管道。详见[聊天进程边界](rust-chat-host.md#进程边界)。
+
+### 实时数据与背压
+
+- 播放线程在实时音频回调之外采样，`LipFrame` 复用行和编码缓冲。提醒播放每 33 ms 采样一次。播放任务切换、取消及完成时发送复位。较早来源的复位不能覆盖另一来源的活跃口型。Pet 在 750 ms 没有新口型时复位。批内按来源和角色合并，受阻的出口仅保留每个目标的最新帧并丢弃超时帧。
+- 位置保留原坐标、尺寸、DPI、Wayland 逻辑坐标和输出信息，旧发送者缺少 instance 时补上。按来源及角色合并位置，按来源及拖动编号合并累计拖动。先校验再合并，保留项之间的顺序不变。首帧或尺寸可用性改变时单独标记受影响实例，取出时提供该实例最新位置。
+- Router 先读可靠再读普通，通道内有序，跨环没有总顺序。结束、离线可越过暂时写不出的拖动或位置，路由同时丢弃失效缓存。原生端还会识别已经结束的拖动。
+- 遇到文件锁，原生线程单独跳过被占用的环，1 至 50 ms 退避重试。输出延迟队列长度不超过该环的槽数。满时淘汰最旧项并计数告警。普通 owner 发布最多等 300 ms，期间不持有会话互斥锁。已提交状态允许延迟写入，超限值清除旧的重放缓存。
+- 业务队列限 512 条，优先淘汰可覆盖项目。全是可靠事件时继续写会淘汰最旧事件并报告溢出。另为每个活动实例保留一位位置通知，为当前设置子进程保留退出完成通知。检查 `dropped_reliable`、`dropped_transient`、`publish_errors`、`read_errors`、`event_overflow`、`rejected` 和 `coalesced` 区分覆盖、错误和主动合并。
+- v1 的可靠通道保留独立容量、顺序、设置重试及专用业务回执。发布成功表示写入环或已提交快照被接受，并不保证离线或无限停读后可恢复所有命令。v1 没有每个读者的共享 ACK、持久日志或全局恰好一次交付。
+
+## 链路兼容和平台实现
+
+| 环 | Windows 和 Linux 默认槽数 | macOS 默认槽数 | 用途 |
+| --- | ---: | ---: | --- |
+| main-in | 64 | 8 | 实时入站 |
+| main-reliable-in | 128 | 32 | 控制和用户事件入站 |
+| main-out | 64 | 8 | 实时广播 |
+| main-control | 128 | 8 | 控制广播 |
+
+每槽 65536 字节，包括 UTF-8 Envelope。四环有效载荷上限合计分别为 24 MiB 和 3.5 MiB。创建出现 I/O 错误时逐次减半至 2 槽。旧 API 显式指定的容量不变。
+
+- Windows 用当前会话命名的两个自动复位事件和 `WaitForMultipleObjects`。Unix 使用私有目录中权限 0600 的非阻塞 FIFO 与 `poll`，检查文件种类和用户，拒绝跟随符号链接。Wayland 与 X11 共用传输层。
+- 通知只提示有新数据。发送者先提交再发信号。无事件时约每 250 ms 检查一次游标，覆盖旧二进制未发信号及写后崩溃等情况。升级应一起重启进程以启用新路径，尤其不能混用旧的 Qt 映射生命周期。
+- 各消费者持有独立的本地游标。尾附加从下一序列开始，非尾附加从最早保留条目开始。过期和损坏槽跳过并计数。Envelope 字段仍是 `sender`、`exclude`、`line`、`message_id`、`reliable`。入站强制要求对象、非空 sender 和有效消息，Python 兼容读取器仍可处理裸行。
 
 ## 二进制协议保持不变
 
@@ -40,35 +123,25 @@
 
 队列大小严格等于 `28 + count * (12 + size)`。序列 `s` 的槽起点为
 `28 + (s % count) * (12 + size)`，其头部依次为 u64 LE 序列号和 u32 LE
-消息字节长度；后面是 UTF-8 payload。首条序列号为 0，末尾 CR/LF 移除，
+消息字节长度。后面是 UTF-8 payload。首条序列号为 0，末尾 CR/LF 移除，
 空 payload／超过槽大小的发布失败。无效 UTF-8 与旧 Python 一样以替代字符解码。
 不会将字节数组强转为未对齐的 Rust 结构体。
 
-JSON Envelope 字段仍是 `sender`、`exclude`、`line`、`message_id`、`reliable`。
-Python 的编码／宽容解码规则保持；Rust 的 Envelope 使用 serde。未改变
-`ACTION`、`LIP`、`EMOTION`、`SETTINGS`、`SHUTDOWN`、`NATIVE_EVENT`、
-`NATIVE_CONTROL`。环形菜单使用下述独立协议。
+### 锁顺序和文件生命周期
 
-| 主通道 | 默认参数 | 用途 |
-| --- | --- | --- |
-| `main-in` | 8 × 65536 | 位置、拖动等可覆盖入站消息 |
-| `main-reliable-in` | 32 × 65536，回退 16／8 | 按现有分类发送的入站控制／用户事件 |
-| `main-out` | 8 × 65536 | 可覆盖广播 |
-| `main-control` | 8 × 65536，回退 4／2 | 控制广播 |
+创建／回收使用 `.owner` 独占锁 → `.lease` 独占锁 → `.shm` 数据锁。
+附加者持 `.lease` 共享锁直到解除映射。数据读写只取 `.shm` 锁。
+关闭不在持有数据锁时等待 owner，且清理锁都使用 try-lock。最后一个参与者在
+owner 已退出后删除 `.shm`。活跃队列的重复 create 不会清空数据。
 
-每个消费者的 cursor 仍在本地；tail 附加从 next 开始，非 tail 从最早保留条目开始。
-覆盖规则未变。批量读取限制按返回的有效消息数计数，损坏槽位会跳过并计入丢包。
-发布成功表示已提交给映射环形队列，并不表示消费者已处理。
+`.owner` 与 `.lease` 是稳定锁名，故意保留空文件，不在运行中删除以避免 Unix
+锁命名空间分裂。每个进程的映射和句柄均会释放，正常最后关闭删除数据文件。
+全部进程被强制终止时，操作系统释放锁。下一次 create 可回收遗留数据文件。
 
-main 每次启动设置子进程时用 `--peer-id` 指定唯一的 `owned-settings-…` 发送者。
-主进程用这个代号同时识别 Envelope 与该子进程的 stdout；新窗口替代旧窗口后，
-旧代的设置与模型指令均失效。普通发送者仍可发布 `SETTINGS`。首启向导退出时，
-先处理已入队的本代尾消息，再判断是否收到 `LAUNCH`。
-
-main 进入退出流程时向已订阅者广播 `SHUTDOWN`。聊天、设置和桌宠附加控制通道后才注册；
-退出期间每个 peer 首次注册时，main 在同一控制通道发布当前的 `SHUTDOWN`，不重放设置。
-重复心跳不会重复发布，也没有定时重发。正常运行的注册不会触发退出。
-径向菜单不订阅该控制通道；main 在菜单自己的命令队列发送 `EXIT`，等进程结束后才关闭队列。
+锁由 fs2 提供：Windows 使用 LockFileEx，Unix 使用 flock。数据锁仍锁定原
+`.shm` 文件，能与旧 Python 的 Windows 首字节锁／Unix flock 冲突并正确串行化。
+旧实现不认识新 lease，故新旧版本只承诺数据格式／读写互通。滚动升级时必须先退出
+旧进程再重建队列，不能让旧创建者继续执行其不安全的截断／unlink 生命周期操作。
 
 ### 环形菜单独立通道
 
@@ -99,174 +172,42 @@ main 进入退出流程时向已订阅者广播 `SHUTDOWN`。聊天、设置和�
 
 私有管道上的聊天服务消息不占菜单队列槽位，也不产生 ACK。父进程在 READY 和首次 WAKE 之间写入一次 `CHAT_CONFIG`，仅此通道可指定可执行路径和固定参数。菜单启动的 Chat 通过 `CHAT_FRAME` 与父进程交换最多 2 MiB 的服务帧，`generation` 区分同一菜单进程内的聊天实例。`CHAT_EXIT` 只释放对应实例的网关，`CHAT_ERROR` 用于显示错误。详见[聊天进程边界](rust-chat-host.md#进程边界)。
 
-## 发现与修复的问题
+## 构建和验收
 
-* 旧 Python 创建映射后才另行初始化队列头，附加者可能看到中间状态。
-  Rust 在独占生命周期锁与数据锁下完成 extent、清零和头部初始化后才开放附加。
-* 旧创建者退出后，Unix 上可能 unlink 仍被映射的文件；新创建者可能重建另一 inode，
-  或截断残存消费者的映射。现在所有新参与者持有 `.lease` 共享锁，重建必须取得独占锁。
-  创建者崩溃而旧消费者还活着时，重建明确失败；旧消费者仍可通信和重新附加。
-* 旧 Python 对发布／读取时被损坏的 count、size、extent 检查不完整，可能除零、越界或抛异常；
-  原生实现还使用外部字节转换的 `unwrap()`，序列递增可能溢出。
-  现在每次事务校验 magic、version、extent 和固定布局，所有大小计算受 checked arithmetic
-  与 256 MiB 上限约束；u64 序列耗尽时返回错误而不回绕。
-* 发布先将槽长度置零，再写 payload／序列／有效长度，最后提交 next；写入阶段间有 release fence。
-  被杀死的写入者不能让旧序列引用部分替换的有效 payload；无效槽会明确计入丢包。
-  这不是磁盘持久化日志，不承诺断电后的事务持久性。
-* 新 PyO3 对象使用 `frozen` 类和每对象 Mutex；先释放 GIL，再取 Mutex／OS 锁，
-  不在持锁时调用 Python。避免并发 `&mut pyclass` 的 already-borrowed 错误及 GIL 互锁。
-* 读取一次返回整个批次、丢包计数和错误；没有每条消息的 FFI、后台工作线程、忙等待，
-  也没有新增轮询或修改 Qt／winit 的现有调度。
-* 所有路径都由 RAII 持有文件／mmap；显式 close 先 unmap 再关闭文件句柄。
-  存储失败返回结构化错误，Python 可恢复发布／读取仍返回 False／[]。
-
-### 锁顺序和文件生命周期
-
-创建／回收使用 `.owner` 独占锁 → `.lease` 独占锁 → `.shm` 数据锁。
-附加者持 `.lease` 共享锁直到解除映射；数据读写只取 `.shm` 锁。
-关闭不在持有数据锁时等待 owner，且清理锁都使用 try-lock；最后一个参与者在
-owner 已退出后删除 `.shm`。活跃队列的重复 create 不会清空数据。
-
-`.owner` 与 `.lease` 是稳定锁名，故意保留空文件，不在运行中删除以避免 Unix
-锁命名空间分裂。每个进程的映射和句柄均会释放，正常最后关闭删除数据文件。
-全部进程被强制终止时，操作系统释放锁；下一次 create 可回收遗留数据文件。
-
-锁由 fs2 提供：Windows 使用 LockFileEx，Unix 使用 flock。数据锁仍锁定原
-`.shm` 文件，能与旧 Python 的 Windows 首字节锁／Unix flock 冲突并正确串行化。
-旧实现不认识新 lease，故新旧版本只承诺数据格式／读写互通；滚动升级时必须先退出
-旧进程再重建队列，不能让旧创建者继续执行其不安全的截断／unlink 生命周期操作。
-
-### 可靠通道的协议边界
-
-v1 没有共享消费者确认或持久重放。可靠通道仍是有限覆盖环：不能将 publish=True
-解释成端到端送达，也不能保证暂停的消费者在无限积压后收到所有命令。
-迁移保留单独通道、既有分类、设置进程重试／stdout 后备、注册时重发设置和
-False／异常的既有调用处理。旧 `NATIVE_CONTROL/music_scale` 分类保留为可覆盖通道，
-原生角色已停止接受该命令。音乐律动通过 `NATIVE_MUSIC_SOURCE` 在可靠控制通道通知
-共享源变化，电平直接读取 `BDLEVEL!` 最新值映射，详见 `native-music-bounce.md`。
-
-兼容修复增加了可观测性：覆盖／损坏计数与读取错误在 Python 记录为 error，
-原生端报告广播／CONTROL 丢失、可靠发布失败和损坏 Envelope，避免静默吞掉控制消息。
-没有假装在未改变协议的情况下实现 ACK／重放／exactly-once；需要这种保证的后续工作
-必须单独设计并对旧参与者提供兼容方案。
-
-## Python／构建接口
-
-`SharedMemoryLineQueue.create/attach/publish/read_available/close/is_attached`
-保持调用方式、默认值、较小槽数回退和正常返回语义。关闭后的读取为空；非空且合法长度
-的发布失败并给出 `queue is detached`，空／超长 payload 的错误优先级也保持。
-
-`MappedMemory` 保留 create/attach/detach/lock/unlock/data/isAttached/error/errorString。
-它仅供旧低层调用兼容：data 返回受事务保护的 bytearray 快照，lock 刷新、unlock 提交。
-不再向 Python 暴露可能在 close 后悬空的 mmap 指针。它不是 mmap 类型替代品；
-外部调用方必须遵守原有 lock/data/unlock 契约，不能在解锁后保留 buffer 并期待跨进程实时更新。
-应用队列没有使用此拷贝路径。
-
-源码开发（使用运行应用的同一个 CPython 3.10+，普通 GIL 构建）：
+先按 [项目安装说明](../README.md) 准备 Rust、Python、Qt 和各系统图形依赖。两个 Cargo 工作区分别锁定依赖。以下命令在仓库根目录运行。
 
 ```sh
-python -m pip install -r requirements.txt -r requirements-dev.txt
+cargo fmt --manifest-path native/pet_backend/Cargo.toml --all -- --check
+cargo check --locked --manifest-path native/pet_backend/Cargo.toml --workspace --all-targets
+cargo clippy --locked --manifest-path native/pet_backend/Cargo.toml --workspace --all-targets -- -D warnings
+cargo test --locked --manifest-path native/pet_backend/Cargo.toml --workspace --all-targets
+cargo build --locked --manifest-path native/pet_backend/Cargo.toml -p pet-ipc --examples
+cargo build --locked --release --manifest-path native/pet_backend/Cargo.toml -p bandori-pet-native
+cargo fmt --manifest-path native/chat/Cargo.toml --all -- --check
+cargo check --locked --manifest-path native/chat/Cargo.toml --workspace --all-targets
+cargo clippy --locked --manifest-path native/chat/Cargo.toml --workspace --all-targets --no-deps -- -D warnings
+cargo test --locked --manifest-path native/chat/Cargo.toml --workspace --all-targets
+cargo build --locked --release --manifest-path native/chat/Cargo.toml -p bandori-chat -p bandori-radial
 python tools/build_ipc.py
-cargo build --manifest-path native/pet_backend/Cargo.toml -p pet-ipc --example ipc_peer --locked
-python -m pytest tests/test_rust_ipc.py tests/test_shared_memory_ipc.py -q
+python tools/build_audio.py
+python -m pytest tests -q -rs
 ```
 
-PyO3 使用 abi3-py310；普通 CPython 3.10+ 同架构可加载，操作系统和 CPU 架构必须匹配。
-free-threaded CPython 不在本次发行目标中，构建脚本会明确拒绝。
-构建脚本读取 Cargo JSON 产物，支持 CARGO_TARGET_DIR；macOS 显式选择当前 Python
-的 arm64／x86_64 目标，包含 Rosetta 下的 x86_64。无导入时编译、自动下载或运行时后备。
+- `tools/build_ipc.py` 探测生成路径中的扩展并实测收发。打包后用 `tools/smoke_frozen_ipc.py` 验证包内扩展和真实事件助手，缺文件时不借用源码目录。
+- `pet-ipc/tests/router_process.rs` 用独立 Rust 进程检查多实例过滤、并发命令顺序、异常结束、超时、重连和锁回收。`tests/test_native_router.py` 使用保持 GIL 的系统睡眠和真实锁，验证订阅暂停、退出、重启及向导命令。
+- 可用桌面时将 `BANDORI_CHAT_TEST_EXE`、`BANDORI_RUST_RADIAL_EXE` 指向 Chat 和菜单可执行文件。将 `BANDORI_CHAT_AUDIO_PET_EXE`、Windows 的 `BANDORI_CHAT_GPU_PET_EXE` 指向编译好的 Pet。前者需要本地输出设备。用 `python tools/smoke_main_router.py` 做隔离的真实主程序启动与切换测试，用 `python tools/smoke_reminder_lip.py` 做本地提醒音频复位测试。
 
-`setup.py build/build_exe/bdist_mac/build_msi/build_inno` 先构建扩展并验证导入，再交给
-cx_Freeze 显式包含 `bandori_core._pet_ipc`。冻结后的扩展数量、非空内容和 PE／ELF／
-薄 Mach-O 架构均校验，缺少或错架构就失败。`smoke_frozen_ipc.py` 用独立 session
-检查真实冻结 helper 的 Unicode 消息发布；不启动 UI 或写用户配置。
-Windows、Linux、macOS 发行路径共用此步骤，Linux portable 也通过 setup.py 进入。
+### Windows x86_64 测量
 
-CI 的 Python 回归先构建扩展及独立 Rust peer；native CI 覆盖三平台的 x86_64／aarch64
-runner，执行相同的协议、并发、崩溃测试。发行矩阵保留六种原生架构构建。
+详见[方法、机器、全部场景与原始数据](rust-ipc-benchmarks.md)。固定同一负载二进制和 8/32/8/8 槽，三路位置加一路口型分别为 60 Hz，三轮各 10 秒。延迟为发送到独立 Rust 观察者收取，不含渲染。PyO3 计数仅含数据中继。
 
-## 可复现基准
+| 指标 | 旧 Qt 中继 | Rust 等容量 |
+| --- | ---: | ---: |
+| P50 / P95 / P99 毫秒 | 8.517 / 15.255 / 16.139 | 1.026 / 2.020 / 2.115 |
+| Python 每轮实时收包 | 2400 | 0 |
+| PyO3 数据调用每秒 | 368 | 0 |
+| 60 Hz 单核 CPU | 0.405% | 0.000%（计时精度内） |
+| 240 Hz 单核 CPU | 1.217% | 0.101% |
+| 240 Hz 输出条数每秒 | 334.49 | 960.95 |
 
-旧实现原样隔离在 `tools/benchmarks/legacy_ipc.py`，只被测试和基准导入；它不在
-应用运行路径，也不是缺少扩展时的后备。原始测量见
-[Windows x86_64 JSON](benchmarks/ipc-windows-x86_64.json)。
-
-```sh
-python tools/build_ipc.py
-cargo build --manifest-path native/pet_backend/Cargo.toml -p pet-ipc --example ipc_peer --release --locked
-python tools/benchmarks/ipc_benchmark.py --count 400000 --size 256 --slots 256 --batch 64 --repeats 3 --output docs/benchmarks/ipc-windows-x86_64.json
-```
-
-同一台 Windows 10 x86_64，CPython 3.14.6、GNU Rust 1.99.1 release。每组 40 万条，
-每条恰好 256 字节，256 槽；旧／新交替执行顺序，下面为三轮各指标的中位数。
-单进程延迟是 publish + read 的一次往返；跨进程延迟是发布前时间戳至消费者批量读取，
-含批内等待和 OS Event 唤醒。跨进程按 64 条握手，避免覆盖，也不通过自旋等待。
-
-| 场景 | 消息/秒 | 平均 µs | P95 µs | P99 µs | CPU 秒/40 万条 |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| 旧 Python，单进程 | 125533 | 7.882 | 8.5 | 10.5 | 3.188 |
-| Rust，Python 兼容接口，单进程 | 338393 | 2.859 | 3.1 | 3.6 | 1.188 |
-| Rust，直接 PyO3 接口，单进程 | 369519 | 2.621 | 2.9 | 3.1 | 1.078 |
-| Rust 原生循环，单进程 | 501692 | 1.915 | 2.0 | 2.3 | 0.797 |
-| 旧 Python，跨进程批量 | 172150 | 199.457 | 332.6 | 503.7 | 2.188 |
-| Rust，Python 兼容接口，跨进程批量 | 359302 | 93.037 | 184.3 | 332.3 | 1.016 |
-
-本机的兼容接口单进程吞吐约 2.69 倍、跨进程约 2.09 倍。CPU 百分比也在 JSON 中：
-这些是持续饱和负载，单进程都接近一核，不能据此声称空闲 CPU 降低。
-Python CPU 使用 process_time，跨进程为双方 CPU 总和；Rust 原生循环用 psutil 读取
-子进程 CPU 差值，包含少量请求解析／统计／结果编码。Windows CPU 时间有计时粒度误差。
-FFI 与原生循环的差值含 Python 循环、返回值转换与断言，并非纯粹的 ABI 调用成本。
-主机没有隔离 CPU 或关闭其他应用，结果不能外推到其他机器／平台。
-
-## 本机验证记录
-
-本次实际验证环境为 Windows x86_64，CPython 3.14.6、Rust 1.99.1 GNU。
-系统最初混用了 MSYS2 Cargo 与 rustup 默认 MSVC Clippy，缺少 link.exe；本次验证
-通过进程环境选择同一个 GNU 工具链，安装其 Clippy／rustfmt 后重跑成功，没有修改仓库默认目标。
-
-| 实际执行 | 结果 |
-| --- | --- |
-| `cargo fmt --manifest-path native/pet_backend/Cargo.toml --all -- --check` | 通过 |
-| `cargo clippy --manifest-path native/pet_backend/Cargo.toml --workspace --all-targets --locked -- -D warnings` | 通过 |
-| `cargo test --manifest-path native/pet_backend/Cargo.toml --workspace --all-targets --locked` | 469 passed，5 ignored |
-| `python -m pytest tests -q -rs` | 802 passed，2 skipped，190 subtests passed |
-| `python -m pytest tests/test_rust_ipc.py tests/test_shared_memory_ipc.py -q` | 52 passed，确认 Rust 扩展类型与双向跨语言通信 |
-| `python -m ruff check .`、`git diff --check` | 通过 |
-| actionlint 校验三份修改后的 GitHub Actions 工作流 | 通过 |
-| 重建后的原生后端 `tests/test_native_backend.py` | 5 passed |
-| Windows DirectComposition 生命周期测试，显式 `--ignored` | 1 passed（在默认忽略项之外单独执行） |
-| 实际 GPU／窗口／IPC smoke，arisa 像素模型及 anon Live2D MOC3 | 均通过；生成截图于 `.runtime/ipc-*-smoke*.png` |
-| cx_Freeze `setup.py build_exe --build-exe .runtime/ipc-freeze-smoke` | 通过；自动检查冻结 helper 的 Unicode 发布 |
-| 临时移走冻结目录内扩展后执行 helper，再恢复 | 明确失败并提示必须安装 Rust 扩展；无 Python 后备 |
-| 冻结目录扫描 | 没有 `legacy_ipc` 模块 |
-
-Python 两个跳过项为当前测试解释器缺少 py7zr 的升级包测试，以及 Windows 无 Unix resource 模块。
-全套 Python 测试输出还包含原有 LuaJIT 错误跨 RPC 测试的 Windows 本机异常诊断，
-pytest 最终退出码为 0；没有将这些输出隐藏或计作 Rust IPC 测试失败。
-默认 Rust 忽略项需要真实模型／GPU／Windows 桌面条件，其中 Windows 合成生命周期测试另行运行通过。
-本机冻结使用既有 `.venv-build` 的 cx_Freeze 8.7.3，并通过 site.addsitedir 提供已安装的系统依赖；
-首次缺少 PySide6／pywintypes 的构建失败后补齐搜索路径，再执行真实构建和冻结通信测试。
-未在本机生成或安装 MSI／Inno／Linux／macOS 安装器。
-
-本机不能证明 Linux／macOS 的 flock／mmap 行为、aarch64 二进制加载或六平台发行包完成。
-CI 已接入这些目标，但未把尚未在远端运行的 workflow 报告为通过。
-
-## Git 交付
-
-分支为 `codex/unify-rust-ipc`，保留开始时的两个未跟踪项
-`examples/plugins/hello_managed/` 和 `tools/plugin_dev_check.py`，未把它们混入提交。
-实现与验证按阶段提交，最终文档／测量数据另作一笔提交：
-
-| 提交 | 内容 |
-| --- | --- |
-| `71ee060fd9cefb0d44913212dd8cdbf8286309d0` | Rust 核心、PyO3 crate、原生后端路由整合 |
-| `bad374d87c79136e813263f5e3eba990fa733b01` | Python 兼容队列／存储接口接入 PyO3 |
-| `a1ff530e7e3da4649d7fd2513adb641a0f31b8a5` | 冻结／发行构建、架构校验与 CI |
-| `5d2df933b455b7b1582cbec4bb0d37cc0ae49bba` | 单次 FFI 返回批量消息与诊断 |
-| `f2ba36e9544add561a15e4a2ac0ed3469fe50f90` | 并发、崩溃、互通、冻结包测试与基准工具 |
-| `751a57ee2f8b6604ec02459331cb162032f3953d` | Python 超大批量参数兼容修复；最终基准对应版本 |
-| `c9e2f557ff0da8b7b0afd7201f5b9e0f49b0f927` | 六平台 CI 明确选择对应 CPU 架构的 Python |
-
-参考：[fs2 锁接口](https://docs.rs/fs2/0.4.3/fs2/trait.FileExt.html)、
-[PyO3 线程安全](https://pyo3.rs/v0.29.0/class/thread-safety.html)、
-[PyO3 构建与分发](https://pyo3.rs/v0.29.0/building-and-distribution.html)。
+[后续版本 65 秒压力检查](benchmarks/router-soak-windows-x86_64.json) 使用 `62355ab` 的路由实现、Windows 默认容量、相同发送端、三路位置和一路口型各 240 Hz。62,465 条中匹配 62,463 条，主动合并 2 条，65 条可靠命令全部到达，无重复、拒收、环覆盖或 Python 投递。P50 / P95 / P99 分别为 1.043 / 2.037 / 2.157 毫秒。注册和心跳另计。这是一轮额外的压力检查，未并入原先三轮基准。

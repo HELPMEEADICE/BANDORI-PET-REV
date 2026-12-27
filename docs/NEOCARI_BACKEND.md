@@ -78,12 +78,12 @@ resource 模块。重建 release 后端后，tomorin casual_spring_01 和 houka 
 - Rust + Slint 子进程分别负责聊天主窗、迷你气泡和[环形菜单](rust-radial.md)。所有角色共享同一个菜单进程。
 - 设置进程：异步调用 Neocari 离屏预览命令，由 Qt 显示 PNG；不加载旧渲染运行时。
 
-Rust 在启动时读取配置，收到 `SETTINGS` 对象后合并增量。数据包导入则发送已提交的字段名列表，各进程从同一配置文件读取对应值；大提示词和预设不占用共享内存消息槽。两个入口都通过 `pet-config` 读取当前角色的显示、服装动作和窗口位置，支持旧版坐标。位置变化回报主程序，由主程序加载最新配置并只修改对应角色的几何字段。保留已有模型路径、服装动作方案以及 `.zst::member` 路径，归档按服装解压到 `.cache/neocari/`。
+Rust 在启动时读取配置，收到 `SETTINGS` 对象后合并增量。数据包导入则发送已提交的字段名列表，各进程从同一配置文件读取对应值；大提示词和预设不占用共享内存消息槽。两个入口都通过 `pet-config` 读取当前角色的显示、服装动作和窗口位置，支持旧版坐标。连续位置由 Rust 直接分发给其他桌宠和气泡。需要保存的 placement 事件才交给主程序加载最新配置并只修改对应角色的几何字段。保留已有模型路径、服装动作方案以及 `.zst::member` 路径，归档按服装解压到 `.cache/neocari/`。
 
 
 ## 共享内存协议
 
-所有进程继续使用 `SharedMemoryLineQueue` 和原有 `BDIPC01!` 二进制布局、UTF-8 行与 JSON envelope：
+[Rust 会话路由器](rust-ipc.md) 直接管理四条共享队列和 peer，原生进程通过 pet-ipc 读写。Python 的 SharedMemoryLineQueue 仅保留兼容调用。传输沿用 BDIPC01! 二进制布局、UTF-8 行与 JSON Envelope。
 
 | 数据 | 小端布局 |
 | --- | --- |
