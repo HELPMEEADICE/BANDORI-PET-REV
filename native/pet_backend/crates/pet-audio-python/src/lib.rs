@@ -122,6 +122,7 @@ fn decode_pcm16<'py>(py: Python<'py>, audio: &[u8]) -> PyResult<(Bound<'py, PyBy
 struct NativeOutput {
     output: Arc<Output>,
     clock: Option<LipClock>,
+    library: Option<PathBuf>,
 }
 
 #[pymethods]
@@ -154,11 +155,12 @@ impl NativeOutput {
         mut packet: PyRefMut<'_, NativePacket>,
         lip_sync: Option<(&str, &str, bool)>,
     ) -> PyResult<bool> {
-        let library = self
-            .layout(py)
-            .is_none()
-            .then(|| portaudio_path(py))
-            .transpose()?;
+        // A drained stream can close in the worker between layout() and
+        // enqueue(). Keep the initialized library path for this whole binding
+        // so a subsequent packet can reopen it under the device lock.
+        if self.library.is_none() {
+            self.library = Some(portaudio_path(py)?);
+        }
         let packet = packet
             .packet
             .take()
@@ -166,7 +168,11 @@ impl NativeOutput {
         py.detach(move || {
             let mut state = self.output.state.lock().unwrap();
             // SAFETY: sounddevice holds the initialized PortAudio library.
-            let queued = unsafe { state.device.enqueue(packet, lip_sync, library.as_deref()) }?;
+            let queued = unsafe {
+                state
+                    .device
+                    .enqueue(packet, lip_sync, self.library.as_deref())
+            }?;
             if queued && self.clock.is_some() {
                 self.output.queued(&mut state);
             }
@@ -205,6 +211,7 @@ impl NativeOutput {
             // new stream can publish, including a switch to another role.
             self.clock.take();
             *self.output.state.lock().unwrap() = lip::State::default();
+            self.library = None;
         });
     }
 }
