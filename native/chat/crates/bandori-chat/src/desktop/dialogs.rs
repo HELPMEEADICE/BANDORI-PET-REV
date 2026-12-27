@@ -484,7 +484,7 @@ impl Desktop {
     }
     fn attach(&mut self, path: &Path) -> Result {
         self.files.push(self.view.svc.import_attachment(path)?);
-        self.update_files();
+        self.show_files(self.files.len() - 1);
         Ok(())
     }
     fn paste_image(&mut self) -> Result {

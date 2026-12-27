@@ -1,4 +1,4 @@
-import { Label, Palette, IconButton, ChatLine, ListEntry, Avatar, ControlPaint } from "common.slint";
+import { Label, Palette, IconButton, ChatLine, ListEntry, Avatar, ControlPaint, Entrance, FocusRing } from "common.slint";
 import { Sidebar } from "sidebar.slint";
 import { MessagePanel } from "panel.slint";
 import { Bubble } from "messages.slint";
@@ -40,6 +40,7 @@ export component ChatWindow inherits Window {
     in property <image> portrait;
     in property <[ListEntry]> sidebar-items;
     in property <[ListEntry]> files;
+    in property <int> first-new-file: -1;
     in property <[ListEntry]> actions;
     in property <[ChatLine]> messages;
     in property <string> playing-message;
@@ -111,8 +112,14 @@ export component ChatWindow inherits Window {
                 Avatar {
                     Marker { name: "TitleAvatar"; }
                     x: 14px; y: 12px; picture: root.portrait; initials: root.initial;
+                    transform-scale: portrait-hit.pressed ? 0.94 : portrait-hit.has-hover ? 1.06 : 1;
+                    animate transform-scale { duration: 155ms; easing: ease-out-back; }
                     fill: root.portrait.width > 0 ? transparent : #6264a7;
-                    TouchArea { mouse-cursor: pointer; clicked => { root.action("avatar",0,""); } double-clicked => { root.action("poke", -1, ""); } }
+                }
+                portrait-hit := TouchArea {
+                    x: 14px; y: 12px; width: 34px; height: 34px; mouse-cursor: pointer;
+                    clicked => { root.action("avatar",0,""); }
+                    double-clicked => { root.action("poke", -1, ""); }
                 }
                 // At 96 DPI the fallback font needs slightly different Latin tracking.
                 property <length> text-width: min(parent.width - 194px, ceil(max(name-label.preferred-width,
@@ -184,7 +191,13 @@ export component ChatWindow inherits Window {
                     paper: transparent; fill: footer.paper; thickness: 0px;
                     radius: 0px; bottom-right: root.roundness; bottom-left: root.collapsed ? root.roundness : 0px;
                 }
-                Rectangle { x: 26px; y: 13px; width: 7px; height: 7px; border-radius: 3px; background: root.busy ? #6264a7 : #e4004f; }
+                Rectangle {
+                    x: 26px; y: 13px; width: 7px; height: 7px; border-radius: 3px;
+                    background: root.busy ? #6264a7 : #e4004f;
+                    transform-scale: root.busy || root.import-status != "" ? 1.3 : 1;
+                    animate background { duration: 130ms; easing: ease-out; }
+                    animate transform-scale { duration: 180ms; easing: ease-out-back; }
+                }
                 Rectangle {
                     x: 39px; y: 8px; width: parent.width - 65px; height: 18px; clip: true;
                     Marker { name: "SlidingStatusLabel"; }
@@ -198,6 +211,7 @@ export component ChatWindow inherits Window {
                 composer := Rectangle {
                     Marker { name: "Composer"; }
                     x: 20px; y: 34px; width: parent.width - 40px; height: root.compose-height;
+                    FocusRing { engaged: input.has-focus || root.drop-active; radius: 22px; }
                     MessagePanel {
                         width: parent.width; height: parent.height;
                         paper: footer.paper; fill: Palette.input; radius: 22px;
@@ -211,12 +225,17 @@ export component ChatWindow inherits Window {
                             x: 0; y: 0; width: self.preferred-width; height: 64px; spacing: 6px;
                             for file[i] in root.files: Rectangle {
                                 Marker { name: "ComposerAttachmentCard"; }
+                                enter := Entrance {
+                                    play: root.first-new-file >= 0 && i >= root.first-new-file && i < root.first-new-file + 4;
+                                }
+                                opacity: enter.fade;
                                 property <bool> photo: file.avatar.width > 0 || file.initials == "image";
                                 property <color> paper: Palette.dark ? #20242d : #fff;
                                 width: photo ? 64px : 190px; height: 64px;
                                 background: paper; border-radius: 11px;
                                 if file.avatar.width > 0: Image {
                                     x: 0; y: 0; width: parent.width; height: parent.height;
+                                    transform-scale: 1 - 0.1 * enter.remaining;
                                     source: file.avatar; image-fit: cover;
                                 }
                                 Image {
@@ -244,6 +263,7 @@ export component ChatWindow inherits Window {
                                 remove := TouchArea {
                                     x: parent.width - 23px; y: 3px; width: 20px; height: 20px;
                                     mouse-cursor: pointer; clicked => { root.action("detach",i,""); }
+                                    FocusRing { engaged: remove.has-hover; radius: 10px; }
                                     Marker { name: "AttachmentRemoveButton"; }
                                 }
                             }
@@ -255,7 +275,7 @@ export component ChatWindow inherits Window {
                         property <length> cy: (self.height - 46px)/2;
                         property <length> step: min(56px, (self.width - 80px) / 4);
                         IconButton { x: 2px; y: controls.cy; width: 46px; glyph-size: 22px; icon: "clip"; clicked => { root.action("attach",0,""); } }
-                        IconButton { x: 2px + controls.step; y: controls.cy; width: 46px; glyph-size: 22px; icon: root.recording ? "stop" : "mic"; enabled: root.mic-enabled; clicked => { root.action("voice",0,""); } }
+                        IconButton { x: 2px + controls.step; y: controls.cy; width: 46px; glyph-size: 22px; icon: "mic"; stopping: root.recording; enabled: root.mic-enabled; clicked => { root.action("voice",0,""); } }
                         IconButton { x: 2px + 2*controls.step; y: controls.cy; width: 46px; glyph-size: 22px; icon: "edit"; clicked => { root.action("background",0,""); } }
                         entry := Rectangle {
                             Marker { name: "ChatComposerTextEdit"; }
@@ -385,7 +405,7 @@ export component ChatWindow inherits Window {
                             Marker { name: "ChatSendButton"; }
                             x: parent.width - 46px; y: controls.cy; width: 46px; glyph-size: 22px;
                             enabled: root.busy || root.import-status == "";
-                            primary: true; icon: root.busy ? "stop" : "send";
+                            primary: true; icon: "send"; stopping: root.busy;
                             clicked => { root.action(root.busy ? "stop" : "send",0,root.draft); }
                         }
                     }
@@ -468,6 +488,9 @@ export component ChatWindow inherits Window {
             }
             Rectangle {
                 Marker { name: "ChatAttachmentDropCard"; }
+                drop-in := Entrance { span: 210ms; }
+                opacity: 0.4 + 0.6 * drop-in.fade;
+                transform-scale: 1 - 0.035 * drop-in.remaining;
                 x: floor((parent.width - self.width) / 2px) * 1px;
                 y: floor((parent.height - self.height) / 2px) * 1px;
                 width: min(430px, parent.width - 72px, max(120px, drop-title.preferred-width) + 62px);
@@ -480,6 +503,8 @@ export component ChatWindow inherits Window {
                 Rectangle {
                     Marker { name: "ChatAttachmentDropBadge"; }
                     width: 50px; height: 50px; y: 25px;
+                    transform-scale: 1 - 0.22 * drop-in.remaining;
+                    transform-rotation: -12deg * drop-in.remaining;
                     Image {
                         source: root.paint-drop(round(parent.width / 1px), round(parent.height / 1px), 1px / 1phx,
                             Palette.dark, Palette.accent, 2, parent.absolute-position.x / 1px, parent.absolute-position.y / 1px, 0);
@@ -502,6 +527,8 @@ export component ChatWindow inherits Window {
         }
     }
     if root.suggestions.length > 0 && root.popup == "" && input.has-focus: Rectangle {
+        suggest-in := Entrance { span: 150ms; }
+        opacity: 0.35 + 0.65 * suggest-in.fade;
         width: min(224px,root.content - 40px); height: root.suggestions.length * 30px + 12px;
         x: min(root.left + 196px, root.chat-width - self.width - 20px);
         y: root.chat-height - root.compose-height - self.height - 14px;
@@ -509,6 +536,7 @@ export component ChatWindow inherits Window {
         for cmd[i] in root.suggestions : Rectangle {
             x: 6px; y: 6px + 30px * i; width: parent.width - 12px; height: 30px; border-radius: 6px;
             background: hit.has-hover || root.command-index == i ? Palette.hover : transparent;
+            animate background { duration: 100ms; easing: ease-out; }
             Label { x: 10px; width: parent.width - 20px; text: cmd; font-size: 13px; }
             hit := TouchArea { mouse-cursor: pointer; clicked => { root.action("complete",i,cmd); } }
         }

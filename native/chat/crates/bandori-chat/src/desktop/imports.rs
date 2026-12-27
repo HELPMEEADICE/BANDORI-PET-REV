@@ -135,7 +135,7 @@ impl Desktop {
             self.import_progress();
         }
         if self.files.len() != files {
-            self.update_files();
+            self.show_files(files);
         }
     }
 }

@@ -536,6 +536,12 @@ impl Desktop {
         }
     }
     fn update_files(&self) {
+        self.show_files(self.files.len());
+    }
+    // A draft restore or removal also replaces the model. Only animate
+    // items appended by a real import, never its previously visible siblings.
+    fn show_files(&self, first_new: usize) {
+        self.ui.set_first_new_file(first_new as i32);
         self.ui
             .set_files(model(self.files.iter().map(file).collect()))
     }

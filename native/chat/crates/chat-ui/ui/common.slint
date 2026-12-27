@@ -44,6 +44,23 @@ export component Entrance inherits Rectangle {
     animate progress { duration: root.span; easing: cubic-bezier(0.28, 1.7, 0.52, 1); }
 }
 
+// Draw feedback outside the rasterized control. The real focus, command and
+// pointer target switch immediately, even if the transition is interrupted.
+export component FocusRing inherits Rectangle {
+    in property <bool> engaged;
+    in property <length> radius;
+    in property <color> ink: Palette.accent;
+    private property <float> phase: engaged ? 1 : 0;
+    animate phase { duration: 200ms; easing: ease-out; }
+    private property <length> spread: 1px + 3px * phase;
+    if phase > 0 && phase < 1 && !Palette.resizing: Rectangle {
+        x: -root.spread; y: -root.spread;
+        width: parent.width + 2 * root.spread; height: parent.height + 2 * root.spread;
+        border-radius: root.radius + root.spread; border-width: 1.5px;
+        border-color: root.ink.transparentize(1 - 1.4 * root.phase * (1 - root.phase));
+    }
+}
+
 export struct TextSpec {
     value: string, paper: color, ink: color, size: float, scale: float, weight: int,
     w: int, h: int, dx: float, dy: float, align: int, top: bool, elide: bool, multiline: bool,
@@ -116,6 +133,7 @@ export component Avatar inherits Rectangle {
 }
 export component IconButton inherits Rectangle {
     in property <string> icon;
+    in property <bool> stopping;
     in property <string> hint;
     in property <bool> primary;
     in property <bool> flat;
@@ -129,19 +147,30 @@ export component IconButton inherits Rectangle {
         primary ? (touch.pressed ? Palette.accent.darker(18%) : touch.has-hover ? Palette.accent.brighter(12%) : Palette.accent) :
         touch.pressed ? (Palette.dark ? #222835 : #d6deef) :
         touch.has-hover ? (Palette.dark ? #343b4d : #e1e8f6) : flat ? transparent : Palette.chrome;
-    animate fill { duration: 80ms; }
+    animate fill { duration: 80ms; easing: ease-out; }
+    private property <float> press-scale: !enabled ? 1 : touch.pressed ? 0.89 : touch.has-hover ? 1.045 : 1;
+    animate press-scale { duration: touch.pressed ? 75ms : 165ms; easing: ease-out-back; }
+    private property <float> stop-mix: stopping ? 1 : 0;
+    animate stop-mix { duration: 175ms; easing: ease-out-back; }
     RoundedFill {
+        transform-scale: root.press-scale;
         fill: root.fill; radius: root.border-radius;
         paper: root.paper;
     }
     in property <color> fg: !enabled ? (Palette.dark ? #fefefe : #5d5d5d) :
         icon == "clip" ? (Palette.dark ? #eef2ff : #34405a) : Palette.icon;
-    if root.icon != "stop": Image {
+    if root.stop-mix < 1: Image {
+        opacity: clamp(1 - root.stop-mix, 0, 1);
+        transform-scale: root.press-scale * (1 - 0.5 * root.stop-mix);
+        transform-rotation: -24deg * root.stop-mix;
         source: ControlPaint.icon(root.icon, round(root.glyph-size / 1phx), root.fg, root.fill);
         x: (parent.width - root.glyph-size)/2; y: (parent.height - root.glyph-size)/2;
         width: self.source.width * 1phx; height: self.source.height * 1phx; image-rendering: pixelated;
     }
-    if root.icon == "stop": Rectangle {
+    if root.stop-mix > 0: Rectangle {
+        opacity: clamp(root.stop-mix, 0, 1);
+        transform-scale: root.press-scale * (0.5 + 0.5 * root.stop-mix);
+        transform-rotation: 32deg * (1 - root.stop-mix);
         width: 14px; height: 14px; border-radius: 3px; background: root.fg;
     }
     touch := TouchArea {
@@ -155,7 +184,9 @@ export component FlatButton inherits Rectangle {
     in property <bool> selected;
     callback clicked();
     height: 34px;
-    background: selected ? Palette.accent : action.has-hover ? Palette.hover : Palette.input;
+    background: selected ? (action.pressed ? Palette.accent.darker(12%) : action.has-hover ?
+        Palette.accent.brighter(6%) : Palette.accent) : action.has-hover ? Palette.hover : Palette.input;
+    animate background { duration: 110ms; easing: ease-out; }
     border-width: 1px; border-color: selected ? Palette.accent : Palette.border; border-radius: 7px;
     Label { text: root.label; color: root.selected ? white : Palette.ink; horizontal-alignment: center; overflow: elide; }
     action := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }

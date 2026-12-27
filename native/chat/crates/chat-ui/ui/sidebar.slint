@@ -59,13 +59,18 @@ export component Sidebar inherits Rectangle {
                 if !item.heading: Rectangle {
                     x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px;
                     property <color> fill: hit.has-hover ? Palette.hover : item.selected ? (Palette.dark ? #252c3d : #fff) : root.tint;
-                    if item.selected || hit.has-hover: RoundedFill {
+                    property <float> highlight: item.selected || hit.has-hover ? 1 : 0;
+                    animate highlight { duration: 115ms; easing: ease-out; }
+                    if self.highlight > 0: RoundedFill {
+                        opacity: parent.highlight;
                         x: -1px; y: -1px; width: parent.width + 2px; height: parent.height + 2px;
                         inset: 1px; radius: 8px; paper: root.tint; fill: parent.fill;
                         edge: item.selected ? (Palette.dark ? #343d52 : #d9e3f3) : transparent;
                     }
                     Avatar {
                         x: 9px; y: 14px; initials: item.initials; picture: item.avatar;
+                        transform-scale: hit.pressed ? 0.93 : hit.has-hover ? 1.055 : 1;
+                        animate transform-scale { duration: 170ms; easing: ease-out-back; }
                         fill: item.selected ? Palette.accent : Palette.dark ? #2d3444 : #edf2f9;
                         paper: parent.fill;
                         ink: item.selected ? white : Palette.dark ? #dce4f7 : #4f5d74;
@@ -95,6 +100,9 @@ export component Sidebar inherits Rectangle {
                 duration: root.slide ? 180ms : 0ms;
                 easing: cubic-bezier(0.333333, 1, 0.666667, 1);
             }
+            // Keep overshoot local even for a jump across many conversations.
+            transform-scale-y: self.y == root.indicator-top ? 1 : 0.78;
+            animate transform-scale-y { duration: 155ms; easing: ease-out-back; }
             RoundedFill {
                 radius: 1px; fill: Palette.accent;
                 paper: parent.y == root.indicator-top ? (Palette.dark ? #252c3d : #fff) : transparent;
@@ -110,6 +118,7 @@ export component Sidebar inherits Rectangle {
         Marker { name: "NewChatPickerButton"; }
         x: 12px; y: parent.height - 49px; width: min(parent.width - 22px, max(103px, caption.preferred-width + 48px)); height: 37px;
         property <color> tint: create.has-hover ? Palette.hover : Palette.dark ? #252c3a : #fff;
+        animate tint { duration: 110ms; easing: ease-out; }
         RoundedFill {
             radius: 8px; fill: parent.tint; paper: root.tint;
             edge: Palette.dark ? #242a37 : #e6ebf3;
@@ -124,6 +133,8 @@ export component Sidebar inherits Rectangle {
             y: floor((parent.absolute-position.y + parent.height / 2) / 1phx) * 1phx
                - parent.absolute-position.y - (self.height - 1phx) / 2;
             source: ControlPaint.icon("add",round(self.width / 1phx), Palette.icon, parent.tint);
+            transform-rotation: create.pressed ? -12deg : create.has-hover ? 12deg : 0deg;
+            animate transform-rotation { duration: 175ms; easing: ease-out-back; }
             image-rendering: pixelated;
         }
         caption := Label {

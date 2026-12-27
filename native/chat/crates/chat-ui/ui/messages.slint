@@ -93,9 +93,12 @@ export component Bubble inherits Rectangle {
                     x: 19px; y: 7px; width: parent.width - 28px; height: 18px;
                     Marker { name: "ReasoningHeader"; }
                     Path { x: 1px; y: 1px; width: 16px; height: 16px; fill: Palette.dark ? #aeb8d7 : #5667a7;
-                        commands: "M4 0 L12 8 L4 16 Z"; viewbox-width: 16; viewbox-height: 16;
-                        transform-rotation: root.expanded ? 90deg : 0deg;
-                        animate transform-rotation { duration: 175ms; easing: ease-out-back; }
+                        property <angle> target: root.expanded ? 90deg : 0deg;
+                        property <angle> turn: target;
+                        animate turn { duration: 175ms; easing: ease-out-back; }
+                        // Keep the original antialiased paths at both endpoints.
+                        commands: root.expanded ? "M0 4 L16 4 L8 12 Z" : "M4 0 L12 8 L4 16 Z";
+                        viewbox-width: 16; viewbox-height: 16; transform-rotation: turn - target;
                     }
                     Label { x: 22px; y: 0px; height: parent.height; width: parent.width - 22px; text: root.thinking; paper: Palette.dark ? #22283a : #f1f5ff; ink: Palette.dark ? #aeb8d7 : #5667a7; font-weight: 700; font-size: 11px; }
                     TouchArea { mouse-cursor: pointer; clicked => { root.expanded = !root.expanded; } }
