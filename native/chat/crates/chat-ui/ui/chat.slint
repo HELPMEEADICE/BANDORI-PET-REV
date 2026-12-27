@@ -541,7 +541,15 @@ export component ChatWindow inherits Window {
             hit := TouchArea { mouse-cursor: pointer; clicked => { root.action("complete",i,cmd); } }
         }
     }
+    // The scrim can finish fading after dismiss() returns focus to the
+    // composer. The dialog and its input handlers disappear immediately.
+    Rectangle {
+        background: root.popup != "" && (root.popup-kind == "rename" || root.popup-kind == "background")
+            ? #0000004c : transparent;
+        animate background { duration: 125ms; easing: ease-out; }
+    }
     if root.popup != "": Overlay {
+        work-width: root.width - 12px; history-limit: root.height - 58px;
         kind: root.popup-kind; heading: root.popup; rows: root.choices; preview: root.preview; confirm: root.confirm;
         editing: root.editing; value <=> root.edit-value;
         title-x: root.left + 14px;

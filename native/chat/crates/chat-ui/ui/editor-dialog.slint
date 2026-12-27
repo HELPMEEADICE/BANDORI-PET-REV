@@ -1,4 +1,4 @@
-import { Label, Palette, TextPaint } from "common.slint";
+import { Label, Palette, TextPaint, FocusRing } from "common.slint";
 import { Marker } from "landmark.slint";
 import { DialogPaint, DialogFrame } from "dialog-paint.slint";
 
@@ -12,7 +12,10 @@ component DialogButton inherits Rectangle {
         : Palette.dark ? #2d2d2d : #fbfbfb;
     private property <color> tint: hit.pressed ? fill-color.darker(10%) : hit.has-hover ?
         (primary || Palette.dark ? fill-color.brighter(6%) : fill-color.darker(3%)) : fill-color;
+    animate tint { duration: 95ms; easing: ease-out; }
     DialogFrame {
+        transform-scale: hit.pressed ? 0.966 : 1;
+        animate transform-scale { duration: 145ms; easing: ease-out-back; }
         frame-width: root.width; frame-height: root.height; radius: 5px; paper: root.tint;
         edge: root.primary ? (Palette.dark ? #ff83a8 : #ef0053) : Palette.dark ? #303030 : #e5e5e5;
         top-edge: !root.primary && Palette.dark ? #353535 : self.edge;
@@ -36,6 +39,7 @@ component DialogButton inherits Rectangle {
 // MessageBoxBase centers its content on the whole chat client. The footer
 // stays fixed while the multiline field gives up space on narrower windows.
 export component EditorDialog inherits Rectangle {
+    in property <float> remaining;
     in property <string> title;
     in property <string> hint;
     in property <string> placeholder;
@@ -50,10 +54,10 @@ export component EditorDialog inherits Rectangle {
         else { field.select-all(); }
         editor.engaged = false;
     }
-    background: #0000004c;
     TouchArea {}
     // The blurred edge has a physical radius and a logical offset.
     Image {
+        opacity: 1 - clamp(root.remaining, 0, 1);
         source: DialogPaint.shadow(box.width / 1phx, box.height / 1phx, 1px / 1phx);
         x: round(box.x / 1phx) * 1phx - 60phx;
         y: round(box.y / 1phx) * 1phx + 10px - 60phx;
@@ -62,6 +66,7 @@ export component EditorDialog inherits Rectangle {
     }
     box := Rectangle {
         Marker { name: "centerWidget"; }
+        opacity: 1 - 0.6 * clamp(root.remaining, 0, 1);
         x: round((root.width - self.width) / 2px) * 1px;
         y: round((root.height - self.height) / 2px) * 1px;
         width: min(root.width - 24px, root.multiline ? 520px : 380px);
@@ -71,9 +76,20 @@ export component EditorDialog inherits Rectangle {
         property <length> shift-x: round(self.x / 1phx) * 1phx - self.x;
         property <length> shift-y: round(self.y / 1phx) * 1phx - self.y + 10px - round(10px / 1phx) * 1phx;
         property <color> paper: Palette.dark ? #2b2b2b : white;
-        DialogFrame {
-            x: box.shift-x; y: box.shift-y; frame-width: box.width; frame-height: box.height;
-            paper: box.paper; radius: 10px; edge: Palette.dark ? #3a3a3a : #90908e;
+        // Scale the two pieces of the frame together. Keep the text,
+        // selection and button targets in their final positions.
+        Rectangle {
+            transform-scale: 1 - 0.025 * root.remaining;
+            DialogFrame {
+                x: box.shift-x; y: box.shift-y; frame-width: box.width; frame-height: box.height;
+                paper: box.paper; radius: 10px; edge: Palette.dark ? #3a3a3a : #90908e;
+            }
+            DialogFrame {
+                x: footer.x; y: footer.y; frame-width: footer.width; frame-height: footer.height;
+                footer: true; radius: 8px;
+                paper: Palette.dark ? #202020 : #f3f3f3; edge: self.paper;
+                top-edge: Palette.dark ? #1d1d1d : #e5e5e5;
+            }
         }
         Label {
             x: 25px + box.shift-x; y: 25px; height: 19px; width: parent.width - 50px;
@@ -120,8 +136,13 @@ export component EditorDialog inherits Rectangle {
                 top-edge: !root.multiline && Palette.dark ? #424242 : self.edge;
                 bottom-edge: root.multiline ? self.edge : Palette.dark ? #a1a1a1 : #9b9b9b;
             }
-            if !root.multiline && editor.highlight: Rectangle {
+            if root.multiline: FocusRing { engaged: editor.highlight; radius: 8px; }
+            if !root.multiline: Rectangle {
                 x: 2px; width: parent.width - 4px; height: 2px;
+                transform-scale-x: editor.highlight ? 1 : 0.12;
+                opacity: editor.highlight ? 1 : 0;
+                animate transform-scale-x { duration: 155ms; easing: ease-out; }
+                animate opacity { duration: 85ms; easing: ease-out; }
                 y: parent.height - self.height; border-radius: 1px;
                 background: Palette.accent;
             }
@@ -187,11 +208,6 @@ export component EditorDialog inherits Rectangle {
         }
         footer := Rectangle {
             x: 1px + box.shift-x; y: parent.height - 82px + box.shift-y; width: parent.width - 2px; height: 81px;
-            DialogFrame {
-                frame-width: parent.width; frame-height: parent.height; footer: true; radius: 8px;
-                paper: Palette.dark ? #202020 : #f3f3f3; edge: self.paper;
-                top-edge: Palette.dark ? #1d1d1d : #e5e5e5;
-            }
             DialogButton {
                 x: 24px; y: 25px; width: (footer.width - 60px) / 2;
                 panel-offset: box.shift-y; primary: true; caption: root.confirm; clicked => { root.submitted(); }

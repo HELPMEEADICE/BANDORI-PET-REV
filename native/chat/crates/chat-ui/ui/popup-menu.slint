@@ -3,10 +3,14 @@ import { Marker } from "landmark.slint";
 import { DialogFrame } from "dialog-paint.slint";
 
 export component MenuPanel inherits Rectangle {
+    in property <float> remaining;
+    opacity: 1 - 0.65 * clamp(remaining, 0, 1);
     in property <color> panel-color: Palette.dark ? #1b1f29 : #fff;
     in property <color> panel-edge: Palette.dark ? #303849 : #d8deea;
     border-radius: 10px;
     DialogFrame {
+        // Keep the hit targets and text stable, including on a quick click.
+        transform-scale: 1 - 0.028 * root.remaining;
         paper: root.panel-color; edge: root.panel-edge; radius: root.border-radius;
         frame-width: root.width; frame-height: root.height;
     }
@@ -44,7 +48,10 @@ component MenuRow inherits Rectangle {
     callback clicked();
     height: 34px; border-radius: 6px;
     background: hit.has-hover && root.active ? (Palette.dark ? #372432 : #fff0f5) : transparent;
+    animate background { duration: 110ms; easing: ease-out; }
     Glyph {
+        transform-scale: hit.pressed ? 0.9 : hit.has-hover && root.active ? 1.08 : 1;
+        animate transform-scale { duration: 155ms; easing: ease-out-back; }
         x: 0px; y: 9px; icon: root.icon;
         ink: root.active ? Palette.icon : Palette.dark ? #fefefe : #5d5d5d;
         paper: root.background != transparent ? root.background : Palette.dark ? #1b1f29 : white;
@@ -96,9 +103,12 @@ export component PickerMenu inherits MenuPanel {
                     x: 0px; y: parent.height - self.height; width: parent.width; height: root.line-height + 14px;
                     radius: 7px; paper: root.panel-color;
                     fill: item.selected || touch.has-hover ? (Palette.dark ? #252c3a : #f3f7ff) : root.panel-color;
+                    animate fill { duration: 95ms; easing: ease-out; }
                     Rectangle {
                         x: 8px; y: floor((parent.height - self.height) / 2px) * 1px; width: 16px; height: 16px;
                         background: white; border-color: #333; border-width: 1px;
+                        transform-scale: touch.pressed ? 0.85 : touch.has-hover ? 1.06 : 1;
+                        animate transform-scale { duration: 145ms; easing: ease-out-back; }
                         if item.selected: Glyph { icon: "check"; x: 2px; y: 2px; width: 12px; ink: #333; paper: white; }
                     }
                     Label {
@@ -125,6 +135,7 @@ export component PickerMenu inherits MenuPanel {
         radius: 8px; paper: root.panel-color;
         fill: root.confirm == "" ? (Palette.dark ? #2a2f3b : #e6ebf3) : hit.pressed ? Palette.accent.darker(18%)
             : hit.has-hover ? Palette.accent.brighter(12%) : Palette.accent;
+        animate fill { duration: 110ms; easing: ease-out; }
         Glyph { x: 14px; y: 9px; icon: "add"; paper: parent.fill; }
         caption := Label {
             x: 32px; width: parent.width - 40px; text: root.confirm == "" ? root.default-caption : root.confirm; overflow: elide;
@@ -237,10 +248,13 @@ export component ContextActions inherits MenuPanel {
                 property <color> ink: item.enabled ? root.normal : root.disabled;
                 background: hit.pressed && hit.has-hover ? (Palette.dark ? #343434 : #f3f3f3)
                     : self.active ? (Palette.dark ? #383838 : #f0f0f0) : root.panel-color;
+                animate background { duration: 90ms; easing: ease-out; }
                 border-radius: 4px;
                 border-width: self.active && root.keyboard ? 2px : 0px;
                 border-color: root.normal;
                 if root.has-icons: Glyph {
+                    transform-scale: hit.pressed ? 0.9 : parent.active ? 1.08 : 1;
+                    animate transform-scale { duration: 155ms; easing: ease-out-back; }
                     x: 11px; y: parent.preview ? 9px : 6px;
                     ink: parent.ink; paper: parent.background;
                     icon: root.command-icon(i, item.pinned);
@@ -262,7 +276,8 @@ export component ContextActions inherits MenuPanel {
                     ink: Palette.dark ? #cfcfcf : #606060; paper: parent.background;
                 }
                 if root.submenu(i): Path {
-                    x: parent.width - 23px; y: 8px; width: 12px; height: 12px;
+                    x: parent.width - (parent.active ? 20px : 23px); y: 8px; width: 12px; height: 12px;
+                    animate x { duration: 150ms; easing: ease-out-back; }
                     viewbox-width: 12; viewbox-height: 12; fill: transparent;
                     stroke: item.enabled ? (Palette.dark ? #cfcfcf : #606060) : root.disabled;
                     stroke-width: 1px; commands: "M4 1.5L8.5 6L4 10.5";
@@ -334,6 +349,7 @@ export component HistoryMenu inherits MenuPanel {
                 x: 1px; y: 2px; width: parent.width - 2px; height: 44px; radius: 8px; paper: root.panel-color;
                 fill: item.selected ? (hit.has-hover ? (Palette.dark ? #26324c : #e4eefc)
                     : (Palette.dark ? #1f2940 : #edf4ff)) : hit.has-hover ? Palette.hover : root.panel-color;
+                animate fill { duration: 110ms; easing: ease-out; }
             }
             if item.selected: Rectangle { x: 1px; y: 12px; width: 3px; height: 24px; border-radius: 1px; background: Palette.accent; }
             RoundedFill {
@@ -352,7 +368,10 @@ export component HistoryMenu inherits MenuPanel {
             if item.badge != "": Rectangle {
                 x: parent.width - 30px; y: 10px; width: 28px; height: 28px; border-radius: 14px;
                 background: trash.has-hover ? (Palette.dark ? #3a2630 : #fde7e9) : transparent;
+                animate background { duration: 95ms; easing: ease-out; }
                 Glyph {
+                    transform-rotation: trash.has-hover ? -10deg : 0deg;
+                    animate transform-rotation { duration: 160ms; easing: ease-out-back; }
                     x: 7px; y: 7px; width: 15px; icon: "delete";
                     paper: trash.has-hover ? parent.background : selection.fill;
                 }

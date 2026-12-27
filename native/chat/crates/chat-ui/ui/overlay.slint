@@ -1,4 +1,4 @@
-import { Label, Palette, IconButton, ListEntry, Avatar, FlatButton } from "common.slint";
+import { Label, Palette, IconButton, ListEntry, Avatar, FlatButton, Entrance } from "common.slint";
 import { EditorDialog } from "editor-dialog.slint";
 import { PickerMenu, HistoryMenu, ContextActions } from "popup-menu.slint";
 export { DialogPaint } from "dialog-paint.slint";
@@ -17,7 +17,10 @@ export component Overlay inherits Rectangle {
         root.kind == "history" ? history.width : actions.width;
     out property <length> panel-height: root.kind == "picker" ? picker.height :
         root.kind == "history" ? history.height : actions.height;
-    in property <length> work-width: root.width;
+    // PopupSurface sizes its window from panel-width/height. Measure against
+    // the host limits, never against that same window's computed bounds.
+    in property <length> work-width;
+    in property <length> history-limit: 700px;
     pure callback tr(string) -> string;
     in property <string> heading;
     in property <[ListEntry]> rows;
@@ -30,7 +33,10 @@ export component Overlay inherits Rectangle {
     private property <bool> image-view: root.kind == "preview" || root.preview.width > 0;
     private property <bool> context: root.kind == "message-menu" || root.kind == "sidebar-menu" || root.kind == "source";
     private property <bool> menu: root.kind == "picker" || root.context || root.kind == "history";
-    background: root.editor || root.menu || root.image-view ? transparent : #0003;
+    // Animate the local surfaces, never the native window geometry.
+    opening := Entrance { span: 190ms; }
+    background: root.editor && root.standalone ? #0000004c :
+        root.editor || root.menu || root.image-view ? transparent : #0003;
     TouchArea { clicked => { root.action("dismiss",0,""); } }
     if !root.editor && !root.editing && !root.context: FocusScope {
         init => { self.focus(); }
@@ -40,6 +46,7 @@ export component Overlay inherits Rectangle {
         }
     }
     if root.editor: EditorDialog {
+        remaining: opening.remaining;
         title: root.heading; multiline: root.kind == "background";
         hint: root.tr(self.multiline ? "temporary_background_description"
             : root.heading == root.tr("rename_private_title") ? "rename_private_label" : "rename_group_label");
@@ -51,6 +58,7 @@ export component Overlay inherits Rectangle {
         dismissed => { root.action("dismiss", 0, ""); }
     }
     picker := PickerMenu {
+        remaining: opening.remaining;
         visible: root.kind == "picker";
         x: root.standalone ? 0px : 12px; y: root.standalone ? 0px : max(8px, root.height - self.height - 12px);
         rows: self.visible ? root.rows : []; heading: root.heading; confirm: root.confirm;
@@ -59,9 +67,10 @@ export component Overlay inherits Rectangle {
         submitted => { root.action("confirm", 0, root.value); }
     }
     history := HistoryMenu {
+        remaining: opening.remaining;
         visible: root.kind == "history";
-        width: root.standalone ? 410px : min(root.width - 12px, 410px);
-        max-panel-height: root.standalone ? 700px : root.height - 58px;
+        width: root.standalone ? 410px : min(root.work-width, 410px);
+        max-panel-height: root.history-limit;
         x: root.standalone ? 0px : min(root.title-x, root.width - self.width - 6px);
         y: root.standalone ? 0px : 46px;
         rows: self.visible ? root.rows : []; title: root.tr("history_title"); empty-label: root.tr("no_convs");
@@ -69,8 +78,9 @@ export component Overlay inherits Rectangle {
         remove(i) => { root.action("remove", i, ""); }
     }
     actions := ContextActions {
+        remaining: opening.remaining;
         visible: root.context;
-        kind: root.kind; available-width: root.standalone ? root.work-width : root.width - 12px;
+        kind: root.kind; available-width: root.work-width;
         open-label: root.heading;
         x: root.standalone ? 0px : root.menu-x >= 0px ? root.anchor(root.menu-x, self.width, root.width)
             : root.kind == "sidebar-menu" ? max(12px, root.title-x - 154px) : (root.width - self.width) / 2;
@@ -83,6 +93,8 @@ export component Overlay inherits Rectangle {
     if root.image-view: Rectangle {
         background: Palette.dark ? #151923 : #f7f9fc;
         if root.preview.width > 0: Image {
+            opacity: opening.fade;
+            transform-scale: 1 - 0.025 * opening.remaining;
             // QSize.scaled() fits the bitmap in integer logical coordinates
             // before QLabel centers it, including on fractional-DPI screens.
             property <float> available-width: max(1, round(parent.width / 1px) - 28);
@@ -101,6 +113,7 @@ export component Overlay inherits Rectangle {
     }
     // Keep the general list/editor interface for plugin and message actions.
     if !root.editor && !root.menu && !root.image-view: Rectangle {
+        opacity: 0.35 + 0.65 * opening.fade;
         width: min(parent.width - 32px, 392px);
         height: min(parent.height - 32px, 60px + min(360px, root.rows.length * 48px) + (root.editing ? 110px : 0px) + (root.confirm != "" ? 52px : 0px));
         x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
@@ -112,6 +125,7 @@ export component Overlay inherits Rectangle {
         if root.editing : Rectangle {
             x: 12px; y: 48px; width: parent.width - 24px; height: 102px;
             border-width: 1px; border-radius: 6px; border-color: field.has-focus ? Palette.accent : Palette.border; background: Palette.input;
+            animate border-color { duration: 120ms; easing: ease-out; }
             field := TextInput {
                 x: 8px; y: 8px; width: parent.width - 16px; height: parent.height - 16px;
                 color: Palette.ink; font-size: 13px; text <=> root.value; single-line: false; wrap: word-wrap;
@@ -125,6 +139,7 @@ export component Overlay inherits Rectangle {
             for row[i] in root.rows : Rectangle {
                 y: i * 48px; height: 47px; border-radius: 7px;
                 background: row.selected ? (Palette.dark ? #3a1826 : #fff0f5) : touch.has-hover ? Palette.hover : transparent;
+                animate background { duration: 100ms; easing: ease-out; }
                 property <color> paper-color: self.background != transparent ? self.background : Palette.surface;
                 if row.initials != "": Avatar { x: 6px; y: 6px; picture: row.avatar; initials: row.initials; }
                 Label { x: row.initials == "" ? 10px : 48px; width: parent.width - self.x - 50px; height: row.detail == "" ? 47px : 27px; text: row.title; font-size: 13px; overflow: elide; paper: parent.paper-color; }

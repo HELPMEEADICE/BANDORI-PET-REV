@@ -42,6 +42,10 @@ const INTERACTIONS: &[(&str, &str)] = &[
     ("speech-start", "ChatWindow"),
     ("speech-playing", "ChatWindow"),
     ("speech-ended", "ChatWindow"),
+    ("send-switch", "ChatWindow"),
+    ("send-stop", "ChatWindow"),
+    ("send-restored", "ChatWindow"),
+    ("drop-enter", "ChatWindow"),
     ("sent-click", "ChatWindow"),
     ("received-click", "ChatWindow"),
     ("received-selection", "ChatWindow"),
@@ -54,6 +58,9 @@ const INTERACTIONS: &[(&str, &str)] = &[
     ("edit-cancelled", "ChatWindow"),
     ("edit-long", "ChatWindow"),
     ("streaming", "ChatWindow"),
+    ("rename-enter", "ChatWindow"),
+    ("rename-rest", "ChatWindow"),
+    ("rename-dismissed", "ChatWindow"),
     ("message-menu", "MessageContextMenu"),
     ("sidebar-menu", "GroupChatContextMenu"),
     ("source-long", "SearchSourcePopup"),
@@ -440,9 +447,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             attempts.set(attempts.get() + 1);
             assert!(attempts.get() <= 12, "Unstable client area for {scene}");
             let observed = Some(win.size());
-            // The first 155 ms probe after a mode change can still see an
-            // editor that's closing, even if the subsequent snapshot won't.
-            let settling = matches!(scene, "edit-open" | "edit-cancelled") && attempts.get() == 1;
+            // Sample the settled editor and drop card. At 155 ms the card
+            // can still be scaled when the probe records its bounds.
+            let settling =
+                matches!(scene, "edit-open" | "edit-cancelled" | "drop") && attempts.get() == 1;
             if last_size.replace(observed) != observed || settling {
                 stage.set(step * 2);
                 return;
@@ -459,6 +467,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         let mut row = rows.row_data(0).unwrap();
                         row.editing = true;
                         rows.set_row_data(0, row);
+                    });
+                }
+                if matches!(scene, "send-switch" | "drop-enter" | "rename-enter") {
+                    let chat = chat.as_weak();
+                    Timer::single_shot(Duration::from_millis(105), move || {
+                        let chat = chat.unwrap();
+                        match scene {
+                            "send-switch" => chat.set_busy(true),
+                            "drop-enter" => chat.set_drop_active(true),
+                            _ => {
+                                chat.set_popup_kind("rename".into());
+                                chat.set_edit_value("练习室".into());
+                                chat.set_confirm("保存".into());
+                                chat.set_popup("修改群聊名称".into());
+                            }
+                        }
                     });
                 }
                 if matches!(scene, "mini-enter" | "mini-busy" | "mini-hiding") {
@@ -600,6 +624,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "ChatWindow" if next == "speech-start" => chat.set_playing_message("2".into()),
                 "ChatWindow" if next == "speech-playing" => {}
                 "ChatWindow" if next == "speech-ended" => chat.set_playing_message("".into()),
+                "ChatWindow" if next == "send-restored" => chat.set_busy(false),
+                "ChatWindow"
+                    if matches!(
+                        next,
+                        "send-switch" | "send-stop" | "drop-enter" | "rename-enter" | "rename-rest"
+                    ) => {}
+                "ChatWindow" if next == "rename-dismissed" => {
+                    // As in Desktop::dismiss, immediately return the keyboard
+                    // to the composer while the dimmed backdrop fades away.
+                    chat.set_popup("".into());
+                    chat.invoke_focus_editor();
+                    win.dispatch_event(slint::platform::WindowEvent::KeyPressed {
+                        text: "测".into(),
+                    });
+                    win.dispatch_event(slint::platform::WindowEvent::KeyReleased {
+                        text: "测".into(),
+                    });
+                    assert_eq!(chat.get_draft(), "测");
+                }
                 "ChatWindow" if next.starts_with("sidebar-") => {}
                 "ChatWindow" if matches!(next, "edit-open" | "edit-cancelled") => {}
                 "ChatWindow" => conversation(&chat, next),
