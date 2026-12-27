@@ -1,6 +1,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
+mod asr_test;
 mod compact;
 mod desktop;
+mod dictation;
 mod presentation;
 use chat_host::{Args, Host};
 use chat_services::ChatService;
@@ -43,6 +45,11 @@ fn uses_wayland() -> bool {
 
 fn run() -> Result {
     let mut args = Args::parse(std::env::args().skip(1))?;
+    if args.extra == ["--asr-test"] && args.stdio {
+        // Settings uses a dedicated, one-shot pair of anonymous pipes. Never
+        // open a conversation, the single-instance lock or the chat database.
+        return asr_test::run(&args);
+    }
     if !args.extra.is_empty() {
         return Err(format!("Unsupported argument: {}", args.extra[0]));
     }

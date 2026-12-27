@@ -110,14 +110,11 @@ DATA_CONFIG_KEYS = {
     ),
     DATA_CATEGORY_ASR: (
         "asr_enabled",
-        "asr_api_url",
-        "asr_model_id",
         "asr_language",
+        "asr_streaming",
         "asr_auto_send",
         "asr_insert_mode",
-        "asr_sample_rate",
         "asr_max_record_seconds",
-        "asr_timeout_seconds",
     ),
     DATA_CATEGORY_POV: (
         "pov_mode",

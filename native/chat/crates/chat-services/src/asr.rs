@@ -107,7 +107,7 @@ fn start(
 }
 
 fn work(rx: Receiver<Request>) {
-    let mut cache: Option<(PathBuf, Language, Recognizer)> = None;
+    let mut cache: Option<Engine> = None;
     loop {
         let Request {
             options,
@@ -139,14 +139,15 @@ fn work(rx: Receiver<Request>) {
             lock.try_lock().map_err(|_| "正在使用麦克风")?;
             if !cache
                 .as_ref()
-                .is_some_and(|(dir, lang, _)| dir == &opts.model && *lang == opts.language)
+                .is_some_and(|e| e.model == opts.model && e.language == opts.language)
             {
                 // Free the old model before allocating another ~1 GB.
                 cache = None;
-                let recognizer = load(&opts)?;
-                cache = Some((opts.model.clone(), opts.language, recognizer));
+                cache = Some(load(&opts)?);
             }
-            capture(&cache.as_ref().unwrap().2, &opts, &tx, &cancel)
+            let engine = cache.as_mut().unwrap();
+            engine.device.report(&tx);
+            capture(engine, &opts, &tx, &cancel)
         });
         BUSY.store(false, Ordering::Release);
         let end = if cancel.is_cancelled() {
@@ -165,23 +166,78 @@ fn work(rx: Receiver<Request>) {
     }
 }
 
-fn load(opts: &Options) -> Result<Recognizer> {
+struct Engine {
+    model: PathBuf,
+    language: Language,
+    recognizer: Recognizer,
+    device: DeviceStatus,
+}
+
+struct DeviceStatus {
+    gpu: Option<String>,
+    path: PathBuf,
+}
+
+impl DeviceStatus {
+    fn report(&self, tx: &Sender<VoiceEvent>) {
+        let label = match &self.gpu {
+            Some(name) => format!("Vulkan · {name} · FP32"),
+            None => "CPU · FP32".to_owned(),
+        };
+        // Only the backend label is persisted for settings opened after chat.
+        // Recognition must keep working even if this optional write fails.
+        let _ = std::fs::write(&self.path, &label);
+        let _ = tx.send(VoiceEvent::Device(label));
+    }
+
+    fn update(&mut self, engine: &Recognizer, tx: &Sender<VoiceEvent>) {
+        // StreamEvent omits the backend. At the pinned revision wgsl_bytes
+        // counts resident Vulkan buffers only, and becomes zero if a prediction
+        // switches the recognizer permanently to the native CPU encoder.
+        if self.gpu.is_some()
+            && engine
+                .memory_pool()
+                .ok()
+                .flatten()
+                .is_some_and(|p| p.wgsl_bytes == 0)
+        {
+            self.gpu = None;
+            self.report(tx);
+        }
+    }
+}
+
+fn load(opts: &Options) -> Result<Engine> {
     for file in ["am.mvn", "tokens.txt", "model.safetensors"] {
         if !opts.model.join(file).is_file() {
             return Err("请先在设置的「语音识别」页下载 SenseVoice Small 模型".into());
         }
     }
-    Recognizer::new(
+    let recognizer = Recognizer::new(
         RecognizerConfig::builder()
             .model_dir(&opts.model)
             .language(opts.language)
             .cpu_fallback(true),
     )
-    .map_err(|e| format!("SenseVKoice 模型加载失败，请在设置中校验模型：{e:#}"))
+    .map_err(|e| format!("SenseVKoice 模型加载失败，请在设置中校验模型：{e:#}"))?;
+    // Only a real prediction identifies the selected adapter and exercises
+    // automatic fallback. Warm up with 25 ms of silence before opening input.
+    let probe = recognizer
+        .transcribe_pcm(&[0.; 400], RATE as u32)
+        .map_err(|e| format!("SenseVKoice：{e:#}"))?;
+    Ok(Engine {
+        model: opts.model.clone(),
+        language: opts.language,
+        recognizer,
+        device: DeviceStatus {
+            gpu: (probe.backend == "vulkan").then_some(probe.device),
+            path: opts.model.join("last-device.txt"),
+        },
+    })
 }
 
 fn capture(
-    engine: &Recognizer,
+    engine: &mut Engine,
     opts: &Options,
     tx: &Sender<VoiceEvent>,
     cancel: &CancelToken,
@@ -232,22 +288,24 @@ fn capture(
 }
 
 fn recognize(
-    engine: &Recognizer,
+    session: &mut Engine,
     streaming: bool,
     chunks: Receiver<Vec<f32>>,
     tx: &Sender<VoiceEvent>,
     cancel: &CancelToken,
 ) -> Result<String> {
+    let engine = &session.recognizer;
     let error = |e| format!("SenseVKoice：{e:#}");
     if !streaming {
         let samples: Vec<f32> = chunks.into_iter().flatten().collect();
         if cancel.is_cancelled() || samples.is_empty() || samples.iter().all(|s| s.abs() < 0.001) {
             return Ok(String::new());
         }
-        return engine
+        let transcript = engine
             .transcribe_pcm(&samples, RATE as u32)
-            .map(|t| t.text)
-            .map_err(error);
+            .map_err(error)?;
+        session.device.update(engine, tx);
+        return Ok(transcript.text);
     }
     let mut stream = engine.stream(800).map_err(error)?;
     let mut committed = String::new();
@@ -256,6 +314,7 @@ fn recognize(
             return Ok(String::new());
         }
         for event in stream.push(&chunk).map_err(error)? {
+            session.device.update(engine, tx);
             let preview = accumulate(&mut committed, event);
             if !cancel.is_cancelled() && tx.send(VoiceEvent::Partial(preview)).is_err() {
                 cancel.cancel();
@@ -265,6 +324,7 @@ fn recognize(
     }
     if !cancel.is_cancelled() {
         for event in stream.finish().map_err(error)? {
+            session.device.update(engine, tx);
             accumulate(&mut committed, event);
         }
     }
@@ -353,7 +413,8 @@ mod tests {
     fn upstream_clip_has_one_final_transcript_in_both_modes() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
         let opts = Options::new(&root, &root, &json!({"asr_language":"zh"}));
-        let engine = load(&opts).unwrap();
+        let mut engine = load(&opts).unwrap();
+        eprintln!("Vulkan adapter: {:?}", engine.device.gpu);
         let pcm: Vec<_> = std::fs::read(root.join(".runtime/asr-zh-16.pcm"))
             .unwrap()
             .chunks_exact(2)
@@ -366,7 +427,8 @@ mod tests {
                 send.send(block.to_vec()).unwrap();
             }
             drop(send);
-            let result = recognize(&engine, streaming, chunks, &tx, &CancelToken::new()).unwrap();
+            let result =
+                recognize(&mut engine, streaming, chunks, &tx, &CancelToken::new()).unwrap();
             assert_eq!(result, "开放时间早上9点至下午5点。");
             assert_eq!(
                 matches!(events.try_recv(), Ok(VoiceEvent::Partial(_))),

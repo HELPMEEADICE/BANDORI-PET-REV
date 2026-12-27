@@ -20,6 +20,7 @@ use std::{
 
 #[derive(Debug, Clone)]
 pub enum VoiceEvent {
+    Device(String),
     Recording,
     Transcribing,
     /// Replacement snapshot, including any completed segments.

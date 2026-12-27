@@ -48,7 +48,7 @@ class DataManagementPageMixin:
             (
                 DATA_CATEGORY_ASR,
                 _tr("SettingsWindow.data_category_asr", default="ASR 语音输入配置"),
-                _tr("SettingsWindow.data_category_asr_desc", default="语音识别开关、接口、模型、语言和输入行为。"),
+                _tr("SettingsWindow.data_category_asr_desc", default="本地识别语言、录音时长、流式预览和聊天输入方式。"),
             ),
             (
                 DATA_CATEGORY_POV,
@@ -651,7 +651,7 @@ class DataManagementPageMixin:
     def _confirm_import_receivers(self, patch):
         # Check every imported destination, including inactive profiles. An
         # empty auxiliary key can inherit the primary key at request time.
-        fields = ("llm_api_url", "llm_aux_api_url", "asr_api_url", "napcat_ws_url", "tts_api_url")
+        fields = ("llm_api_url", "llm_aux_api_url", "napcat_ws_url", "tts_api_url")
         receivers = {}
         for source in (patch, *patch.get("llm_api_profiles", [])):
             for key in fields:

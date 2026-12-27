@@ -3,7 +3,6 @@ from unittest.mock import patch
 from types import SimpleNamespace
 
 from bandori_llm.llm_manager import LLMStreamWorker, NonStreamWorker, ResponsesStreamWorker
-from bandori_audio.asr_manager import ASRRequestWorker
 from bandori_audio.tts_manager import TTSRequestWorker, TTSTranslationWorker
 from bandori_services.network_worker import CancelableNetworkWorker
 
@@ -61,7 +60,6 @@ class WorkerCancellationTests(unittest.TestCase):
 
     def test_speech_workers_close_the_active_response_when_cancelled(self):
         workers = (
-            ASRRequestWorker(b"audio", "audio/wav", {}),
             TTSRequestWorker(0, 1, "text", "character", {}),
             TTSTranslationWorker(0, 1, "text", "character", {}),
         )
