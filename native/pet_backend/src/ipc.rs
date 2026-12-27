@@ -34,12 +34,7 @@ impl Bus {
     }
 
     pub fn send(&mut self, line: &str, reliable: bool) -> io::Result<()> {
-        let raw = serde_json::to_string(&Envelope {
-            sender: self.id.clone(),
-            line: line.into(),
-            reliable,
-            ..Default::default()
-        })?;
+        let raw = pet_ipc::message::encode(&self.id, line, "", "", reliable);
         let result = if reliable {
             self.reliable.publish(&raw).map_err(io_error)
         } else {

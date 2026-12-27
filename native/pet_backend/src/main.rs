@@ -110,8 +110,7 @@ struct App {
     expression_until: Option<Instant>,
     mouth: (f32, f32),
     mouth_at: Instant,
-    peers: HashMap<String, (f32, f32)>,
-    peer_drags: HashMap<String, (String, i32, i32)>,
+    peers: HashMap<String, Peer>,
     drag_start: Option<(String, i32, i32)>,
     pressed: bool,
     reported_state: Option<(bool, bool)>,
@@ -120,6 +119,40 @@ struct App {
     shutdown: bool,
     music_source: music_source::MusicSource,
     music_active: Option<bool>,
+}
+
+#[derive(Default)]
+struct Peer {
+    character: String,
+    center: Option<(f32, f32)>,
+    drag: Drag,
+}
+
+#[derive(Default)]
+struct Drag {
+    id: String,
+    total: [i32; 2],
+    finished: bool,
+}
+
+impl Drag {
+    fn advance(&mut self, id: &str, total: [i32; 2], finished: bool) -> Option<[i32; 2]> {
+        if id.is_empty() {
+            return None;
+        }
+        if id != self.id {
+            id.clone_into(&mut self.id);
+            self.total = [0; 2];
+        } else if self.finished {
+            // END is on the control ring. An older lossy sample may arrive
+            // after it, and must never move the window back or save twice.
+            return None;
+        }
+        let delta = std::array::from_fn(|i| total[i].saturating_sub(self.total[i]));
+        self.total = total;
+        self.finished = finished;
+        Some(delta)
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -182,7 +215,6 @@ impl App {
             mouth: (0.0, 0.0),
             mouth_at: Instant::now(),
             peers: HashMap::new(),
-            peer_drags: HashMap::new(),
             drag_start: None,
             pressed: false,
             reported_state: None,
@@ -305,7 +337,8 @@ impl App {
         ) {
             Release::Drag(id, dx, dy) => {
                 if let Some(id) = id {
-                    let payload = json!({"character":self.args.character,"drag_id":id,"total_dx":dx,"total_dy":dy});
+                    let payload = json!({"character":self.args.character,"instance":self.bus.id,
+                        "drag_id":id,"total_dx":dx,"total_dy":dy});
                     let _ = self.bus.send(&format!("PEER_DRAG_END\t{payload}"), true);
                 }
                 self.position(true);
@@ -319,20 +352,52 @@ impl App {
         let Some(role) = &mut self.role else { return };
         if role.on_cursor_moved_drag() {
             if let (Some((id, x, y)), Some((nx, ny, ..))) = (&self.drag_start, role.window_rect()) {
-                let payload = json!({"character": self.args.character, "drag_id": id,
+                let payload = json!({"character": self.args.character, "instance": self.bus.id, "drag_id": id,
                     "total_dx": nx - x, "total_dy": ny - y});
                 let _ = self.bus.send(&format!("PEER_DRAG\t{payload}"), false);
             }
         }
     }
 
+    fn current_mouth(&self) -> (f32, f32) {
+        // Also expire the diagnostic state in headless mode. The timeout
+        // covers abrupt publisher death and a lost final reset on the ring.
+        if self.mouth_at.elapsed() > Duration::from_millis(750) {
+            (0., 0.)
+        } else {
+            self.mouth
+        }
+    }
+
     fn handle(&mut self, line: &str) {
-        let parts: Vec<&str> = line.split('\t').collect();
-        let command = parts[0];
-        let payload: Value = parts
-            .get(1)
-            .and_then(|s| serde_json::from_str(s).ok())
-            .unwrap_or(Value::Null);
+        let (command, raw) = line.split_once('\t').unwrap_or((line, ""));
+        if command == "LIP" {
+            // Avoid allocating a list of fields or parsing a character name
+            // as JSON for each pose sent to the shared broadcast ring.
+            let mut fields = raw.split('\t');
+            if fields.next() == Some(self.args.character.as_str()) {
+                let Some(open) = fields.next() else { return };
+                let number = |s: &str| {
+                    s.parse::<f32>()
+                        .ok()
+                        .filter(|v| v.is_finite())
+                        .unwrap_or(0.)
+                };
+                self.mouth = (
+                    number(open).clamp(0., 1.),
+                    number(fields.next().unwrap_or("")).clamp(-1., 1.),
+                );
+                self.mouth_at = Instant::now();
+            }
+            return;
+        }
+        let mut fields = raw.split('\t');
+        let first = fields.next().unwrap_or("");
+        let payload: Value = if first.trim_start().starts_with(['{', '[']) {
+            serde_json::from_str(first).unwrap_or(Value::Null)
+        } else {
+            Value::Null
+        };
         match command {
             "NATIVE_MUSIC_SOURCE" => {
                 self.music_source
@@ -419,34 +484,23 @@ impl App {
                     self.position(false);
                 }
             }
-            "ACTION" if parts.len() >= 2 => {
-                if parts.len() == 2 {
-                    self.action(parts[1]);
-                } else if parts[1] == self.args.character {
-                    self.action(parts[2]);
-                }
-            }
-            "LIP" if parts.len() >= 3 && parts[1] == self.args.character => {
-                let number = |s: Option<&&str>| {
-                    s.and_then(|s| s.parse::<f32>().ok())
-                        .filter(|v| v.is_finite())
-                        .unwrap_or(0.0)
+            "ACTION" if !raw.is_empty() => match fields.next() {
+                None => self.action(first),
+                Some(tag) if first == self.args.character => self.action(tag),
+                _ => {}
+            },
+            "PREVIEW_MOTION" if first == self.args.character => {
+                let (Some(motion), Some(expression)) = (fields.next(), fields.next()) else {
+                    return;
                 };
-                self.mouth = (
-                    number(parts.get(2)).clamp(0.0, 1.0),
-                    number(parts.get(3)).clamp(-1.0, 1.0),
-                );
-                self.mouth_at = Instant::now();
-            }
-            "PREVIEW_MOTION" if parts.len() >= 4 && parts[1] == self.args.character => {
                 if let Some(role) = self.role.as_mut() {
-                    if !parts[2].is_empty() {
-                        role.model.play_motion(parts[2]);
+                    if !motion.is_empty() {
+                        role.model.play_motion(motion);
                         role.behavior
                             .note_triggered_motion(self.started.elapsed().as_secs_f64());
                     }
-                    if !parts[3].is_empty() {
-                        role.model.play_expression(parts[3]);
+                    if !expression.is_empty() {
+                        role.model.play_expression(expression);
                         self.expression_until = Some(Instant::now() + Duration::from_secs(3));
                     }
                 }
@@ -547,41 +601,42 @@ impl App {
                 }
             }
             "PEER_POS" => {
-                if let Some(character) = payload["character"]
-                    .as_str()
-                    .filter(|c| *c != self.args.character)
-                {
-                    if let (Some(x), Some(y)) = (payload["x"].as_f64(), payload["y"].as_f64()) {
-                        let w = payload["w"].as_f64().unwrap_or(0.0);
-                        let h = payload["h"].as_f64().unwrap_or(0.0);
-                        let peer_scale = payload["wayland_scale"].as_f64().filter(|s| *s > 0.);
-                        let ratio = peer_scale
-                            .and_then(|scale| {
-                                self.role
-                                    .as_ref()
-                                    .map(|role| role.window.scale_factor() / scale)
-                            })
-                            .unwrap_or(1.);
-                        self.peers.insert(
-                            character.into(),
-                            (
-                                ((x + w * 0.5) * ratio) as f32,
-                                ((y + h * 0.5) * ratio) as f32,
-                            ),
-                        );
+                if let (Some(x), Some(y)) = (payload["x"].as_f64(), payload["y"].as_f64()) {
+                    let w = payload["w"].as_f64().unwrap_or(0.0);
+                    let h = payload["h"].as_f64().unwrap_or(0.0);
+                    let peer_scale = payload["wayland_scale"].as_f64().filter(|s| *s > 0.);
+                    let ratio = peer_scale
+                        .and_then(|scale| {
+                            self.role
+                                .as_ref()
+                                .map(|role| role.window.scale_factor() / scale)
+                        })
+                        .unwrap_or(1.);
+                    if let Some(peer) = self.peer(&payload) {
+                        peer.center = Some((
+                            ((x + w * 0.5) * ratio) as f32,
+                            ((y + h * 0.5) * ratio) as f32,
+                        ));
                     }
                 }
             }
             "PEER_OFFLINE" => {
                 if let Some(c) = payload["character"].as_str() {
-                    self.peers.remove(c);
-                    self.peer_drags.remove(c);
+                    let instance = payload["instance"].as_str().filter(|id| !id.is_empty());
+                    self.peers.retain(|id, peer| {
+                        peer.character != c || instance.is_some_and(|i| i != id)
+                    });
                 }
             }
             "PEER_DRAG" | "PEER_DRAG_END" if self.config.move_all_roles_together => {
                 self.peer_drag(&payload, command == "PEER_DRAG_END")
             }
-            "NATIVE_CONTROL" if payload["character"] == self.args.character => {
+            "NATIVE_CONTROL"
+                if payload["character"] == self.args.character
+                    && (payload["instance"].is_null()
+                        || payload["instance"] == ""
+                        || payload["instance"] == self.bus.id) =>
+            {
                 match payload["command"].as_str().unwrap_or("") {
                     "motion" => { if let Some(role) = self.role.as_mut() { role.play_menu_motion(self.started.elapsed().as_secs_f64()); } }
                     "action" => { if let Some(action) = payload["action"].as_str() { self.action(action); } }
@@ -590,7 +645,7 @@ impl App {
                     "visibility" => { if let Some(role) = self.role.as_mut() { role.set_hidden(!payload["visible"].as_bool().unwrap_or(true)); } }
                     "reset" => { if let Some(role) = self.role.as_mut() { role.place_apart(&[]); } self.position(true); }
                     "shutdown" => self.shutdown = true,
-                    "status" => self.emit("status", json!({"backend":"neocari", "fps":self.config.fps, "opacity":self.config.opacity, "mouth":self.mouth, "models":self.config.models,
+                    "status" => self.emit("status", json!({"backend":"neocari", "fps":self.config.fps, "opacity":self.config.opacity, "mouth":self.current_mouth(), "models":self.config.models,
                         "music_scale":self.role.as_ref().map_or(1.0, role::Role::music_scale),
                         "music_active":self.role.as_ref().is_some_and(|r| r.music_active(&self.config))})),
                     "snapshot" => {
@@ -612,33 +667,42 @@ impl App {
         }
     }
 
+    fn peer(&mut self, data: &Value) -> Option<&mut Peer> {
+        let character = data["character"].as_str().filter(|c| !c.is_empty())?;
+        let instance = match data["instance"].as_str().filter(|id| !id.is_empty()) {
+            Some(id) if id != self.bus.id => id,
+            // Pre-router recordings and test tools may only identify the role.
+            None if character != self.args.character => character,
+            _ => return None,
+        };
+        if !self.peers.contains_key(instance) {
+            self.peers.insert(
+                instance.into(),
+                Peer {
+                    character: character.into(),
+                    ..Default::default()
+                },
+            );
+        }
+        self.peers
+            .get_mut(instance)
+            .filter(|p| p.character == character)
+    }
+
     fn peer_drag(&mut self, data: &Value, finished: bool) {
-        let Some(character) = data["character"]
-            .as_str()
-            .filter(|c| *c != self.args.character)
+        let id = data["drag_id"].as_str().unwrap_or("");
+        let total = ["total_dx", "total_dy"].map(|k| data[k].as_i64().unwrap_or(0) as i32);
+        let Some([dx, dy]) = self
+            .peer(data)
+            .and_then(|p| p.drag.advance(id, total, finished))
         else {
             return;
         };
-        let id = data["drag_id"].as_str().unwrap_or("");
-        if id.is_empty() {
-            return;
-        }
-        let dx = data["total_dx"].as_i64().unwrap_or(0) as i32;
-        let dy = data["total_dy"].as_i64().unwrap_or(0) as i32;
-        let state = self
-            .peer_drags
-            .entry(character.into())
-            .or_insert_with(|| (id.into(), 0, 0));
-        if state.0 != id {
-            *state = (id.into(), 0, 0);
-        }
         if let Some(role) = self.role.as_mut() {
             if let Some((x, y, ..)) = role.window_rect() {
-                role.set_position(x + dx - state.1, y + dy - state.2);
+                role.set_position(x.saturating_add(dx), y.saturating_add(dy));
             }
         }
-        state.1 = dx;
-        state.2 = dy;
         if finished {
             self.position(true);
         }
@@ -891,6 +955,7 @@ impl ApplicationHandler for App {
             self.last_frame = Instant::now();
             let mut hover_change = None;
             let mut music_change = None;
+            let mouth = self.current_mouth();
             if let Some(role) = self.role.as_mut() {
                 if self.expression_until.is_some_and(|at| Instant::now() >= at) {
                     if role.entry.default_expression.is_empty() {
@@ -904,6 +969,7 @@ impl ApplicationHandler for App {
                 let peer = self
                     .peers
                     .values()
+                    .filter_map(|p| p.center.as_ref())
                     .min_by(|a, b| {
                         let dist =
                             |p: &&(f32, f32)| (p.0 - center.0).powi(2) + (p.1 - center.1).powi(2);
@@ -924,11 +990,6 @@ impl ApplicationHandler for App {
                     self.music_active = Some(active);
                     music_change = Some(active);
                 }
-                let mouth = if self.mouth_at.elapsed() > Duration::from_millis(750) {
-                    (0.0, 0.0)
-                } else {
-                    self.mouth
-                };
                 role.model.set_lip_sync(mouth.0, mouth.1);
                 role.advance_model(dt);
                 role.poll_passthrough(&self.config, self.started.elapsed().as_millis() as u64);
@@ -1126,20 +1187,28 @@ mod release_tests {
     }
 
     #[test]
-    fn committed_import_updates_running_role_from_bounded_control_slot() {
-        let temp = tempfile::tempdir().unwrap();
+    fn drag_end_ignores_stale_samples_and_releases_the_next_drag() {
+        let mut drag = Drag::default();
+        assert_eq!(drag.advance("a", [10, 30], false), Some([10, 30]));
+        assert_eq!(drag.advance("a", [-4, 32], true), Some([-14, 2]));
+        assert_eq!(drag.advance("a", [5, 31], false), None);
+        assert_eq!(drag.advance("a", [-4, 32], true), None);
+        assert_eq!(drag.advance("b", [100, -5], false), Some([100, -5]));
+    }
+
+    fn headless(temp: &tempfile::TempDir) -> (App, [pet_ipc::Queue; 4]) {
         let root = temp.path();
         let config = root.join("config.json");
         std::fs::write(&config, "{}").unwrap();
         let paths = ["in", "reliable", "broadcast", "control"].map(|s| root.join(s));
-        let mut queues = paths
+        let queues = paths
             .each_ref()
             .map(|p| pet_ipc::Queue::create(p, 4, 65536).unwrap());
-        let mut app = App::new(Args {
+        let app = App::new(Args {
             character: "test".into(),
             costume: "one".into(),
             path: "test.moc3".into(),
-            config: config.clone(),
+            config,
             root: root.into(),
             assets_root: root.into(),
             parent: 0,
@@ -1150,6 +1219,65 @@ mod release_tests {
             queues: paths.iter().map(|p| p.to_str().unwrap().into()).collect(),
         })
         .unwrap();
+        (app, queues)
+    }
+
+    #[test]
+    fn same_character_instances_have_independent_positions_and_controls() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut app, _queues) = headless(&temp);
+        let own = app.bus.id.clone();
+        for (sender, x) in [("a", 10), ("b", 20), (own.as_str(), 30), ("a", 50)] {
+            app.handle(&format!(
+                "PEER_POS\t{}",
+                json!({
+                    "character":"test","instance":sender,"x":x,"y":-10,"w":80,"h":64
+                })
+            ));
+        }
+        assert_eq!(app.peers.len(), 2);
+        assert_eq!(app.peers["a"].center, Some((90., 22.)));
+        assert_eq!(app.peers["b"].center, Some((60., 22.)));
+        app.handle("PEER_OFFLINE\t{\"character\":\"test\",\"instance\":\"a\"}");
+        assert!(!app.peers.contains_key("a"));
+        assert!(app.peers.contains_key("b"));
+        app.handle("PEER_OFFLINE\t{\"character\":\"test\"}");
+        assert!(app.peers.is_empty());
+        app.handle(
+            "NATIVE_CONTROL\t{\"character\":\"test\",\"command\":\"shutdown\",\"instance\":\"b\"}",
+        );
+        assert!(!app.shutdown);
+        app.handle(&format!(
+            "NATIVE_CONTROL\t{}",
+            json!({
+                "character":"test","instance":app.bus.id,"command":"shutdown"
+            })
+        ));
+        assert!(app.shutdown);
+    }
+
+    #[test]
+    fn late_pose_cannot_hold_a_headless_or_rendered_mouth_open() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut app, _queues) = headless(&temp);
+        app.handle("LIP\ttest\t1.4\t-0.25");
+        app.handle("LIP\tother\t0.4\t0.6");
+        assert_eq!(app.current_mouth(), (1., -0.25));
+        app.mouth_at -= Duration::from_secs(1);
+        assert_eq!(app.current_mouth(), (0., 0.));
+        app.handle("LIP\ttest\tNaN\tinf");
+        assert_eq!(app.current_mouth(), (0., 0.));
+        app.handle("LIP\ttest\t0.4\t2.");
+        assert_eq!(app.current_mouth(), (0.4, 1.));
+        app.handle("LIP\ttest\t0\t0");
+        assert_eq!(app.current_mouth(), (0., 0.));
+    }
+
+    #[test]
+    fn committed_import_updates_running_role_from_bounded_control_slot() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut app, mut queues) = headless(&temp);
+        let config = app.args.config.clone();
         assert!(!app.config.show_fps);
         let saved = json!({"llm_custom_system_prompt": "测试".repeat(20000), "show_fps": true,
             "chat_display_names": {"range": [i64::MIN, u64::MAX]},
