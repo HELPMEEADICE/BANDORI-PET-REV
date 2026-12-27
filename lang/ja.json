@@ -1702,7 +1702,7 @@
   "SettingsWindow.download_management_done_content": "{character} を保存しました。",
   "SettingsWindow.nav_plugins": "プラグイン管理",
   "SettingsWindow.plugins_title": "プラグイン管理",
-  "SettingsWindow.plugins_subtitle": "Python と Lua のプラグインを管理します。インストールと更新には毎回確認が必要です。",
+  "SettingsWindow.plugins_subtitle": "Python、Lua、WebAssembly のプラグインを管理します。インストールと更新には毎回確認が必要です。",
   "SettingsWindow.plugins_install": "プラグインをインストール",
   "SettingsWindow.plugins_install_hint": ".bdplugin、.zip、ローカルフォルダー、またはダウンロード URL を指定します。",
   "SettingsWindow.plugins_source_file": "パッケージ",

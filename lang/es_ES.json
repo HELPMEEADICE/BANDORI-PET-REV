@@ -1702,7 +1702,7 @@
   "SettingsWindow.download_management_done_content": "{character} ya está en este equipo.",
   "SettingsWindow.nav_plugins": "Complementos",
   "SettingsWindow.plugins_title": "Complementos",
-  "SettingsWindow.plugins_subtitle": "Administra complementos de Python y Lua. Cada instalación y actualización requiere tu confirmación.",
+  "SettingsWindow.plugins_subtitle": "Administra complementos de Python, Lua y WebAssembly. Cada instalación y actualización requiere tu confirmación.",
   "SettingsWindow.plugins_install": "Instalar complemento",
   "SettingsWindow.plugins_install_hint": "Selecciona un archivo .bdplugin o .zip, una carpeta local o una URL de descarga.",
   "SettingsWindow.plugins_source_file": "Paquete",

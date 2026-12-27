@@ -1702,7 +1702,7 @@
   "SettingsWindow.download_management_done_content": "已將 {character} 下載至本機。",
   "SettingsWindow.nav_plugins": "外掛管理",
   "SettingsWindow.plugins_title": "外掛管理",
-  "SettingsWindow.plugins_subtitle": "管理 Python 和 Lua 外掛。每次安裝或更新都需要你確認。",
+  "SettingsWindow.plugins_subtitle": "管理 Python、Lua 和 WebAssembly 外掛。每次安裝或更新都需要你確認。",
   "SettingsWindow.plugins_install": "安裝外掛",
   "SettingsWindow.plugins_install_hint": "選擇 .bdplugin 或 .zip 檔案、本機資料夾，或輸入下載網址。",
   "SettingsWindow.plugins_source_file": "外掛套件",

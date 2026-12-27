@@ -1,4 +1,4 @@
-"""BandoriPet's versioned Python/Lua plugin platform."""
+"""BandoriPet's versioned Python, Lua and WebAssembly plugin platform."""
 
 from .installer import PluginInstaller
 from .models import (

@@ -1702,7 +1702,7 @@
   "SettingsWindow.download_management_done_content": "{character} est disponible sur cet appareil.",
   "SettingsWindow.nav_plugins": "Extensions",
   "SettingsWindow.plugins_title": "Extensions",
-  "SettingsWindow.plugins_subtitle": "Gérez les extensions Python et Lua. Chaque installation et mise à jour nécessite votre accord.",
+  "SettingsWindow.plugins_subtitle": "Gérez les extensions Python, Lua et WebAssembly. Chaque installation et mise à jour nécessite votre accord.",
   "SettingsWindow.plugins_install": "Installer une extension",
   "SettingsWindow.plugins_install_hint": "Choisissez un fichier .bdplugin ou .zip, un dossier local ou une URL de téléchargement.",
   "SettingsWindow.plugins_source_file": "Fichier",

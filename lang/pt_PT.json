@@ -1702,7 +1702,7 @@
   "SettingsWindow.download_management_done_content": "{character} já está neste dispositivo.",
   "SettingsWindow.nav_plugins": "Plugins",
   "SettingsWindow.plugins_title": "Plugins",
-  "SettingsWindow.plugins_subtitle": "Faça a gestão de plugins Python e Lua. Cada instalação e atualização exige a sua confirmação.",
+  "SettingsWindow.plugins_subtitle": "Faça a gestão de plugins Python, Lua e WebAssembly. Cada instalação e atualização exige a sua confirmação.",
   "SettingsWindow.plugins_install": "Instalar plugin",
   "SettingsWindow.plugins_install_hint": "Escolha um ficheiro .bdplugin ou .zip, uma pasta local ou um URL de transferência.",
   "SettingsWindow.plugins_source_file": "Ficheiro",

@@ -1702,7 +1702,7 @@
   "SettingsWindow.download_management_done_content": "Модель {character} сохранена на диске.",
   "SettingsWindow.nav_plugins": "Плагины",
   "SettingsWindow.plugins_title": "Плагины",
-  "SettingsWindow.plugins_subtitle": "Управляйте плагинами Python и Lua. Установку и обновление нужно подтверждать вручную.",
+  "SettingsWindow.plugins_subtitle": "Управляйте плагинами Python, Lua и WebAssembly. Установку и обновление нужно подтверждать вручную.",
   "SettingsWindow.plugins_install": "Установить плагин",
   "SettingsWindow.plugins_install_hint": "Выберите файл .bdplugin или .zip, локальную папку или укажите ссылку для скачивания.",
   "SettingsWindow.plugins_source_file": "Файл",

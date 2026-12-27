@@ -1702,7 +1702,7 @@
   "SettingsWindow.download_management_done_content": "{character} is now on this device.",
   "SettingsWindow.nav_plugins": "Plugin management",
   "SettingsWindow.plugins_title": "Plugin management",
-  "SettingsWindow.plugins_subtitle": "Manage Python and Lua plugins. Each installation and update requires your approval.",
+  "SettingsWindow.plugins_subtitle": "Manage Python, Lua, and WebAssembly plugins. Each installation and update requires your approval.",
   "SettingsWindow.plugins_install": "Install a plugin",
   "SettingsWindow.plugins_install_hint": "Choose a .bdplugin or .zip file, select a local folder, or enter a download URL.",
   "SettingsWindow.plugins_source_file": "Package",

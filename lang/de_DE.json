@@ -1702,7 +1702,7 @@
   "SettingsWindow.download_management_done_content": "{character} ist lokal verfügbar.",
   "SettingsWindow.nav_plugins": "Plugins",
   "SettingsWindow.plugins_title": "Plugins",
-  "SettingsWindow.plugins_subtitle": "Python- und Lua-Plugins verwalten. Jede Installation und jedes Update erfordert deine Bestätigung.",
+  "SettingsWindow.plugins_subtitle": "Python-, Lua- und WebAssembly-Plugins verwalten. Jede Installation und jedes Update erfordert deine Bestätigung.",
   "SettingsWindow.plugins_install": "Plugin installieren",
   "SettingsWindow.plugins_install_hint": "Wähle eine .bdplugin- oder .zip-Datei, einen lokalen Ordner oder gib eine Download-URL ein.",
   "SettingsWindow.plugins_source_file": "Paket",

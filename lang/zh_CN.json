@@ -1702,7 +1702,7 @@
   "SettingsWindow.download_management_done_content": "{character} 已下载到本地。",
   "SettingsWindow.nav_plugins": "插件管理",
   "SettingsWindow.plugins_title": "插件管理",
-  "SettingsWindow.plugins_subtitle": "管理 Python 和 Lua 插件。每次安装或更新都需要你确认。",
+  "SettingsWindow.plugins_subtitle": "管理 Python、Lua 和 WebAssembly 插件。每次安装或更新都需要你确认。",
   "SettingsWindow.plugins_install": "安装插件",
   "SettingsWindow.plugins_install_hint": "选择 .bdplugin 或 .zip 文件、本地目录，或输入下载地址。",
   "SettingsWindow.plugins_source_file": "插件包",

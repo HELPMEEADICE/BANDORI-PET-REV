@@ -1702,7 +1702,7 @@
   "SettingsWindow.download_management_done_content": "{character} 모델을 이 기기에 저장했습니다.",
   "SettingsWindow.nav_plugins": "플러그인 관리",
   "SettingsWindow.plugins_title": "플러그인 관리",
-  "SettingsWindow.plugins_subtitle": "Python 및 Lua 플러그인을 관리합니다. 설치하거나 업데이트할 때마다 확인이 필요합니다.",
+  "SettingsWindow.plugins_subtitle": "Python, Lua 및 WebAssembly 플러그인을 관리합니다. 설치하거나 업데이트할 때마다 확인이 필요합니다.",
   "SettingsWindow.plugins_install": "플러그인 설치",
   "SettingsWindow.plugins_install_hint": ".bdplugin 또는 .zip 파일, 로컬 폴더를 선택하거나 다운로드 URL을 입력하세요.",
   "SettingsWindow.plugins_source_file": "패키지",

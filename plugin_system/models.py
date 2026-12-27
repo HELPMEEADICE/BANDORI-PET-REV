@@ -18,7 +18,8 @@ PLUGIN_SCHEMA_VERSION = 1
 PLUGIN_API_VERSION = "1.0"
 PLUGIN_ID_RE = re.compile(r"^[a-z0-9](?:[a-z0-9._-]{1,126}[a-z0-9])?$")
 PROCESS_TARGETS = frozenset({"main", "pet", "chat", "settings", "radial"})
-SUPPORTED_LANGUAGES = frozenset({"python", "lua"})
+ENTRYPOINT_SUFFIXES = {"python": ".py", "lua": ".lua", "wasm": ".wasm"}
+SUPPORTED_LANGUAGES = frozenset(ENTRYPOINT_SUFFIXES)
 SUPPORTED_EXECUTIONS = frozenset({"managed", "native"})
 PLATFORM_NAMES = {
     "win32": "windows",

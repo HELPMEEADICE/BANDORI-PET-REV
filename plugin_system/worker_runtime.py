@@ -52,8 +52,10 @@ class ManagedPluginRuntime:
     def activate(self) -> None:
         if self.manifest.language == "python":
             self._activate_python()
-        else:
+        elif self.manifest.language == "lua":
             self._activate_lua()
+        else:
+            raise PluginError(f"Unsupported language in the Python worker: {self.manifest.language}")
 
     def deactivate(self, reason: str = "disabled") -> None:
         callback = self.deactivate_callback

@@ -858,6 +858,34 @@ return p
             finally:
                 supervisor.close()
 
+    def test_outgoing_worker_cannot_use_new_grants_during_deactivation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            supervisor = PluginSupervisor(paths=plugin_paths(Path(directory)))
+            plugin_id = "com.example.test"
+            calls = []
+            supervisor.register_service("new_service", calls.append)
+
+            class Peer:
+                connected = True
+
+                def call(self, _method, params, **_kwargs):
+                    try:
+                        supervisor._peer_plugin_call(self, "services.call", {"service": "new_service"})
+                    except RpcRemoteError as exc:
+                        supervisor._peer_plugin_call(self, "storage.set", {"key": params["reason"], "value": exc.code})
+                    self.connected = False
+
+            try:
+                for reason in ("update", "rollback", "reload"):
+                    peer = Peer()
+                    supervisor._sessions[peer] = {"authenticated": True, "role": "plugin", "identity": plugin_id}
+                    supervisor._plugin_peers[plugin_id] = peer
+                    supervisor.stop_plugin(plugin_id, reason=reason)
+                    self.assertFalse(calls)
+                    self.assertEqual(supervisor._read_storage(plugin_id).get(reason), "permission_denied")
+            finally:
+                supervisor.close()
+
     def test_stop_plugin_disconnects_worker_when_shutdown_rpc_fails(self):
         disconnected = []
 

@@ -8,6 +8,8 @@ from pathlib import Path
 from typing import Iterable
 
 from .models import (
+    ENTRYPOINT_SUFFIXES,
+    PluginError,
     PluginManifest,
     ScanReport,
     SecurityFinding,
@@ -15,9 +17,10 @@ from .models import (
     highest_risk,
 )
 from .signing import SIGNATURE_META_PATHS
+from .wasm_worker import validate_entrypoint
 
 
-SCANNER_VERSION = "1.0.1"
+SCANNER_VERSION = "1.1.0"
 BINARY_SUFFIXES = frozenset({".pyd", ".so", ".dll", ".dylib", ".exe", ".bin"})
 COMPILED_SUFFIXES = frozenset({".pyc", ".pyo", ".ljbc"})
 OPAQUE_PAYLOAD_SUFFIXES = frozenset({".pickle", ".pkl", ".marshal"})
@@ -364,6 +367,7 @@ def scan_plugin_directory(
             findings.extend(lua_findings)
             inferred.update(lua_inferred)
 
+    expected_suffix = ENTRYPOINT_SUFFIXES[manifest.language]
     for entrypoint in manifest.entrypoints.values():
         entry_path = root / entrypoint
         if not entry_path.is_file() or not entry_path.resolve().is_relative_to(root):
@@ -374,6 +378,26 @@ def scan_plugin_directory(
                 path=entrypoint,
                 blocking=True,
             ))
+        elif entry_path.suffix.lower() != expected_suffix:
+            findings.append(SecurityFinding(
+                rule="ENTRYPOINT_LANGUAGE_MISMATCH",
+                severity="critical",
+                message=f"{manifest.language} entrypoint must end with {expected_suffix}",
+                path=entrypoint,
+                blocking=True,
+            ))
+        elif manifest.language == "wasm":
+            try:
+                validate_entrypoint(root, entrypoint)
+            except PluginError as exc:
+                findings.append(SecurityFinding(
+                    rule="INVALID_WASM",
+                    severity="critical",
+                    message=str(exc),
+                    path=entrypoint,
+                    blocking=True,
+                    recommendation="Check the Rust worker installation, module imports and plugin ABI.",
+                ))
 
     if manifest.execution == "native" and not manifest.architectures and any(
         path.is_file() and path.suffix.lower() in BINARY_SUFFIXES
@@ -386,16 +410,6 @@ def scan_plugin_directory(
             blocking=False,
             inferred_permission="system.native",
         ))
-    expected_suffix = ".py" if manifest.language == "python" else ".lua"
-    for entrypoint in manifest.entrypoints.values():
-        if Path(entrypoint).suffix.lower() != expected_suffix:
-            findings.append(SecurityFinding(
-                rule="ENTRYPOINT_LANGUAGE_MISMATCH",
-                severity="critical",
-                message=f"{manifest.language} entrypoint must end with {expected_suffix}",
-                path=entrypoint,
-                blocking=True,
-            ))
 
     declared = _declared_permission_names(manifest.permissions)
     for permission in sorted(inferred):

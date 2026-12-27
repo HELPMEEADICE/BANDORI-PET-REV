@@ -25,6 +25,7 @@ from .models import PluginError, PluginManifest, ScanReport
 from .paths import PluginPaths, PluginStateStore, plugin_paths
 from .protocol import RpcPeer, RpcRemoteError
 from .redaction import is_sensitive_key, redact_secrets
+from .wasm_worker import worker_path
 from .registry import (
     ContributionRegistry,
     PluginEventBus,
@@ -238,21 +239,27 @@ class PluginSupervisor(QObject):
             raise PluginError("Plugin security report blocks execution")
         root = Path(active.get("path", "")).resolve()
         manifest = PluginManifest.from_dict(active.get("manifest", {}))
-        if not root.is_dir() or manifest.id != plugin_id:
+        if not root.is_dir() or manifest.id != plugin_id or manifest.execution != "managed":
             raise PluginError("Installed plugin files are missing or inconsistent")
 
+        if manifest.language == "wasm":
+            program = str(worker_path())
+            arguments = ["--run", str(root), manifest.entrypoints["worker"], plugin_id]
+            server_name = self.server.fullServerName()
+        else:
+            program, arguments = process_program_and_args(str(app_base_dir()), "plugin_worker.py", [
+                "--plugin-id", plugin_id,
+                "--plugin-root", str(root),
+            ])
+            server_name = self.server_name
         token = secrets.token_urlsafe(32)
         self._plugin_tokens[plugin_id] = token
         process = QProcess(self)
-        program, arguments = process_program_and_args(str(app_base_dir()), "plugin_worker.py", [
-            "--plugin-id", plugin_id,
-            "--plugin-root", str(root),
-        ])
         process.setProgram(program)
         process.setArguments(arguments)
-        process.setWorkingDirectory(str(root))
+        process.setWorkingDirectory(str(app_base_dir() if manifest.language == "wasm" else root))
         environment = QProcessEnvironment.systemEnvironment()
-        environment.insert("BANDORI_PLUGIN_RPC_NAME", self.server_name)
+        environment.insert("BANDORI_PLUGIN_RPC_NAME", server_name)
         environment.insert("BANDORI_PLUGIN_RPC_TOKEN", token)
         environment.remove("BANDORI_PLUGIN_COMPONENT_TOKEN")
         process.setProcessEnvironment(environment)
@@ -288,6 +295,10 @@ class PluginSupervisor(QObject):
         else:
             self._expected_stops.discard(plugin_id)
         if peer is not None and peer.connected:
+            if reason in {"update", "rollback", "reload"}:
+                # Grants have changed. Never give an outgoing worker the
+                # incoming version's authority while it deactivates.
+                self._sessions[peer]["retiring"] = True
             try:
                 peer.call("plugin.shutdown", {"reason": reason}, timeout_ms=1500)
             except Exception:
@@ -469,7 +480,17 @@ class PluginSupervisor(QObject):
 
     def _peer_plugin_call(self, peer: RpcPeer, method: str, params: Any) -> Any:
         session = self._session(peer, "plugin")
-        return self.handle_plugin_call(str(session["identity"]), method, params, peer=peer)
+        if session.get("retiring") and method not in {
+            "storage.get", "storage.set", "storage.keys", "storage.delete",
+            "events.unsubscribe", "services.unregister", "commands.unregister",
+            "tools.unregister", "ui.remove", "temporary.release",
+        }:
+            raise RpcRemoteError("permission_denied", "Plugin version or permissions changed")
+        session["handling_call"] = True
+        try:
+            return self.handle_plugin_call(str(session["identity"]), method, params, peer=peer)
+        finally:
+            session.pop("handling_call", None)
 
     def _plugin_permissions(self, plugin_id: str) -> dict[str, Any]:
         item = self.state.plugin(plugin_id)
@@ -911,6 +932,10 @@ class PluginSupervisor(QObject):
     ) -> Any:
         try:
             if peer is not None and peer.connected:
+                # QLocalSocket cannot deliver another readyRead recursively
+                # while dispatching an RPC from this same worker.
+                if self._sessions.get(peer, {}).get("handling_call"):
+                    raise RpcRemoteError("plugin_busy", "Plugin is waiting for a host call")
                 return peer.call(
                     "callback.invoke",
                     {"plugin_id": plugin_id, "callback_id": callback_id, "payload": payload},
