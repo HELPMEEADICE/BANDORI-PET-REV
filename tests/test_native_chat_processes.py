@@ -4,6 +4,8 @@ Runs with isolated assets, settings, database, IPC rings and a loopback SSE fixt
 The opt-in test briefly opens two compact windows on the test desktop.
 Set BANDORI_CHAT_AUDIO_PET_EXE to a native pet executable to also exercise
 desktop playback. This test sends a quiet calibration tone to the default device.
+On Windows, BANDORI_CHAT_GPU_PET_EXE enables a real pixel pet + compact follow
+test on the primary monitor. It never moves the user's pointer.
 """
 from contextlib import contextmanager, ExitStack
 import base64
@@ -344,6 +346,120 @@ def test_dual_process_chat_and_compact(tmp_path, monkeypatch):
             assert not chat_runtime.chat_window_is_active()
 
 
+NATIVE_CHANNELS = ["inbound", "reliable-inbound", "broadcast", "control"]
+
+
+def start_pet(stack, root, router, exe, role, model=None):
+    args = [
+        exe, "--exit-after", "30", "--parent-pid", str(os.getpid()),
+        "--assets-root", root, "--root", root, "--config", root / "config.json",
+        "--character", role, "--costume", "one", "--model-path", model or "headless.model3.json",
+    ]
+    if model is None:
+        args.append("--headless")
+    for name in NATIVE_CHANNELS:
+        args.extend(["--" + name, root / name])
+    pet = stack.enter_context(subprocess.Popen(
+        args, cwd=root, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    ))
+    stack.callback(lambda: pet.kill() if pet.poll() is None else None)
+    router.own_pet(f"native-pet-{pet.pid}", role, "one")
+    return pet
+
+
+@pytest.mark.skipif(os.name != "nt" or not os.getenv("BANDORI_CHAT_GPU_PET_EXE"),
+                    reason="Requires a Windows GPU desktop and a native pet executable")
+def test_native_pixel_and_compact_follow_without_python_subscription(tmp_path):
+    import ctypes as ct
+    from ctypes import wintypes as win
+
+    from bandori_core._pet_ipc import NativeRouter
+
+    pet_exe = Path(os.environ["BANDORI_CHAT_GPU_PET_EXE"]).resolve(strict=True)
+    shutil.copy2(Path(EXE).resolve(strict=True), tmp_path / PACKAGED_NAME)
+    (tmp_path / "pixels").mkdir()
+    for name in ("arisa.webp", "frames.json"):
+        shutil.copy2(Path(__file__).resolve().parents[1] / "pixels" / name, tmp_path / "pixels" / name)
+    model = tmp_path / "pixels" / "arisa.webp"
+    (tmp_path / "config.json").write_text(json.dumps({
+        "character": "arisa", "user_name": "isolated", "drag_locked": True, "live2d_scale": 40,
+        "models": [dict(character="arisa", costume="one", path=str(model), pet_mode="pixel")],
+        "compact_ai_window_enabled": True, "compact_ai_window_auto_hide": False,
+    }), encoding="utf-8")
+
+    with ExitStack() as stack:
+        user = ct.WinDLL("user32")
+        user.FindWindowExW.restype = win.HWND
+        user.SetThreadDpiAwarenessContext.restype = win.HANDLE
+        previous = user.SetThreadDpiAwarenessContext(win.HANDLE(-4))
+        assert previous
+        stack.callback(user.SetThreadDpiAwarenessContext, win.HANDLE(previous))
+        width, height = user.GetSystemMetrics(0), user.GetSystemMetrics(1)
+        paths = [tmp_path / name for name in NATIVE_CHANNELS]
+        router = NativeRouter(paths, "compact-test", [])
+        stack.callback(router.close)
+        pet = start_pet(stack, tmp_path, router, pet_exe, "arisa", model)
+        instance = f"native-pet-{pet.pid}"
+        eventually(lambda: router.position(instance))
+
+        def move(x, y):
+            assert router.publish("NATIVE_CONTROL\t" + json.dumps(dict(
+                command="position", character="arisa", instance=instance, x=x, y=y,
+            )))
+
+        x, y = width // 4, height // 2
+        move(x, y)
+        eventually(lambda: json.loads(router.position(instance))["x"] == x)
+        initial = json.loads(router.position(instance))
+        scale = initial["scale"]
+        bounds = [0, 0, round(width / scale), round(height / scale)]
+        screens = [dict(geometry=bounds, bounds=bounds, scale=scale)]
+        host = Native(stack, tmp_path, NATIVE_CHANNELS, compact=True)
+        # Supply the display snapshot only once. All further changes must
+        # come from the pixel pet over the native shared-memory route.
+        host.compact("arisa", "open", instance=instance, visible=True, screens=screens,
+                     origin=[0, 0], bounds=bounds, scale=scale,
+                     **{key: round(initial[key] / scale) for key in ("x", "y", "w", "h")})
+        host.wait_state("arisa", visible=True)
+
+        def bubble():
+            hwnd, pid = win.HWND(), win.DWORD()
+            while True:
+                hwnd = win.HWND(user.FindWindowExW(None, hwnd, None, None))
+                if not hwnd:
+                    return None
+                user.GetWindowThreadProcessId(hwnd, ct.byref(pid))
+                if pid.value == host.process.pid and user.IsWindowVisible(hwnd):
+                    rect = win.RECT()
+                    assert user.GetWindowRect(hwnd, ct.byref(rect))
+                    if rect.right - rect.left >= 200:
+                        return rect.left, rect.top
+
+        eventually(bubble)
+        time.sleep(0.3)
+        first = bubble()
+        move(x + width // 4, y + 35)
+        ct.PyDLL("kernel32.dll").Sleep(650)
+        second = bubble()
+        final = json.loads(router.position(instance))
+        assert first and second
+        assert final["x"] - initial["x"] == width // 4
+        assert final["y"] - initial["y"] == 35
+        for i, key in enumerate(("x", "y")):
+            # Round to logical Qt coordinates and then back to device pixels.
+            assert abs((final[key] - initial[key]) - (second[i] - first[i])) <= scale + 1
+        assert router.publish("SHUTDOWN")
+        assert pet.wait(timeout=TIMEOUT) == host.process.wait(timeout=TIMEOUT) == 0
+        router.sync()
+        stats = router.stats()
+        assert not router.drain() and not stats["events"] and not router.peers()
+        for counter in ["dropped_reliable", "dropped_transient", "event_overflow",
+                        "read_errors", "publish_errors", "rejected"]:
+            assert not stats[counter], stats
+        print(json.dumps(dict(scale=scale, before=first, after=second, **stats)))
+    assert not any(path.exists() for path in paths)
+
+
 @pytest.mark.skipif(not os.getenv("BANDORI_CHAT_AUDIO_PET_EXE"),
                     reason="Requires a native pet executable and desktop audio output")
 def test_desktop_playback_reaches_native_pets_while_python_holds_the_gil(tmp_path):
@@ -389,24 +505,12 @@ def test_desktop_playback_reaches_native_pets_while_python_holds_the_gil(tmp_pat
             "tts_enabled": True, "tts_preset": "irodori", "tts_api_url": url + "/voice",
             "tts_streaming": False, "tts_translate_to_selected_language": False,
         }), encoding="utf-8")
-        queues = ["inbound", "reliable-inbound", "broadcast", "control"]
-        paths = [tmp_path / name for name in queues]
-        channels = [arg for name in queues for arg in ("--" + name, tmp_path / name)]
+        paths = [tmp_path / name for name in NATIVE_CHANNELS]
         router = NativeRouter(paths, "audio-test", ["NATIVE_EVENT"])
         stack.callback(router.close)
-        pets = {}
-        for role in ("a", "b"):
-            pet = stack.enter_context(subprocess.Popen([
-                pet_exe, "--headless", "--exit-after", "30", "--parent-pid", str(os.getpid()),
-                "--assets-root", tmp_path, "--root", tmp_path, "--config", settings,
-                "--character", role, "--costume", "one", "--model-path", "headless.model3.json",
-                *channels,
-            ], cwd=tmp_path, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)))
-            stack.callback(lambda p=pet: p.kill() if p.poll() is None else None)
-            pets[role] = pet
-            router.own_pet(f"native-pet-{pet.pid}", role, "one")
+        pets = {role: start_pet(stack, tmp_path, router, pet_exe, role) for role in ("a", "b")}
         eventually(lambda: sum(kind == "PET" for _, kind, *_ in router.peers()) == 2)
-        chat = Native(stack, tmp_path, queues, compact=False)
+        chat = Native(stack, tmp_path, NATIVE_CHANNELS, compact=False)
 
         def poses():
             result = {}
