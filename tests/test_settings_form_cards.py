@@ -5,7 +5,7 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import QCoreApplication, QEvent, QObject, Qt, Signal
+from PySide6.QtCore import QAbstractAnimation, QCoreApplication, QEvent, QObject, Qt, Signal
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel, QLineEdit
 
@@ -48,8 +48,13 @@ def test_navigation_keyboard_and_wrapping(window):
             if group.toggle:
                 assert group.toggle.accessibleName() and group.body.isHidden()
                 QTest.keyClick(group.toggle, Qt.Key.Key_Return)
+                animation = group._panel.animation
+                if animation.state() == QAbstractAnimation.State.Running:
+                    animation.setCurrentTime(animation.duration())
                 assert group.body.isVisible()
                 QTest.keyClick(group.toggle, Qt.Key.Key_Space)
+                if animation.state() == QAbstractAnimation.State.Running:
+                    animation.setCurrentTime(0)
                 assert group.body.isHidden()
                 group.setExpanded(True)
         QApplication.processEvents()
@@ -70,6 +75,60 @@ def test_navigation_keyboard_and_wrapping(window):
     assert window._moc3_visible_height_input.isEnabled()
     window._moc3_visible_height_slider.setValue(640)
     assert window._moc3_visible_height_input.text() == "640"
+
+
+def test_reveal_clips_full_rows_reverses_and_settles_on_navigation(window, monkeypatch):
+    window._on_nav_selected("llm")
+    QApplication.processEvents()
+    group = window._llm_profile_group
+    toggle, panel, body = group.toggle, group._panel, group.body
+    animation = panel.animation
+    monkeypatch.setattr("settings_window.motion.can_animate", lambda widget: True)
+    window._llm_api_profile_name.setText("Draft")
+    QTest.mouseClick(toggle, Qt.MouseButton.LeftButton)
+    assert animation.state() == QAbstractAnimation.State.Running
+    assert not toggle._keyboard_focus
+    animation.setCurrentTime(animation.duration() // 2)
+    halfway = panel.maximumHeight()
+    assert 0 < halfway < body.minimumHeight()
+    assert 0 < group._arrow.angle < 90
+    QTest.mouseClick(toggle, Qt.MouseButton.LeftButton)
+    assert animation.direction() == QAbstractAnimation.Direction.Backward
+    assert panel.maximumHeight() == halfway
+    animation.setCurrentTime(animation.duration() // 4)
+    assert 0 < panel.maximumHeight() < halfway
+    QTest.keyClick(toggle, Qt.Key.Key_Return)
+    assert toggle._keyboard_focus and animation.direction() == QAbstractAnimation.Direction.Forward
+    window._on_nav_selected("quality")
+    assert animation.state() == QAbstractAnimation.State.Stopped
+    assert group._arrow.angle == 90 and not body.isHidden()
+    assert not panel.minimumHeight() and not body.minimumHeight()
+    assert panel.maximumHeight() == body.maximumHeight()
+    window._on_nav_selected("llm")
+    assert window._llm_api_profile_name.text() == "Draft"
+    group.setExpanded(False)
+    animation.setCurrentTime(animation.duration() // 2)
+    assert 0 < group._arrow.angle < 90
+    window.hide()
+    assert body.isHidden() and group._arrow.angle == 0
+    assert animation.state() == QAbstractAnimation.State.Stopped
+
+
+def test_reveal_respects_disabled_motion_and_uses_neutral_input_focus(window, monkeypatch):
+    monkeypatch.setattr("settings_window.motion.can_animate", lambda widget: False)
+    for key in ("llm", "compact_window", "quality"):
+        window._on_nav_selected(key)
+        for group in window._pages[key].findChildren(SettingsGroup):
+            if not group.toggle:
+                continue
+            for expanded in (True, False):
+                group.setExpanded(expanded)
+                assert group._panel.animation.state() == QAbstractAnimation.State.Stopped
+                assert group.body.isHidden() != expanded
+                assert group._arrow.angle == (90 if expanded else 0)
+    for control in (window._ai_status_token_input, window._ai_status_port_input, window._live2d_scale_input):
+        ink = control.focusedBorderColor()
+        assert max(ink.getRgb()[:3]) - min(ink.getRgb()[:3]) < 15
 
 
 def test_compact_preview_presets_and_reset_survive_save_until_apply(window, tmp_path):
