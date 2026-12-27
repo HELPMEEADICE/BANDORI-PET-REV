@@ -116,3 +116,11 @@ python tools/benchmarks/router_benchmark.py --defaults --output defaults.json
 自定义 Cargo 产物目录时，三次测量均通过 `--peer` 指定同一个可执行文件。
 可用 `--seconds` 和 `--repeats` 更改持续时间与轮数。旧版 240 Hz 组预期出现环形队列覆盖日志。
 原始 JSON 每个场景独立记录读取、覆盖、合并、控制消息缺失、意外输出、线程 CPU、工作集和分位数。
+
+## 最终路由的复测
+
+[Windows 传输与桌面记录](benchmarks/router-steady-windows-x86_64.json) 单列 `c397c1f` 的两次验证。其间另有编译及桌面负载，不与前面的三轮受控对照混算。
+
+- 沿用同一 `router_load`、Windows 默认容量和空订阅，取 `--defaults --seconds 65 --repeats 1` 中的三宠 240 Hz 场景。62,465 条全部匹配，含 65 条可靠控制，P50 / P95 / P99 为 1.030 / 2.028 / 2.112 ms。未观察到覆盖、合并、意外输出、Python 交付或 PyO3 数据中继。
+- `python tools/smoke_main_router.py --steady-seconds 300` 在隔离目录中运行主程序、Pixel 和 Live2D 两个真实进程。五分钟内 Router 入站 3,501 条，广播 2,299 条，合并 598 条，业务队列收到 6 条。受管 Pet 每秒重报可见性和按下状态，Rust 仅将状态变化送到 Qt。此组包含心跳、UI 和启动时的业务事件。业务事件数受手动交互、鼠标悬停等影响，不能作为固定阈值。
+- 第 30 秒和第 300 秒主进程句柄数为 429、424，两个 Pet 分别为 499、495 和 503、502。退出时检查所有受管子进程、监听线程及四个映射。第一轮 9 个子进程和重启后的 1 个均已回收。切换时拒收 9 条退役实例的迟到消息，两轮均未发生读写错误、环覆盖或业务队列溢出。

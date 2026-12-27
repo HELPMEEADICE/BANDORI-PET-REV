@@ -1,0 +1,865 @@
+{
+  "commit": "c397c1fe5ae95d5c05972c4476baec9a34ab2708",
+  "transport": {
+    "pets": 3,
+    "hz": 240,
+    "wall_s": 65.28889020000042,
+    "cpu_s": 0.03125,
+    "main_thread_s": 0.015625,
+    "router_thread_s": 0.015625,
+    "router_threads": 1,
+    "rss_mib": 35.46484375,
+    "cpu_pct": 0.047864192367601,
+    "pyo3_data_calls_per_s": 0.0,
+    "read_errors": 0,
+    "shutdown_replies": 0,
+    "coalesced": 0,
+    "event_overflow": 0,
+    "events": 0,
+    "dropped_transient": 0,
+    "forwarded": 62465,
+    "publish_errors": 0,
+    "dropped_reliable": 0,
+    "rejected": 0,
+    "router_received": 62553,
+    "python_received": 0,
+    "python_realtime": 0,
+    "pyo3_data_calls": 0,
+    "sent": 62465,
+    "received": 62465,
+    "seconds": 65.0008101,
+    "throughput": 960.9880231323456,
+    "p50_us": 1029.9,
+    "p95_us": 2028.2,
+    "p99_us": 2112.5,
+    "receiver_polls": 37042,
+    "unexpected": 0,
+    "reliable_sent": 65,
+    "reliable_lost": 0,
+    "realtime_lost_or_coalesced": 0,
+    "output_drops": 0,
+    "control_drops": 0,
+    "extension_sha256": "e42d8298ba5e96a58a10fde5397c4f293165dfa755eefa445abd8678800a5128",
+    "peer_sha256": "c1519fd1973931185c061f3e7b6a566c22faf065783080e1da015e7c76267da1"
+  },
+  "desktop": {
+    "seconds": 300,
+    "interval_s": 10,
+    "process_order": [
+      "main",
+      "pet1",
+      "pet2"
+    ],
+    "rss_unit": "bytes",
+    "observations": [
+      {
+        "seconds": 10,
+        "delta": {
+          "received": 124,
+          "events": 6,
+          "forwarded": 78,
+          "coalesced": 20
+        },
+        "processes": [
+          {
+            "threads": 13,
+            "rss": 87535616,
+            "handles": 442
+          },
+          {
+            "threads": 21,
+            "rss": 137502720,
+            "handles": 500
+          },
+          {
+            "threads": 21,
+            "rss": 195297280,
+            "handles": 504
+          }
+        ]
+      },
+      {
+        "seconds": 20,
+        "delta": {
+          "received": 240,
+          "events": 6,
+          "forwarded": 154,
+          "coalesced": 40
+        },
+        "processes": [
+          {
+            "threads": 13,
+            "rss": 86753280,
+            "handles": 442
+          },
+          {
+            "threads": 21,
+            "rss": 137826304,
+            "handles": 503
+          },
+          {
+            "threads": 21,
+            "rss": 195633152,
+            "handles": 507
+          }
+        ]
+      },
+      {
+        "seconds": 30,
+        "delta": {
+          "received": 357,
+          "events": 6,
+          "forwarded": 231,
+          "coalesced": 60
+        },
+        "processes": [
+          {
+            "threads": 8,
+            "rss": 87744512,
+            "handles": 429
+          },
+          {
+            "threads": 20,
+            "rss": 137879552,
+            "handles": 499
+          },
+          {
+            "threads": 20,
+            "rss": 195686400,
+            "handles": 503
+          }
+        ]
+      },
+      {
+        "seconds": 40,
+        "delta": {
+          "received": 473,
+          "events": 6,
+          "forwarded": 307,
+          "coalesced": 80
+        },
+        "processes": [
+          {
+            "threads": 8,
+            "rss": 87744512,
+            "handles": 429
+          },
+          {
+            "threads": 20,
+            "rss": 137940992,
+            "handles": 499
+          },
+          {
+            "threads": 20,
+            "rss": 195751936,
+            "handles": 503
+          }
+        ]
+      },
+      {
+        "seconds": 50,
+        "delta": {
+          "received": 590,
+          "events": 6,
+          "forwarded": 384,
+          "coalesced": 100
+        },
+        "processes": [
+          {
+            "threads": 8,
+            "rss": 87744512,
+            "handles": 429
+          },
+          {
+            "threads": 20,
+            "rss": 138006528,
+            "handles": 499
+          },
+          {
+            "threads": 20,
+            "rss": 195817472,
+            "handles": 503
+          }
+        ]
+      },
+      {
+        "seconds": 60,
+        "delta": {
+          "received": 706,
+          "events": 6,
+          "forwarded": 460,
+          "coalesced": 120
+        },
+        "processes": [
+          {
+            "threads": 5,
+            "rss": 85925888,
+            "handles": 428
+          },
+          {
+            "threads": 17,
+            "rss": 137977856,
+            "handles": 497
+          },
+          {
+            "threads": 17,
+            "rss": 195788800,
+            "handles": 502
+          }
+        ]
+      },
+      {
+        "seconds": 70,
+        "delta": {
+          "received": 823,
+          "events": 6,
+          "forwarded": 537,
+          "coalesced": 140
+        },
+        "processes": [
+          {
+            "threads": 5,
+            "rss": 85925888,
+            "handles": 428
+          },
+          {
+            "threads": 17,
+            "rss": 138096640,
+            "handles": 497
+          },
+          {
+            "threads": 17,
+            "rss": 195813376,
+            "handles": 502
+          }
+        ]
+      },
+      {
+        "seconds": 80,
+        "delta": {
+          "received": 940,
+          "events": 6,
+          "forwarded": 614,
+          "coalesced": 160
+        },
+        "processes": [
+          {
+            "threads": 5,
+            "rss": 85929984,
+            "handles": 428
+          },
+          {
+            "threads": 17,
+            "rss": 138096640,
+            "handles": 497
+          },
+          {
+            "threads": 17,
+            "rss": 195813376,
+            "handles": 502
+          }
+        ]
+      },
+      {
+        "seconds": 90,
+        "delta": {
+          "received": 1056,
+          "events": 6,
+          "forwarded": 690,
+          "coalesced": 180
+        },
+        "processes": [
+          {
+            "threads": 5,
+            "rss": 84967424,
+            "handles": 428
+          },
+          {
+            "threads": 17,
+            "rss": 138104832,
+            "handles": 497
+          },
+          {
+            "threads": 17,
+            "rss": 195821568,
+            "handles": 502
+          }
+        ]
+      },
+      {
+        "seconds": 100,
+        "delta": {
+          "received": 1172,
+          "events": 6,
+          "forwarded": 766,
+          "coalesced": 200
+        },
+        "processes": [
+          {
+            "threads": 5,
+            "rss": 84967424,
+            "handles": 428
+          },
+          {
+            "threads": 17,
+            "rss": 138104832,
+            "handles": 497
+          },
+          {
+            "threads": 17,
+            "rss": 195821568,
+            "handles": 502
+          }
+        ]
+      },
+      {
+        "seconds": 110,
+        "delta": {
+          "received": 1290,
+          "events": 6,
+          "forwarded": 844,
+          "coalesced": 220
+        },
+        "processes": [
+          {
+            "threads": 5,
+            "rss": 85942272,
+            "handles": 428
+          },
+          {
+            "threads": 17,
+            "rss": 138104832,
+            "handles": 497
+          },
+          {
+            "threads": 17,
+            "rss": 195821568,
+            "handles": 502
+          }
+        ]
+      },
+      {
+        "seconds": 120,
+        "delta": {
+          "received": 1406,
+          "events": 6,
+          "forwarded": 920,
+          "coalesced": 240
+        },
+        "processes": [
+          {
+            "threads": 5,
+            "rss": 85942272,
+            "handles": 428
+          },
+          {
+            "threads": 17,
+            "rss": 138104832,
+            "handles": 497
+          },
+          {
+            "threads": 17,
+            "rss": 195821568,
+            "handles": 502
+          }
+        ]
+      },
+      {
+        "seconds": 130,
+        "delta": {
+          "received": 1523,
+          "events": 6,
+          "forwarded": 997,
+          "coalesced": 260
+        },
+        "processes": [
+          {
+            "threads": 5,
+            "rss": 85942272,
+            "handles": 428
+          },
+          {
+            "threads": 16,
+            "rss": 138096640,
+            "handles": 495
+          },
+          {
+            "threads": 16,
+            "rss": 195813376,
+            "handles": 500
+          }
+        ]
+      },
+      {
+        "seconds": 140,
+        "delta": {
+          "received": 1639,
+          "events": 6,
+          "forwarded": 1073,
+          "coalesced": 280
+        },
+        "processes": [
+          {
+            "threads": 4,
+            "rss": 85934080,
+            "handles": 424
+          },
+          {
+            "threads": 15,
+            "rss": 138088448,
+            "handles": 493
+          },
+          {
+            "threads": 15,
+            "rss": 195813376,
+            "handles": 498
+          }
+        ]
+      },
+      {
+        "seconds": 150,
+        "delta": {
+          "received": 1756,
+          "events": 6,
+          "forwarded": 1150,
+          "coalesced": 300
+        },
+        "processes": [
+          {
+            "threads": 4,
+            "rss": 85934080,
+            "handles": 424
+          },
+          {
+            "threads": 15,
+            "rss": 138088448,
+            "handles": 493
+          },
+          {
+            "threads": 15,
+            "rss": 195813376,
+            "handles": 498
+          }
+        ]
+      },
+      {
+        "seconds": 160,
+        "delta": {
+          "received": 1872,
+          "events": 6,
+          "forwarded": 1226,
+          "coalesced": 320
+        },
+        "processes": [
+          {
+            "threads": 4,
+            "rss": 85934080,
+            "handles": 424
+          },
+          {
+            "threads": 15,
+            "rss": 138088448,
+            "handles": 493
+          },
+          {
+            "threads": 15,
+            "rss": 195813376,
+            "handles": 498
+          }
+        ]
+      },
+      {
+        "seconds": 170,
+        "delta": {
+          "received": 1989,
+          "events": 6,
+          "forwarded": 1303,
+          "coalesced": 340
+        },
+        "processes": [
+          {
+            "threads": 4,
+            "rss": 85934080,
+            "handles": 424
+          },
+          {
+            "threads": 15,
+            "rss": 138088448,
+            "handles": 493
+          },
+          {
+            "threads": 15,
+            "rss": 195813376,
+            "handles": 498
+          }
+        ]
+      },
+      {
+        "seconds": 180,
+        "delta": {
+          "received": 2104,
+          "events": 6,
+          "forwarded": 1380,
+          "coalesced": 359
+        },
+        "processes": [
+          {
+            "threads": 4,
+            "rss": 85934080,
+            "handles": 424
+          },
+          {
+            "threads": 15,
+            "rss": 138088448,
+            "handles": 493
+          },
+          {
+            "threads": 15,
+            "rss": 195813376,
+            "handles": 498
+          }
+        ]
+      },
+      {
+        "seconds": 190,
+        "delta": {
+          "received": 2220,
+          "events": 6,
+          "forwarded": 1456,
+          "coalesced": 379
+        },
+        "processes": [
+          {
+            "threads": 4,
+            "rss": 85934080,
+            "handles": 424
+          },
+          {
+            "threads": 15,
+            "rss": 136994816,
+            "handles": 493
+          },
+          {
+            "threads": 15,
+            "rss": 195813376,
+            "handles": 498
+          }
+        ]
+      },
+      {
+        "seconds": 200,
+        "delta": {
+          "received": 2334,
+          "events": 6,
+          "forwarded": 1532,
+          "coalesced": 398
+        },
+        "processes": [
+          {
+            "threads": 4,
+            "rss": 85934080,
+            "handles": 424
+          },
+          {
+            "threads": 15,
+            "rss": 134545408,
+            "handles": 493
+          },
+          {
+            "threads": 15,
+            "rss": 195813376,
+            "handles": 498
+          }
+        ]
+      },
+      {
+        "seconds": 210,
+        "delta": {
+          "received": 2452,
+          "events": 6,
+          "forwarded": 1610,
+          "coalesced": 418
+        },
+        "processes": [
+          {
+            "threads": 4,
+            "rss": 85934080,
+            "handles": 424
+          },
+          {
+            "threads": 15,
+            "rss": 134545408,
+            "handles": 493
+          },
+          {
+            "threads": 15,
+            "rss": 195813376,
+            "handles": 498
+          }
+        ]
+      },
+      {
+        "seconds": 220,
+        "delta": {
+          "received": 2568,
+          "events": 6,
+          "forwarded": 1686,
+          "coalesced": 438
+        },
+        "processes": [
+          {
+            "threads": 4,
+            "rss": 85934080,
+            "handles": 424
+          },
+          {
+            "threads": 15,
+            "rss": 134545408,
+            "handles": 493
+          },
+          {
+            "threads": 15,
+            "rss": 195813376,
+            "handles": 498
+          }
+        ]
+      },
+      {
+        "seconds": 230,
+        "delta": {
+          "received": 2685,
+          "events": 6,
+          "forwarded": 1763,
+          "coalesced": 458
+        },
+        "processes": [
+          {
+            "threads": 4,
+            "rss": 85934080,
+            "handles": 424
+          },
+          {
+            "threads": 15,
+            "rss": 134545408,
+            "handles": 493
+          },
+          {
+            "threads": 15,
+            "rss": 195813376,
+            "handles": 498
+          }
+        ]
+      },
+      {
+        "seconds": 240,
+        "delta": {
+          "received": 2802,
+          "events": 6,
+          "forwarded": 1840,
+          "coalesced": 478
+        },
+        "processes": [
+          {
+            "threads": 4,
+            "rss": 85934080,
+            "handles": 424
+          },
+          {
+            "threads": 15,
+            "rss": 134545408,
+            "handles": 493
+          },
+          {
+            "threads": 15,
+            "rss": 195813376,
+            "handles": 498
+          }
+        ]
+      },
+      {
+        "seconds": 250,
+        "delta": {
+          "received": 2918,
+          "events": 6,
+          "forwarded": 1916,
+          "coalesced": 498
+        },
+        "processes": [
+          {
+            "threads": 4,
+            "rss": 85934080,
+            "handles": 424
+          },
+          {
+            "threads": 15,
+            "rss": 134545408,
+            "handles": 493
+          },
+          {
+            "threads": 15,
+            "rss": 195813376,
+            "handles": 498
+          }
+        ]
+      },
+      {
+        "seconds": 260,
+        "delta": {
+          "received": 3034,
+          "events": 6,
+          "forwarded": 1992,
+          "coalesced": 518
+        },
+        "processes": [
+          {
+            "threads": 4,
+            "rss": 85934080,
+            "handles": 424
+          },
+          {
+            "threads": 15,
+            "rss": 134545408,
+            "handles": 493
+          },
+          {
+            "threads": 15,
+            "rss": 195813376,
+            "handles": 498
+          }
+        ]
+      },
+      {
+        "seconds": 270,
+        "delta": {
+          "received": 3151,
+          "events": 6,
+          "forwarded": 2069,
+          "coalesced": 538
+        },
+        "processes": [
+          {
+            "threads": 4,
+            "rss": 85934080,
+            "handles": 424
+          },
+          {
+            "threads": 15,
+            "rss": 134545408,
+            "handles": 493
+          },
+          {
+            "threads": 15,
+            "rss": 195813376,
+            "handles": 498
+          }
+        ]
+      },
+      {
+        "seconds": 280,
+        "delta": {
+          "received": 3268,
+          "events": 6,
+          "forwarded": 2146,
+          "coalesced": 558
+        },
+        "processes": [
+          {
+            "threads": 4,
+            "rss": 85934080,
+            "handles": 424
+          },
+          {
+            "threads": 15,
+            "rss": 134545408,
+            "handles": 493
+          },
+          {
+            "threads": 15,
+            "rss": 195813376,
+            "handles": 498
+          }
+        ]
+      },
+      {
+        "seconds": 290,
+        "delta": {
+          "received": 3384,
+          "events": 6,
+          "forwarded": 2222,
+          "coalesced": 578
+        },
+        "processes": [
+          {
+            "threads": 4,
+            "rss": 85934080,
+            "handles": 424
+          },
+          {
+            "threads": 15,
+            "rss": 134545408,
+            "handles": 493
+          },
+          {
+            "threads": 15,
+            "rss": 195813376,
+            "handles": 498
+          }
+        ]
+      },
+      {
+        "seconds": 300,
+        "delta": {
+          "received": 3501,
+          "events": 6,
+          "forwarded": 2299,
+          "coalesced": 598
+        },
+        "processes": [
+          {
+            "threads": 4,
+            "rss": 85970944,
+            "handles": 424
+          },
+          {
+            "threads": 16,
+            "rss": 134615040,
+            "handles": 495
+          },
+          {
+            "threads": 17,
+            "rss": 195895296,
+            "handles": 502
+          }
+        ]
+      }
+    ],
+    "sessions": [
+      {
+        "coalesced": 599,
+        "dropped_reliable": 0,
+        "events": 36,
+        "read_errors": 0,
+        "publish_errors": 0,
+        "rejected": 9,
+        "forwarded": 2345,
+        "received": 3570,
+        "dropped_transient": 0,
+        "shutdown_replies": 0,
+        "event_overflow": 0
+      },
+      {
+        "events": 4,
+        "forwarded": 3,
+        "shutdown_replies": 0,
+        "event_overflow": 0,
+        "coalesced": 0,
+        "dropped_reliable": 0,
+        "publish_errors": 0,
+        "received": 7,
+        "dropped_transient": 0,
+        "rejected": 0,
+        "read_errors": 0
+      }
+    ]
+  }
+}
