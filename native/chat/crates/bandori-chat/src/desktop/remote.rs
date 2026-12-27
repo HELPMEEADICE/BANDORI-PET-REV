@@ -39,6 +39,9 @@ impl Desktop {
                     self.avatar_click = None;
                 }
                 self.view.load_settings()?;
+                if !flag(&self.view.cfg, "asr_enabled") {
+                    self.cancel_dictation();
+                }
                 if !changed && had_access != flag(&self.view.cfg, "computer_use_enabled") {
                     // A send queued before enabling the feature has no grant.
                     self.invalidate_editor();
@@ -196,7 +199,7 @@ impl Desktop {
                             body: text.into(),
                             ..Default::default()
                         },
-                        false,
+                        Submission::External,
                     )?;
                     Ok(json!({"ok":true,"queued":true}))
                 }

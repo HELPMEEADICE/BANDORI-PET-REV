@@ -479,7 +479,7 @@ impl Desktop {
                 body: format!("（你戳了戳 {}）", self.view.svc.display_name(c)),
                 ..Default::default()
             },
-            false,
+            Submission::External,
         )
     }
     fn attach(&mut self, path: &Path) -> Result {
@@ -586,15 +586,16 @@ impl Desktop {
                 self.save(json!({"group_chat_sidebar_collapsed":!old}))?;
             }
             "ratio" => self.save(json!({"group_chat_sidebar_ratio":self.ui.get_ratio()}))?,
-            "send" => self.send(
+            "send" if self.dictation.is_none() => self.send(
                 Draft {
                     body: text.into(),
                     attachments: self.files.clone(),
                 },
-                true,
+                Submission::Editor,
             )?,
             "stop" => self.stop(),
             "voice" => self.voice(),
+            "voice-cancel" => self.cancel_dictation(),
             "avatar" => self.avatar_click = Some(Instant::now() + Duration::from_millis(300)),
             "poke" => {
                 self.avatar_click = None;

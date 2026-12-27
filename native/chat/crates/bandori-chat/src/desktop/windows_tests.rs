@@ -13,6 +13,102 @@ fn chat_window_interactions() -> Result {
 
 #[test]
 #[ignore = "requires an interactive Windows desktop and its own event loop"]
+fn chat_window_dictation() -> Result {
+    with_chat(|mut app, first, _| {
+        let mut cfg = app.view.cfg.clone();
+        cfg["asr_enabled"] = json!(true);
+        cfg["asr_auto_send"] = json!(true);
+        cfg["computer_use_enabled"] = json!(true);
+        std::fs::write(&app.view.args.config, cfg.to_string()).unwrap();
+        app.event(Event::Settings)?;
+        let ui = app.ui.clone_strong();
+        assert!(ui.get_mic_enabled());
+        // Feed the production event channel without opening a mic or model.
+        let start = |app: &mut Desktop| {
+            let (token, _) = app.view.svc.import_remote_images(vec![]);
+            let (tx, rx) = mpsc::channel();
+            app.dictation = Some(Dictation::new(
+                &app.view,
+                ui.get_draft(),
+                (token.clone(), rx),
+            ));
+            (tx, token)
+        };
+        ui.set_draft("草稿 ".into());
+        let (tx, _) = start(&mut app);
+        app.poll()?;
+        assert!(ui.get_voice().active && !ui.get_voice().recording);
+        let gpu = "Vulkan · NVIDIA GeForce RTX 4060 · FP32";
+        tx.send(VoiceEvent::Device(gpu.into())).unwrap();
+        tx.send(VoiceEvent::Recording).unwrap();
+        tx.send(VoiceEvent::Partial("第一次".into())).unwrap();
+        tx.send(VoiceEvent::Partial("第二次".into())).unwrap();
+        app.poll()?;
+        assert!(ui.get_voice().recording);
+        assert_eq!(ui.get_voice().device, gpu);
+        assert_eq!(ui.get_voice().preview, "第二次");
+        assert_eq!(ui.get_draft(), "草稿 ");
+        ui.invoke_action("voice".into(), 0, "".into());
+        tx.send(VoiceEvent::Device("CPU · FP32".into())).unwrap();
+        tx.send(VoiceEvent::Transcribing).unwrap();
+        tx.send(VoiceEvent::Transcribed("最终".into())).unwrap();
+        app.poll()?;
+        assert!(ui.get_voice().active && !ui.get_voice().recording);
+        assert_eq!(ui.get_voice().device, "CPU · FP32");
+        assert_eq!(ui.get_draft(), "草稿 ");
+        tx.send(VoiceEvent::Done).unwrap();
+        app.poll()?;
+        assert!(!ui.get_voice().active && app.reply.is_none());
+        assert!(ui.get_voice().device.is_empty());
+        assert_eq!(ui.get_draft(), "草稿 最终");
+
+        let (tx, token) = start(&mut app);
+        tx.send(VoiceEvent::Transcribed("已取消".into())).unwrap();
+        tx.send(VoiceEvent::Done).unwrap();
+        ui.invoke_action("voice-cancel".into(), 0, "".into());
+        app.poll()?;
+        assert!(token.is_cancelled());
+        assert_eq!(ui.get_draft(), "草稿 最终");
+        let (tx, token) = start(&mut app);
+        tx.send(VoiceEvent::Transcribed("过期".into())).unwrap();
+        tx.send(VoiceEvent::Done).unwrap();
+        app.switch(app.view.svc.new_conversation(&first.members)?)?;
+        app.poll()?;
+        assert!(token.is_cancelled() && ui.get_draft().is_empty());
+
+        let (tx, _) = start(&mut app);
+        tx.send(VoiceEvent::Partial("临时文字".into())).unwrap();
+        tx.send(VoiceEvent::Error("录音失败".into())).unwrap();
+        app.tick();
+        assert!(ui.get_draft().is_empty() && !ui.get_voice().active);
+        assert_eq!(ui.get_status(), "录音失败");
+        let (tx, token) = start(&mut app);
+        tx.send(VoiceEvent::Transcribed("停用".into())).unwrap();
+        tx.send(VoiceEvent::Done).unwrap();
+        cfg["asr_enabled"] = json!(false);
+        std::fs::write(&app.view.args.config, cfg.to_string()).unwrap();
+        app.event(Event::Settings)?;
+        app.poll()?;
+        assert!(token.is_cancelled() && !ui.get_mic_enabled());
+        assert!(ui.get_draft().is_empty() && app.reply.is_none());
+        cfg["asr_enabled"] = json!(true);
+        std::fs::write(&app.view.args.config, cfg.to_string()).unwrap();
+        app.event(Event::Settings)?;
+        let (tx, _) = start(&mut app);
+        tx.send(VoiceEvent::Transcribed("自动发送".into())).unwrap();
+        tx.send(VoiceEvent::Done).unwrap();
+        app.poll()?;
+        assert!(app.reply.is_some());
+        assert!(app.sender.computer.borrow().is_none());
+        assert_eq!(app.submitted.as_ref().unwrap().body, "自动发送");
+        assert!(tx.send(VoiceEvent::Done).is_err());
+        app.stop();
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires an interactive Windows desktop and its own event loop"]
 fn chat_window_direct_composition() -> Result {
     with_chat(|mut app, _, _| {
         check_composition(&app.ui);
@@ -597,7 +693,7 @@ fn exercise_editor_lifetime(app: &mut Desktop) -> Result {
 
     // A close from Slint must revoke access immediately, before poll drains
     // any further host events. The companion process stays alive.
-    app.send(draft(), true)?;
+    app.send(draft(), Submission::Editor)?;
     let local = app.reply.as_ref().unwrap().0.clone();
     app.ui.invoke_action("close".into(), 0, "".into());
     assert!(local.is_cancelled());
@@ -619,7 +715,7 @@ fn exercise_editor_lifetime(app: &mut Desktop) -> Result {
 
     // A queued send for the old profile cannot replace the active user's
     // input, and an in-flight local token must also be revoked on switch.
-    app.send(draft(), true)?;
+    app.send(draft(), Submission::Editor)?;
     let previous = app.reply.as_ref().unwrap().0.clone();
     app.ui.invoke_action("send".into(), 0, "stale".into());
     cfg["user_name"] = json!("other");

@@ -17,6 +17,9 @@ export struct ListEntry {
     title: string, detail: string, avatar: image, initials: string, badge: string,
     selected: bool, heading: bool, pinned: bool, enabled: bool,
 }
+export struct VoiceInput {
+    active: bool, recording: bool, status: string, device: string, preview: string,
+}
 export struct ChatLine {
     mine: bool, author: string, initials: string, time: string, body: string,
     animate-entry: bool,

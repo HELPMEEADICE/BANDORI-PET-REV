@@ -1,4 +1,5 @@
 use crate::{
+    dictation::Dictation,
     flag,
     presentation::{file, initial, item, model, sources, speech_key, ViewData},
     string, Result,
@@ -47,6 +48,13 @@ use dialogs::Dialog;
 
 type Input = (String, i32, String);
 type Job<T> = (CancelToken, Receiver<T>);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Submission {
+    Editor,
+    Dictation,
+    External,
+}
 
 struct Speaker {
     character: String,
@@ -125,6 +133,7 @@ pub struct Desktop {
     imports: Option<imports::ImageImports>,
     reply: Option<Job<ReplyEvent>>,
     voice: Option<Job<VoiceEvent>>,
+    dictation: Option<Dictation>,
     speech_input: Option<chat_services::SpeechInput>,
     speaker: Option<Speaker>,
     speech_queue: std::collections::VecDeque<(Speaker, String)>,
@@ -288,6 +297,7 @@ impl Desktop {
             imports: None,
             reply: None,
             voice: None,
+            dictation: None,
             speech_input: None,
             speaker: None,
             speech_queue: Default::default(),
@@ -687,6 +697,7 @@ impl Desktop {
             self.scroll()?;
         }
         let interacting = self.reply.is_some()
+            || self.dictation.is_some()
             || (self.visible
                 && (self.focused
                     || !self.ui.get_draft().is_empty()

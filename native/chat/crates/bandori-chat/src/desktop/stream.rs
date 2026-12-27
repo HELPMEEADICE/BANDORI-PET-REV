@@ -3,7 +3,7 @@ use std::sync::mpsc::TryRecvError;
 
 fn local_submission(
     draft: &Draft,
-    from_editor: bool,
+    source: Submission,
     text: &str,
     files: &[serde_json::Value],
 ) -> bool {
@@ -14,7 +14,7 @@ fn local_submission(
             .strip_prefix(['@', '/'])
             .and_then(|rest| rest.split_whitespace().next())
             .is_some_and(|word| word.eq_ignore_ascii_case("auto") || word == "自动");
-    from_editor && !auto && text == draft.body.trim() && files == draft.attachments
+    source == Submission::Editor && !auto && text == draft.body.trim() && files == draft.attachments
 }
 
 impl Desktop {
@@ -78,10 +78,11 @@ impl Desktop {
                 .borrow()
                 .as_ref()
                 .is_some_and(CancelToken::is_cancelled)
-            && !self.ui.get_recording()
+            && self.dictation.is_none()
             && (!self.remote || self.view.cfg["companion_tts_routing"] == "both")
     }
     pub(super) fn stop_audio(&mut self) {
+        self.cancel_dictation();
         self.playback_active(false);
         self.speaker = None;
         self.speech_input = None;
@@ -89,21 +90,65 @@ impl Desktop {
         if let Some((cancel, _)) = self.voice.take() {
             cancel.cancel()
         }
-        self.ui.set_recording(false);
     }
-    pub(super) fn voice(&mut self) {
-        if self.ui.get_recording() {
-            if let Some((job, _)) = &self.voice {
-                job.finish_recording()
-            }
-            self.ui.set_recording(false);
-            self.ui.set_status(self.view.tr("asr_transcribing").into());
-        } else if self.ui.get_mic_enabled() {
-            self.stop_audio();
-            self.voice = Some(self.view.svc.record_and_transcribe());
-            self.ui.set_recording(true);
-            self.ui.set_status(self.view.tr("asr_recording").into());
+    pub(super) fn cancel_dictation(&mut self) {
+        if self.dictation.take().is_some() {
+            self.ui.set_voice(Default::default());
+            self.ui.set_status(self.view.ready());
         }
+    }
+
+    pub(super) fn voice(&mut self) {
+        if let Some(active) = &mut self.dictation {
+            active.finish(&self.view);
+            self.ui.set_voice(active.status());
+        } else if self.visible
+            && self.ui.get_mic_enabled()
+            && self.reply.is_none()
+            && self.imports.is_none()
+        {
+            self.stop_audio();
+            self.ui.set_suggestions(model(vec![]));
+            self.ui.invoke_focus_editor();
+            let active = Dictation::start(&self.view, self.ui.get_draft());
+            self.ui.set_voice(active.status());
+            self.dictation = Some(active);
+        }
+    }
+
+    fn poll_dictation(&mut self) -> Result {
+        let Some(active) = &mut self.dictation else {
+            return Ok(());
+        };
+        let editor_available = matches!(self.dialog, Dialog::None) && self.popup.is_none();
+        let allow_send = editor_available && self.files.is_empty() && self.imports.is_none();
+        let Some(result) = active.poll(&self.view, &self.ui.get_draft(), allow_send) else {
+            self.ui.set_voice(active.status());
+            return Ok(());
+        };
+        self.cancel_dictation();
+        let Some(insert) = result? else { return Ok(()) };
+        if !self.visible || self.reply.is_some() {
+            return Ok(());
+        }
+        self.ui.set_suggestions(model(vec![]));
+        self.ui.set_draft(insert.body.as_str().into());
+        if editor_available {
+            self.ui.invoke_place_cursor(insert.body.len() as i32);
+        }
+        self.ui.set_status(
+            self.view
+                .tr(if insert.review {
+                    "asr_review"
+                } else {
+                    "asr_inserted"
+                })
+                .into(),
+        );
+        if insert.send {
+            self.send(self.draft(), Submission::Dictation)?;
+        }
+        Ok(())
     }
     pub(super) fn start(&mut self, job: Job<ReplyEvent>, submitted: Option<Draft>, remote: bool) {
         self.sender.computer.replace(None);
@@ -118,8 +163,9 @@ impl Desktop {
         self.ui
             .set_status(self.view.tr("streaming_response_with_stop").into());
     }
-    pub(super) fn send(&mut self, draft: Draft, from_editor: bool) -> Result {
-        if draft.empty() || (from_editor && !self.visible) {
+    pub(super) fn send(&mut self, draft: Draft, source: Submission) -> Result {
+        let owns_draft = source != Submission::External;
+        if draft.empty() || (owns_draft && !self.visible) {
             return Ok(());
         }
         if self.reply.is_some()
@@ -129,14 +175,14 @@ impl Desktop {
             )
         {
             self.stop();
-            if from_editor {
+            if owns_draft {
                 self.ui.set_draft("".into())
             }
             return Ok(());
         }
         // A drop and Enter may be delivered in the same frame before Slint
         // has had a chance to disable the send button.
-        if from_editor && self.imports.is_some() {
+        if owns_draft && self.imports.is_some() {
             return Ok(());
         }
         self.idle()?;
@@ -148,7 +194,7 @@ impl Desktop {
             return Ok(());
         };
         if let Some(answer) = payload["_command_reply"].as_str() {
-            self.submitted = from_editor.then_some(draft);
+            self.submitted = owns_draft.then_some(draft);
             self.acknowledged();
             if !answer.trim().is_empty() {
                 let message = Message {
@@ -180,7 +226,7 @@ impl Desktop {
         let service = self.desktop_service();
         // If the setting is off, use the ordinary desktop path. A later
         // settings change must not elevate an already submitted request.
-        let computer = local_submission(&draft, from_editor, &text, &files)
+        let computer = local_submission(&draft, source, &text, &files)
             && flag(&self.view.cfg, "computer_use_enabled")
             && flag(&service.settings()?, "computer_use_enabled");
         let job = if computer {
@@ -189,7 +235,7 @@ impl Desktop {
             service.send(&self.active, text, files)
         };
         let token = computer.then(|| job.0.clone());
-        self.start(job, from_editor.then_some(draft), false);
+        self.start(job, owns_draft.then_some(draft), false);
         self.sender.computer.replace(token);
         Ok(())
     }
@@ -405,24 +451,23 @@ impl Desktop {
             };
             self.voice_event(event);
         }
-        Ok(())
+        self.poll_dictation()
     }
     pub(super) fn voice_event(&mut self, event: VoiceEvent) {
         match event {
-            VoiceEvent::Transcribed(s) => {
-                self.ui
-                    .set_draft(format!("{}{s}", self.ui.get_draft()).into());
-                self.ui.set_status(self.view.tr("asr_inserted").into());
-                self.ui.invoke_focus_editor();
-            }
-            VoiceEvent::Recording | VoiceEvent::Mouth { .. } => {}
+            // Dictation owns its own channel, never accept text from playback.
+            VoiceEvent::Device(_)
+            | VoiceEvent::Recording
+            | VoiceEvent::Transcribing
+            | VoiceEvent::Partial(_)
+            | VoiceEvent::Transcribed(_)
+            | VoiceEvent::Mouth { .. } => {}
             VoiceEvent::Playing => self.playback_active(true),
             VoiceEvent::PlaybackIdle => self.playback_active(false),
             end => {
                 if let VoiceEvent::Error(e) = end {
                     self.ui.set_status(e.into())
                 }
-                self.ui.set_recording(false);
                 self.playback_active(false);
                 self.speaker = None;
                 self.voice = None;
@@ -434,18 +479,20 @@ impl Desktop {
 
 #[test]
 fn local_tools_require_unmodified_editor_input() {
+    use Submission::{Dictation, Editor, External};
     let draft = Draft {
         body: " local request ".into(),
         attachments: vec![json!({"name":"a"})],
     };
     let files = &draft.attachments;
-    assert!(local_submission(&draft, true, "local request", files));
-    assert!(!local_submission(&draft, false, "local request", files));
-    assert!(!local_submission(&draft, true, "plugin request", files));
-    assert!(!local_submission(&draft, true, "local request", &[]));
+    assert!(local_submission(&draft, Editor, "local request", files));
+    assert!(!local_submission(&draft, External, "local request", files));
+    assert!(!local_submission(&draft, Dictation, "local request", files));
+    assert!(!local_submission(&draft, Editor, "plugin request", files));
+    assert!(!local_submission(&draft, Editor, "local request", &[]));
     assert!(!local_submission(
         &draft,
-        true,
+        Editor,
         "local request",
         &[json!({"name":"b"})]
     ));
@@ -454,6 +501,6 @@ fn local_tools_require_unmodified_editor_input() {
             body: command.into(),
             ..Default::default()
         };
-        assert!(!local_submission(&automatic, true, command, &[]));
+        assert!(!local_submission(&automatic, Editor, command, &[]));
     }
 }

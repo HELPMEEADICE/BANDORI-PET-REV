@@ -2,6 +2,7 @@
 //! Slint and winit callbacks enqueue actions. Only the main timer mutates a
 //! Bubble, so a native drag, focus change or resize cannot borrow it twice.
 use crate::{
+    dictation::Dictation,
     flag,
     presentation::{color, ViewData},
     string, Result,
@@ -359,6 +360,7 @@ struct Bubble {
     drafts: Drafts,
     turn: Option<Turn>,
     voice: Option<(CancelToken, Receiver<VoiceEvent>)>,
+    dictation: Option<Dictation>,
     reported: Option<(bool, bool, bool, bool)>,
 }
 
@@ -437,6 +439,7 @@ impl Bubble {
             drafts: Drafts::default(),
             turn: None,
             voice: None,
+            dictation: None,
             reported: None,
         };
         bubble.theme(view);
@@ -445,6 +448,7 @@ impl Bubble {
 
     fn theme(&self, view: &ViewData) {
         let cfg = &view.cfg;
+        self.ui.set_mic_enabled(flag(cfg, "asr_enabled"));
         let accent = string(&cfg["compact_ai_window_background_color"]);
         let accent = if accent.is_empty() {
             string(&cfg["user_avatar_color"])
@@ -489,6 +493,7 @@ impl Bubble {
     fn busy(&self) -> bool {
         self.turn.is_some()
             || self.voice.is_some()
+            || self.dictation.is_some()
             || self.drag_until.is_some()
             || self.external_until.is_some()
             || (self.visible()
@@ -527,6 +532,7 @@ impl Bubble {
     }
 
     fn hide(&mut self) {
+        self.cancel_dictation();
         let _ = self.ui.hide();
         self.ui.invoke_set_presented(false);
         self.hide_at = None;
@@ -562,6 +568,7 @@ impl Bubble {
     }
 
     fn invalidate(&mut self) {
+        self.cancel_dictation();
         if self.mode != Mode::Manual {
             self.hide()
         } else if self.screen.is_some() {
@@ -733,12 +740,60 @@ impl Bubble {
         self.ui.set_busy(false);
     }
     fn stop_audio(&mut self) {
+        self.cancel_dictation();
         if let Some((token, _)) = self.voice.take() {
             token.cancel();
         }
         if let Some(turn) = self.turn.as_mut() {
             turn.speech = None;
         }
+    }
+
+    fn cancel_dictation(&mut self) {
+        if self.dictation.take().is_some() {
+            self.ui.set_voice(Default::default());
+        }
+    }
+
+    fn voice(&mut self, view: &ViewData) -> Result {
+        if let Some(active) = &mut self.dictation {
+            active.finish(view);
+            self.ui.set_voice(active.status());
+        } else if self.visible()
+            && self.mode != Mode::Passive
+            && self.ui.get_mic_enabled()
+            && self.turn.is_none()
+            && !self.sync_target(view)?
+        {
+            self.stop_audio();
+            self.ui.invoke_focus_editor();
+            let active = Dictation::start(view, self.ui.get_draft());
+            self.ui.set_voice(active.status());
+            self.dictation = Some(active);
+        }
+        Ok(())
+    }
+
+    fn poll_dictation(&mut self, view: &ViewData, host: &mut Host) -> Result {
+        let Some(active) = &mut self.dictation else {
+            return Ok(());
+        };
+        let Some(result) = active.poll(view, &self.ui.get_draft(), true) else {
+            self.ui.set_voice(active.status());
+            return Ok(());
+        };
+        self.cancel_dictation();
+        self.activity(view);
+        let Some(insert) = result? else { return Ok(()) };
+        if !self.visible() || self.turn.is_some() || self.sync_target(view)? {
+            return Ok(());
+        }
+        self.ui.set_draft(insert.body.as_str().into());
+        self.ui.invoke_place_cursor(insert.body.len() as i32);
+        if insert.send {
+            self.submit(view, host, insert.body)?;
+        }
+        Ok(())
     }
 
     fn submit(&mut self, view: &ViewData, host: &mut Host, draft: String) -> Result {
@@ -938,6 +993,9 @@ impl Bubble {
 
     fn tick(&mut self, view: &ViewData, host: &mut Host) {
         self.drain_turn(view, host);
+        if let Err(error) = self.poll_dictation(view, host) {
+            self.ui.set_answer(error.into());
+        }
         while let Some((_, rx)) = &self.voice {
             match rx.try_recv() {
                 Ok(VoiceEvent::Done | VoiceEvent::Cancelled | VoiceEvent::Error(_))
@@ -952,7 +1010,10 @@ impl Bubble {
                     VoiceEvent::Playing
                     | VoiceEvent::PlaybackIdle
                     | VoiceEvent::Mouth { .. }
+                    | VoiceEvent::Device(_)
                     | VoiceEvent::Recording
+                    | VoiceEvent::Transcribing
+                    | VoiceEvent::Partial(_)
                     | VoiceEvent::Transcribed(_),
                 ) => {}
             }
@@ -1040,7 +1101,9 @@ impl Bubble {
             Action::Ui(verb, payload) => {
                 self.activity(view);
                 match verb.as_str() {
-                    "send" => self.submit(view, host, payload)?,
+                    "send" if self.dictation.is_none() => self.submit(view, host, payload)?,
+                    "voice" => self.voice(view)?,
+                    "voice-cancel" => self.cancel_dictation(),
                     "stop" => {
                         self.stop();
                         self.ui
@@ -1048,6 +1111,7 @@ impl Bubble {
                     }
                     "reply" => self.reply(view)?,
                     "drag" => self.drag_until = Some(Instant::now() + Duration::from_millis(450)),
+                    "escape" if self.dictation.is_some() => self.cancel_dictation(),
                     "escape" => self.hide(),
                     _ => {}
                 }
@@ -1079,6 +1143,7 @@ impl Bubble {
                 self.reveal(view)?;
             }
             "hide" => {
+                self.cancel_dictation();
                 if self.mode == Mode::Manual {
                     if self.visible()
                         && (self.turn.is_some() || self.draft() || self.screen.is_some())
@@ -1186,7 +1251,10 @@ impl CompactHost {
         self.view.load_settings()?;
         self.view.svc = service;
         for b in self.roles.values_mut() {
-            if !flag(&self.view.cfg, "tts_enabled") {
+            if !flag(&self.view.cfg, "asr_enabled") {
+                b.cancel_dictation();
+            }
+            if !flag(&self.view.cfg, "tts_enabled") && b.dictation.is_none() {
                 b.stop_audio();
             }
             if b.target.user != self.view.svc.user_key() {
@@ -1336,7 +1404,7 @@ pub(crate) fn exercise_compact(parent: &ViewData, host: &mut Host) -> Result {
         pet: [480, 360, 140, 210],
         ..Default::default()
     };
-    let cfg = json!({"user_name":"first","screen_awareness_enabled":true});
+    let cfg = json!({"user_name":"first","screen_awareness_enabled":true,"asr_enabled":true});
     std::fs::write(&args.config, cfg.to_string()).map_err(|e| e.to_string())?;
     let svc = ChatService::open(&args.config, &args.db, &args.base_dir)?;
     let mut view = ViewData::new(args, cfg, svc);
@@ -1391,6 +1459,32 @@ pub(crate) fn exercise_compact(parent: &ViewData, host: &mut Host) -> Result {
     assert!(bubble.visible());
     assert_eq!(bubble.ui.get_draft(), "未发送的草稿");
     bubble.action(&view, host, Action::Pointer(false))?;
+    assert!(bubble.ui.get_mic_enabled());
+    let (voice_tx, events) = mpsc::channel();
+    let (token, _) = view.svc.import_remote_images(vec![]);
+    bubble.dictation = Some(Dictation::new(
+        &view,
+        bubble.ui.get_draft(),
+        (token, events),
+    ));
+    voice_tx
+        .send(VoiceEvent::Device("CPU · FP32".into()))
+        .unwrap();
+    voice_tx.send(VoiceEvent::Recording).unwrap();
+    voice_tx.send(VoiceEvent::Partial("临时".into())).unwrap();
+    bubble.tick(&view, host);
+    assert!(bubble.ui.get_voice().recording);
+    assert_eq!(bubble.ui.get_voice().device, "CPU · FP32");
+    assert_eq!(bubble.ui.get_draft(), "未发送的草稿");
+    invoke(&mut bubble, host, &view, "voice")?;
+    assert!(!bubble.ui.get_voice().recording);
+    voice_tx
+        .send(VoiceEvent::Transcribed("最终".into()))
+        .unwrap();
+    voice_tx.send(VoiceEvent::Done).unwrap();
+    bubble.tick(&view, host);
+    assert!(!bubble.ui.get_voice().active);
+    assert_eq!(bubble.ui.get_draft(), "未发送的草稿最终");
     bubble.ui.set_draft("@记忆".into());
     invoke(&mut bubble, host, &view, "send")?;
     let deadline = Instant::now() + Duration::from_secs(2);

@@ -48,6 +48,7 @@ impl Drop for ImageImports {
 
 impl Desktop {
     pub(super) fn invalidate_editor(&mut self) {
+        self.cancel_dictation();
         self.sender.invalidate();
         self.imports = None;
         self.ui.set_import_status("".into());
