@@ -160,8 +160,9 @@ def main():
         if not attach_main_ipc_queues(ipc):
             return False
         sender.flush()
+        # Every settings UI command uses the control lane. Reading main-out
+        # here would materialize every pet movement and mouth pose in Python.
         raw_lines = ipc["control"].read_available(max_messages=200)
-        raw_lines += ipc["broadcast"].read_available(max_messages=200)
         for raw_line in raw_lines:
             envelope = decode_ipc_envelope(raw_line)
             if envelope.exclude_peer_id == ipc_peer_id:

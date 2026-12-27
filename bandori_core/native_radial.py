@@ -288,6 +288,7 @@ class Child(QObject):
 
 class RadialRuntime(QObject):
     launch_failed = Signal(str)
+    screens_changed = Signal()
 
     def __init__(self, services, children):
         super().__init__(services)
@@ -317,12 +318,13 @@ class RadialRuntime(QObject):
         return self.child is not None and any(not s.closed for s in self.child.sessions.values())
 
     def _schedule_relayout(self):
-        if self._active() and not self._relayout_pending:
+        if not self._relayout_pending:
             self._relayout_pending = True
             QTimer.singleShot(0, self, self._relayout)
 
     def _relayout(self):
         self._relayout_pending = False
+        self.screens_changed.emit()
         if self._active():
             self.child.post("SCREENS", **desktop_snapshot())
 

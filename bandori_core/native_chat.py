@@ -11,6 +11,7 @@ from concurrent.futures import Future
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QTimer, Signal
+from PySide6.QtGui import QGuiApplication
 
 from bandori_audio.chat_libraries import configure_chat_audio
 from bandori_core.process_utils import app_base_dir, app_data_dir
@@ -313,10 +314,19 @@ class CompactProxy:
             self.expire("changed")
         geometry = {}
         if screen is not None:
+            # Rust chooses the correct work area for each native PEER_POS.
+            # Qt supplies logical monitor bounds at open and on layout changes.
+            app = QGuiApplication.instance()
+            outputs = sorted(app.screens(), key=lambda s: s != app.primaryScreen())
             geometry = {
                 "origin": [screen.geometry().x(), screen.geometry().y()],
                 "bounds": list(screen.availableGeometry().getRect()),
                 "scale": screen.devicePixelRatio(),
+                "screens": [
+                    dict(geometry=s.geometry().getRect(), bounds=s.availableGeometry().getRect(),
+                         scale=s.devicePixelRatio())
+                    for s in outputs
+                ],
             }
         if self.send(command, instance=instance, x=x, y=y, w=w, h=h, visible=self.visible, **geometry):
             self.instance = instance

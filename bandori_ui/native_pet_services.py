@@ -17,7 +17,7 @@ from bandori_core.process_utils import app_base_dir
 class NativePetServices(QObject):
     screen_conditions_changed = Signal()
 
-    def __init__(self, app, config, manager, broadcast, open_settings, children, *, plugins=None):
+    def __init__(self, app, config, manager, broadcast, open_settings, children, *, plugins=None, position_lookup=None):
         super().__init__(app)
         self._children = children
         self.cfg = config
@@ -25,10 +25,12 @@ class NativePetServices(QObject):
         self.broadcast = broadcast
         self.open_settings = open_settings
         self.roles = {}
+        self._position_lookup = position_lookup
+        self._overlays = {}
         self.rust_radial = native_radial.RadialRuntime(self, children)
+        self.rust_radial.screens_changed.connect(self._refresh_overlay_screens)
         self._plugins = plugins
         self._radial_plugins = None
-        self._overlays = {}
         self.rust_chat = native_chat.RustChatRuntime(self, children)
         self._plugin_bridge = None
         from bandori_audio.music_bounce import NativeMusicService
@@ -47,7 +49,7 @@ class NativePetServices(QObject):
             character = str((payload or {}).get("character", ""))
             return character or next(iter(self.roles), "")
 
-        bridge.register_service("pet.info", lambda p: self.roles.get(target(p), {}), permission="pet.read")
+        bridge.register_service("pet.info", lambda p: self._pet_info(target(p)), permission="pet.read")
         for service, command in (("pet.motion.play", "action"), ("pet.expression.set", "expression"),
                                  ("pet.position.set", "position"), ("pet.visibility.set", "visibility")):
             def control(payload, command=command):
@@ -59,6 +61,26 @@ class NativePetServices(QObject):
                 return {"ok": True}
             bridge.register_service(service, control, permission="pet.control")
         bridge.connect()
+
+    def _position(self, char):
+        """Look up coordinates only for a UI operation or a plugin request."""
+        role = self.roles.get(char, {})
+        instance = role.get("instance")
+        if not instance or self._position_lookup is None:
+            return role.get("position", {})
+        raw = self._position_lookup(instance)
+        if raw:
+            try:
+                pos = json.loads(raw)
+            except (ValueError, TypeError):
+                return {}
+            if isinstance(pos, dict) and pos.get("instance") == instance and pos.get("character") == char:
+                return pos
+        return {}
+
+    def _pet_info(self, char):
+        role = self.roles.get(char)
+        return dict(role, position=self._position(char)) if role else {}
 
     def configure_models(self, models):
         active = {model.get("character"): model for model in models}
@@ -187,9 +209,6 @@ class NativePetServices(QObject):
             self._save_placement(char, event.get("costume", ""), placement, mode)
         elif kind == "context_menu" and (not role.get("instance") or event.get("instance") == role["instance"]):
             self.show_menu(char, data)
-        elif kind == "double_click":
-            from bandori_core.action_bus import publish_user_poke
-            publish_user_poke(char, source="live2d")
         elif kind == "clicked" and self._plugin_bridge:
             self._plugin_bridge.notify_event("pet.clicked", {"character": char, **data})
         elif kind == "error":
@@ -248,12 +267,16 @@ class NativePetServices(QObject):
             role = self.roles.setdefault(char, {"character": char, "visible": False})
             if data.get("instance") and role.get("instance") != data["instance"]:
                 return
+            # Rust sends only geometry availability changes here. The compact
+            # process follows movement directly on its native subscription.
+            first = not role.get("position")
             was_ready = bool(self.screen_instance(char))
             role["position"] = data
-            if bool(self.screen_instance(char)) != was_ready:
+            changed = bool(self.screen_instance(char)) != was_ready
+            if changed:
                 self.screen_conditions_changed.emit()
             overlay = self._overlays.get(char)
-            if overlay is not None:
+            if overlay is not None and (first or changed):
                 self._position_overlay(char, overlay)
             return
         if not self.cfg.get("compact_ai_window_enabled", False):
@@ -298,8 +321,12 @@ class NativePetServices(QObject):
         self._position_overlay(char, overlay)
         return overlay
 
+    def _refresh_overlay_screens(self):
+        for char, overlay in self._overlays.items():
+            self._position_overlay(char, overlay)
+
     def _position_overlay(self, char, overlay):
-        pos = self.roles.get(char, {}).get("position", {})
+        pos = self._position(char)
         x, y = int(pos.get("x", 100)), int(pos.get("y", 100))
         w, h = int(pos.get("w", 400)), int(pos.get("h", 0))
         scale = pos.get("wayland_scale")
@@ -393,7 +420,7 @@ class NativePetServices(QObject):
                 return
 
     def _chat_context(self, char, *, hook=False):
-        pos = self.roles.get(char, {}).get("position", {})
+        pos = self._position(char)
         pet = []
         for key, default in (("x", 100), ("y", 100), ("w", 400), ("h", 500)):
             try:
