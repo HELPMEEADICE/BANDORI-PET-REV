@@ -3,6 +3,7 @@ from bandori_models.collections_data import (
     REVUE_PACKS, is_revue, revue_theme_enabled,
 )
 from settings_window.collection_reveal import CollectionReveal
+from settings_window.setting_cards import swatch_ink
 from settings_window.motion import can_animate, fade_in, stagger_in
 from bandori_ui.collection_icon import collection_icon
 
@@ -4045,22 +4046,24 @@ class SettingsWindow(
         self._refresh_memory_page()
 
     def _style_avatar_buttons(self):
+        ring = "#f1f1f1" if isDarkTheme() else "#303030"
         for btn in self._avatar_color_btns:
             color = btn.property("avatar_color")
-            checked = btn.isChecked()
-            btn.setText("\u2713" if checked else "")
-            size = 30 if checked else 28
-            btn.setFixedSize(size, size)
-            border = "3px solid #ffffff" if checked else "2px solid transparent"
+            btn.setText("\u2713" if btn.isChecked() else "")
+            btn.setFixedSize(30, 30)
             btn.setStyleSheet(f"""
                 QPushButton {{
                     background: {color};
-                    border: {border};
-                    border-radius: {size // 2}px;
-                    color: #ffffff;
-                    font-weight: 900;
-                    font-size: 14px;
+                    border: 2px solid transparent;
+                    border-radius: 15px;
+                    color: {swatch_ink(QColor(color))};
+                    padding: 0;
+                    font-weight: 700;
+                    font-size: 16px;
                 }}
+                QPushButton:hover {{ border: 1px solid {ring}; }}
+                QPushButton:checked {{ border: 2px solid {ring}; }}
+                QPushButton:focus {{ border: 3px solid {ring}; }}
             """)
 
     def _selected_avatar_color(self) -> str:
@@ -4116,7 +4119,7 @@ class SettingsWindow(
             self._user_avatar_preview.setStyleSheet(f"""
                 QLabel {{
                     background: {color};
-                    color: #ffffff;
+                    color: {swatch_ink(QColor(color))};
                     border: 1px solid {border};
                     border-radius: 22px;
                     font-size: 17px;

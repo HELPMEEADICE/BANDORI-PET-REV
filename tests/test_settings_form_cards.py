@@ -1,4 +1,4 @@
-"""Interaction and persistence checks for the three Fluent settings forms."""
+"""Interaction and persistence checks for the Fluent settings forms."""
 
 import os
 
@@ -6,6 +6,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PySide6.QtCore import QAbstractAnimation, QCoreApplication, QEvent, QObject, Qt, Signal
+from PySide6.QtGui import QColor
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel, QLineEdit
 
@@ -13,7 +14,7 @@ from bandori_core.config_manager import ConfigManager
 from bandori_core.i18n_manager import current_language, set_language, tr
 from bandori_models.model_manager import ModelManager
 from settings_window.constants import MessageBoxBase
-from settings_window.setting_cards import SettingsGroup
+from settings_window.setting_cards import SettingsGroup, relative_luminance, swatch_ink
 from settings_window.settings_window import SettingsWindow
 
 
@@ -173,6 +174,25 @@ def test_reveal_never_paints_a_partially_updated_layout(window, monkeypatch, key
             assert set(frames) == {initial}
     finally:
         page.removeEventFilter(probe)
+
+
+def test_pov_avatar_choices_keep_their_position_and_readable_marks(window):
+    window._on_nav_selected("pov")
+    QApplication.processEvents()
+    choices = window._avatar_color_btns
+    assert len(choices) == 8
+    positions = [button.geometry() for button in choices]
+    for button in choices:
+        QTest.keyClick(button, Qt.Key.Key_Space)
+        QApplication.processEvents()
+        assert [b.geometry() for b in choices] == positions
+        assert [b for b in choices if b.isChecked()] == [button]
+        color = QColor(button.property("avatar_color"))
+        ink = swatch_ink(color)
+        low, high = sorted((relative_luminance(color), relative_luminance(QColor(ink))))
+        assert (high + 0.05) / (low + 0.05) >= 4.5
+        assert f"color: {ink}" in button.styleSheet()
+        assert f"color: {ink}" in window._user_avatar_preview.styleSheet()
 
 
 def test_compact_preview_presets_and_reset_survive_save_until_apply(window, tmp_path):

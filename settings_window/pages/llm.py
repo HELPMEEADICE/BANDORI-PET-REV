@@ -515,10 +515,8 @@ class LLMPageMixin:
                     background: {"#414141" if dark else "#ebebeb"};
                 }}
             """)
-        pov_focus = BANDORI_PRIMARY_DARK if dark else BANDORI_PRIMARY
-        pov_style = base_style + f"QLineEdit:focus, QTextEdit:focus {{ border-color: {pov_focus}; }}"
-        self._user_name.setStyleSheet(pov_style)
-        self._pov_custom_prompt.setStyleSheet(pov_style)
+        self._user_name.setStyleSheet(style)
+        self._pov_custom_prompt.setStyleSheet(style)
         self._style_avatar_buttons()
         self._update_user_avatar_preview()
 

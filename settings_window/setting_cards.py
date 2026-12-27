@@ -15,6 +15,19 @@ from settings_window.widgets import OpaqueDropDownComboBox, connect_theme_change
 from qfluentwidgets import IconWidget
 
 
+def relative_luminance(color: QColor) -> float:
+    def linear(component):
+        return component / 12.92 if component <= 0.04045 else ((component + 0.055) / 1.055) ** 2.4
+
+    return (0.2126 * linear(color.redF()) + 0.7152 * linear(color.greenF())
+            + 0.0722 * linear(color.blueF()))
+
+
+def swatch_ink(color: QColor) -> str:
+    """Choose the higher-contrast foreground for a color swatch or initial."""
+    return "#000000" if relative_luminance(color) > 0.179 else "#ffffff"
+
+
 def setting_hint(text: str, parent: QWidget) -> BodyLabel:
     label = BodyLabel(parent)
     label.setWordWrap(True)

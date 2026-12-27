@@ -4,18 +4,9 @@ from PySide6.QtWidgets import QButtonGroup
 
 from bandori_core.process_utils import clamp_int
 from settings_window.constants import *
-from settings_window.setting_cards import SettingsGroup, page_layout, setting_hint
+from settings_window.setting_cards import SettingsGroup, page_layout, relative_luminance, setting_hint, swatch_ink
 from settings_window.widgets import *
 from qfluentwidgets import PasswordLineEdit
-
-
-def _luminance(color: QColor) -> float:
-    """Relative luminance for comparing the text and swatch selection marks."""
-    def linear(component):
-        return component / 12.92 if component <= 0.04045 else ((component + 0.055) / 1.055) ** 2.4
-
-    return (0.2126 * linear(color.redF()) + 0.7152 * linear(color.greenF())
-            + 0.0722 * linear(color.blueF()))
 
 
 class CompactPageMixin:
@@ -180,7 +171,7 @@ class CompactPageMixin:
             fg * alpha + bg * (1 - alpha)
             for fg, bg in zip(paper.getRgbF()[:3], QColor("#f9f7ff").getRgbF()[:3])
         ))
-        low, high = sorted((_luminance(sample), _luminance(QColor(ink))))
+        low, high = sorted((relative_luminance(sample), relative_luminance(QColor(ink))))
         self._compact_contrast_hint.setVisible((high + 0.05) / (low + 0.05) < 3)
 
     def _build_compact_color_row(self, group, title: str, colors: list[tuple[str, str]]) -> list[QPushButton]:
@@ -214,7 +205,7 @@ class CompactPageMixin:
         hover = "#a5a5aa" if dark else "#76767a"
         for btn in self._compact_bg_color_btns + self._compact_text_color_btns:
             color = QColor(btn.property("compact_color"))
-            ink = "#000000" if _luminance(color) > 0.179 else "#ffffff"
+            ink = swatch_ink(color)
             btn.setStyleSheet(f"""
                 QPushButton {{
                     background: {color.name()};
