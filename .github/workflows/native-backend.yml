@@ -193,9 +193,9 @@ jobs:
       - name: Test macOS Metal window lifecycle
         if: runner.os == 'macOS'
         run: cargo run --manifest-path native/pet_backend/Cargo.toml --example window_smoke --locked
-      - name: Install IPC test dependencies
-        run: python -m pip install pytest zstandard psutil PySide6
-      - name: Build Python IPC extension and non-graphical Rust peer
+      - name: Install native bridge test dependencies
+        run: python -m pip install pytest zstandard psutil PySide6 Pillow
+      - name: Build Python extensions and non-graphical Rust peers
         run: |
           python tools/build_ipc.py --debug
           python tools/build_db.py --debug
@@ -204,13 +204,18 @@ jobs:
           python tools/build_scheduler.py --debug
           python tools/build_process.py --debug
           python tools/build_update.py --debug
+          python tools/build_screen.py --debug
           cargo build --manifest-path native/pet_backend/Cargo.toml -p pet-ipc --example ipc_peer --locked
           cargo build --manifest-path native/pet_backend/Cargo.toml -p pet-ipc --example level_peer --locked
           cargo build --manifest-path native/pet_backend/Cargo.toml -p pet-behavior --example music_trace --locked
+      - name: Test screen bridge with synthetic images and validate release packaging
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m pytest tests/test_screen_capture.py tests/test_release_packaging.py -q
       - name: Test pixel menu and placement persistence
         env:
           QT_QPA_PLATFORM: offscreen
-        run: python -m pytest tests/test_native_pet_services.py tests/test_main_settings_relaunch_policy.py tests/test_release_packaging.py -q -k "pixel or owner_relaunches"
+        run: python -m pytest tests/test_native_pet_services.py tests/test_main_settings_relaunch_policy.py -q -k "pixel or owner_relaunches"
       - name: Test native music parity and service lifecycle
         env:
           QT_QPA_PLATFORM: offscreen

@@ -102,7 +102,8 @@ class BuildExeWithEmptyModels(build_exe):
         from tools.build_scheduler import build as build_scheduler
         from tools.build_process import build as build_process
         from tools.build_update import build as build_update
-        for builder in (build_scheduler, build_process, build_update):
+        from tools.build_screen import build as build_screen
+        for builder in (build_scheduler, build_process, build_update, build_screen):
             builder(target=rust_target)
         super().run()
         build_dir = Path(self.build_exe)
@@ -133,6 +134,13 @@ class BuildExeWithEmptyModels(build_exe):
             build_dir, {"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux"),
             "aarch64" if release_arch_name() == "ARM64" else "x86_64",
         )
+        # Load the frozen copy without source/site paths or any desktop access.
+        subprocess.run([sys.executable, "-IS", "-c", (
+            "import sys; sys.path.insert(0, 'lib'); "
+            "from bandori_core import _pet_screen; "
+            "assert _pet_screen.BACKEND == 'rust-pet-screen'; "
+            "assert _pet_screen.output_size(3840, 2160, 1280) == (1280, 720)"
+        )], cwd=build_dir, check=True)
         # This executable also supplies --music-service; bundle it beside the
         # launcher on every platform (no separate audio-service payload).
         native_name = "bandori-pet-native" + (".exe" if sys.platform == "win32" else "")
@@ -585,6 +593,7 @@ build_exe_options = {
         "bandori_audio.tts_manager", "lupa.luajit21", "bandori_core._pet_ipc",
         "bandori_core._pet_db", "bandori_core._pet_audio", "bandori_core._pet_config",
         "bandori_core._pet_scheduler", "bandori_core._pet_process", "bandori_core._pet_update",
+        "bandori_core._pet_screen",
     ],
     "packages": [
         "OpenGL",

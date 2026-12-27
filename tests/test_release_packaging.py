@@ -33,7 +33,7 @@ def frozen_windows_tree(tmp_path, machine=0x8664, arch="AMD64"):
     (build / "lib" / "bandori_core" / "_pet_db.pyd").write_bytes(header)
     (build / "lib" / "bandori_core" / "_pet_audio.pyd").write_bytes(header)
     (build / "lib" / "bandori_core" / "_pet_config.pyd").write_bytes(header)
-    for service in ("scheduler", "process", "update"):
+    for service in ("scheduler", "process", "update", "screen"):
         (build / "lib" / "bandori_core" / f"_pet_{service}.pyd").write_bytes(header)
     return build
 
@@ -82,6 +82,8 @@ def test_windows_zip_unpacks_at_executable_root_and_preserves_resources(
         assert archive.read("bandori-radial.exe") == (build / "bandori-radial.exe").read_bytes()
         assert "radial_menu_process.exe" not in archive.namelist()
         assert archive.read("lib/library.zip") == b"frozen python"
+        screen = "lib/bandori_core/_pet_screen.pyd"
+        assert archive.read(screen) == (build / screen).read_bytes()
         assert "models/" in archive.namelist()
         assert ".bandoripet-managed-files" in archive.namelist()
         assert all(name not in archive.namelist() for name in release.USER_DATA)
@@ -191,10 +193,14 @@ def test_packaging_requires_matching_rust_tts_audio(tmp_path):
         release.validate_build(build, "windows", "x86_64")
 
 
-@pytest.mark.parametrize("service", ["scheduler", "process", "update"])
+@pytest.mark.parametrize("service", ["scheduler", "process", "update", "screen"])
 def test_packaging_requires_service_extension(tmp_path, service):
     build = frozen_windows_tree(tmp_path)
-    (build / "lib" / "bandori_core" / f"_pet_{service}.pyd").unlink()
+    extension = build / "lib" / "bandori_core" / f"_pet_{service}.pyd"
+    extension.write_bytes(binary_header("windows", "aarch64"))
+    with pytest.raises(ValueError, match=f"{service} extension architecture"):
+        release.validate_build(build, "windows", "x86_64")
+    extension.unlink()
     with pytest.raises(ValueError, match=f"Rust {service} extension"):
         release.validate_build(build, "windows", "x86_64")
 
@@ -259,6 +265,11 @@ def test_unix_packaging_requires_matching_radial_binary(tmp_path, target, arch):
             path.write_bytes((release.ROOT / name).read_bytes())
     release.validate_build(build, target, arch)
     other = "aarch64" if arch == "x86_64" else "x86_64"
+    screen = build / "lib" / "bandori_core" / "_pet_screen.abi3.so"
+    screen.write_bytes(binary_header(target, other))
+    with pytest.raises(ValueError, match="screen extension architecture"):
+        release.validate_build(build, target, arch)
+    screen.write_bytes(header)
     (build / "bandori-radial").write_bytes(binary_header(target, other))
     with pytest.raises(ValueError, match="architecture.*bandori-radial"):
         release.validate_build(build, target, arch)

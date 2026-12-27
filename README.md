@@ -148,6 +148,7 @@ python tools/build_config.py
 python tools/build_scheduler.py
 python tools/build_process.py
 python tools/build_update.py
+python tools/build_screen.py
 ```
 
 `tools/build_ipc.py` 为当前 Python 和 CPU 架构显式构建 Rust IPC 扩展。更新 IPC 源码后需重新运行；模块导入不会触发编译，缺少扩展会明确报错。协议、生命周期、测试与基准见 [Rust IPC 说明](docs/rust-ipc.md)。
@@ -159,6 +160,8 @@ python tools/build_update.py
 `tools/build_scheduler.py`、`tools/build_process.py`、`tools/build_update.py` 分别构建提醒调度、进程管理、更新和数据包处理扩展。更新相关 Rust 代码后，请用运行桌宠的 Python 重新构建对应扩展。
 
 `tools/build_config.py` 为当前 Python 构建配置保存扩展。它使用现有的 `config.json` 和 `config.json.lock`，在锁内重新读取、合并并原子替换配置文件。
+
+`tools/build_screen.py` 为屏幕感知与 Computer Use 构建 `bandori_core._pet_screen`。更新共享的 `pet-screen` 后，请重新构建 Python 扩展和原生聊天程序。构建时的导入检查不会截取桌面。
 
 > 在 Plasma 6 或 GNOME 的 Wayland 会话下，桌宠使用 winit 和 Vulkan，设置使用 Qt Wayland，聊天使用 Slint 的 winit 后端。在“设置 → 角色行为 → Wayland 原生集成”安装桌面伴侣即可使用窗口外鼠标追踪、窗口定位和透明区域点击穿透。详见 [Wayland 运行指南](docs/WAYLAND_NATIVE.md)。
 
