@@ -33,6 +33,24 @@ pytestmark = pytest.mark.skipif(not EXE, reason="Set BANDORI_CHAT_TEST_EXE to ru
 TIMEOUT = 10
 
 
+def test_asr_test_mode_needs_no_chat_or_network_and_creates_no_history(tmp_path):
+    # A missing model must fail before microphone access, without touching
+    # the normal chat process, credentials, database, or conversation.
+    args = [str(Path(EXE).resolve()), "--asr-test", "--stdio", "--root", str(tmp_path)]
+    with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, cwd=tmp_path) as child:
+        child.stdin.write(b'{"asr_language":"auto","asr_streaming":true}\n')
+        child.stdin.flush()
+        try:
+            assert child.wait(TIMEOUT) == 0
+        finally:
+            if child.poll() is None:
+                child.kill()
+        frame = json.loads(child.stdout.read())
+        assert frame["kind"] == "error" and "SenseVoice Small" in frame["text"]
+    assert not list(tmp_path.iterdir())
+
+
 def silence():
     output = io.BytesIO()
     with wave.open(output, "wb") as audio:
