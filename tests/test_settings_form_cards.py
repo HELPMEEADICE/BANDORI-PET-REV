@@ -1,6 +1,7 @@
 """Interaction and persistence checks for the Fluent settings forms."""
 
 import os
+from types import SimpleNamespace
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -11,6 +12,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel, QLineEdit
 
 from bandori_core.config_manager import ConfigManager
+from bandori_core.data_package import DATA_CATEGORY_CHAT
 from bandori_core.i18n_manager import current_language, set_language, tr
 from bandori_models.model_manager import ModelManager
 from settings_window.constants import MessageBoxBase
@@ -185,6 +187,52 @@ def test_reveal_never_paints_a_partially_updated_layout(window, monkeypatch, key
             assert set(frames) == {initial}
     finally:
         page.removeEventFilter(probe)
+
+
+def test_connection_pages_retain_separate_drafts_across_navigation_and_import(window, tmp_path):
+    window._on_nav_selected("companion")
+    QApplication.processEvents()
+    window._companion_name.setText("Studio")
+    window._companion_port.setText("40014")
+    route = window._companion_tts_route
+    route.setCurrentIndex(route.findData("both"))
+    assert window._companion_status_timer.isActive()
+
+    window._on_nav_selected("chat_integration")
+    QApplication.processEvents()
+    assert not window._companion_status_timer.isActive()
+    window._chat_integration_token_input.setText("sample-http-token")
+    window._napcat_token_input.setText("sample-qq-token")
+    window._chat_integration_port_input.setText("40013")
+    window._napcat_reply_private.setChecked(False)
+    window._napcat_private_retention_days_spin.setValue(45)
+    assert window._save_chat_integration_config(show_info=False)
+    saved = ConfigManager(tmp_path / "settings.json")
+    assert saved.get("chat_integration_port") == 40013
+    assert saved.get("napcat_reply_private") is False
+    assert saved.get("napcat_private_retention_days") == 45
+    assert saved.get("companion_port") != 40014
+
+    # Import refreshes hidden settings too, while credentials stay local.
+    patch = {"chat_integration_port": 40113, "napcat_save_policy": "private_only"}
+    window._cfg.update(patch)
+    window._refresh_after_data_import(SimpleNamespace(sections={DATA_CATEGORY_CHAT}, patch=patch))
+    assert window._chat_integration_endpoint_input.text() == "http://127.0.0.1:40113/chat-events"
+    assert window._napcat_save_policy_combo.currentData() == "private_only"
+    assert window._chat_integration_token_input.text() == "sample-http-token"
+    assert window._napcat_token_input.text() == "sample-qq-token"
+
+    window._on_nav_selected("companion")
+    QApplication.processEvents()
+    assert window._companion_status_timer.isActive()
+    assert window._companion_name.text() == "Studio"
+    assert window._companion_port.text() == "40014"
+    assert route.currentData() == "both"
+    assert window._save_companion_config(show_info=False)
+    saved = ConfigManager(tmp_path / "settings.json")
+    assert saved.get("companion_port") == 40014
+    assert saved.get("companion_tts_routing") == "both"
+    assert saved.get("companion_enabled") is False
 
 
 def test_pov_avatar_choices_keep_their_position_and_readable_marks(window):
