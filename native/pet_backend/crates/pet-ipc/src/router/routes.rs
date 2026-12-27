@@ -46,13 +46,9 @@ impl Session {
             let (topic, data) = split(&frame.line);
             let key = match topic {
                 "LIP" => lip(data).map(|c| (0, frame.sender.clone(), c.to_owned())),
-                "PEER_POS" | "PEER_DRAG" => self.pet_update(&frame.sender, data).and_then(|v| {
-                    if topic == "PEER_POS" {
-                        Some((1, frame.sender.clone(), String::new()))
-                    } else {
-                        v.drag_id.map(|d| (2, frame.sender.clone(), d))
-                    }
-                }),
+                "PEER_POS" | "PEER_DRAG" => self
+                    .pet_update(&frame.sender, data)
+                    .and_then(|v| v.stream(topic, &frame.sender)),
                 _ => None,
             };
             if key.is_some_and(|k| !seen.insert(k)) {
@@ -105,6 +101,15 @@ impl Session {
             }
             "CHAT_INTERACTION" if kind == "CHAT" => return self.interaction(sender, line, data),
             "SCREEN_HISTORY" if matches!(kind, "CHAT" | "COMPACT") && history(data) => {
+                self.publish(line, sender);
+            }
+            "POKE_USER"
+                if kind == "CHAT"
+                    && serde_json::from_str::<Value>(data).is_ok_and(|v| {
+                        v["direction"] == "to_user" && v["source"] == "llm_tool"
+                    }) =>
+            {
+                // Desktop already applied the local poke animation.
                 self.publish(line, sender);
             }
             "NATIVE_EVENT" => {

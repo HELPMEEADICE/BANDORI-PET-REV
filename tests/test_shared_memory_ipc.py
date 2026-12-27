@@ -240,20 +240,45 @@ def test_main_and_radial_ipc_fit_macos_shared_memory_budget():
     assert main_ipc_bytes + radial_ipc_bytes < 4 * 1024 * 1024
 
 
-def test_main_uses_a_separate_control_queue_for_reliable_commands():
-    from pathlib import Path
+@pytest.fixture
+def routed(monkeypatch):
+    from contextlib import ExitStack, closing
+    from bandori_core import ipc_bus as bus
+    from bandori_core.shared_memory_ipc import SharedMemoryLineQueue, decode_ipc_envelope, encode_ipc_envelope
 
-    bus_source = Path("bandori_core/ipc_bus.py").read_text(encoding="utf-8")
-    main_source = Path("main.py").read_text(encoding="utf-8")
-    pet_source = Path("native/pet_backend/src/ipc.rs").read_text(encoding="utf-8")
+    monkeypatch.setenv("BANDORI_PET_IPC_SERVER_NAME", _unique_key("main-router"))
+    with ExitStack() as stack:
+        router = stack.enter_context(closing(bus.NativeRouter(bus.main_queue_paths(), "owner", [
+            "REGISTER", "UNREGISTER", "NATIVE_EVENT", "PEER_OFFLINE",
+        ])))
+        queues = {}
+        assert bus.attach_main_ipc_queues(queues)
+        for q in queues.values():
+            stack.callback(q.close)
 
-    assert "def ipc_control_queue_key()" in bus_source
-    assert "def ipc_reliable_inbound_queue_key()" in bus_source
-    assert "def is_reliable_ipc_line" in bus_source
-    assert 'ipc_ref.get("control")' in main_source
-    assert 'ipc_ref.get("reliable_inbound")' in main_source
-    assert "control: Queue" in pet_source
-    assert "reliable: Queue" in pet_source
+        def send(peer, line):
+            reliable = bus.is_reliable_ipc_line(line)
+            lane = queues["reliable_inbound" if reliable else "inbound"]
+            assert lane.publish(encode_ipc_envelope(peer, line, reliable=reliable))
+            router.sync()
+
+        def read(queue):
+            return [decode_ipc_envelope(raw) for raw in queues[queue].read_available()]
+
+        yield router, send, read
+
+
+def test_main_uses_a_separate_control_queue_for_reliable_commands(routed):
+    router, send, read = routed
+    send("c", "REGISTER\tCHAT\ta")
+    send("c", "ACTION\ta\twave")
+    send("c", 'NATIVE_CONTROL\t{"character":"a","command":"motion"}')
+    assert router.publish("SHUTDOWN")
+    frame, = read("broadcast")
+    assert frame.line == "ACTION\ta\twave" and not frame.reliable
+    first, last = read("control")
+    assert first.reliable and first.line.startswith("NATIVE_CONTROL\t")
+    assert last.reliable and last.line == "SHUTDOWN"
 
 
 def test_reliable_classifier_covers_control_and_user_visible_events():
@@ -309,11 +334,10 @@ def test_new_ipc_peer_gets_only_accepted_settings_never_paid_command():
 @pytest.mark.parametrize("kind", ["CHAT", "SETTINGS"])
 def test_pending_registration_after_control_becomes_available(monkeypatch, kind):
     from contextlib import ExitStack, closing
-    from threading import Lock
     from bandori_core import ipc_bus as bus
     from tests.chat_peer import ChatPeer
     from bandori_core.settings_bus import SettingsRelay, SettingsSender
-    from bandori_core.shared_memory_ipc import SharedMemoryLineQueue, decode_ipc_envelope, encode_ipc_envelope
+    from bandori_core.shared_memory_ipc import SharedMemoryLineQueue, decode_ipc_envelope
 
     monkeypatch.setenv("BANDORI_PET_IPC_SERVER_NAME", _unique_key("late-control"))
     peer = _unique_key(kind.lower())
@@ -337,69 +361,71 @@ def test_pending_registration_after_control_becomes_available(monkeypatch, kind)
             attach = sender.flush
         heartbeat()
         assert inbound.read_available() == []  # No usable control subscription yet.
-        control = create(bus.ipc_control_queue_key)
+        # The simulated partial startup releases its queue owners. The same
+        # waiting peers must reattach to all four real router rings on retry.
+        stack.close()
+        router = stack.enter_context(closing(bus.NativeRouter(bus.main_queue_paths(), "main", [])))
+        inbound = stack.enter_context(closing(SharedMemoryLineQueue.attach(bus.ipc_reliable_inbound_queue_key())))
         def broadcast(line, **kwargs):
-            return control.publish(encode_ipc_envelope("main", line, reliable=True, **kwargs))
+            return router.publish(line, replay=True, **kwargs)
         relay = SettingsRelay(broadcast)
         assert relay.accept({"fps": 75}, lambda _: True, pytest.fail)
         assert broadcast("SHUTDOWN")
         assert attach()  # Ordinary poll; do not wait for the next periodic heartbeat.
         for q in queues.values():
             stack.callback(q.close)
-        assert queues["control"].read_available() == []
         heartbeat()
         frames = [decode_ipc_envelope(raw) for raw in inbound.read_available()]
         assert len(frames) == 2
-        registry = {"lock": Lock(), "peers": {}}
-        for frame in frames:
-            bus.register_main_ipc_peer(registry, frame.line, frame.sender_id, shutting_down=True,
-                                       broadcast=broadcast, settings=relay)
+        router.sync()
         received = [decode_ipc_envelope(raw).line for raw in queues["control"].read_available()]
-        assert received == ["SHUTDOWN"] and registry["peers"][peer]["kind"] == kind
+        assert received == ["SHUTDOWN"] and router.peers()[0][1] == kind
+        assert router.stats()["shutdown_replies"] == 1
 
 
-def test_main_registers_new_ipc_peer_before_touching_heartbeat():
-    from pathlib import Path
-
-    source = Path("main.py").read_text(encoding="utf-8")
-    read_flow = source.split("    def read_ipc_messages", 1)[1].split(
-        "    def touch_ipc_peer", 1
-    )[0]
-
-    register_check = 'if envelope.line.startswith(("REGISTER\\t", "UNREGISTER\\t")):'
-    assert register_check in read_flow
-    assert 'handle_ipc_line(envelope.line, source_peer_id=envelope.sender_id)' in read_flow
-    assert read_flow.index(register_check) < read_flow.index(
-        "touch_ipc_peer(envelope.sender_id)"
-    )
+def test_main_registers_new_ipc_peer_before_touching_heartbeat(routed):
+    router, send, _ = routed
+    event = 'NATIVE_EVENT\t{"character":"a","event":"ready"}'
+    send("p", event)
+    assert not router.has_pet() and router.drain() == []
+    send("p", "REGISTER\tPET\ta")
+    send("p", event)
+    send("p", "REGISTER\tPET\ta")
+    assert router.drain() == [("p", "REGISTER\tPET\ta"), ("p", event)]
+    assert router.peers() == [("p", "PET", "a", False)]
 
 
-def test_offline_character_detection_ignores_overlapping_pet_processes():
-    from bandori_core.ipc_bus import pet_characters_without_active_peers
+def test_offline_character_detection_ignores_overlapping_pet_processes(routed):
+    router, send, read = routed
+    for peer, kind, char in (("p1", "PET", "Kasumi"), ("p2", "PET", "Kasumi"), ("p3", "PET", "Ran"),
+                             ("p4", "CHAT", "Aya"), ("p5", "SETTINGS", "Ran")):
+        send(peer, f"REGISTER\t{kind}\t{char}")
+    router.drain()
+    for peer in ("p1", "p3", "p4"):
+        send(peer, "UNREGISTER\t")
+    assert router.has_pet()
+    assert [line for _, line in router.drain() if line.startswith("PEER_OFFLINE")] == [
+        'PEER_OFFLINE\t{"character":"Ran"}']
+    first, last = read("control")
+    assert '"instance":"p1"' in first.line and first.exclude_peer_id == "p1"
+    assert last.line == 'PEER_OFFLINE\t{"character":"Ran"}'
 
-    removed = [
-        {"kind": "PET", "character": "Kasumi"},
-        {"kind": "PET", "character": "Ran"},
-        {"kind": "CHAT", "character": "Aya"},
-    ]
-    active = [
-        {"kind": "PET", "character": "Kasumi"},
-        {"kind": "SETTINGS", "character": "Ran"},
-    ]
 
-    assert pet_characters_without_active_peers(removed, active) == ["Ran"]
-
-
-def test_main_broadcasts_reliable_offline_events_for_unregister_and_timeout():
-    from pathlib import Path
-
-    source = Path("main.py").read_text(encoding="utf-8")
-
-    assert 'if line.startswith("UNREGISTER\\t"):' in source
-    assert 'broadcast_ipc_line(f"PEER_OFFLINE\\t{payload}")' in source
-    assert "broadcast_offline_pet_characters(remove_ipc_peers(stale))" in source
-    assert "def is_registered_pet_peer(peer_id: str) -> bool:" in source
-    assert "if is_registered_pet_peer(source_peer_id):" in source
+def test_main_broadcasts_reliable_offline_events_for_unregister_and_timeout(routed):
+    import time
+    router, send, read = routed
+    for peer in ("gone", "timeout"):
+        send(peer, f"REGISTER\tPET\t{peer}")
+    send("gone", "UNREGISTER\t")
+    send("gone", "UNREGISTER\t")
+    first, = read("control")
+    assert first.reliable and first.line == 'PEER_OFFLINE\t{"character":"gone"}'
+    deadline = time.monotonic() + 12
+    while router.has_pet() and time.monotonic() < deadline:
+        time.sleep(.1)
+    last, = read("control")
+    assert last.reliable and last.line == 'PEER_OFFLINE\t{"character":"timeout"}'
+    assert not router.has_pet()
 
 
 def test_ipc_envelope_round_trips_sender_and_exclusion():
@@ -436,12 +462,17 @@ def test_internal_process_ipc_no_longer_uses_qt_local_sockets():
         assert "QLocalServer" not in source
 
 
-def test_main_clears_stale_pet_peers_when_pet_processes_close():
-    from pathlib import Path
-
-    source = Path("main.py").read_text(encoding="utf-8")
-
-    assert 'clear_ipc_peers("PET")' in source
+def test_main_clears_stale_pet_peers_when_pet_processes_close(routed):
+    router, send, read = routed
+    router.own_pet("old", "Kasumi", "casual")
+    send("old", "REGISTER\tPET\tKasumi")
+    router.retire_pet("old", replacing=True)
+    send("old", "REGISTER\tPET\tKasumi")
+    assert not router.has_pet() and not read("control")
+    router.own_pet("new", "Kasumi", "other")
+    send("new", "REGISTER\tPET\tKasumi")
+    router.retire_pet("new")
+    assert read("control")[0].line == 'PEER_OFFLINE\t{"character":"Kasumi"}'
 
 
 def test_main_retries_ipc_with_fresh_session_name_on_create_failure():

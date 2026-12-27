@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import struct
 import uuid
@@ -12,7 +11,10 @@ import logging
 from bandori_core.mapped_memory import queue_file_path
 
 try:
-    from bandori_core._pet_ipc import NativeQueue
+    from bandori_core._pet_ipc import (
+        NativeQueue, coalesce_latest_peer_positions as coalesce_latest_peer_positions,
+        decode_envelope, encode_envelope,
+    )
 except ImportError as exc:
     raise ImportError(
         "Rust IPC extension is required. Run: python tools/build_ipc.py "
@@ -86,67 +88,12 @@ def encode_ipc_envelope(
     message_id: str = "",
     reliable: bool = False,
 ) -> str:
-    return json.dumps(
-        {
-            "sender": str(sender_id or ""),
-            "exclude": str(exclude_peer_id or ""),
-            "line": normalize_ipc_line(line),
-            "message_id": str(message_id or ""),
-            "reliable": bool(reliable),
-        },
-        ensure_ascii=False,
-        separators=(",", ":"),
-    )
+    return encode_envelope(str(sender_id or ""), normalize_ipc_line(line), str(exclude_peer_id or ""),
+                           str(message_id or ""), bool(reliable))
 
 
 def decode_ipc_envelope(value: str) -> IpcEnvelope:
-    try:
-        data = json.loads(value)
-    except (TypeError, json.JSONDecodeError):
-        return IpcEnvelope("", normalize_ipc_line(value))
-    if not isinstance(data, dict):
-        return IpcEnvelope("", normalize_ipc_line(value))
-    return IpcEnvelope(
-        str(data.get("sender", "") or ""),
-        normalize_ipc_line(str(data.get("line", "") or "")),
-        str(data.get("exclude", "") or ""),
-        str(data.get("message_id", "") or ""),
-        bool(data.get("reliable", False)),
-    )
-
-
-def coalesce_latest_peer_positions(raw_lines: list[str]) -> list[str]:
-    """Keep only the newest coalescible peer update for each state stream."""
-    retained: list[str] = []
-    seen_streams: set[str] = set()
-    for raw_line in reversed(raw_lines):
-        envelope = decode_ipc_envelope(raw_line)
-        stream_key = ""
-        event_name = ""
-        if envelope.line.startswith("PEER_POS\t"):
-            event_name = "PEER_POS"
-        elif envelope.line.startswith("PEER_DRAG\t"):
-            event_name = "PEER_DRAG"
-        if event_name:
-            try:
-                payload = json.loads(envelope.line.split("\t", 1)[1])
-            except (IndexError, json.JSONDecodeError):
-                payload = None
-            if isinstance(payload, dict):
-                character = str(payload.get("character", "") or "").strip()
-                if event_name == "PEER_POS" and character:
-                    stream_key = f"position:{character}"
-                elif event_name == "PEER_DRAG" and character:
-                    drag_id = str(payload.get("drag_id", "") or "").strip()
-                    if drag_id:
-                        stream_key = f"drag:{character}:{drag_id}"
-        if stream_key:
-            if stream_key in seen_streams:
-                continue
-            seen_streams.add(stream_key)
-        retained.append(raw_line)
-    retained.reverse()
-    return retained
+    return IpcEnvelope(*decode_envelope(str(value or "")))
 
 
 class SharedMemoryLineQueue:

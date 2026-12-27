@@ -134,9 +134,42 @@ pub(crate) struct PetUpdate {
 }
 
 impl PetUpdate {
+    pub fn stream(self, topic: &str, sender: &str) -> Option<(u8, String, String)> {
+        if self.character.trim().is_empty() || self.instance.as_deref().is_some_and(|s| s != sender)
+        {
+            return None;
+        }
+        match topic {
+            "PEER_POS" => Some((1, sender.to_owned(), self.character)),
+            "PEER_DRAG" => self
+                .drag_id
+                .filter(|s| !s.is_empty())
+                .map(|d| (2, sender.to_owned(), d)),
+            _ => None,
+        }
+    }
+
     pub fn matches(&self, sender: &str, character: &str) -> bool {
         self.character == character && self.instance.as_deref().is_none_or(|id| id == sender)
     }
+}
+
+/// Batch compatibility helper for existing queue users without a registry.
+/// Preserve opaque lines and malformed payloads for their original consumer.
+pub fn coalesce_latest_peer_positions(mut raw: Vec<String>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    raw.reverse();
+    raw.retain(|s| {
+        let frame = decode_legacy(s);
+        let (topic, data) = split(&frame.line);
+        !matches!(topic, "PEER_POS" | "PEER_DRAG")
+            || serde_json::from_str::<PetUpdate>(data)
+                .ok()
+                .and_then(|v| v.stream(topic, &frame.sender))
+                .is_none_or(|k| seen.insert(k))
+    });
+    raw.reverse();
+    raw
 }
 
 pub(crate) fn split(line: &str) -> (&str, &str) {

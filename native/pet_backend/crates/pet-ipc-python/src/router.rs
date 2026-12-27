@@ -6,6 +6,57 @@ use pet_ipc::router::{Event, Router, DEFAULT_SLOTS};
 use pyo3::prelude::*;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Mutex;
+
+/// Batch Python-originated commands without constructing wire strings in
+/// Python. A one-shot helper may only have one of the two lanes available.
+#[pyclass(frozen, module = "bandori_core._pet_ipc")]
+struct NativeSender {
+    id: String,
+    paths: [PathBuf; 2],
+    lanes: Mutex<[Option<pet_ipc::Queue>; 2]>,
+}
+
+#[pymethods]
+impl NativeSender {
+    #[new]
+    fn new(paths: [PathBuf; 2], id: String) -> Self {
+        Self {
+            id,
+            paths,
+            lanes: Mutex::new([None, None]),
+        }
+    }
+
+    fn send(&self, py: Python<'_>, lines: Vec<String>) -> PyResult<bool> {
+        py.detach(|| {
+            let mut lanes = self.lanes.lock().map_err(runtime)?;
+            let mut sent = false;
+            for line in lines.into_iter().filter(|s| !s.is_empty()) {
+                let reliable = message::is_reliable(&line);
+                let index = reliable as usize;
+                let lane = &mut lanes[index];
+                if lane.is_none() {
+                    *lane =
+                        Some(pet_ipc::Queue::attach(&self.paths[index], true).map_err(runtime)?);
+                }
+                let frame = message::encode(&self.id, &line, "", "", reliable);
+                if let Some(queue) = lane {
+                    queue.publish(&frame).map_err(runtime)?;
+                    sent = true;
+                }
+            }
+            Ok(sent)
+        })
+    }
+
+    fn close(&self, py: Python<'_>) -> PyResult<()> {
+        py.detach(|| {
+            *self.lanes.lock().map_err(runtime)? = [None, None];
+            Ok(())
+        })
+    }
+}
 
 #[pyclass(frozen, module = "bandori_core._pet_ipc")]
 struct NativeRouter(Router);
@@ -117,6 +168,11 @@ impl NativeRouter {
 }
 
 #[pyfunction]
+fn coalesce_latest_peer_positions(py: Python<'_>, raw_lines: Vec<String>) -> Vec<String> {
+    py.detach(|| message::coalesce_latest_peer_positions(raw_lines))
+}
+
+#[pyfunction]
 fn is_control_ipc_line(line: &str) -> bool {
     message::is_control(line.trim_end_matches(['\r', '\n']))
 }
@@ -150,6 +206,8 @@ fn decode_envelope(raw: &str) -> (String, String, String, String, bool) {
 }
 
 pub(super) fn install(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_function(wrap_pyfunction!(coalesce_latest_peer_positions, module)?)?;
+    module.add_class::<NativeSender>()?;
     module.add_class::<NativeRouter>()?;
     module.add_function(wrap_pyfunction!(is_control_ipc_line, module)?)?;
     module.add_function(wrap_pyfunction!(is_reliable_ipc_line, module)?)?;

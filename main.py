@@ -39,28 +39,7 @@ from bandori_core.settings_owner import apply_owner_settings
 from bandori_services.onebot_message import onebot_event_mentions_self
 from bandori_ui.tray_utils import keep_tray_icon_visible, load_tray_icon, tray_can_notify
 from bandori_platform.gpu_acceleration import configure_qt_gpu_acceleration
-from bandori_core.ipc_bus import (
-    AdaptivePollInterval,
-    MAIN_CONTROL_FALLBACK_SLOT_COUNTS,
-    MAIN_CONTROL_SLOT_COUNT,
-    MAIN_IPC_SLOT_SIZE,
-    MAIN_RELIABLE_INBOUND_FALLBACK_SLOT_COUNTS,
-    MAIN_RELIABLE_INBOUND_SLOT_COUNT,
-    ipc_broadcast_queue_key,
-    ipc_control_queue_key,
-    ipc_inbound_queue_key,
-    ipc_reliable_inbound_queue_key,
-    is_reliable_ipc_line,
-    pet_characters_without_active_peers,
-    register_main_ipc_peer,
-)
-from bandori_core.shared_memory_ipc import (
-    SharedMemoryLineQueue,
-    coalesce_latest_peer_positions,
-    decode_ipc_envelope,
-    encode_ipc_envelope,
-    make_peer_id,
-)
+from bandori_core.main_ipc import MainIpc, business_topics
 
 
 class AiEventBridge(QObject):
@@ -196,8 +175,7 @@ def main():
 
     mgr = ModelManager()
     pet_window_ref = {"processes": []}
-    ipc_ref = {"lock": threading.RLock(), "peers": {}}
-    main_peer_id = make_peer_id("main")
+    ipc = MainIpc(app)
     ai_status_ref = {"server": None}
     chat_integration_ref = {"server": None, "db": None, "lock": threading.RLock()}
     napcat_ref = {"client": None, "workers": [], "lock": threading.RLock()}
@@ -318,75 +296,15 @@ def main():
         tray_ref["plugin_actions"] = plugin_actions
 
     def init_ipc_server():
-        def create_ipc_queues():
-            queues = []
-            try:
-                inbound = SharedMemoryLineQueue.create(ipc_inbound_queue_key())
-                queues.append(inbound)
-                reliable_inbound = SharedMemoryLineQueue.create(
-                    ipc_reliable_inbound_queue_key(),
-                    slot_count=MAIN_RELIABLE_INBOUND_SLOT_COUNT,
-                    slot_size=MAIN_IPC_SLOT_SIZE,
-                    fallback_slot_counts=MAIN_RELIABLE_INBOUND_FALLBACK_SLOT_COUNTS,
-                )
-                queues.append(reliable_inbound)
-                outbound = SharedMemoryLineQueue.create(ipc_broadcast_queue_key())
-                queues.append(outbound)
-                control = SharedMemoryLineQueue.create(
-                    ipc_control_queue_key(),
-                    slot_count=MAIN_CONTROL_SLOT_COUNT,
-                    slot_size=MAIN_IPC_SLOT_SIZE,
-                    fallback_slot_counts=MAIN_CONTROL_FALLBACK_SLOT_COUNTS,
-                )
-                queues.append(control)
-            except RuntimeError:
-                for queue in reversed(queues):
-                    queue.close()
-                raise
-            return inbound, reliable_inbound, outbound, control
-
-        def start_ipc_polling(inbound, reliable_inbound, outbound, control):
-            with ipc_ref["lock"]:
-                ipc_ref["inbound"] = inbound
-                ipc_ref["reliable_inbound"] = reliable_inbound
-                ipc_ref["outbound"] = outbound
-                ipc_ref["control"] = control
-            poll_timer = QTimer(app)
-            poll_state = AdaptivePollInterval(
-                active_interval_ms=15,
-                idle_interval_ms=75,
-                empty_polls_before_idle=40,
-            )
-
-            def poll_adaptively():
-                interval = poll_state.observe(settings_ingress.poll())
-                if poll_timer.interval() != interval:
-                    poll_timer.setInterval(interval)
-
-            poll_timer.setInterval(poll_state.active_interval_ms)
-            poll_timer.timeout.connect(poll_adaptively)
-            poll_timer.start()
-            cleanup_timer = QTimer(app)
-            cleanup_timer.setInterval(3000)
-            cleanup_timer.timeout.connect(prune_ipc_peers)
-            cleanup_timer.start()
-            ipc_ref["poll_timer"] = poll_timer
-            ipc_ref["cleanup_timer"] = cleanup_timer
-
         try:
-            inbound, reliable_inbound, outbound, control = create_ipc_queues()
-        except RuntimeError as exc:
-            first_error = str(exc)
+            ipc.start(settings_ingress.poll, cfg)
+            return
+        except RuntimeError as first_error:
+            print(f"Retrying Rust IPC with a fresh session after: {first_error}")
             refresh_ipc_session_name()
-            try:
-                inbound, reliable_inbound, outbound, control = create_ipc_queues()
-            except RuntimeError as retry_exc:
-                exc = retry_exc
-            else:
-                print(f"Shared-memory IPC recovered with a fresh session name after: {first_error}")
-                start_ipc_polling(inbound, reliable_inbound, outbound, control)
-                return
-            error = str(exc)
+        try:
+            ipc.start(settings_ingress.poll, cfg)
+        except RuntimeError as error:
             message = (
                 f"Shared-memory IPC failed to initialize: {error}. "
                 "Cross-process features (chat launch, action broadcast, settings "
@@ -402,29 +320,10 @@ def main():
                 ),
             )
             return
-        start_ipc_polling(inbound, reliable_inbound, outbound, control)
-
-    def stop_ipc_server():
-        with ipc_ref["lock"]:
-            queues = [
-                ipc_ref.pop("inbound", None),
-                ipc_ref.pop("reliable_inbound", None),
-                ipc_ref.pop("outbound", None),
-                ipc_ref.pop("control", None),
-            ]
-            timers = [ipc_ref.pop("poll_timer", None), ipc_ref.pop("cleanup_timer", None)]
-            ipc_ref["peers"] = {}
-        for timer in timers:
-            if timer is not None and isValid(timer):
-                timer.stop()
-                timer.deleteLater()
-        for queue in queues:
-            if queue is not None:
-                queue.close()
 
     native_services_ref = {}
 
-    def broadcast_ipc_line(line: str, exclude_peer_id: str = ""):
+    def broadcast_ipc_line(line: str, exclude_peer_id: str = "", *, replay=False):
         if line.startswith(("SCREEN_SETTINGS_ACK\t", "SCREEN_STATUS\t")):
             child = settings_ingress.process
             if child is not None and isValid(child) and child.state() == QProcess.ProcessState.Running:
@@ -432,22 +331,14 @@ def main():
         services = native_services_ref.get("services")
         if services is not None:
             services.handle_line(line)
-        reliable = is_reliable_ipc_line(line)
-        with ipc_ref["lock"]:
-            queue = ipc_ref.get("control") if reliable else ipc_ref.get("outbound")
-        if queue is None:
+        if ipc.router is None:
             return False
-        return queue.publish(
-            encode_ipc_envelope(
-                main_peer_id,
-                line,
-                exclude_peer_id=exclude_peer_id,
-                reliable=reliable,
-            )
-        )
+        if replay and line.startswith("SETTINGS\t"):
+            ipc.router.subscribe(business_topics(cfg))
+        return ipc.router.publish(line, exclude_peer_id, replay=replay)
 
     from bandori_core.settings_bus import SettingsIngress, SettingsRelay, settings_stdout_command
-    settings_relay = SettingsRelay(broadcast_ipc_line)
+    settings_relay = SettingsRelay(lambda line, **kw: broadcast_ipc_line(line, replay=True, **kw))
 
     ai_event_bridge.line_received.connect(broadcast_ipc_line)
 
@@ -493,9 +384,7 @@ def main():
         return True
 
     def chat_busy():
-        prune_ipc_peers()
-        return any(p.get("kind") == "CHAT" and p.get("interaction", [True])[0]
-                   for p in ipc_ref["peers"].values())
+        return ipc.router is not None and ipc.router.chat_busy()
 
     def publish_screen_status(status):
         settings_relay.round_status(status)
@@ -991,177 +880,28 @@ def main():
         worker.start()
         timeout_timer.start()
 
-    def read_ipc_messages():
-        with ipc_ref["lock"]:
-            reliable_queue = ipc_ref.get("reliable_inbound")
-            queue = ipc_ref.get("inbound")
-        if reliable_queue is None or queue is None:
-            return False
-        raw_lines = reliable_queue.read_available(max_messages=200)
-        raw_lines += coalesce_latest_peer_positions(
-            queue.read_available(max_messages=200)
-        )
-        for raw_line in raw_lines:
-            envelope = decode_ipc_envelope(raw_line)
-            if not envelope.line:
-                continue
-            if envelope.line.startswith(("REGISTER\t", "UNREGISTER\t")):
-                handle_ipc_line(envelope.line, source_peer_id=envelope.sender_id)
-                continue
-            touch_ipc_peer(envelope.sender_id)
-            handle_ipc_line(envelope.line, source_peer_id=envelope.sender_id)
-        return bool(raw_lines)
-    def touch_ipc_peer(peer_id: str):
-        if not peer_id:
-            return
-        with ipc_ref["lock"]:
-            peer = ipc_ref.setdefault("peers", {}).get(peer_id)
-            if peer is not None:
-                peer["last_seen"] = time.monotonic()
+    def dispatch_business_events():
+        events = ipc.drain()
+        for sender, line in events:
+            handle_business_event(line, sender)
+        return bool(events)
 
-    def remove_ipc_peers(peer_ids) -> list[str]:
-        peer_ids = {str(peer_id or "") for peer_id in peer_ids if peer_id}
-        if not peer_ids:
-            return []
-        with ipc_ref["lock"]:
-            peers = ipc_ref.setdefault("peers", {})
-            removed = [
-                peers.pop(peer_id)
-                for peer_id in peer_ids
-                if peer_id in peers
-            ]
-            offline_characters = pet_characters_without_active_peers(
-                removed,
-                peers.values(),
-            )
-        return offline_characters
-
-    def broadcast_offline_pet_characters(characters) -> None:
-        for character in characters:
-            payload = json.dumps({"character": character}, ensure_ascii=False)
-            broadcast_ipc_line(f"PEER_OFFLINE\t{payload}")
-
-    def unregister_ipc_peer(peer_id: str) -> bool:
-        offline_characters = remove_ipc_peers([peer_id])
-        broadcast_offline_pet_characters(offline_characters)
-        return bool(offline_characters)
-
-    def prune_ipc_peers(max_age_seconds: float = 8.0):
-        now = time.monotonic()
-        with ipc_ref["lock"]:
-            peers = ipc_ref.setdefault("peers", {})
-            stale = [
-                peer_id
-                for peer_id, peer in peers.items()
-                if now - float(peer.get("last_seen", 0.0)) > max_age_seconds
-            ]
-        broadcast_offline_pet_characters(remove_ipc_peers(stale))
-
-    def clear_ipc_peers(kind: str = ""):
-        normalized = str(kind or "").upper()
-        with ipc_ref["lock"]:
-            peers = ipc_ref.setdefault("peers", {})
-            if not normalized:
-                peers.clear()
-                return
-            stale = [
-                peer_id
-                for peer_id, peer in peers.items()
-                if str(peer.get("kind", "") or "").upper() == normalized
-            ]
-            for peer_id in stale:
-                peers.pop(peer_id, None)
-
-    def has_registered_pet_clients() -> bool:
-        prune_ipc_peers()
-        with ipc_ref["lock"]:
-            return any(
-                peer.get("kind") == "PET"
-                for peer in ipc_ref.get("peers", {}).values()
-            )
-
-    def is_registered_pet_peer(peer_id: str) -> bool:
-        if not peer_id:
-            return False
-        with ipc_ref["lock"]:
-            peer = ipc_ref.setdefault("peers", {}).get(peer_id)
-            return bool(peer and str(peer.get("kind", "") or "").upper() == "PET")
-
-    def handle_ipc_line(line: str, source_peer_id: str = ""):
-        if line.startswith("REGISTER\t"):
-            register_main_ipc_peer(ipc_ref, line, source_peer_id, shutting_down=children.shutting_down,
-                                   broadcast=broadcast_ipc_line, settings=settings_relay)
-            return
-        if line.startswith("UNREGISTER\t"):
-            unregister_ipc_peer(source_peer_id)
-            return
+    def handle_business_event(line: str, source_peer_id: str):
+        services = native_services_ref.get("services")
         if line.startswith("CHAT_INTERACTION\t"):
-            peer = ipc_ref["peers"].get(source_peer_id)
-            if not peer or peer["kind"] != "CHAT":
+            screen_conditions_changed()
+        elif line.startswith("CONVERSATION_LEFT\t"):
+            if services:
+                services.conversation_left(*json.loads(line.partition("\t")[2]))
+        elif line.startswith("NATIVE_EVENT\t"):
+            if not services or not any(
+                isValid(p) and p.property("pet_instance") == source_peer_id
+                for p in pet_window_ref["processes"]
+            ):
                 return
-            try:
-                state = json.loads(line.partition("\t")[2])
-            except ValueError:
-                return
-            if not isinstance(state, list) or len(state) != 4 or type(state[0]) is not bool:
-                return
-            old = peer.get("interaction")
-            if old != state:
-                peer["interaction"] = state
-                if old and old[1:] != state[1:]:
-                    services = native_services_ref.get("services")
-                    if services:
-                        services.conversation_left(*old[1:])
-                screen_conditions_changed()
-            return
-        if line.startswith("SCREEN_HISTORY\t"):
-            peer = ipc_ref["peers"].get(source_peer_id)
-            if not peer or peer["kind"] not in ("CHAT", "COMPACT"):
-                return
-            try:
-                payload = json.loads(line.partition("\t")[2])
-            except ValueError:
-                return
-            if (isinstance(payload, dict) and set(payload) == {"user_key", "character", "conv_id"}
-                    and isinstance(payload["user_key"], str) and isinstance(payload["character"], str)
-                    and type(payload["conv_id"]) is int):
-                broadcast_ipc_line(line, exclude_peer_id=source_peer_id)
-            return
-        if line.startswith("NATIVE_EVENT\t"):
-            if is_registered_pet_peer(source_peer_id):
-                try:
-                    event = json.loads(line.split("\t", 1)[1])
-                except (ValueError, IndexError):
-                    return
-                services = native_services_ref.get("services")
-                if services is not None and isinstance(event, dict):
-                    if not any(p.property("pet_instance") == source_peer_id for p in pet_window_ref["processes"] if isValid(p)):
-                        return
-                    event["instance"] = source_peer_id
-                    services.handle_event(event)
-        elif line.startswith("EMOTION\t") or line.startswith("NATIVE_CONTROL\t"):
-            broadcast_ipc_line(line)
-        elif line.startswith("ACTION\t") or line.startswith("LIP\t"):
-            broadcast_ipc_line(line)
-        elif line.startswith("POKE_USER\t"):
-            broadcast_ipc_line(line)
-        elif line.startswith("AI_EVENT\t"):
-            broadcast_ipc_line(line)
-        elif line.startswith("CHAT_EVENT\t"):
-            broadcast_ipc_line(line)
-        elif line.startswith("REMINDER_EVENT\t"):
-            broadcast_ipc_line(line)
-        elif line.startswith("PEER_POS\t"):
-            if is_registered_pet_peer(source_peer_id):
-                broadcast_ipc_line(line)
-        elif line.startswith("PEER_DRAG\t"):
-            if is_registered_pet_peer(source_peer_id):
-                broadcast_ipc_line(line)
-        elif line.startswith("PEER_DRAG_END\t"):
-            if is_registered_pet_peer(source_peer_id):
-                broadcast_ipc_line(line)
-        elif line.startswith("PREVIEW_MOTION\t"):
-            broadcast_ipc_line(line)
+            event = json.loads(line.partition("\t")[2])
+            event["instance"] = source_peer_id
+            services.handle_event(event)
         elif line.startswith("OUTFIT_DESCRIPTION\t"):
             try:
                 entry = json.loads(line.split("\t", 1)[1])
@@ -1183,12 +923,13 @@ def main():
             descriptions.update(normalized)
             cfg.set(OUTFIT_DESCRIPTIONS_KEY, descriptions)
             cfg.save()
-        elif line == "FOCUS_SETTINGS":
-            broadcast_ipc_line(line, exclude_peer_id=source_peer_id)
         elif line.startswith("OPEN_SETTINGS"):
             handle_open_settings_request(line)
         elif settings_stdout_command(line):
             settings_ingress.receive(line, source_peer_id)
+        elif services:
+            # Rust has already delivered any native copies. UI listeners never republish.
+            services.handle_line(line)
 
     def notify_child_processes_shutdown():
         broadcast_ipc_line("SHUTDOWN")
@@ -1317,7 +1058,9 @@ def main():
         if services is not None:
             services.configure_models(models)
         old_processes = pet_window_ref["processes"]
-        clear_ipc_peers("PET")
+        for process in old_processes:
+            if isValid(process) and (instance := process.property("pet_instance")) and ipc.router:
+                ipc.router.retire_pet(instance, replacing=True)
         pet_window_ref["processes"] = []
         for idx, model in enumerate(models):
             if children.shutting_down:
@@ -1336,7 +1079,15 @@ def main():
             process.setProcessChannelMode(QProcess.ProcessChannelMode.SeparateChannels)
             pet_window_ref["processes"].append(process)
             process.setWorkingDirectory(BASE_DIR)
-            process.started.connect(lambda p=process: p.setProperty("pet_instance", f"native-pet-{p.processId()}"))
+            def started(p=process, character=model["character"], costume=model["costume"]):
+                instance = f"native-pet-{p.processId()}"
+                p.setProperty("pet_instance", instance)
+                if ipc.router:
+                    ipc.router.own_pet(instance, character, costume)
+                    if p not in pet_window_ref["processes"]:
+                        ipc.router.retire_pet(instance, replacing=True)
+
+            process.started.connect(started)
             children.start(process, clear_pet_process)
         for process in old_processes:
             children.retire(process)
@@ -1348,11 +1099,8 @@ def main():
         if process in processes:
             processes.remove(process)
         instance = process.property("pet_instance")
-        services = native_services_ref.get("services")
-        if services and instance:
-            for role in list(services.roles.values()):
-                if role.get("instance") == instance:
-                    broadcast_offline_pet_characters([role["character"]])
+        if instance and ipc.router:
+            ipc.router.retire_pet(instance)
 
     def chat_launch_failed(message):
         title = _tr("MainTray.chat")
@@ -1384,7 +1132,7 @@ def main():
             launch_settings_process(show_launch=False)
             return
 
-        if show and pet_window_ref.get("processes") and has_registered_pet_clients():
+        if show and pet_window_ref.get("processes") and ipc.router and ipc.router.has_pet():
             broadcast_ipc_line(f"OPEN_CHAT\t{current_char}")
             return
 
@@ -1464,7 +1212,7 @@ def main():
         elif line == "EXIT":
             quit_all()
 
-    settings_ingress = SettingsIngress(handle_settings_line, read_ipc_messages, quit_all)
+    settings_ingress = SettingsIngress(handle_settings_line, dispatch_business_events, quit_all, sync=ipc.sync)
 
     def handle_open_settings_request(line: str):
         parts = line.split("\t")
@@ -1515,6 +1263,7 @@ def main():
     from bandori_ui.native_pet_services import NativePetServices
     native_services_ref["services"] = NativePetServices(
         app, cfg, mgr, broadcast_ipc_line, handle_open_settings_request, children, plugins=plugin_supervisor,
+        position_lookup=ipc.position,
     )
     native_services_ref["services"].screen_conditions_changed.connect(screen_conditions_changed)
     native_services_ref["services"].rust_chat.launch_failed.connect(chat_launch_failed)
@@ -1620,7 +1369,7 @@ def main():
             "config": cfg,
             "model_manager": mgr,
             "tray": tray_ref,
-            "ipc": ipc_ref,
+            "ipc": ipc.plugins,
         },
         safe_mode=safe_mode,
     )
@@ -1725,7 +1474,7 @@ def main():
     app.aboutToQuit.connect(stop_reminder_scheduler)
     app.aboutToQuit.connect(close_chat_integration_db)
     app.aboutToQuit.connect(end_usage_session)
-    app.aboutToQuit.connect(stop_ipc_server)
+    app.aboutToQuit.connect(ipc.close)
 
     def shutdown_plugins():
         try:

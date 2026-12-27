@@ -47,7 +47,9 @@ class SettingsIngress:
 
     _prefix = "owned-settings"
 
-    def __init__(self, dispatch, read_batch, quit_wizard):
+    def __init__(self, dispatch, read_batch, quit_wizard, *, sync=None):
+        self._sync = sync
+        self._again = False
         self._dispatch = dispatch
         self._read_batch = read_batch
         self._quit_wizard = quit_wizard
@@ -83,6 +85,8 @@ class SettingsIngress:
     def finished(self, process):
         if self.process is process:
             self._ended = process
+            if self._sync:
+                self._sync()
             self.poll()
 
     def poll(self):
@@ -90,11 +94,14 @@ class SettingsIngress:
         # batch already removed from the ring. Finish that batch first, then take
         # one post-exit snapshot (settings commands all fit in the reliable ring).
         if self._polling:
+            # A second queued notification can arrive inside a nested dialog.
+            self._again = True
             return False
         self._polling = True
         activity = False
         try:
             while True:
+                self._again = False
                 ended = self._ended
                 activity |= bool(self._read_batch())
                 if ended is not None and ended is self.process:
@@ -102,7 +109,7 @@ class SettingsIngress:
                     self.process = self._peer = self._ended = None
                     if quit_wizard:
                         self._quit_wizard()
-                if self._ended is None:
+                if self._ended is None and not self._again:
                     return activity
         finally:
             self._polling = False

@@ -435,19 +435,23 @@ def test_all_reliable_commands_preserve_envelope_and_failed_publish_semantics(mo
                 "NATIVE_CONTROL\t{\"command\":\"snapshot\"}", "OUTFIT_DESCRIPTION\t{}"]
     reliable = Queue.create(key(), slot_count=len(commands), slot_size=256)
     lossy = Queue.create(key(), slot_count=2, slot_size=256)
-    monkeypatch.setattr(ipc_bus, "_ipc_reliable_inbound_queue", reliable)
-    monkeypatch.setattr(ipc_bus, "_ipc_inbound_queue", lossy)
+    monkeypatch.setenv("BANDORI_PET_IPC_SERVER_NAME", key())
+    monkeypatch.setattr(ipc_bus, "ipc_reliable_inbound_queue_key", lambda: reliable.key)
+    monkeypatch.setattr(ipc_bus, "ipc_inbound_queue_key", lambda: lossy.key)
     try:
         for line in commands:
             assert ipc_bus.is_reliable_ipc_line(line)
             assert ipc_bus.send_ipc_message(line)
         for n in range(1000):
             assert ipc_bus.send_ipc_message(f"PEER_POS\t{n}")
+        assert lossy.read_available()
+        assert lossy.dropped_messages == 998
         envelopes = [decode_ipc_envelope(raw) for raw in reliable.read_available()]
         assert [e.line for e in envelopes] == commands
         assert all(e.reliable for e in envelopes)
         assert reliable.dropped_messages == 0
         assert not ipc_bus.send_ipc_message("SETTINGS\t" + "x" * 300)
     finally:
+        ipc_bus.close_ipc_sender()
         reliable.close()
         lossy.close()

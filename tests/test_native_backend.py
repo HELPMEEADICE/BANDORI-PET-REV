@@ -63,9 +63,7 @@ def test_headless_stderr_only_allows_the_linux_xsettings_warning():
 
 def test_headless_pet_registering_after_shutdown_exits_cooperatively(tmp_path, monkeypatch):
     from contextlib import ExitStack, closing
-    from threading import Lock
     from bandori_core import ipc_bus as bus
-    from bandori_core.settings_bus import SettingsRelay
 
     try:
         native_executable(ROOT)
@@ -79,31 +77,19 @@ def test_headless_pet_registering_after_shutdown_exits_cooperatively(tmp_path, m
     args[args.index("--assets-root") + 1] = str(tmp_path)
     args[args.index("--restart-command") + 1] = "[]"
     with ExitStack() as stack:
-        _, inbound, _, control = [stack.enter_context(closing(SharedMemoryLineQueue.create(key()))) for key in (
-            bus.ipc_inbound_queue_key, bus.ipc_reliable_inbound_queue_key,
-            bus.ipc_broadcast_queue_key, bus.ipc_control_queue_key)]
-        def broadcast(line):
-            return control.publish(encode_ipc_envelope("main", line, reliable=True))
-        assert broadcast("SHUTDOWN")  # The native binary has not even started.
-        registry = {"lock": Lock(), "peers": {}}
-        relay = SettingsRelay(broadcast)
+        router = stack.enter_context(closing(bus.NativeRouter(bus.main_queue_paths(), "main", ["REGISTER", "UNREGISTER"])))
+        inbound = stack.enter_context(closing(SharedMemoryLineQueue.attach(bus.ipc_reliable_inbound_queue_key())))
+        assert router.publish("SHUTDOWN")  # The native binary has not even started.
         process = subprocess.Popen([program, *args, "--headless"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         try:
-            deadline = time.monotonic() + 2
-            while not registry["peers"] and process.poll() is None and time.monotonic() < deadline:
-                for raw in inbound.read_available():
-                    frame = decode_ipc_envelope(raw)
-                    if frame.line.startswith("REGISTER\t"):
-                        bus.register_main_ipc_peer(registry, frame.line, frame.sender_id, shutting_down=True,
-                                                   broadcast=broadcast, settings=relay)
-                if not registry["peers"]:
-                    time.sleep(0.005)
-            out, err = process.communicate(timeout=2)
+            out, err = process.communicate(timeout=5)
             assert process.returncode == 0, (process.returncode, out, err)
             assert _clean_headless_stderr(err, sys.platform), err
-            assert len(registry["peers"]) == 1, registry["peers"]
-            peer_id, peer = next(iter(registry["peers"].items()))
-            assert peer["kind"] == "PET" and peer.get("shutdown_announced"), peer
+            router.sync()
+            peer_id = f"native-pet-{process.pid}"
+            assert router.stats()["shutdown_replies"] == 1
+            assert router.drain() == [(peer_id, "REGISTER\tPET\ttest"), (peer_id, "UNREGISTER\tPET\ttest")]
+            assert not router.has_pet()
             assert any(
                 frame.sender_id == peer_id and frame.line == "UNREGISTER\tPET\ttest"
                 for frame in map(decode_ipc_envelope, inbound.read_available())

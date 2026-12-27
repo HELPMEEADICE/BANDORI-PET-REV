@@ -305,14 +305,13 @@ def _external_service_quit(directory, late_chat):
     """Exercise the real OPEN_CHAT and native context-menu routes in an isolated Qt app."""
     import sys
     import os
-    import threading
     import uuid
     from pathlib import Path
     from unittest.mock import patch
     from PySide6.QtCore import QProcess, QTimer
     from bandori_core import ipc_bus, native_radial
     from bandori_core.settings_bus import SettingsRelay
-    from bandori_core.shared_memory_ipc import SharedMemoryLineQueue, decode_ipc_envelope, encode_ipc_envelope
+    from bandori_core.shared_memory_ipc import SharedMemoryLineQueue
 
     chat = """import json, sys
 sys.path.insert(0, sys.argv[1])
@@ -377,23 +376,11 @@ commands.close()
         return sys.executable, ["-I", "-u", "-c", chat, root, "late" if late_chat else "ready"]
     app = QCoreApplication([])
     os.environ["BANDORI_PET_IPC_SERVER_NAME"] = "test-service-" + uuid.uuid4().hex
-    queues = [SharedMemoryLineQueue.create(key()) for key in (
-        ipc_bus.ipc_inbound_queue_key, ipc_bus.ipc_reliable_inbound_queue_key,
-        ipc_bus.ipc_broadcast_queue_key, ipc_bus.ipc_control_queue_key)]
-    _, reliable, _, control = queues
+    router = ipc_bus.NativeRouter(ipc_bus.main_queue_paths(), "main", [])
     def broadcast(line, **kwargs):
-        return control.publish(encode_ipc_envelope("main", line, reliable=True, **kwargs))
+        return router.publish(line, replay=True, **kwargs)
     relay = SettingsRelay(broadcast)
     assert relay.accept({"fps": 81}, lambda _: True, pytest.fail)
-    registry = {"peers": {}, "lock": threading.Lock()}
-    def read_joins():
-        for raw in reliable.read_available():
-            frame = decode_ipc_envelope(raw)
-            ipc_bus.register_main_ipc_peer(registry, frame.line, frame.sender_id, shutting_down=owner.shutting_down,
-                                           broadcast=broadcast, settings=relay)
-    poll = QTimer(app)
-    poll.timeout.connect(read_joins)
-    poll.start(15)
     def notify():
         broadcast("SHUTDOWN")
     owner = OwnedProcesses.for_application(
@@ -426,8 +413,8 @@ commands.close()
             assert show.startswith("SHOW\t") and json.loads(show.split("\t")[1])["character_id"] == "kasumi"
             direct, radial = chat_args
             assert direct[direct.index("--character") + 1] == "kasumi" and radial == []
-            read_joins()
-            assert bool(registry["peers"]) == (not late_chat)
+            router.sync()
+            assert bool(router.peers()) == (not late_chat)
             app.processEvents()
             assert service.rust_chat.chat.process is processes[0] and service.rust_radial.child is state
             def close():
@@ -448,8 +435,7 @@ commands.close()
                 if isValid(p) and p.state() != QProcess.ProcessState.NotRunning:
                     p.kill()
                     assert p.waitForFinished(2000)
-            for queue in queues:
-                queue.close()
+            router.close()
 
 
 @pytest.mark.parametrize("late", [False, True], ids=["ready-before-shutdown", "attach-after-shutdown"])
