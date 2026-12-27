@@ -53,6 +53,23 @@ def test_only_first_position_changes_readiness_and_initializes_overlay(service):
     changed.assert_called_once_with()
 
 
+def test_position_overtaking_ready_rebinds_existing_compact_snapshot(service):
+    ui, lookup = service
+    ui.roles["a"].update(instance="old", position={})
+    overlay = ui._overlays["a"] = Mock(instance="old")
+    lookup.return_value = position(280)
+    ui.handle_line("PEER_POS\t" + lookup.return_value)
+    assert not ui.roles["a"]["position"]
+    ui.handle_event(dict(character="a", instance="new", event="ready"))
+    assert not ui.screen_instance("a")
+    ui.handle_event(dict(character="a", instance="new", event="presentation", data={"visible": True}))
+    assert ui.screen_instance("a") == "new"
+    lookup.assert_called_once_with("new")
+    overlay.invalidate_screen_history.assert_called_once_with()
+    overlay.position.assert_called_once()
+    assert overlay.position.call_args.args == (280, 30, 240, 360)
+
+
 @pytest.mark.parametrize("value", [None, "{}", "invalid", position(5, instance="old"), position(5, character="b")])
 def test_snapshot_cannot_replace_a_different_instance(service, value):
     ui, lookup = service

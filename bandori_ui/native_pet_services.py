@@ -174,9 +174,15 @@ class NativePetServices(QObject):
         if kind == "ready":
             if role.get("instance") and role["instance"] != event.get("instance"):
                 self.rust_radial.dismiss(char, drop=True)
-            if role.get("instance") != event.get("instance") and char in self._overlays:
-                self._overlays[char].invalidate_screen_history()
+            overlay = self._overlays.get(char)
+            if role.get("instance") != event.get("instance") and overlay is not None:
+                overlay.invalidate_screen_history()
             role.update(instance=event.get("instance", ""), visible=False, pressed=False, position={})
+            # The position ring can overtake a reliable ready event. A second
+            # positive geometry edge need not arrive until the next launch.
+            role["position"] = self._position(char)
+            if overlay is not None and role["position"] and overlay.instance != role["instance"]:
+                self._position_overlay(char, overlay, pos=role["position"])
             self.screen_conditions_changed.emit()
             # A restarted pet attaches at the tail of the control queue.
             role.pop("music_active", None)
@@ -328,8 +334,9 @@ class NativePetServices(QObject):
         for char, overlay in self._overlays.items():
             self._position_overlay(char, overlay)
 
-    def _position_overlay(self, char, overlay):
-        pos = self._position(char)
+    def _position_overlay(self, char, overlay, *, pos=None):
+        if pos is None:
+            pos = self._position(char)
         x, y = int(pos.get("x", 100)), int(pos.get("y", 100))
         w, h = int(pos.get("w", 400)), int(pos.get("h", 0))
         scale = pos.get("wayland_scale")
