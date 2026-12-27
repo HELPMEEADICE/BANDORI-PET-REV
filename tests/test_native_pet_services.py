@@ -4,7 +4,7 @@ import os
 from unittest.mock import Mock
 
 import pytest
-from PySide6.QtCore import QCoreApplication
+from PySide6.QtCore import QCoreApplication, QRect
 from PySide6.QtWidgets import QApplication
 
 from bandori_ui.native_pet_services import NativePetServices
@@ -55,6 +55,25 @@ def test_native_placement_updates_only_the_target_models_geometry(services):
     assert cfg.data["models"][0]["default_motion"] == "idle"
     assert cfg.data["secret_key"] == "preserve"
     assert cfg.saved == 1
+
+
+def test_display_reset_centers_native_pets_and_handles_missing_geometry(services, monkeypatch):
+    service, _, broadcast = services
+    screen = Mock()
+    screen.devicePixelRatio.return_value = 1.5
+    screen.availableGeometry.return_value = QRect(0, 40, 1200, 800)
+    monkeypatch.setattr("bandori_ui.native_pet_services.QGuiApplication.primaryScreen", lambda: screen)
+    service.roles["kasumi"]["position"] = {"w": 300, "h": 600}
+    service.roles["arisa"] = {"position": {"w": 300, "h": 600}}
+    service.handle_line('SETTINGS\t{"reset_pet_positions":true}')
+    commands = [json.loads(call.args[0].removeprefix("NATIVE_CONTROL\t")) for call in broadcast.call_args_list]
+    assert commands == [
+        {"character": "kasumi", "command": "position", "x": 714, "y": 360},
+        {"character": "arisa", "command": "position", "x": 786, "y": 360},
+    ]
+    service.roles = {"kasumi": {}}
+    service.handle_line('SETTINGS\t{"reset_pet_positions":true}')
+    assert json.loads(broadcast.call_args.args[0].split("\t")[1]) == {"character": "kasumi", "command": "reset"}
 
 
 def test_unknown_or_stale_costume_cannot_overwrite_saved_geometry(services):

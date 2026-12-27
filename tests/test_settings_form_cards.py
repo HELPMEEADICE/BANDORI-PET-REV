@@ -1,0 +1,194 @@
+"""Interaction and persistence checks for the three Fluent settings forms."""
+
+import os
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import pytest
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, Qt, Signal
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QLabel, QLineEdit
+
+from bandori_core.config_manager import ConfigManager
+from bandori_core.i18n_manager import current_language, set_language, tr
+from bandori_models.model_manager import ModelManager
+from settings_window.constants import MessageBoxBase
+from settings_window.setting_cards import SettingsGroup
+from settings_window.settings_window import SettingsWindow
+
+
+@pytest.fixture
+def window(tmp_path, monkeypatch):
+    app = QApplication.instance() or QApplication([])
+    previous = current_language()
+    set_language("zh_CN")
+    monkeypatch.setattr("settings_window.settings_window.is_startup_supported", lambda: False)
+    panel = SettingsWindow(
+        ModelManager(discover_models=False), config_manager=ConfigManager(tmp_path / "settings.json"),
+        show_launch=False,
+    )
+    panel.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+    panel.show()
+    app.processEvents()
+    yield panel
+    panel.close()
+    panel.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    set_language(previous)
+
+
+def test_navigation_keyboard_and_wrapping(window):
+    bar = window._page_scroll.verticalScrollBar()
+    for key in ("llm", "compact_window", "quality"):
+        window._on_nav_selected(key)
+        QApplication.processEvents()
+        page = window._pages[key]
+        assert bar.value() == 0
+        for group in page.findChildren(SettingsGroup):
+            if group.toggle:
+                assert group.toggle.accessibleName() and group.body.isHidden()
+                QTest.keyClick(group.toggle, Qt.Key.Key_Return)
+                assert group.body.isVisible()
+                QTest.keyClick(group.toggle, Qt.Key.Key_Space)
+                assert group.body.isHidden()
+                group.setExpanded(True)
+        QApplication.processEvents()
+        for label in page.findChildren(QLabel):
+            if label.isVisible() and label.wordWrap():
+                assert label.sizePolicy().hasHeightForWidth(), label.text()
+        bar.setValue(bar.maximum())
+        assert bar.value() > 0
+
+    window._quality_combo.setCurrentIndex(0)
+    QTest.keyClick(window._quality_combo, Qt.Key.Key_Down)
+    assert window._quality_combo.currentData() == window._live2d_quality == "balanced"
+    assert window._quality_combo.accessibleDescription() == window._quality_detail.text()
+    assert not window._fps_slider.isEnabled()
+    QTest.keyClick(window._vsync_switch.indicator, Qt.Key.Key_Space)
+    assert window._fps_slider.isEnabled()
+    window._moc3_leg_crop_switch.setChecked(True)
+    assert window._moc3_visible_height_input.isEnabled()
+    window._moc3_visible_height_slider.setValue(640)
+    assert window._moc3_visible_height_input.text() == "640"
+
+
+def test_compact_preview_presets_and_reset_survive_save_until_apply(window, tmp_path):
+    window._on_nav_selected("compact_window")
+    assert len(window._compact_bg_color_btns) == 9
+    assert len(window._compact_text_color_btns) == 7
+    window._compact_bg_color_btns[-1].click()
+    window._compact_text_color_btns[1].click()
+    assert not window._compact_contrast_hint.isHidden()
+    window._compact_window_font_size_slider.setValue(19)
+    assert "19px" in window._compact_window_preview.styleSheet()
+    window._compact_auto_hide_enabled.setChecked(False)
+    window._compact_auto_hide_seconds_input.setValue(450)
+    window._ai_status_port_enabled.setChecked(False)
+    assert window._ai_status_token_input.isEnabled() and window._ai_status_port_input.isEnabled()
+    assert window._ai_status_token_input.contextMenuPolicy() == Qt.ContextMenuPolicy.DefaultContextMenu
+    window._ai_status_port_input.setValue(46001)
+    window._ai_status_port_enabled.setChecked(True)
+    window._reset_compact_window_config()
+    assert window._save_compact_window_config(show_info=False)
+    token = window._ai_status_token_input
+    assert token.text() and token.echoMode() == QLineEdit.EchoMode.Password
+    assert window._ai_status_copy_btn.isEnabled()
+    assert window._compact_window_reset_position_pending
+    updates = []
+    window.settings_changed.connect(updates.append)
+    window._apply_btn.click()
+    assert updates[-1]["compact_ai_window_reset_position"]
+    assert not window._compact_window_reset_position_pending
+    saved = ConfigManager(tmp_path / "settings.json")
+    assert saved.get("ai_status_token") == token.text()
+    assert saved.get("ai_status_port") == 46001
+    assert saved.get("compact_ai_window_auto_hide_seconds") == 450
+    assert saved.get("compact_ai_window_font_size") == 19
+    assert saved.get("compact_ai_window_opacity") == 44
+
+
+class _Models(QObject):
+    finished = Signal(object)
+
+
+def test_model_lists_can_be_reused_independently_and_empty_response_is_visible(window):
+    window._on_nav_selected("llm")
+
+    def fetched(target, models):
+        worker = window._fetch_worker = _Models(window)
+        worker._bandori_target_input = target
+        worker.finished.connect(window._on_models_fetched)
+        worker.finished.emit(models)
+
+    main, aux = window._llm_model_id, window._llm_aux_model_id
+    fetched(main, ["first", "second"])
+    fetched(aux, ["auxiliary"])
+    window._llm_primary_model_list_layout.itemAt(0).widget().click()
+    assert main.text() == "first" and window._llm_primary_model_scroll.isVisible()
+    window._llm_aux_model_list_layout.itemAt(0).widget().click()
+    window._llm_primary_model_list_layout.itemAt(1).widget().click()
+    assert (main.text(), aux.text()) == ("second", "auxiliary")
+    fetched(main, [])
+    assert window._llm_primary_model_scroll.isHidden()
+    assert window._llm_primary_model_combo_label.text() == tr("SettingsWindow.llm_models_empty")
+    assert main.text() == "second"
+
+
+def test_profile_deletion_requires_confirmation(window, tmp_path, monkeypatch):
+    window._on_nav_selected("llm")
+    window._llm_profile_group.setExpanded(True)
+    original_names = [p["name"] for p in window._normalized_llm_api_profiles()]
+    window._llm_api_profile_name.setText("Trial")
+    assert window._save_llm_api_profile()
+    answers = iter((0, 1))
+
+    def respond(dialog):
+        assert any("Trial" in label.text() for label in dialog.findChildren(QLabel))
+        return next(answers)
+
+    monkeypatch.setattr(MessageBoxBase, "exec", respond)
+    window._confirm_llm_api_profile_delete()
+    assert ConfigManager(tmp_path / "settings.json").get("llm_active_api_profile") == "Trial"
+    window._confirm_llm_api_profile_delete()
+    saved = ConfigManager(tmp_path / "settings.json")
+    assert not saved.get("llm_active_api_profile")
+    assert [p["name"] for p in saved.get("llm_api_profiles")] == original_names
+
+
+def test_collapsed_settings_round_trip_with_profile_and_api_modes(window, tmp_path):
+    window._on_nav_selected("llm")
+    assert window._llm_api_key.echoMode() == window._llm_aux_api_key.echoMode() == QLineEdit.EchoMode.Password
+    window._llm_api_url.setText("https://example.invalid/v1/chat/completions")
+    window._llm_api_mode.setCurrentIndex(1)
+    assert window._llm_api_url_hint.text() == tr("SettingsWindow.llm_api_url_hint_responses_fallback")
+    window._llm_api_url.setText("https://api.openai.com/v1/responses")
+    assert window._llm_api_url_hint.text() == tr("SettingsWindow.llm_api_url_hint_responses")
+    window._llm_model_id.setText("test-main")
+    window._llm_aux_model_id.setText("test-aux")
+    window._llm_web_search_enabled.setChecked(True)
+    engine = window._llm_web_search_engine
+    assert {engine.itemData(i) for i in range(engine.count())} == {"bing", "bing_cn", "google", "baidu", "duckduckgo"}
+    engine.setCurrentIndex(engine.findData("duckduckgo"))
+    window._llm_web_fetch_enabled.setChecked(True)
+    window._llm_auto_continue_enabled.setChecked(False)
+    assert window._llm_auto_continue_max_turns.isEnabled()
+    window._llm_auto_continue_max_turns.setValue(13)
+    window._llm_custom_system_prompt.setPlainText("preserve draft")
+    window._llm_chat_history_message_limit.setValue(65)
+    window._llm_compact_history_message_limit.setValue(29)
+    window._llm_api_profile_name.setText("Trial")
+    assert window._save_llm_api_profile()
+    assert "Trial" in window._llm_profile_group.summary.text()
+    window._on_nav_selected("quality")
+    window._live2d_scale_slider.setValue(175)
+    window._opacity_slider.setValue(58)
+    window._apply_btn.click()
+    saved = ConfigManager(tmp_path / "settings.json")
+    for key, expected in {
+        "llm_api_mode": "responses", "llm_model_id": "test-main", "llm_aux_model_id": "test-aux",
+        "llm_web_search_engine": "duckduckgo", "llm_web_fetch_enabled": True,
+        "llm_chat_history_message_limit": 65, "llm_compact_history_message_limit": 29,
+        "llm_auto_continue_max_turns": 13, "llm_custom_system_prompt": "preserve draft",
+        "live2d_scale": 175, "opacity": 0.58,
+    }.items():
+        assert saved.get(key) == expected, key
