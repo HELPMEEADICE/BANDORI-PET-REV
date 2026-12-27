@@ -112,7 +112,17 @@ def validate_native_extension(directory, target, arch, module, label):
     return path
 
 
+def validate_no_asr_payload(directory):
+    """A reused freeze directory can contain downloads from a local test run."""
+    for relative in (".runtime/asr", ".runtime/asr-server"):
+        if (directory / relative).exists():
+            raise ValueError(f"ASR runtime data must not be packaged: {relative}")
+    for path in directory.rglob("*.safetensors*"):
+        raise ValueError(f"ASR weights must not be packaged: {path}")
+
+
 def validate_build(directory, target, arch):
+    validate_no_asr_payload(directory)
     for name in ("radial_menu_process", "radial_menu_process.exe"):
         if (directory / name).exists():
             raise ValueError(f"Retired Qt menu must not be packaged: {name}")

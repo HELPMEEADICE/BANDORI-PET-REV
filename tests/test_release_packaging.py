@@ -114,6 +114,19 @@ def test_packaging_rejects_leftover_qt_menu(tmp_path):
         release.validate_build(build, "windows", "x86_64")
 
 
+@pytest.mark.parametrize("name", [
+    ".runtime/asr/sensevoice-small/tokens.txt", ".runtime/asr-server/server.py",
+    "lib/model.safetensors", "lib/model.fp16.safetensors.part",
+])
+def test_packaging_rejects_downloaded_asr_payload(tmp_path, name):
+    build = frozen_windows_tree(tmp_path)
+    path = build / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"private")
+    with pytest.raises(ValueError, match="ASR"):
+        release.validate_build(build, "windows", "x86_64")
+
+
 @pytest.mark.parametrize("name", release.USER_DATA)
 def test_packaging_rejects_private_user_data(tmp_path, name):
     build = frozen_windows_tree(tmp_path)

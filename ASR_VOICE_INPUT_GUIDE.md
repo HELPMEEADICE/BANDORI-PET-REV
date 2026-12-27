@@ -1,306 +1,43 @@
-# BandoriPet ASR 语音输入教程
+# 聊天语音输入
 
-本文说明如何为 BandoriPet 配置 ASR 语音识别输入：准备识别后端、加载 ASR 模型、在设置页启用功能，并在聊天窗口用麦克风输入文字。
+在 **设置 → 语音识别** 下载模型后，普通聊天和悬浮聊天都可以使用麦克风。识别由聊天程序内嵌的 [SenseVKoice](https://github.com/HELPMEEADICE/SenseVKoice) 在本机完成。录音只在内存中处理。发送消息时，识别出的文字和手动输入的消息一样，会交给当前聊天服务。
 
-## 1. 功能工作方式
+## 第一次使用
 
-BandoriPet 本体不直接运行 ASR 模型。它负责：
+1. 点击 **下载模型**。设置页从 [ModelScope](https://www.modelscope.cn/models/HELPMEEADICE/SenseVoiceSmall-SenseVKoice-Safetensors) 下载约 936 MB 的 SenseVoice Small FP32 权重、词表和归一化参数。模型单独下载，使用前请阅读 [FunASR 模型许可](https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE)。
+2. 选择识别语言，点击 **开始测试**。等到显示录音中再说话，然后点击停止。测试会使用页面上的当前选项，结果只显示在测试框内。可以先测试再启用聊天语音输入。
+3. 查看模型卡片里的 **推理设备**。首次加载时引擎会执行一次短暂的静音推理，以确认实际使用的 Vulkan 显卡或 CPU。后续回到设置页可查看上次运行设备。若显卡不可用，引擎会尝试回退到 CPU。
+4. 开启 **启用聊天语音输入**，点击 **保存** 或右侧 **应用**。打开聊天，点击麦克风开始录音，再次点击或按 Enter 停止。按 Esc 或点击取消会丢弃本次识别。
 
-1. 从系统麦克风录音。
-2. 把录音编码为 `wav`。
-3. 以 OpenAI-compatible 的 `multipart/form-data` 请求提交到 ASR 后端。
-4. 读取后端返回的文本，填入聊天输入框。
+## 输入选项
 
-默认 ASR 接口地址：
-
-```text
-http://127.0.0.1:8000/v1/audio/transcriptions
-```
-
-后端需要支持下面这种请求：
-
-```http
-POST /v1/audio/transcriptions
-Content-Type: multipart/form-data
-
-file=@speech.wav
-model=whisper-large-v3
-language=zh
-```
-
-返回 JSON 中只要包含 `text` 字段即可：
-
-```json
-{
-  "text": "你好，今天想聊些什么？"
-}
-```
-
-## 2. 准备 ASR 后端
-
-如果你已经有兼容 `/v1/audio/transcriptions` 的服务，可以跳到「3. 在 BandoriPet 中启用」。
-
-如果没有，推荐先用设置页的一键安装：
-
-1. 打开设置面板。
-2. 进入「语音输入」。
-3. 点击「一键安装本地 ASR」。
-4. 等待依赖安装完成。首次启动会下载并加载 `Systran/faster-whisper-small` CPU 小模型，可能需要几分钟。
-5. 安装完成后，设置页会自动启用聊天语音输入，并把 API 地址设置为：
-
-```text
-http://127.0.0.1:8000/v1/audio/transcriptions
-```
-
-一键安装会在项目目录创建 `.runtime/asr-server`，里面包含独立虚拟环境、`server.py`、`requirements.txt` 和 `start_asr_server.ps1`。如果需要手动启动本地服务，可以运行：
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .runtime\asr-server\start_asr_server.ps1
-```
-
-如果你想自定义模型、设备或后端实现，也可以单独开一个本地 Python 环境，用 faster-whisper 包一层简单 API 服务。这个服务与 BandoriPet 分开运行，方便之后替换模型或升级后端。
-
-### 2.1 创建本地 ASR 服务目录
-
-在项目目录下执行：
-
-```powershell
-mkdir .runtime\asr-server
-cd .runtime\asr-server
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install fastapi uvicorn python-multipart faster-whisper
-```
-
-### 2.2 新建 `server.py`
-
-在 `.runtime/asr-server/server.py` 写入：
-
-```python
-import os
-import tempfile
-
-from fastapi import FastAPI, File, Form, UploadFile
-from faster_whisper import WhisperModel
-
-
-MODEL_NAME = os.environ.get("ASR_MODEL", "Systran/faster-whisper-small")
-DEVICE = os.environ.get("ASR_DEVICE", "cpu")
-COMPUTE_TYPE = os.environ.get("ASR_COMPUTE_TYPE", "int8")
-HOST = os.environ.get("ASR_HOST", "127.0.0.1")
-PORT = int(os.environ.get("ASR_PORT", "8000"))
-
-app = FastAPI()
-model = WhisperModel(MODEL_NAME, device=DEVICE, compute_type=COMPUTE_TYPE)
-
-
-@app.post("/v1/audio/transcriptions")
-async def transcribe(
-    file: UploadFile = File(...),
-    model_name: str = Form("", alias="model"),
-    language: str = Form("", alias="language"),
-):
-    suffix = os.path.splitext(file.filename or "")[1] or ".wav"
-    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as temp:
-        temp.write(await file.read())
-        temp_path = temp.name
-
-    try:
-        segments, _info = model.transcribe(
-            temp_path,
-            language=language or None,
-            vad_filter=True,
-        )
-        text = "".join(segment.text for segment in segments).strip()
-        return {"text": text}
-    finally:
-        try:
-            os.remove(temp_path)
-        except OSError:
-            pass
-
-
-if __name__ == "__main__":
-    import uvicorn
-
-    uvicorn.run(app, host=HOST, port=PORT)
-```
-
-这里真正“加载 ASR 模型”的代码是：
-
-```python
-model = WhisperModel(MODEL_NAME, device=DEVICE, compute_type=COMPUTE_TYPE)
-```
-
-服务启动时会加载模型；第一次启动可能会下载模型文件，之后会使用本地缓存。
-
-## 3. 选择和加载模型
-
-### CPU 推荐
-
-适合没有 NVIDIA 显卡，或只想轻量使用：
-
-```powershell
-$env:ASR_MODEL="Systran/faster-whisper-small"
-$env:ASR_DEVICE="cpu"
-$env:ASR_COMPUTE_TYPE="int8"
-python server.py
-```
-
-如果机器较慢，可以把模型换成：
-
-```powershell
-$env:ASR_MODEL="Systran/faster-whisper-base"
-```
-
-### NVIDIA GPU 推荐
-
-适合显存较充足、追求识别质量和速度：
-
-```powershell
-$env:ASR_MODEL="Systran/faster-whisper-large-v3"
-$env:ASR_DEVICE="cuda"
-$env:ASR_COMPUTE_TYPE="float16"
-python server.py
-```
-
-如果显存不够，优先降模型大小，例如：
-
-```powershell
-$env:ASR_MODEL="Systran/faster-whisper-medium"
-```
-
-### 模型选择建议
-
-| 模型 | 适合场景 |
+| 选项 | 行为 |
 | --- | --- |
-| `Systran/faster-whisper-base` | CPU 轻量测试，速度快，准确率一般 |
-| `Systran/faster-whisper-small` | CPU/GPU 通用，日常中文输入比较均衡 |
-| `Systran/faster-whisper-medium` | 准确率更好，需要更多内存或显存 |
-| `Systran/faster-whisper-large-v3` | 质量优先，推荐 GPU 使用 |
+| 识别语言 | 可选自动检测、普通话、英语、日语、韩语或粤语。 |
+| 插入模式 | 追加到输入框末尾，或替换输入框内容。录音期间编辑过的草稿会保留，新文字追加在末尾。 |
+| 流式识别 | 默认开启，录音中约每 800 毫秒更新一次当前语段的预览。说话停顿时会分段，停止后才把完整结果写入输入框。关闭时会在录音结束后统一识别。 |
+| 识别完成后自动发送 | 默认关闭。开启后，只有输入框原本为空、没有附件、录音中未修改且结果不是命令时，才会自动提交一次。其他情况可先检查文字再手动发送。 |
+| 录音上限 | 默认 60 秒，可设为 3 到 300 秒。到达上限自动结束并识别。 |
 
-## 4. 在 BandoriPet 中启用
+流式模式使用音量和停顿划分语段。轻声或短促的语音可能被忽略，长时间不停顿可能在词语中间切段。可尝试靠近麦克风、在短句间停顿，或关闭流式识别后再试。
 
-1. 启动 ASR 后端，确认终端里服务监听在 `127.0.0.1:8000`。
-2. 启动 BandoriPet。
-3. 打开设置面板。
-4. 进入「语音输入」。
-5. 开启「启用聊天语音输入」。
-6. 「ASR API 地址」填写：
+## 下载和故障排查
 
-```text
-http://127.0.0.1:8000/v1/audio/transcriptions
+- 下载中断后可再次点击下载。服务器支持时从已接收的位置继续。每个文件通过 SHA-256 校验后才会替换正式文件。若模型加载出错，点击模型卡片上的 **检查并修复**，重新检查本地文件并补全缺失或损坏的文件。
+- 模型位于应用数据目录下的 `.runtime/asr/sensevoice-small/`。离线部署可从已下载的设备复制 `model.safetensors`、`tokens.txt`、`am.mvn`，在设置页校验后再使用。设置导出只包含输入偏好。
+- 录音失败时检查系统麦克风权限和默认输入设备。普通聊天、悬浮聊天和设置测试共用录音锁，同一时间只能在一个窗口录音。
+- 旧版的语音服务地址、密钥和模型名已停用。程序不会启动旧服务，也不会自动删除旧版的本地文件。模型下载完成后，识别本身可以离线工作。
+- 源码运行时，更新后请重新构建聊天程序。设置测试使用同一个可执行文件的专用模式，通过父子进程的匿名管道传递选项、状态、设备和文字。测试模式不会打开聊天数据库。
+
+```sh
+cargo build --release --locked --manifest-path native/chat/Cargo.toml -p bandori-chat
 ```
 
-如果 Whisper 服务部署在另一台机器或容器里，需要让服务监听外部地址，并在 BandoriPet 里填写那台机器的实际 IP 或域名：
+## 开发者验证
 
-```powershell
-$env:ASR_HOST="0.0.0.0"
-$env:ASR_PORT="8000"
-python server.py
+默认测试不需要录音设备或模型。若要验证实际推理，可按上面的步骤下载模型，并将 [SenseVoice 官方中文语音示例](https://huggingface.co/FunAudioLLM/SenseVoiceSmall/blob/3847d57b6bdf2dd8875cb1508d2af43d80a16bf7/example/zh.mp3) 保存到 `.runtime/asr-zh.mp3`，在仓库根目录运行以下命令。测试会对同一段音频分别执行流式和整段识别，比较最终转写结果。
+
+```sh
+ffmpeg -i .runtime/asr-zh.mp3 -ac 1 -ar 16000 -f s16le .runtime/asr-zh-16.pcm
+cargo test --locked --manifest-path native/chat/Cargo.toml -p chat-services asr::tests -- --include-ignored
 ```
-
-BandoriPet 侧填写：
-
-```text
-http://服务器IP:8000/v1/audio/transcriptions
-```
-
-7. 「ASR API Key」本地服务可留空。
-8. 「ASR 模型名」填写后端需要的模型名。使用上面的示例服务时，这里可以填 `whisper-large-v3`，实际加载哪个模型由服务启动时的 `ASR_MODEL` 决定。
-9. 「识别语言」建议中文用户选「中文」。
-10. 「识别文本插入方式」建议先用「追加到输入框」。
-11. 「识别完成后自动发送」建议先关闭，确认识别准确后再开启。
-12. 点击「保存」。
-
-## 5. 测试识别
-
-在「语音输入」设置页：
-
-1. 点击「开始录音」。
-2. 对麦克风说一句话。
-3. 再次点击「停止并识别」。
-4. 下方文本框出现识别结果，说明服务可用。
-
-如果测试成功，回到聊天窗口就可以直接使用输入框旁边的麦克风按钮。
-
-## 6. 聊天窗口使用方式
-
-1. 打开聊天窗口。
-2. 点击输入框左侧的麦克风按钮。
-3. 看到状态提示「正在录音」后开始说话。
-4. 再次点击麦克风按钮，停止录音并开始识别。
-5. 识别成功后，文本会填入聊天输入框。
-6. 检查或修改文字后，按回车或点击发送。
-
-如果开启了「识别完成后自动发送」，第 5 步后会自动发送。
-
-## 7. 常见问题
-
-### 麦克风按钮是灰色的
-
-检查：
-
-- 设置页「语音输入」是否已启用。
-- 是否已经点击「保存」。
-- 当前 Python 环境是否安装了 `sounddevice` 和 `soundfile`。项目默认依赖里已经包含它们。
-
-### 点击停止后提示 ASR 请求失败
-
-检查：
-
-- ASR 后端是否正在运行。
-- API 地址是否填写为 `http://127.0.0.1:8000/v1/audio/transcriptions`。
-- 端口是否被防火墙或其他程序占用。
-- 后端终端是否有模型加载失败、CUDA 不可用、显存不足等报错。
-- 如果服务在远端机器或容器里，后端不能只监听 `127.0.0.1`；请设置 `ASR_HOST=0.0.0.0`，并在 BandoriPet 里填远端机器的 IP 或域名。
-- 如果只填写了 `IP:端口`，新版 BandoriPet 会自动补成 `http://IP:端口/v1/audio/transcriptions`。
-
-### 第一次启动很慢
-
-首次加载模型可能需要下载模型文件或初始化推理环境。后续启动会快一些。
-
-### GPU 启动失败
-
-把启动参数改成 CPU 测试：
-
-```powershell
-$env:ASR_DEVICE="cpu"
-$env:ASR_COMPUTE_TYPE="int8"
-python server.py
-```
-
-如果 CPU 可用，说明 BandoriPet 侧配置没问题，问题集中在 GPU/CUDA/模型后端环境。
-
-### 识别文本不准
-
-可以依次尝试：
-
-- 在设置页把「识别语言」固定为中文。
-- 减少环境噪声，离麦克风近一些。
-- 从 `base/small` 升到 `medium/large-v3`。
-- 关闭「自动发送」，先人工改字再发送。
-
-## 8. 接入其他 ASR 服务
-
-只要服务兼容下面的接口，就可以替换上面的示例后端：
-
-```text
-POST http://host:port/v1/audio/transcriptions
-```
-
-请求字段：
-
-| 字段 | 说明 |
-| --- | --- |
-| `file` | BandoriPet 上传的 wav 录音文件 |
-| `model` | 设置页填写的模型名 |
-| `language` | 设置页选择的语言，例如 `zh`、`ja`、`en` |
-
-返回字段：
-
-| 字段 | 说明 |
-| --- | --- |
-| `text` | 最终识别文本 |
-
-BandoriPet 也会兼容部分服务返回的 `transcript`、`result` 或 `segments[].text`。

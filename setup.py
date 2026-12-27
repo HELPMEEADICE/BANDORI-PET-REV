@@ -109,8 +109,9 @@ class BuildExeWithEmptyModels(build_exe):
         build_dir = Path(self.build_exe)
         from installer.package_release import (
             validate_audio_extension, validate_config_extension, validate_db_extension, validate_ipc_extension,
-            validate_service_extensions, WAYLAND_RESOURCES,
+            validate_no_asr_payload, validate_service_extensions, WAYLAND_RESOURCES,
         )
+        validate_no_asr_payload(build_dir)
         validate_ipc_extension(
             build_dir, {"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux"),
             "aarch64" if release_arch_name() == "ARM64" else "x86_64",
@@ -167,6 +168,10 @@ class BuildExeWithEmptyModels(build_exe):
         shutil.copy2(upstream / "LICENSE", native_licenses / "LICENSE")
         shutil.copytree(upstream / "LICENSES", native_licenses / "LICENSES", dirs_exist_ok=True)
         shutil.copy2(manifest.parent / "NOTICE.md", native_licenses / "NOTICE.md")
+        asr_licenses = build_dir / "licenses" / "sensevkoice"
+        asr_licenses.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(BASE_DIR / "LICENSE", asr_licenses / "LICENSE")
+        shutil.copy2(BASE_DIR / "native" / "chat" / "NOTICE.md", asr_licenses / "NOTICE.md")
         vrm_licenses = build_dir / "licenses" / "vrm"
         vrm_licenses.mkdir(parents=True, exist_ok=True)
         for name in ("third-party-notices.md", "three-vrm-LICENSE.txt", "UniVRM-LICENSE.txt", "ChatVRM-LICENSE.txt", "vrm-viewer-LICENSE.txt"):
@@ -590,7 +595,7 @@ build_exe_options = {
     "build_exe": str(BASE_DIR / "BUILD" / f"BANDORI-PET-REV-RELEASE-{release_platform_name()}-{release_arch_name()}"),
     "include_files": include_files,
     "includes": [
-        "bandori_audio.tts_manager", "lupa.luajit21", "bandori_core._pet_ipc",
+        "bandori_audio.tts_manager", "bandori_audio.asr_manager", "lupa.luajit21", "bandori_core._pet_ipc",
         "bandori_core._pet_db", "bandori_core._pet_audio", "bandori_core._pet_config",
         "bandori_core._pet_scheduler", "bandori_core._pet_process", "bandori_core._pet_update",
         "bandori_core._pet_screen",

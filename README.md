@@ -42,7 +42,7 @@ QQ群：1033517952
 - 📌 **始终置顶 + 无边框** — 趴在你的窗口上方，赶都赶不走（误）。
 - 🔔 **系统托盘** — 右键一键切角色 / 开设置 / 优雅退场。
 - 🔊 **TTS 语音合成** — 接入 Qwen3TTS 后端，角色说话时自动语音播放 + Live2D 口型同步，支持中日英多语言。
-- 🎙️ **ASR 语音输入** — 支持一键安装本地 faster-whisper 后端，也可接入 OpenAI-compatible 语音识别服务，把麦克风录音转成聊天输入文本，详见 [ASR_VOICE_INPUT_GUIDE.md](ASR_VOICE_INPUT_GUIDE.md)。
+- 🎙️ **ASR 语音输入** — 普通聊天和悬浮聊天内嵌 [SenseVKoice](https://github.com/HELPMEEADICE/SenseVKoice)，支持流式预览、插入模式和自动发送。安装包不含模型，在设置中下载、测试并查看实际推理设备。详见 [ASR_VOICE_INPUT_GUIDE.md](ASR_VOICE_INPUT_GUIDE.md)。
 - 🔗 **聊天软件接入** — 本地 Webhook 端口可接收 QQ/微信/Telegram/Discord 等机器人转发消息，设置页支持复制地址、生成 Token 和一键测试。
 - 👥 **多角色同时显示** — 不止一个！你想放几个就放几个（只要你 GPU 撑得住）。
 - 🤖 **MCP + Computer Use 支持** — 通过 MCP 协议集成文件系统操作、浏览器控制等 AI Agent 扩展能力，让角色拥有"手"和"眼睛"。
@@ -155,7 +155,7 @@ python tools/build_screen.py
 
 `tools/build_db.py` 显式构建必需的 Rust SQLite 扩展，复用同一套 PyO3 abi3 和架构选择逻辑。源码修改后需重新构建；程序启动不会自动运行 Cargo。数据库结构、兼容接口、备份恢复及性能结果见 [Rust 数据库说明](docs/rust-database-migration.md)。
 
-`tools/build_audio.py` 为当前 Python 构建 ASR 录音、TTS 设备输出、WAV／OGG 解码和口型同步扩展。更新 Rust 音频代码后需重新运行。性能对比见 [ASR 录音基准](docs/benchmarks/asr-recording.md)和 [TTS 播放基准](docs/benchmarks/tts-playback.md)。
+`tools/build_audio.py` 为当前 Python 构建录音、TTS 设备输出、WAV／OGG 解码和口型同步扩展。聊天语音输入直接使用 Rust 音频库，更新音频代码后也需重新构建聊天程序。性能对比见 [旧版录音基准](docs/benchmarks/asr-recording.md)和 [TTS 播放基准](docs/benchmarks/tts-playback.md)。
 
 `tools/build_scheduler.py`、`tools/build_process.py`、`tools/build_update.py` 分别构建提醒调度、进程管理、更新和数据包处理扩展。更新相关 Rust 代码后，请用运行桌宠的 Python 重新构建对应扩展。
 
