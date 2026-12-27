@@ -37,7 +37,7 @@ fn symbol(name: &str) -> Result<u32> {
         }
     })
 }
-pub(super) fn apply(action: Action<'_>) -> Result<()> {
+pub(super) fn apply(action: Action<'_>, expected: Option<&Layout>) -> Result<()> {
     let (c, i) = pet_screen::local_x11().map_err(screen_error)?;
     let setup = c.setup();
     let root = setup.roots[i].root;
@@ -46,7 +46,7 @@ pub(super) fn apply(action: Action<'_>) -> Result<()> {
         .map_err(|_| "无法查询 X11 光标")?
         .reply()
         .map_err(|_| "无法查询 X11 光标")?;
-    if current_layout()?
+    if current_layout(expected)?
         .bounds
         .corner(pos.root_x.into(), pos.root_y.into())
     {

@@ -65,18 +65,20 @@ fn mouse(flags: MOUSE_EVENT_FLAGS, delta: i32) -> INPUT {
     }
 }
 
-pub(super) fn apply(action: Action<'_>) -> Result<()> {
-    pet_screen::with_physical_pixels(|| apply_physical(action)).map_err(screen_error)?
+pub(super) fn apply(action: Action<'_>, expected: Option<&Layout>) -> Result<()> {
+    pet_screen::with_physical_pixels(|| apply_physical(action, expected)).map_err(screen_error)?
 }
 
-fn apply_physical(action: Action<'_>) -> Result<()> {
+fn apply_physical(action: Action<'_>, expected: Option<&Layout>) -> Result<()> {
     let mut position = POINT::default();
     // SAFETY: position lives for the duration of the call. Only the Escape
     // stop condition is checked, never the content of user keyboard input.
     unsafe {
         GetCursorPos(&mut position).map_err(|_| "无法确认当前光标位置")?;
         if GetAsyncKeyState(VK_ESCAPE.0 as i32) < 0
-            || current_layout()?.bounds.corner(position.x, position.y)
+            || current_layout(expected)?
+                .bounds
+                .corner(position.x, position.y)
         {
             return Err("已触发桌面操作紧急停止".into());
         }

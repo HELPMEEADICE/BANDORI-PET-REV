@@ -36,7 +36,7 @@ fn keycode(name: &str) -> Result<u16> {
     Ok(code)
 }
 
-pub(super) fn apply(action: Action<'_>) -> Result<()> {
+pub(super) fn apply(action: Action<'_>, expected: Option<&Layout>) -> Result<()> {
     if let Action::Clipboard(text) = action {
         return super::clipboard(text);
     }
@@ -49,7 +49,10 @@ pub(super) fn apply(action: Action<'_>) -> Result<()> {
     let pos = CGEvent::new(source.clone())
         .map_err(|_| "无法读取光标位置")?
         .location();
-    if current_layout()?.bounds.corner(pos.x as i32, pos.y as i32) {
+    if current_layout(expected)?
+        .bounds
+        .corner(pos.x as i32, pos.y as i32)
+    {
         return Err("已触发桌面操作紧急停止".into());
     }
     let post = |event: CGEvent| event.post(CGEventTapLocation::HID);
