@@ -5,6 +5,8 @@ from dataclasses import dataclass
 
 from bandori_core.data_package import import_fields, package_sections, public_profiles, save_data_package, validate_relationship_numbers
 from settings_window.constants import *
+from settings_window.setting_cards import SettingsComboBox, SettingsGroup, page_layout, setting_hint
+from qfluentwidgets import IconWidget
 from settings_window.widgets import *
 from settings_window.workers import *
 from bandori_core.proactive_care_policy import editable_care_policy
@@ -21,6 +23,18 @@ class _DataImport:
     notice: QWidget | None = None
 
 
+class _CleanupModeCombo(SettingsComboBox):
+    """Arrow keys may open the menu, but deleting expired files needs an explicit choice."""
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Up, Qt.Key.Key_Down):
+            if not event.isAutoRepeat() and not self.dropMenu:
+                self._showComboMenu()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
 class DataManagementPageMixin:
 
     def _data_management_categories(self) -> list[tuple[str, str, str]]:
@@ -28,7 +42,7 @@ class DataManagementPageMixin:
             (
                 DATA_CATEGORY_LIVE2D,
                 _tr("SettingsWindow.data_category_live2d", default="Live2D 角色/服装/动作"),
-                _tr("SettingsWindow.data_category_live2d_desc", default="当前台前展示的全部角色、服装和自定义动作。"),
+                _tr("SettingsWindow.data_category_live2d_desc", default="当前显示的角色、服装和自定义动作。"),
             ),
             (
                 DATA_CATEGORY_CLICK_PROFILES,
@@ -38,7 +52,7 @@ class DataManagementPageMixin:
             (
                 DATA_CATEGORY_LLM,
                 _tr("SettingsWindow.data_category_llm", default="LLM 配置"),
-                _tr("SettingsWindow.data_category_llm_desc", default="自定义 LLM 内容；不包含内置预设和 API 密钥。"),
+                _tr("SettingsWindow.data_category_llm_desc", default="自定义模型设置和档案，不含内置预设。仅导出已保存的 API 地址和模型 ID。"),
             ),
             (
                 DATA_CATEGORY_TTS,
@@ -78,7 +92,7 @@ class DataManagementPageMixin:
             (
                 DATA_CATEGORY_CHAT,
                 _tr("SettingsWindow.data_category_chat", default="聊天接入配置"),
-                _tr("SettingsWindow.data_category_chat_desc", default="外部聊天接入端口、上下文和 Token。"),
+                _tr("SettingsWindow.data_category_chat_desc", default="外部聊天的接入端口、上下文和回复规则，不含访问令牌。"),
             ),
             (
                 DATA_CATEGORY_MCP,
@@ -93,7 +107,7 @@ class DataManagementPageMixin:
             (
                 DATA_CATEGORY_ALL,
                 _tr("SettingsWindow.data_category_all", default="全部迁移配置"),
-                _tr("SettingsWindow.data_category_all_desc", default="导出以上全部内容，用于迁移到另一份 BandoriPet。"),
+                _tr("SettingsWindow.data_category_all_desc", default="用一个 JSON 文件迁移以下配置，不包含聊天记录和附件。"),
             ),
         ]
 
@@ -101,163 +115,126 @@ class DataManagementPageMixin:
     def _build_data_management_page(self):
         page = self._make_theme_widget(QWidget())
         page.setObjectName("dataManagementPage")
-        page.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(16)
-
-        title = TitleLabel(_tr("SettingsWindow.data_management_title", default="数据管理"), page)
-        layout.addWidget(title)
-        subtitle = _wrap_label(SubtitleLabel(_tr(
-            "SettingsWindow.data_management_subtitle",
-            default="按类别导入或导出设置配置；全部迁移配置会把可迁移内容打包到一个 JSON 文件里。",
-        ), page))
-        layout.addWidget(subtitle)
-
-        select_row = QHBoxLayout()
-        select_row.setContentsMargins(0, 0, 0, 0)
-        select_row.setSpacing(10)
-        select_row.addWidget(BodyLabel(_tr("SettingsWindow.data_management_category", default="配置类别"), page))
-        self._data_category_combo = OpaqueDropDownComboBox(page)
-        self._data_category_combo.setFixedHeight(36)
-        for key, label, _desc in self._data_management_categories():
-            self._data_category_combo.addItem(label, userData=key)
-        self._data_category_combo.currentIndexChanged.connect(self._update_data_management_hints)
-        select_row.addWidget(self._data_category_combo, 1)
-        layout.addLayout(select_row)
-
-        self._data_category_detail = _wrap_label(BodyLabel("", page))
-        layout.addWidget(self._data_category_detail)
-        self._data_section_hint = _wrap_label(BodyLabel("", page))
-        layout.addWidget(self._data_section_hint)
-        self._data_security_hint = _wrap_label(BodyLabel(_tr(
-            "SettingsWindow.data_note_llm_keys",
-            default="LLM API 密钥不会导出，也不会被导入覆盖。",
-        ), page))
-        layout.addWidget(self._data_security_hint)
-        self._data_merge_hint = _wrap_label(BodyLabel(_tr(
-            "SettingsWindow.data_note_relationship",
-            default="好感度与记忆会合并写入本地数据库。",
-        ), page))
-        layout.addWidget(self._data_merge_hint)
-        self._data_hint_labels = [
-            self._data_category_detail,
-            self._data_section_hint,
-            self._data_security_hint,
-            self._data_merge_hint,
-        ]
-
-        action_row = QHBoxLayout()
-        action_row.setContentsMargins(0, 0, 0, 0)
-        action_row.setSpacing(8)
-        self._data_export_btn = PrimaryPushButton(FluentIcon.SAVE, _tr("SettingsWindow.data_export", default="导出配置"), page)
-        self._data_export_btn.setFixedHeight(36)
-        self._data_export_btn.clicked.connect(self._on_export_data_package_clicked)
-        self._data_import_btn = PushButton(FluentIcon.SYNC, _tr("SettingsWindow.data_import", default="导入配置"), page)
-        self._data_import_btn.setFixedHeight(36)
-        self._data_import_btn.clicked.connect(self._on_import_data_package_clicked)
-        action_row.addWidget(self._data_export_btn)
-        action_row.addWidget(self._data_import_btn)
-        action_row.addStretch()
-        layout.addLayout(action_row)
-
-        chat_title = SubtitleLabel(_tr("SettingsWindow.chat_data_title"), page)
-        layout.addWidget(chat_title)
-        layout.addWidget(_wrap_label(BodyLabel(_tr("SettingsWindow.chat_data_hint"), page)))
-
-        chat_action_row = QHBoxLayout()
-        chat_action_row.setContentsMargins(0, 0, 0, 0)
-        chat_action_row.setSpacing(8)
-        self._chat_export_btn = PushButton(FluentIcon.SAVE, _tr("SettingsWindow.chat_data_export"), page)
-        self._chat_export_btn.setFixedHeight(36)
-        self._chat_export_btn.clicked.connect(self._on_export_chat_database_clicked)
-        self._chat_import_btn = PushButton(FluentIcon.SYNC, _tr("SettingsWindow.chat_data_import"), page)
-        self._chat_import_btn.setFixedHeight(36)
-        self._chat_import_btn.clicked.connect(self._on_import_chat_database_clicked)
-        chat_action_row.addWidget(self._chat_export_btn)
-        chat_action_row.addWidget(self._chat_import_btn)
-        chat_action_row.addStretch()
-        layout.addLayout(chat_action_row)
-
-        attachment_title = SubtitleLabel(
-            _tr("SettingsWindow.attachment_files_title", default="聊天文件管理"),
-            page,
+        layout = page_layout(
+            page, _tr("SettingsWindow.data_management_title"), _tr("SettingsWindow.data_management_subtitle"),
+            accent="#0ea5e9", name="DataManagement",
         )
-        layout.addWidget(attachment_title)
-        attachment_hint = _wrap_label(BodyLabel(_tr(
-            "SettingsWindow.attachment_files_hint",
-            default="管理聊天中上传的图片和文件。清理后，历史消息中的对应附件将无法再次查看。",
-        ), page))
-        layout.addWidget(attachment_hint)
-
-        attachment_stats_row = QHBoxLayout()
-        attachment_stats_row.setContentsMargins(0, 0, 0, 0)
-        attachment_stats_row.setSpacing(8)
-        self._attachment_files_stats = BodyLabel("", page)
-        attachment_stats_row.addWidget(self._attachment_files_stats, 1)
-        self._attachment_files_refresh_btn = PushButton(
-            FluentIcon.SYNC,
-            _tr("SettingsWindow.attachment_files_refresh", default="刷新"),
-            page,
-        )
-        self._attachment_files_refresh_btn.setFixedHeight(36)
-        self._attachment_files_refresh_btn.clicked.connect(self._refresh_attachment_file_stats)
-        attachment_stats_row.addWidget(self._attachment_files_refresh_btn)
-        self._attachment_files_clear_btn = PushButton(
-            FluentIcon.DELETE,
-            _tr("SettingsWindow.attachment_files_clear", default="清除全部文件"),
-            page,
-        )
-        self._attachment_files_clear_btn.setFixedHeight(36)
-        self._attachment_files_clear_btn.clicked.connect(self._clear_chat_attachment_files)
-        attachment_stats_row.addWidget(self._attachment_files_clear_btn)
-        layout.addLayout(attachment_stats_row)
-
-        attachment_retention_row = QHBoxLayout()
-        attachment_retention_row.setContentsMargins(0, 0, 0, 0)
-        attachment_retention_row.setSpacing(8)
-        attachment_retention_row.addWidget(BodyLabel(
-            _tr("SettingsWindow.attachment_files_cleanup_mode", default="文件清理方式"),
-            page,
-        ))
-        self._attachment_cleanup_mode = OpaqueDropDownComboBox(page)
-        self._attachment_cleanup_mode.addItem(
-            _tr("SettingsWindow.attachment_files_cleanup_manual", default="仅手动清理"),
-            userData="manual",
-        )
-        self._attachment_cleanup_mode.addItem(
-            _tr("SettingsWindow.attachment_files_cleanup_auto", default="自动清理"),
-            userData="auto",
-        )
-        self._attachment_cleanup_mode.setMinimumWidth(140)
-        attachment_retention_row.addWidget(self._attachment_cleanup_mode)
-        self._attachment_retention_days = SpinBox(page)
-        self._attachment_retention_days.setRange(1, 3650)
-        self._attachment_retention_days.setFixedWidth(120)
-        attachment_retention_row.addWidget(self._attachment_retention_days)
-        attachment_retention_row.addWidget(BodyLabel(
-            _tr("SettingsWindow.attachment_files_days", default="天"),
-            page,
-        ))
-        attachment_retention_row.addStretch()
-        layout.addLayout(attachment_retention_row)
-
-        self._attachment_cleanup_mode.currentIndexChanged.connect(
-            self._on_attachment_retention_changed
-        )
-        self._attachment_retention_days.editingFinished.connect(
-            self._on_attachment_retention_changed
-        )
-        self._load_attachment_file_settings()
-        self._refresh_attachment_file_stats()
-
+        self._build_data_transfer(layout)
+        self._build_chat_backup(layout)
+        self._build_attachment_management(layout)
+        # A top-aligned layout can squeeze the migration list to its unwrapped
+        # size hint. Use a final spacer so rows get their full height for width.
+        layout.setAlignment(Qt.AlignmentFlag(0))
         layout.addStretch()
-
-        self._update_data_management_hints()
-        self._style_data_management_page(page)
-        self._connect_theme_changed(lambda: self._style_data_management_page(page))
         return page
 
+    @staticmethod
+    def _data_action_pair(group, export_label, import_label, on_export, on_import, *, primary=False):
+        actions = QHBoxLayout()
+        actions.setSpacing(8)
+        export_type = PrimaryPushButton if primary else PushButton
+        export_button = export_type(FluentIcon.SAVE, export_label, group.body)
+        import_button = PushButton(FluentIcon.FOLDER, import_label, group.body)
+        for button, callback in ((export_button, on_export), (import_button, on_import)):
+            button.setFixedHeight(36)
+            button.clicked.connect(callback)
+            actions.addWidget(button, 1)
+        group.body_layout.addLayout(actions)
+        return export_button, import_button
+
+    def _build_data_transfer(self, layout):
+        group = SettingsGroup(layout, _tr("SettingsWindow.data_package_title"), FluentIcon.DOCUMENT)
+        combo = self._data_category_combo = SettingsComboBox(group.body)
+        combo.setFixedHeight(36)
+        combo.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        categories = self._data_management_categories()
+        for key, label, _desc in categories:
+            combo.addItem(label, userData=key)
+        self._data_category_detail = group.add_field(
+            _tr("SettingsWindow.data_management_category"), combo, categories[0][2],
+        )
+        self._data_section_hint = setting_hint("", group.body)
+        self._data_security_hint = setting_hint(_tr("SettingsWindow.data_note_llm_keys"), group.body)
+        self._data_merge_hint = setting_hint(_tr("SettingsWindow.data_note_relationship"), group.body)
+        self._data_hint_labels = [
+            self._data_category_detail, self._data_section_hint, self._data_security_hint, self._data_merge_hint,
+        ]
+        for hint in self._data_hint_labels[1:]:
+            group.body_layout.addWidget(hint)
+        self._data_export_btn, self._data_import_btn = self._data_action_pair(
+            group, _tr("SettingsWindow.data_export"), _tr("SettingsWindow.data_import"),
+            self._on_export_data_package_clicked, self._on_import_data_package_clicked, primary=True,
+        )
+        combo.currentIndexChanged.connect(self._update_data_management_hints)
+        self._update_data_management_hints()
+
+    def _build_chat_backup(self, layout):
+        group = SettingsGroup(
+            layout, _tr("SettingsWindow.chat_data_title"), FluentIcon.CHAT,
+            summary=_tr("SettingsWindow.chat_data_hint"),
+        )
+        notice = QHBoxLayout()
+        notice.setSpacing(8)
+        icon = IconWidget(FluentIcon.INFO, group.body)
+        icon.setFixedSize(16, 16)
+        notice.addWidget(icon, 0, Qt.AlignmentFlag.AlignTop)
+        warning = setting_hint(_tr("SettingsWindow.chat_data_replace_hint"), group.body)
+        warning.setTextColor("#8a4d00", "#f5c572")
+        notice.addWidget(warning, 1)
+        group.body_layout.addLayout(notice)
+        self._chat_export_btn, self._chat_import_btn = self._data_action_pair(
+            group, _tr("SettingsWindow.chat_data_export"), _tr("SettingsWindow.chat_data_import"),
+            self._on_export_chat_database_clicked, self._on_import_chat_database_clicked,
+        )
+        self._chat_import_btn.setAccessibleDescription(warning.text())
+
+    def _build_attachment_management(self, layout):
+        group = SettingsGroup(layout, _tr("SettingsWindow.attachment_files_title"), FluentIcon.FOLDER)
+        stats_row = QHBoxLayout()
+        stats_row.setSpacing(12)
+        self._attachment_files_stats = BodyLabel(group.body)
+        self._attachment_files_stats.setWordWrap(True)
+        stats_row.addWidget(self._attachment_files_stats, 1)
+        refresh = self._attachment_files_refresh_btn = PushButton(
+            FluentIcon.SYNC, _tr("SettingsWindow.attachment_files_refresh"), group.body,
+        )
+        refresh.setFixedHeight(36)
+        refresh.clicked.connect(self._refresh_attachment_file_stats)
+        stats_row.addWidget(refresh)
+        group.body_layout.addLayout(stats_row)
+
+        mode = self._attachment_cleanup_mode = _CleanupModeCombo(group.body)
+        mode.addItem(_tr("SettingsWindow.attachment_files_cleanup_manual"), userData="manual")
+        mode.addItem(_tr("SettingsWindow.attachment_files_cleanup_auto"), userData="auto")
+        mode.setFixedHeight(36)
+        group.add_row(
+            _tr("SettingsWindow.attachment_files_cleanup_mode"), mode,
+            _tr("SettingsWindow.attachment_files_cleanup_hint"),
+        )
+        days = self._attachment_retention_days = SpinBox(group.body)
+        days.setRange(1, 3650)
+        days.setFixedSize(156, 36)
+        days.setValue(30)
+        days.setEnabled(False)
+        group.add_row(_tr("SettingsWindow.attachment_files_retention"), days)
+        mode.currentIndexChanged.connect(self._on_attachment_retention_changed)
+        days.editingFinished.connect(self._on_attachment_retention_changed)
+
+        group.divider()
+        clear_row = QHBoxLayout()
+        clear_row.setSpacing(12)
+        warning = setting_hint(_tr("SettingsWindow.attachment_files_hint"), group.body)
+        clear_row.addWidget(warning, 1)
+        clear = self._attachment_files_clear_btn = PushButton(
+            FluentIcon.DELETE, _tr("SettingsWindow.attachment_files_clear"), group.body,
+        )
+        clear.setFixedHeight(36)
+        clear.setAccessibleDescription(warning.text())
+        clear.clicked.connect(self._clear_chat_attachment_files)
+        clear_row.addWidget(clear)
+        group.body_layout.addLayout(clear_row)
+        self._load_attachment_file_settings()
+        self._refresh_attachment_file_stats()
 
     @staticmethod
     def _format_attachment_file_size(size: int) -> str:
@@ -298,10 +275,7 @@ class DataManagementPageMixin:
     def _on_attachment_retention_changed(self, *_args):
         if not self._cfg or not hasattr(self, "_attachment_cleanup_mode"):
             return
-        from bandori_chat.chat_attachment_manager import (
-            clamp_attachment_retention_days,
-            cleanup_chat_attachments,
-        )
+        from bandori_chat.chat_attachment_manager import clamp_attachment_retention_days
 
         mode = self._attachment_cleanup_mode.itemData(
             self._attachment_cleanup_mode.currentIndex()
@@ -309,11 +283,18 @@ class DataManagementPageMixin:
         days = clamp_attachment_retention_days(self._attachment_retention_days.value())
         enabled = mode == "auto"
         self._attachment_retention_days.setEnabled(enabled)
+        previous_mode = self._cfg.get("chat_attachment_auto_cleanup_enabled", False)
+        previous_days = self._cfg.get("chat_attachment_retention_days", 30)
         self._cfg.set("chat_attachment_auto_cleanup_enabled", enabled)
         self._cfg.set("chat_attachment_retention_days", days)
         try:
             _require_config_saved(self._cfg)
         except Exception as exc:
+            # A later Apply must not silently enable a cleanup that failed to save.
+            self._cfg.set("chat_attachment_auto_cleanup_enabled", previous_mode)
+            self._cfg.set("chat_attachment_retention_days", previous_days)
+            if hasattr(self, "_attachment_files_stats"):
+                self._load_attachment_file_settings()
             InfoBar.error(
                 _tr("SettingsWindow.attachment_settings_save_failed_title", default="保存失败"),
                 str(exc),
@@ -327,8 +308,7 @@ class DataManagementPageMixin:
             "chat_attachment_retention_days": days,
         })
         if enabled:
-            cleanup_chat_attachments(days)
-            self._refresh_attachment_file_stats()
+            self._clean_attachment_files(days)
         return True
 
 
@@ -358,12 +338,14 @@ class DataManagementPageMixin:
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
-        if reply != QMessageBox.StandardButton.Yes:
-            return
+        if reply == QMessageBox.StandardButton.Yes:
+            self._clean_attachment_files()
+
+    def _clean_attachment_files(self, days=None):
         try:
             from bandori_chat.chat_attachment_manager import cleanup_chat_attachments
 
-            result = cleanup_chat_attachments()
+            result = cleanup_chat_attachments() if days is None else cleanup_chat_attachments(days)
         except Exception as exc:
             InfoBar.error(
                 _tr("SettingsWindow.attachment_files_clear_failed_title", default="清理失败"),
@@ -374,19 +356,26 @@ class DataManagementPageMixin:
             )
             return
         self._refresh_attachment_file_stats()
-        InfoBar.success(
-            _tr("SettingsWindow.attachment_files_clear_success_title", default="清理完成"),
-            _tr(
-                "SettingsWindow.attachment_files_clear_success_content",
-                default="已删除 {count} 个文件，释放 {size}。",
-                count=result["deleted_files"],
-                size=self._format_attachment_file_size(result["deleted_bytes"]),
-            ),
-            duration=3000,
-            position=InfoBarPosition.TOP,
-            parent=self,
-        )
-
+        size = self._format_attachment_file_size(result["deleted_bytes"])
+        if result.get("failed_files"):
+            InfoBar.warning(
+                _tr("SettingsWindow.attachment_files_clear_failed_title"),
+                _tr(
+                    "SettingsWindow.attachment_files_partial", count=result["deleted_files"],
+                    size=size, failed=result["failed_files"],
+                ),
+                duration=4500,
+                position=InfoBarPosition.TOP,
+                parent=self,
+            )
+        elif days is None:
+            InfoBar.success(
+                _tr("SettingsWindow.attachment_files_clear_success_title"),
+                _tr("SettingsWindow.attachment_files_clear_success_content", count=result["deleted_files"], size=size),
+                duration=3000,
+                position=InfoBarPosition.TOP,
+                parent=self,
+            )
 
     def _on_export_data_package_clicked(self):
         self._run_data_management_action(
@@ -460,26 +449,6 @@ class DataManagementPageMixin:
             return QFileDialog.getOpenFileName(self, caption, directory, file_filter)
 
 
-    def _style_data_management_page(self, page: QWidget):
-        dark = isDarkTheme()
-        page_bg = _BG_DARK if dark else _BG_LIGHT
-        muted = "#a0a7b7" if dark else "#6b7280"
-        page.setStyleSheet(f"""
-            QWidget#dataManagementPage {{
-                background: {page_bg};
-            }}
-            BodyLabel[dataManagementHint="true"] {{
-                color: {muted};
-                font-size: 13px;
-            }}
-        """)
-        for label in getattr(self, "_data_hint_labels", []):
-            label.setProperty("dataManagementHint", True)
-            label.style().unpolish(label)
-            label.style().polish(label)
-        self._refresh_theme_widget_styles(page)
-
-
     def _selected_data_category(self) -> str:
         if not hasattr(self, "_data_category_combo"):
             return DATA_CATEGORY_ALL
@@ -504,13 +473,17 @@ class DataManagementPageMixin:
                 self._data_category_detail.setText(desc)
                 break
         sections = self._data_sections_for_category(category)
-        section_names = " / ".join(self._data_category_label(section) for section in sections)
-        self._data_section_hint.setText(_tr(
-            "SettingsWindow.data_sections_hint",
-            default="将处理：{sections}。屏幕感知和模型接收方只导出已保存值。",
-            sections=section_names,
-        ))
-
+        self._data_section_hint.setVisible(category == DATA_CATEGORY_ALL)
+        self._data_security_hint.setVisible(DATA_CATEGORY_LLM in sections)
+        self._data_merge_hint.setVisible(DATA_CATEGORY_RELATIONSHIP in sections)
+        if category == DATA_CATEGORY_ALL:
+            self._data_section_hint.setText(_tr(
+                "SettingsWindow.data_sections_hint",
+                sections=" / ".join(self._data_category_label(section) for section in sections),
+            ))
+        self._data_category_combo.setAccessibleDescription(
+            " ".join(hint.text() for hint in self._data_hint_labels if not hint.isHidden())
+        )
 
     def _data_sections_for_category(self, category: str) -> list[str]:
         if category == DATA_CATEGORY_ALL:
@@ -912,6 +885,8 @@ class DataManagementPageMixin:
         sections = job.sections
         if sections & {DATA_CATEGORY_MISC, DATA_CATEGORY_LIVE2D, DATA_CATEGORY_CLICK_PROFILES}:
             self._refresh_imported_display()
+        if DATA_CATEGORY_MISC in sections:
+            self._load_attachment_file_settings()
         if sections & {DATA_CATEGORY_LLM, DATA_CATEGORY_POV} and self._llm_config_widgets_ready():
             self._load_llm_config()
         if DATA_CATEGORY_ASR in sections and self._asr_config_widgets_ready():
