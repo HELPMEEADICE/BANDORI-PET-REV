@@ -1,9 +1,19 @@
+import re
 from pathlib import Path
-from bandori_models.collections_data import REVUE_PACKS, catalog as read_catalog, model_key, model_package_path
 
-from settings_window.constants import *
-from settings_window.workers import ModelPackageDownloadWorker
+from PySide6.QtCore import Qt, QThread, QTimer
+from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
+
+from bandori_models.collections_data import REVUE_PACKS, catalog as read_catalog, model_key, model_package_path
 from bandori_models.model_manager import BAND_JSON, OUTFIT_JSON, has_valid_model_directory, model_lookup_dirs
+from settings_window.constants import (
+    MODELS_DIR, FluentIcon, InfoBar, InfoBarPosition, LineEdit, ModelManager,
+    ProgressBar, PushButton, StrongBodyLabel, _tr, isDarkTheme,
+)
+from settings_window.setting_cards import SettingsComboBox, SettingsGroup, page_layout, setting_hint
+from settings_window.workers import ModelPackageDownloadWorker
+from qfluentwidgets import ToolButton
 
 
 def discover_download_model_sources(
@@ -111,68 +121,92 @@ def _format_file_size(size: int) -> str:
     return f'{int(size)} B'
 
 
+def _wrap_download_text(text: str) -> str:
+    # QLabel otherwise treats a long model key or server URL as a minimum width.
+    return re.sub(r'\S{15}(?=\S)', lambda part: part[0] + '\u200b', text)
+
+
+class _DownloadsPage(QWidget):
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        # Keep the search field readable with long translations or large text.
+        direction = QHBoxLayout.Direction
+        self.toolbar.setDirection(direction.TopToBottom if self.width() < 490 else direction.LeftToRight)
+
+
 class DownloadManagementPageMixin:
 
     def _build_download_management_page(self):
-        page = self._make_theme_widget(QWidget())
+        page = self._make_theme_widget(_DownloadsPage())
         page.setObjectName('downloadManagementPage')
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(16)
-
-        layout.addWidget(TitleLabel(
-            _tr('SettingsWindow.download_management_title', default='下载管理'),
-            page,
-        ))
-        layout.addWidget(_wrap_label(SubtitleLabel(
-            _tr(
-                'SettingsWindow.download_management_subtitle',
-                default='按乐队查看本地模型和可下载的模型记录。ZST 模型包可在此重新下载更新。',
-            ),
-            page,
-        )))
-
-        toolbar = QHBoxLayout()
-        toolbar.setContentsMargins(0, 0, 0, 0)
+        refresh = self._download_manager_refresh_btn = PushButton(
+            FluentIcon.SYNC, _tr('SettingsWindow.download_management_refresh'), page,
+        )
+        refresh.setFixedHeight(36)
+        refresh.clicked.connect(lambda: self._refresh_download_management_page(force=True))
+        layout = page_layout(
+            page, _tr('SettingsWindow.download_management_title'), _tr('SettingsWindow.download_management_subtitle'),
+            name='DownloadManagement', accent='#ec4899', header_action=refresh,
+        )
+        page.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        library = self._download_manager_library = SettingsGroup(
+            layout, _tr('SettingsWindow.download_management_library'), FluentIcon.LIBRARY,
+            summary=_tr('SettingsWindow.download_management_scanning'),
+        )
+        self._download_manager_summary = library.summary
+        toolbar = page.toolbar = QHBoxLayout()
         toolbar.setSpacing(8)
-        self._download_manager_summary = BodyLabel('', page)
-        self._download_manager_summary.setWordWrap(True)
-        toolbar.addWidget(self._download_manager_summary, 1)
-        self._download_manager_refresh_btn = PushButton(
-            FluentIcon.SYNC,
-            _tr('SettingsWindow.download_management_refresh', default='刷新'),
-            page,
-        )
-        self._download_manager_refresh_btn.setFixedHeight(36)
-        self._download_manager_refresh_btn.clicked.connect(
-            lambda _checked=False: self._refresh_download_management_page(force=True)
-        )
-        toolbar.addWidget(self._download_manager_refresh_btn)
-        open_folder_btn = PushButton(
-            FluentIcon.FOLDER,
-            _tr('SettingsWindow.download_management_open_folder', default='打开 models 文件夹'),
-            page,
-        )
-        open_folder_btn.setFixedHeight(36)
-        open_folder_btn.clicked.connect(self._open_models_dir)
-        toolbar.addWidget(open_folder_btn)
-        layout.addLayout(toolbar)
+        search = self._download_manager_search = LineEdit(library.body)
+        search.setPlaceholderText(_tr('SettingsWindow.download_management_search'))
+        search.setAccessibleName(search.placeholderText())
+        search.setToolTip(search.placeholderText() + '  (Ctrl+F)')
+        search.setCustomFocusedBorderColor('#54595f', '#c2c6cb')
+        search.setClearButtonEnabled(True)
+        search.setFixedHeight(36)
+        search.setMinimumWidth(80)
+        shortcut = QShortcut(QKeySequence.StandardKey.Find, page)
+        shortcut.activated.connect(search.setFocus)
+        shortcut.activated.connect(search.selectAll)
+        toolbar.addWidget(search, 1)
+        status = self._download_manager_filter = SettingsComboBox(library.body)
+        status.setAccessibleName(_tr('SettingsWindow.download_management_filter'))
+        for key in ('all', 'local', 'missing', 'active', 'failed'):
+            status.addItem(_tr(f'SettingsWindow.download_management_filter_{key}'), userData=key)
+        text_width = max(status.fontMetrics().horizontalAdvance(status.itemText(i)) for i in range(status.count()))
+        status.setMinimumWidth(text_width + 56)
+        status.setFixedHeight(36)
+        filters = QHBoxLayout()
+        filters.setSpacing(8)
+        filters.addWidget(status, 1)
+        folder = ToolButton(FluentIcon.FOLDER, library.body)
+        folder.setFixedSize(36, 36)
+        folder.setToolTip(_tr('SettingsWindow.download_management_open_folder'))
+        folder.setAccessibleName(folder.toolTip())
+        folder.clicked.connect(self._open_models_dir)
+        filters.addWidget(folder)
+        toolbar.addLayout(filters)
+        library.body_layout.addLayout(toolbar)
+        self._download_manager_empty = setting_hint('', library.body)
+        self._download_manager_empty.hide()
+        library.body_layout.addWidget(self._download_manager_empty)
+        search.textChanged.connect(self._filter_download_manager)
+        status.currentIndexChanged.connect(self._filter_download_manager)
 
         self._download_manager_list = QWidget(page)
         self._download_manager_list_layout = QVBoxLayout(self._download_manager_list)
         self._download_manager_list_layout.setContentsMargins(0, 0, 0, 0)
         self._download_manager_list_layout.setSpacing(12)
         layout.addWidget(self._download_manager_list)
-        layout.addStretch()
 
         self._download_manager_action_buttons = {}
         self._download_manager_rows = {}
+        self._download_manager_groups = {}
+        self._download_manager_before_search = {}
+        self._download_sections = {}
+        self._download_manager_entries_snapshot = []
         self._download_manager_loaded = False
         self._download_manager_render_generation = 0
         self._download_manager_render_queue = []
-        self._download_manager_summary.setText(
-            f"{_tr('SettingsWindow.download_management_refresh', default='刷新')}…"
-        )
         self._connect_theme_changed(self._restyle_download_manager_badges)
         return page
 
@@ -273,10 +307,10 @@ class DownloadManagementPageMixin:
             return
 
         self._download_manager_refresh_btn.setEnabled(False)
-        if not getattr(self, '_download_manager_loaded', False):
-            self._download_manager_summary.setText(
-                f"{_tr('SettingsWindow.download_management_refresh', default='刷新')}…"
-            )
+        self._download_manager_library.setSummary(_tr('SettingsWindow.download_management_scanning'))
+        # Keep a rescan from replacing a card while its download is still active.
+        for button in self._download_manager_action_buttons.values():
+            button.setEnabled(False)
         worker = DownloadManagerScanWorker(parent=self)
         self._download_manager_scan_worker = worker
         worker.finished.connect(
@@ -291,40 +325,107 @@ class DownloadManagementPageMixin:
         self._download_manager_scan_worker = None
         sources = worker.sources
         if sources is None:
-            if not getattr(self, '_download_manager_workers', {}):
-                self._download_manager_refresh_btn.setEnabled(True)
+            self._download_manager_refresh_btn.setEnabled(True)
+            for button in self._download_manager_action_buttons.values():
+                button.setEnabled(True)
+            self._download_manager_library.setSummary(_tr('SettingsWindow.download_management_scan_error'))
             return
         self._download_manager_loaded = True
         self._populate_download_management_page(
             self._download_manager_entries(sources)
         )
 
+    def _download_manager_counts(self, entries):
+        counts = [_tr(
+            'SettingsWindow.download_management_summary',
+            downloaded=sum(bool(entry['archives'] or entry['folders']) for entry in entries),
+            total=len(entries),
+        )]
+        active = sum(entry['character'] in self._download_manager_workers for entry in entries)
+        failed = sum(entry.get('failed', False) for entry in entries)
+        if active:
+            counts.append(_tr('SettingsWindow.download_management_filter_active') + f' {active}')
+        if failed:
+            counts.append(_tr('SettingsWindow.download_management_filter_failed') + f' {failed}')
+        return '  ·  '.join(counts)
+
     def _update_download_manager_summary(self):
         entries = self._download_manager_entries_snapshot
-        downloaded = sum(bool(entry['archives'] or entry['folders']) for entry in entries)
-        self._download_manager_summary.setText(_tr(
-            'SettingsWindow.download_management_summary',
-            default='已下载 {downloaded}/{total} 个模型记录',
-            downloaded=downloaded,
-            total=len(entries),
-        ))
+        size = sum(e.get('archive_size', 0) + e.get('folder_size', 0) for e in entries)
+        summary = self._download_manager_counts(entries)
+        if size:
+            summary += '  ·  ' + _format_file_size(size)
+        self._download_manager_library.setSummary(summary)
+        for group, members in self._download_manager_groups.values():
+            group.setSummary(self._download_manager_counts(members))
+        self._filter_download_manager()
+
+    def _filter_download_manager(self, changed=None):
+        query = self._download_manager_search.text().casefold().strip()
+        status = self._download_manager_filter.currentData()
+        show_matches = bool(query or status in ('active', 'failed'))
+        for group, members in self._download_manager_groups.values():
+            any_visible = False
+            for entry in members:
+                key = entry['character']
+                row = self._download_manager_rows.get(key)
+                if not row:
+                    continue
+                local = bool(entry['archives'] or entry['folders'])
+                matches = {
+                    'all': True, 'local': local, 'missing': not local,
+                    'active': key in self._download_manager_workers, 'failed': entry.get('failed', False),
+                }
+                visible = matches[status] and query in row['search_text']
+                row['card'].setVisible(visible)
+                if row['divider'] is not None:
+                    row['divider'].setVisible(visible and any_visible)
+                any_visible |= visible
+            was_hidden = group.isHidden()
+            group.setVisible(any_visible)
+            # Restore manual disclosure choices when the search is cleared.
+            if show_matches and group not in self._download_manager_before_search:
+                self._download_manager_before_search[group] = group.toggle.isChecked()
+            if show_matches and any_visible and (changed is not None or was_hidden) and not group.toggle.isChecked():
+                group.setExpanded(True)
+            elif not show_matches and group in self._download_manager_before_search:
+                expanded = self._download_manager_before_search.pop(group)
+                if expanded != group.toggle.isChecked():
+                    group.setExpanded(expanded)
+        for section in self._download_sections.values():
+            section.setVisible(any(
+                not group.isHidden() and group.parentWidget() is section
+                for group, _ in self._download_manager_groups.values()
+            ))
+        if self._download_manager_loaded and not self._download_manager_render_queue:
+            message = 'empty' if not self._download_manager_entries_snapshot else 'no_results'
+            self._download_manager_empty.setText(_tr('SettingsWindow.download_management_' + message))
+            self._download_manager_empty.setVisible(not any(
+                not group.isHidden() for group, _ in self._download_manager_groups.values()
+            ))
 
     def _populate_download_management_page(self, entries: list[dict]):
         self._download_manager_render_generation += 1
         generation = self._download_manager_render_generation
+        expanded = {
+            key: self._download_manager_before_search.get(group, group.toggle.isChecked())
+            for key, (group, _) in self._download_manager_groups.items()
+        }
         while self._download_manager_list_layout.count():
-            item = self._download_manager_list_layout.takeAt(0)
-            widget = item.widget()
+            widget = self._download_manager_list_layout.takeAt(0).widget()
             if widget is not None:
+                widget.hide()
                 widget.deleteLater()
         self._download_manager_action_buttons = {}
         self._download_manager_rows = {}
-
+        self._download_manager_groups = {}
+        self._download_manager_before_search = {}
         self._download_manager_entries_snapshot = entries
-        self._update_download_manager_summary()
-        render_queue = []
+        self._download_manager_empty.hide()
         self._download_sections = {}
-        for section, band_name, band_entries in self._group_download_manager_entries(entries):
+        icons = {'bandori': FluentIcon.MUSIC, 'revue': FluentIcon.EDUCATION, 'custom': FluentIcon.FOLDER}
+        queue = self._download_manager_render_queue = []
+        for section, band_name, members in self._group_download_manager_entries(entries):
             if section not in self._download_sections:
                 container = QWidget(self._download_manager_list)
                 layout = QVBoxLayout(container)
@@ -332,37 +433,35 @@ class DownloadManagementPageMixin:
                 layout.setSpacing(12)
                 self._download_sections[section] = container
                 self._download_manager_list_layout.addWidget(container)
-            container = self._download_sections[section]
-            render_queue.append((container, 'band', band_name))
-            for entry in band_entries:
-                render_queue.append((container, 'entry', entry))
-        self._download_manager_render_queue = render_queue
-        QTimer.singleShot(
-            0,
-            lambda generation=generation: self._render_download_manager_batch(generation),
-        )
+            key = (section, band_name)
+            group = SettingsGroup(
+                self._download_sections[section].layout(), band_name, icons[section],
+                collapsible=True, expanded=expanded.get(key, not queue and not expanded),
+            )
+            self._download_manager_groups[key] = (group, members)
+            queue.extend((group, entry) for entry in members)
+        self._update_download_manager_summary()
+        QTimer.singleShot(0, self._download_manager_list, lambda: self._render_download_manager_batch(generation))
 
     def _render_download_manager_batch(self, generation: int):
-        if generation != getattr(self, '_download_manager_render_generation', 0):
+        if generation != self._download_manager_render_generation:
             return
         queue = self._download_manager_render_queue
         batch = queue[:6]
         del queue[:6]
-        for container, kind, value in batch:
-            if kind == 'band':
-                container.layout().addWidget(SubtitleLabel(value, container))
-            else:
-                container.layout().addWidget(self._create_download_manager_card(value, container))
+        for group, entry in batch:
+            divider = group.divider() if group.body_layout.count() else None
+            card = self._create_download_manager_card(entry, group.body)
+            group.body_layout.addWidget(card)
+            row = self._download_manager_rows[entry['character']]
+            row['divider'] = divider
+            row['search_text'] = ' '.join((
+                group.accessibleName(), entry['display'], entry['character'], REVUE_PACKS.get(entry['character'], ''),
+            )).casefold()
+        self._filter_download_manager()
         if queue:
-            QTimer.singleShot(
-                0,
-                lambda generation=generation: self._render_download_manager_batch(generation),
-            )
-            return
-        if (
-            getattr(self, '_download_manager_scan_worker', None) is None
-            and not getattr(self, '_download_manager_workers', {})
-        ):
+            QTimer.singleShot(0, self._download_manager_list, lambda: self._render_download_manager_batch(generation))
+        elif self._download_manager_scan_worker is None and not self._download_manager_workers:
             self._download_manager_refresh_btn.setEnabled(True)
 
     def _restyle_download_manager_badges(self):
@@ -370,43 +469,44 @@ class DownloadManagementPageMixin:
             self._style_download_manager_badge(row['badge'], row['entry'])
 
     def _create_download_manager_card(self, entry: dict, parent: QWidget) -> QWidget:
-        card = CardWidget(parent)
+        card = QWidget(parent)
         card.setObjectName('downloadManagerCard')
         layout = QVBoxLayout(card)
-        layout.setContentsMargins(16, 12, 16, 12)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(6)
 
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(12)
+        row.setSpacing(10)
 
         text_column = QVBoxLayout()
         text_column.setContentsMargins(0, 0, 0, 0)
         text_column.setSpacing(4)
-        text_column.addWidget(StrongBodyLabel(entry['display'], card))
-        detail = BodyLabel(self._download_manager_entry_detail(entry), card)
+        title = StrongBodyLabel(card)
+        title.setTextFormat(Qt.TextFormat.PlainText)
+        title.setText(_wrap_download_text(entry['display']))
+        title.setAccessibleName(entry['display'])
+        title.setWordWrap(True)
+        text_column.addWidget(title)
+        detail = setting_hint(self._download_manager_entry_detail(entry), card)
         detail.setObjectName('downloadManagerDetail')
-        detail.setWordWrap(True)
-        detail.setToolTip('\n'.join(
-            str(path) for path in [*entry['archives'], *entry['folders']]
-        ))
+        detail.setToolTip(self._download_manager_paths(entry))
         text_column.addWidget(detail)
         row.addLayout(text_column, 1)
 
-        badge = BodyLabel(self._download_manager_source_label(entry), card)
+        badge = QLabel(card)
         badge.setObjectName('downloadManagerBadge')
         badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        badge.setFixedHeight(26)
-        badge.setMinimumWidth(72)
+        badge.setMinimumHeight(24)
+        badge.setWordWrap(True)
         self._style_download_manager_badge(badge, entry)
-        row.addWidget(badge)
+        row.addWidget(badge, 0, Qt.AlignmentFlag.AlignVCenter)
 
         action = self._download_manager_action(entry)
         button = None
         if action:
             is_update = action == 'update'
-            button_type = PushButton if is_update else PrimaryPushButton
-            button = button_type(
+            button = PushButton(
                 FluentIcon.SYNC if is_update else FluentIcon.DOWNLOAD,
                 _tr(
                     'SettingsWindow.download_management_update' if is_update else 'SettingsWindow.download_management_download',
@@ -415,6 +515,7 @@ class DownloadManagementPageMixin:
                 card,
             )
             button.setFixedHeight(34)
+            button.setAccessibleName(f"{button.text()} · {entry['display']}")
             button.clicked.connect(
                 lambda checked=False, item=entry:
                 self._start_download_manager_package(item['character'], bool(item['archives']))
@@ -424,13 +525,16 @@ class DownloadManagementPageMixin:
         layout.addLayout(row)
 
         progress = ProgressBar(card)
+        progress.setAccessibleName(entry['display'])
         progress.hide()
         layout.addWidget(progress)
-        progress_label = BodyLabel('', card)
+        progress_label = setting_hint('', card)
+        progress_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         progress_label.hide()
         layout.addWidget(progress_label)
         self._download_manager_rows[entry['character']] = {
             'entry': entry,
+            'card': card,
             'detail': detail,
             'badge': badge,
             'button': button,
@@ -438,6 +542,10 @@ class DownloadManagementPageMixin:
             'progress_label': progress_label,
         }
         return card
+
+    @staticmethod
+    def _download_manager_paths(entry):
+        return '\n'.join(str(path) for path in [*entry['archives'], *entry['folders']])
 
     def _download_manager_entry_detail(self, entry: dict) -> str:
         descriptions = []
@@ -453,13 +561,8 @@ class DownloadManagementPageMixin:
                 default='文件夹 {size}',
                 size=_format_file_size(entry.get('folder_size', 0)),
             ))
-        if not descriptions:
-            descriptions.append(_tr(
-                'SettingsWindow.download_management_record_detail',
-                default='尚未下载，已有模型记录',
-            ))
         name = REVUE_PACKS.get(entry['character'], entry['character'])
-        return f"{name} · {' · '.join(descriptions)}"
+        return '  ·  '.join([_wrap_download_text(name), *descriptions])
 
     def _download_manager_action(self, entry: dict) -> str:
         if entry['archives']:
@@ -478,25 +581,35 @@ class DownloadManagementPageMixin:
             return _tr('SettingsWindow.download_management_source_folder', default='文件夹')
         return _tr('SettingsWindow.download_management_source_record', default='未下载')
 
-    @staticmethod
-    def _style_download_manager_badge(badge: QLabel, entry: dict):
+    def _style_download_manager_badge(self, badge: QLabel, entry: dict):
         dark = isDarkTheme()
-        if entry['archives']:
-            background = '#3a2d41' if dark else '#f6e7ef'
-            foreground = '#f59ac0' if dark else '#b42364'
+        text = self._download_manager_source_label(entry)
+        if entry['character'] in self._download_manager_workers:
+            text = _tr('SettingsWindow.download_management_filter_active')
+            background = '#203d50' if dark else '#e0eefc'
+            foreground = '#91cafa' if dark else '#075885'
+        elif entry.get('failed'):
+            text = _tr('SettingsWindow.download_management_filter_failed')
+            background = '#50252b' if dark else '#fae6e8'
+            foreground = '#ffadb1' if dark else '#a4262c'
+        elif entry['archives']:
+            background = '#203d50' if dark else '#e0eefc'
+            foreground = '#91cafa' if dark else '#075885'
         elif entry['folders']:
             background = '#243a35' if dark else '#e5f5ef'
             foreground = '#71d4b3' if dark else '#087a5b'
         else:
             background = '#333333' if dark else '#eef0f4'
             foreground = '#b7bdc8' if dark else '#667085'
+        badge.setText(text)
         badge.setStyleSheet(f'''
             QLabel#downloadManagerBadge {{
                 color: {foreground};
                 background: {background};
                 border-radius: 8px;
-                font-weight: 700;
-                padding: 0 8px;
+                font-size: 12px;
+                font-weight: 600;
+                padding: 3px 8px;
             }}
         ''')
 
@@ -504,13 +617,15 @@ class DownloadManagementPageMixin:
         workers = getattr(self, '_download_manager_workers', None)
         if workers is None:
             workers = self._download_manager_workers = {}
-        if character in workers:
+        if character in workers or getattr(self, '_download_manager_scan_worker', None) is not None:
             return
         row = self._download_manager_rows.get(character)
         if not row:
             return
-        MODELS_DIR.mkdir(parents=True, exist_ok=True)
         self._download_manager_refresh_btn.setEnabled(False)
+        if 'entry' in row:
+            row['entry'].pop('failed', None)
+            row['progress_label'].setTextColor('#555c68', '#bec2cc')
         button = row.get('button')
         if button is not None:
             button.setEnabled(False)
@@ -521,7 +636,7 @@ class DownloadManagementPageMixin:
         progress_label.setText(_tr(
             'SettingsWindow.download_management_downloading',
             default='正在下载 {character}...',
-            character=character,
+            character=_wrap_download_text(row.get('entry', {}).get('display', character)),
         ))
         progress_label.show()
 
@@ -529,6 +644,9 @@ class DownloadManagementPageMixin:
             [character], MODELS_DIR, parent=self, overwrite=force,
         )
         workers[character] = worker
+        if 'entry' in row:
+            self._style_download_manager_badge(row['badge'], row['entry'])
+            self._update_download_manager_summary()
         worker.progress.connect(self._on_download_manager_progress)
         worker.finished.connect(self._on_download_manager_finished)
         worker.error.connect(self._on_download_manager_error)
@@ -550,17 +668,17 @@ class DownloadManagementPageMixin:
         total = int(info.get('total_bytes') or 0)
         downloaded = int(info.get('downloaded_bytes') or 0)
         progress = row['progress']
+        # Byte counts can exceed QProgressBar's signed 32-bit limit.
+        received = _format_file_size(downloaded)
         if total > 0:
-            progress.setRange(0, total)
-            progress.setValue(min(downloaded, total))
+            percent = min(100, downloaded * 100 // total)
+            progress.setRange(0, 100)
+            progress.setValue(percent)
+            received = f'{percent}%  ·  {received} / {_format_file_size(total)}'
         else:
             progress.setRange(0, 0)
-        row['progress_label'].setText(_tr(
-            'SettingsWindow.download_management_progress',
-            default='正在下载 {character}：{speed}',
-            character=character,
-            speed=self._format_download_speed(float(info.get('speed') or 0.0)),
-        ))
+        speed = self._format_download_speed(float(info.get('speed') or 0.0))
+        row['progress_label'].setText(f'{received}  ·  {speed}')
 
     def _on_download_manager_finished(self, result: dict):
         character = self._download_manager_character_for_worker(self.sender())
@@ -588,8 +706,8 @@ class DownloadManagementPageMixin:
             _tr('SettingsWindow.download_management_done_title', default='模型包已更新'),
             _tr(
                 'SettingsWindow.download_management_done_content',
-                default='{character} 已下载完成并重新扫描。',
-                character=character,
+                default='{character} 已下载完成。',
+                character=self._download_manager_rows[character]['entry']['display'],
             ),
             duration=3000,
             position=InfoBarPosition.TOP,
@@ -631,14 +749,19 @@ class DownloadManagementPageMixin:
         row = self._download_manager_rows.get(character)
         if not row:
             return
-        row['progress_label'].setText(message)
+        row['entry']['failed'] = True
+        self._style_download_manager_badge(row['badge'], row['entry'])
+        row['progress_label'].setTextColor('#a4262c', '#ff9999')
+        row['progress_label'].setText(_wrap_download_text(message))
         row['progress_label'].show()
+        self._update_download_manager_summary()
 
     def _mark_download_manager_card_complete(self, character: str):
         row = self._download_manager_rows.get(character)
         if not row:
             return
         entry = row['entry']
+        entry.pop('failed', None)
         archive = model_package_path(MODELS_DIR, character)
         entry['archives'] = [archive] if archive.exists() else entry['archives']
         if archive.exists():
@@ -649,12 +772,13 @@ class DownloadManagementPageMixin:
         entry['catalogued'] = True
         self._update_download_manager_summary()
         row['detail'].setText(self._download_manager_entry_detail(entry))
-        row['badge'].setText(self._download_manager_source_label(entry))
+        row['detail'].setToolTip(self._download_manager_paths(entry))
         self._style_download_manager_badge(row['badge'], entry)
         button = row.get('button')
         if button is not None:
             button.setText(_tr('SettingsWindow.download_management_update', default='更新'))
-            button.setIcon(FluentIcon.SYNC.icon())
+            button.setIcon(FluentIcon.SYNC)
+            button.setAccessibleName(f"{button.text()} · {entry['display']}")
 
     def _rescan_download_manager_models(self):
         self._model_manager = ModelManager()
