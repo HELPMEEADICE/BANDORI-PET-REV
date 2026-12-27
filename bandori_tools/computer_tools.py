@@ -1,16 +1,100 @@
 import ctypes
 import os
+import threading
 import time
+import urllib.request
+import weakref
 
-from bandori_platform.screen_capture import _int, capture_screenshot_data_url, desktop_bounds
+from bandori_platform.capture_safety import check_capture_safety
+from bandori_platform.screen_capture import _int, capture_snapshot, resolve_point, with_physical_pixels
 from bandori_tools.tool_arguments import parse_tool_arguments
 from bandori_llm.vision_fallback import analyze_images_with_aux_model
 
 
 _TOOL_PREFIX = "computer_"
-_LAST_SCREENSHOT_METRICS: dict[str, int] = {}
 _MAX_TYPE_CHARS = 2000
 _TYPE_CHUNK_SIZE = 50
+
+
+_SCREEN_KEYS = (
+    "computer_use_enabled", "computer_use_allow_screenshot", "computer_use_send_screenshots",
+    "computer_use_max_screenshot_width", "llm_aux_vision_fallback_enabled", "llm_aux_model_id",
+    "llm_aux_api_url", "llm_api_url", "llm_model_id",
+)
+
+
+def _permissions(config):
+    return tuple(config.get(key) for key in _SCREEN_KEYS)
+
+
+class ComputerSession:
+    """Request-local state, shared by shallow copies made during tool rounds."""
+
+    def __init__(self, source, worker=None):
+        self.source = source
+        self.worker = weakref.ref(worker) if worker is not None else None
+        self.pending = False
+        self.permissions = _permissions(source)
+        self.snapshot = None
+        self.has_observations = False
+        self.needs_capture = False
+        self.lock = threading.Lock()
+
+    def _authorized(self, config, capture):
+        event = config.get("_cancel_event")
+        if event is not None and event.is_set():
+            raise InterruptedError
+        if (not config.get("computer_use_enabled")
+                or self.permissions != _permissions(self.source)
+                or self.permissions != _permissions(config)
+                or ((capture or self.has_observations) and not config.get("computer_use_allow_screenshot", True))):
+            raise PermissionError("Computer Use authorization changed.")
+
+    def check(self, config, *, capture=False):
+        self._authorized(config, capture)
+        if capture or self.has_observations:
+            if not check_capture_safety().allowed:
+                raise PermissionError("Screen capture unavailable.")
+            self._authorized(config, capture)
+
+    def verify_observations(self, config):
+        if self.has_observations:
+            self.check(config)
+            self.pending = False
+
+
+def _session(config):
+    # Standalone tool callers can reuse their own request config. The stream
+    # workers explicitly create a new session even for identical settings.
+    session = config.get("_computer_session")
+    if session is None:
+        return config.setdefault("_computer_session", ComputerSession(config))
+    if session.worker is None and session.source is not config:
+        # A shallow copy of a standalone caller's options begins a new request.
+        config["_computer_session"] = session = ComputerSession(config)
+    return session
+
+
+def _mouse_point(config, arguments):
+    session = _session(config)
+    session.check(config)
+    if session.pending:
+        raise RuntimeError("Wait for the screenshot before moving the mouse.")
+    if session.needs_capture:
+        raise RuntimeError("Take a new screenshot before moving the mouse.")
+    sx, sy = arguments.get("x"), arguments.get("y")
+    if type(sx) is not int or type(sy) is not int:
+        raise ValueError("Expected integer coordinates.")
+    try:
+        x, y = resolve_point(sx, sy, session.snapshot)
+    except (ValueError, OverflowError):
+        raise ValueError("Invalid coordinates.") from None
+    except RuntimeError:
+        session.needs_capture = True
+        raise RuntimeError("Desktop unavailable or changed. Take a new screenshot.") from None
+    session.check(config)
+    _require(session.source, "computer_use_allow_mouse", "mouse control")
+    return sx, sy, x, y
 
 
 def computer_tools(config: dict) -> list[dict]:
@@ -111,30 +195,23 @@ def run_computer_tool(name: str, arguments, config: dict) -> dict:
     try:
         if name == "computer_screenshot":
             return _screenshot_result(config, "Screenshot captured.")
-        if name == "computer_move":
+        if name in ("computer_move", "computer_click", "computer_double_click", "computer_scroll"):
             _require(config, "computer_use_allow_mouse", "mouse control")
-            sx, sy = _int(arguments.get("x")), _int(arguments.get("y"))
-            x, y = _map_point(sx, sy)
-            _mouse_move(x, y)
-            return _after_action(config, _mapped_action_text("Mouse moved", sx, sy, x, y))
-        if name == "computer_click":
-            _require(config, "computer_use_allow_mouse", "mouse control")
-            sx, sy = _int(arguments.get("x")), _int(arguments.get("y"))
-            x, y = _map_point(sx, sy)
-            _click(x, y, str(arguments.get("button", "left") or "left"), clicks=1)
-            return _after_action(config, _mapped_action_text("Clicked", sx, sy, x, y))
-        if name == "computer_double_click":
-            _require(config, "computer_use_allow_mouse", "mouse control")
-            sx, sy = _int(arguments.get("x")), _int(arguments.get("y"))
-            x, y = _map_point(sx, sy)
-            _click(x, y, str(arguments.get("button", "left") or "left"), clicks=2)
-            return _after_action(config, _mapped_action_text("Double-clicked", sx, sy, x, y))
-        if name == "computer_scroll":
-            _require(config, "computer_use_allow_mouse", "mouse control")
-            sx, sy, delta = _int(arguments.get("x")), _int(arguments.get("y")), _int(arguments.get("delta"))
-            x, y = _map_point(sx, sy)
-            _scroll(x, y, delta)
-            return _after_action(config, f"{_mapped_action_text('Scrolled', sx, sy, x, y)} Delta: {delta}.")
+            with _session(config).lock:
+                sx, sy, x, y = _mouse_point(config, arguments)
+                if name == "computer_move":
+                    with_physical_pixels(lambda: _mouse_move(x, y))
+                    text = _mapped_action_text("Mouse moved", sx, sy, x, y)
+                elif name == "computer_scroll":
+                    delta = _int(arguments.get("delta"))
+                    with_physical_pixels(lambda: _scroll(x, y, delta))
+                    text = f"{_mapped_action_text('Scrolled', sx, sy, x, y)} Delta: {delta}."
+                else:
+                    double = name == "computer_double_click"
+                    button = str(arguments.get("button", "left") or "left")
+                    with_physical_pixels(lambda: _click(x, y, button, clicks=2 if double else 1))
+                    text = _mapped_action_text("Double-clicked" if double else "Clicked", sx, sy, x, y)
+            return _after_action(config, text)
         if name == "computer_type":
             _require(config, "computer_use_allow_keyboard", "keyboard input")
             raw_text = str(arguments.get("text", "") or "")
@@ -195,10 +272,49 @@ def _after_action(config: dict, content: str) -> dict:
     return _result(content)
 
 
+class _VisionRequest:
+    def __init__(self, session, config):
+        self.session, self.config = session, config
+
+    def open_url(self, request, *, timeout):
+        self.session.check(self.config, capture=True)
+        if self.session.worker is not None:
+            worker = self.session.worker()
+            if worker is None:
+                raise InterruptedError
+            return worker._open_response(request, timeout)
+        return urllib.request.urlopen(request, timeout=timeout)
+
+    def _release_response(self, response):
+        if self.session.worker is not None:
+            worker = self.session.worker()
+            if worker is not None:
+                worker._release_response(response)
+        self.session.check(self.config, capture=True)
+
+
 def _screenshot_result(config: dict, content: str) -> dict:
     if not bool(config.get("computer_use_allow_screenshot", True)):
         return _result(content + " Screenshot capture is disabled.")
-    data_url, width, height, desktop_width, desktop_height = _capture_screenshot_data_url(config)
+    session = _session(config)
+    with session.lock:
+        session.needs_capture = True
+        session.snapshot = None
+        limit = _int(config.get("computer_use_max_screenshot_width", 1280))
+        data_url, snapshot = capture_snapshot(limit, before_grab=lambda: session.check(config, capture=True))
+        session.check(config, capture=True)
+        result = _observation(config, content, session, data_url, snapshot)
+        session.check(config, capture=True)
+        session.snapshot = snapshot
+        session.needs_capture = False
+        session.has_observations = True
+        session.pending = session.worker is not None
+        return result
+
+
+def _observation(config, content, session, data_url, snapshot):
+    width, height = snapshot.output
+    _, _, desktop_width, desktop_height = snapshot.desktop
     coord_hint = (
         f"Latest screenshot image is {width}x{height}; real desktop coordinate space is "
         f"{desktop_width}x{desktop_height}. When calling mouse tools, use the screenshot image coordinates; "
@@ -216,11 +332,15 @@ def _screenshot_result(config: dict, content: str) -> dict:
                 [data_url],
                 "请观察这张桌面截图，提取下一步操作所需的信息。",
                 config.get("llm_aux_enable_thinking", None),
+                worker=_VisionRequest(session, config),
             )
             if summary:
                 return _result(f"{content} {coord_hint}\n\nFast vision observation:\n{summary}")
-        except Exception as exc:
-            return _result(f"{content} {coord_hint}\n\nFast vision fallback failed: {exc}")
+        except InterruptedError:
+            raise
+        except Exception:
+            pass
+        raise RuntimeError("Fast vision fallback failed.") from None
     message = {
         "role": "user",
         "content": [
@@ -238,56 +358,9 @@ def _screenshot_result(config: dict, content: str) -> dict:
     return _result(f"{content} {coord_hint}", [message])
 
 
-def _capture_screenshot_data_url(config: dict) -> tuple[str, int, int, int, int]:
-    global _LAST_SCREENSHOT_METRICS
-    max_width = max(640, min(1920, _int(config.get("computer_use_max_screenshot_width", 1280))))
-    data_url, width, height, desktop_width, desktop_height = capture_screenshot_data_url(max_width)
-    desktop_left, desktop_top, _desktop_width, _desktop_height = desktop_bounds(desktop_width, desktop_height)
-    _LAST_SCREENSHOT_METRICS = {
-        "image_width": width,
-        "image_height": height,
-        "desktop_left": desktop_left,
-        "desktop_top": desktop_top,
-        "desktop_width": desktop_width,
-        "desktop_height": desktop_height,
-    }
-    return data_url, width, height, desktop_width, desktop_height
-
-
 def _require(config: dict, key: str, label: str):
     if not bool(config.get(key, False)):
         raise PermissionError(f"{label} is disabled in Computer Use settings")
-
-
-def _map_point(x: int, y: int) -> tuple[int, int]:
-    metrics = _LAST_SCREENSHOT_METRICS
-    if not metrics:
-        return x, y
-    image_width = max(1, int(metrics.get("image_width", 1)))
-    image_height = max(1, int(metrics.get("image_height", 1)))
-    left = int(metrics.get("desktop_left", 0))
-    top = int(metrics.get("desktop_top", 0))
-    desktop_width = max(1, int(metrics.get("desktop_width", image_width)))
-    desktop_height = max(1, int(metrics.get("desktop_height", image_height)))
-
-    within_image = -1 <= x <= image_width + 1 and -1 <= y <= image_height + 1
-    if within_image and (image_width != desktop_width or image_height != desktop_height):
-        mapped_x = _scale_axis(x, image_width, desktop_width, left)
-        mapped_y = _scale_axis(y, image_height, desktop_height, top)
-        return mapped_x, mapped_y
-
-    return (
-        max(left, min(left + desktop_width - 1, x)),
-        max(top, min(top + desktop_height - 1, y)),
-    )
-
-
-def _scale_axis(value: int, image_size: int, desktop_size: int, origin: int) -> int:
-    if image_size <= 1 or desktop_size <= 1:
-        return origin
-    clipped = max(0, min(image_size - 1, int(value)))
-    mapped = round(clipped * (desktop_size - 1) / float(image_size - 1))
-    return origin + int(mapped)
 
 
 def _mapped_action_text(action: str, screenshot_x: int, screenshot_y: int, desktop_x: int, desktop_y: int) -> str:

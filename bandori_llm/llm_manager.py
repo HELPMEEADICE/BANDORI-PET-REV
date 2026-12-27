@@ -21,6 +21,7 @@ from bandori_llm.llm_thinking import (
     apply_thinking_options as _apply_thinking_options,
     split_thinking_text,
 )
+from bandori_tools.computer_tools import ComputerSession, is_computer_tool_name
 from bandori_tools.local_tools import (
     AUTO_CONTINUE_TOOL_NAME,
     chat_completion_tools,
@@ -873,11 +874,12 @@ class _CancelableNetworkWorker(QThread):
 
     def _record_tool_call(self, tool_call: dict, result: str):
         function = tool_call.get("function") or {}
+        private = is_computer_tool_name(function.get("name"))
         self._tool_trace.append({
             "id": str(tool_call.get("id", "") or ""),
             "name": str(function.get("name", "") or ""),
-            "arguments": str(function.get("arguments", "{}") or "{}")[:2000],
-            "result": str(result or "")[:2000],
+            "arguments": "" if private else str(function.get("arguments", "{}") or "{}")[:2000],
+            "result": "" if private else str(result or "")[:2000],
         })
 
     def _error_with_tool_context(self, message: str) -> str:
@@ -950,6 +952,7 @@ class LLMStreamWorker(_CancelableNetworkWorker):
         self._show_search_sources = bool(show_search_sources)
         self._tool_config = dict(tool_config or {})
         self._tool_config["_cancel_event"] = self._cancel_event
+        self._tool_config["_computer_session"] = ComputerSession(tool_config if tool_config is not None else {}, self)
         self._full_text = ""
         self._reasoning_text = ""
         self._stream_tool_calls = []
@@ -994,6 +997,9 @@ class LLMStreamWorker(_CancelableNetworkWorker):
                 try:
                     self._stream_once(messages, use_tools)
                 except urllib.error.HTTPError as e:
+                    if self._tool_config["_computer_session"].has_observations:
+                        e.close()
+                        raise RuntimeError(f"HTTP {e.code}: Screen request failed.") from None
                     err_msg = _http_error_message(e)
                     if (
                         use_tools
@@ -1099,7 +1105,8 @@ class LLMStreamWorker(_CancelableNetworkWorker):
                     tools_executed = True
                     tool_content = str(tool_result.get("content", "") or "")
                     self._record_tool_call(tool_call, tool_content)
-                    self._remember_search_sources(tool_content)
+                    if not is_computer_tool_name(function.get("name")):
+                        self._remember_search_sources(tool_content)
                     messages.append({
                         "role": "tool",
                         "tool_call_id": (
@@ -1125,6 +1132,11 @@ class LLMStreamWorker(_CancelableNetworkWorker):
                 return
             self.finished.emit(content, reasoning, list(self._search_sources))
         except urllib.error.HTTPError as e:
+            if self._tool_config["_computer_session"].has_observations:
+                e.close()
+                if not self._cancelled:
+                    self.error.emit(f"HTTP {e.code}: Screen request failed.")
+                return
             if not self._cancelled:
                 self.error.emit(self._error_with_tool_context(
                     f"HTTP {e.code}: {_http_error_message(e)}"
@@ -1159,6 +1171,7 @@ class LLMStreamWorker(_CancelableNetworkWorker):
             self._api_url, data=data, headers=headers, method="POST"
         )
 
+        self._tool_config["_computer_session"].verify_observations(self._tool_config)
         resp = self._open_response(req, 120)
         if resp is None:
             return
@@ -1330,6 +1343,7 @@ class ResponsesStreamWorker(_CancelableNetworkWorker):
         self._show_search_sources = bool(show_search_sources)
         self._tool_config = dict(tool_config or {})
         self._tool_config["_cancel_event"] = self._cancel_event
+        self._tool_config["_computer_session"] = ComputerSession(tool_config if tool_config is not None else {}, self)
         self._full_text = ""
         self._reasoning_text = ""
         self._stream_tool_calls = []
@@ -1470,7 +1484,8 @@ class ResponsesStreamWorker(_CancelableNetworkWorker):
                     )
                     tool_content = str(tool_result.get("content", "") or "")
                     self._record_tool_call(tool_call, tool_content)
-                    self._remember_search_sources(tool_content)
+                    if not is_computer_tool_name(function.get("name")):
+                        self._remember_search_sources(tool_content)
                     next_input.append({
                         "type": "function_call_output",
                         "call_id": (
@@ -1528,6 +1543,10 @@ class ResponsesStreamWorker(_CancelableNetworkWorker):
         except urllib.error.HTTPError as e:
             if self._cancelled:
                 return
+            if self._tool_config["_computer_session"].has_observations:
+                e.close()
+                self.error.emit(f"HTTP {e.code}: Screen request failed.")
+                return
             err_body = e.read().decode("utf-8", errors="replace")
             try:
                 err_json = json.loads(err_body)
@@ -1573,6 +1592,7 @@ class ResponsesStreamWorker(_CancelableNetworkWorker):
             headers=headers,
             method="POST",
         )
+        self._tool_config["_computer_session"].verify_observations(self._tool_config)
         resp = self._open_response(req, 180)
         if resp is None:
             return
