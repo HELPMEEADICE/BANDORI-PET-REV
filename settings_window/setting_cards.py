@@ -10,6 +10,7 @@ from settings_window.constants import (
     BodyLabel, ComboBox, FluentIcon, LineEdit, Slider, SpinBox, StrongBodyLabel, SwitchButton, TitleLabel,
     _tr, isDarkTheme,
 )
+from settings_window.motion import RevealPanel
 from settings_window.widgets import OpaqueDropDownComboBox, connect_theme_changed_weak
 from qfluentwidgets import IconWidget
 
@@ -74,6 +75,24 @@ class _Rule(QWidget):
     def paintEvent(self, event):
         with QPainter(self) as painter:
             painter.fillRect(self.rect(), QColor(255, 255, 255, 19) if isDarkTheme() else QColor(0, 0, 0, 21))
+
+
+class _Chevron(QWidget):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setFixedSize(16, 16)
+        self.angle = 0
+
+    def setProgress(self, progress):
+        self.angle = 90 * progress
+        self.update()
+
+    def paintEvent(self, event):
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.translate(8, 8)
+            painter.rotate(self.angle)
+            FluentIcon.CHEVRON_RIGHT_MED.render(painter, QRectF(-7, -7, 14, 14))
 
 
 class _Expander(QAbstractButton):
@@ -175,7 +194,7 @@ class SettingsGroup(QWidget):
 
     def __init__(self, layout, title, icon, *, collapsible=False, expanded=False, summary=""):
         super().__init__(layout.parentWidget())
-        layout.addWidget(self)
+        layout.addWidget(self, 0, Qt.AlignmentFlag.AlignTop)
         self.setAccessibleName(title)
         self._accent = QColor(self.parentWidget().property("sectionAccent"))
         self._icon = icon
@@ -204,15 +223,16 @@ class SettingsGroup(QWidget):
         labels.addWidget(self.summary)
         self.setSummary(summary)
         row.addLayout(labels, 1)
-        self.body = QWidget(self)
-        column.addWidget(self.body)
+        self._panel = RevealPanel(self.toggle) if self.toggle else QWidget(self)
+        self.body = self._panel.body if self.toggle else self._panel
+        column.addWidget(self._panel)
         self.body_layout = QVBoxLayout(self.body)
         self.body_layout.setContentsMargins(16, 14, 16, 14)
         self.body_layout.setSpacing(12)
         if self.toggle:
-            self._arrow = IconWidget(header)
-            self._arrow.setFixedSize(14, 14)
+            self._arrow = _Chevron(header)
             row.addWidget(self._arrow)
+            self._panel.progressChanged.connect(self._arrow.setProgress)
             self.toggle.toggled.connect(self.setExpanded)
             self.setExpanded(expanded)
 
@@ -232,8 +252,7 @@ class SettingsGroup(QWidget):
         if self.toggle.isChecked() != expanded:
             self.toggle.setChecked(expanded)
             return
-        self._arrow.setIcon(FluentIcon.CHEVRON_DOWN_MED if expanded else FluentIcon.CHEVRON_RIGHT_MED)
-        self.body.setVisible(expanded)
+        self._panel.setExpanded(expanded)
 
     def paintEvent(self, event):
         dark = isDarkTheme()
@@ -243,8 +262,8 @@ class SettingsGroup(QWidget):
             painter.setBrush(QColor(255, 255, 255, 11) if dark else QColor(0, 0, 0, 6))
             painter.setPen(border)
             painter.drawRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), 9, 9)
-            if not self.body.isHidden():
-                y = self.body.y() - .5
+            if not self._panel.isHidden():
+                y = self._panel.y() - .5
                 painter.drawLine(QLineF(1, y, self.width() - 1, y))
 
     def divider(self):

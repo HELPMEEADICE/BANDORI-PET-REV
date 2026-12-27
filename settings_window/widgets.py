@@ -7,7 +7,7 @@ from PySide6.QtWidgets import QToolButton
 
 from settings_window.constants import *
 from settings_window.images import read_scaled_image
-from settings_window.motion import InteractionAnimation, can_animate
+from settings_window.motion import InteractionAnimation, RevealPanel, can_animate
 
 
 class PortraitLabel(QLabel):
@@ -73,11 +73,12 @@ class DisclosureSection(QWidget):
         self.summary.setMinimumWidth(0)
         self.summary.hide()
         layout.addWidget(self.summary)
-        self.body = QWidget(self)
+        self._panel = RevealPanel(self.toggle)
+        self.body = self._panel.body
         self.body_layout = QVBoxLayout(self.body)
         self.body_layout.setContentsMargins(4, 0, 4, 4)
         self.body_layout.setSpacing(12)
-        layout.addWidget(self.body)
+        layout.addWidget(self._panel)
         self.toggle.toggled.connect(self.setExpanded)
         self.setExpanded(expanded)
 
@@ -86,7 +87,7 @@ class DisclosureSection(QWidget):
             self.toggle.setChecked(bool(expanded))
             return
         self.toggle.setArrowType(Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow)
-        self.body.setVisible(bool(expanded))
+        self._panel.setExpanded(bool(expanded))
 
     def setSummary(self, text):
         self.summary.setText(text)

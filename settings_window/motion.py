@@ -2,8 +2,10 @@
 
 from itertools import islice
 
-from PySide6.QtCore import QEasingCurve, QEvent, QPointF, QPropertyAnimation, QTimer, QVariantAnimation
-from PySide6.QtWidgets import QGraphicsOpacityEffect, QStyle, QWidget
+from PySide6.QtCore import (
+    QAbstractAnimation, QEasingCurve, QEvent, QPointF, QPropertyAnimation, QTimer, QVariantAnimation, Signal,
+)
+from PySide6.QtWidgets import QGraphicsOpacityEffect, QStyle, QVBoxLayout, QWidget
 from shiboken6 import isValid
 
 
@@ -14,6 +16,75 @@ def can_animate(widget: QWidget) -> bool:
         and widget.style().styleHint(QStyle.StyleHint.SH_Widget_Animation_Duration, None, widget) > 0
         and not widget.visibleRegion().isEmpty()
     )
+
+
+class RevealPanel(QWidget):
+    """Clip a full-size form during a reversible disclosure animation."""
+
+    progressChanged = Signal(float)
+
+    def __init__(self, toggle):
+        super().__init__(toggle.parentWidget())
+        self._toggle = toggle
+        self._unbounded = self.maximumHeight()
+        self.body = QWidget(self)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.body)
+        self._progress = 0.0
+        self.animation = QVariantAnimation(self)
+        self.animation.setStartValue(0.0)
+        self.animation.setEndValue(1.0)
+        self.animation.setDuration(200)
+        self.animation.setEasingCurve(QEasingCurve.Type.InOutQuad)
+        self.animation.valueChanged.connect(self._advance)
+        self.animation.finished.connect(self._finish)
+
+    def setExpanded(self, expanded):
+        self._expanded = expanded
+        if self._progress == float(expanded) or not can_animate(self._toggle):
+            self._finish()
+            return
+
+        direction = QAbstractAnimation.Direction
+        self.animation.setDirection(direction.Forward if expanded else direction.Backward)
+        if self.animation.state() == QAbstractAnimation.State.Running:
+            return
+
+        self.body.show()
+        self._width = None
+        self._advance(self._progress)
+        self.show()
+        self.animation.start()
+
+    def _advance(self, progress):
+        # Measure at the available width, even before the first show or when
+        # resizing mid-transition. The outer panel clips, the rows never shrink.
+        width = self.parentWidget().layout().contentsRect().width()
+        if self._width != width:
+            self._width = width
+            height = self.body.heightForWidth(width) if self.body.hasHeightForWidth() else self.body.sizeHint().height()
+            self._height = max(height, self.body.minimumSizeHint().height(), 0)
+            self.body.setMinimumHeight(self._height)
+        self._progress = progress
+        self.setFixedHeight(round(self._height * progress))
+        self.progressChanged.emit(progress)
+
+    def _finish(self):
+        self.animation.stop()
+        self._progress = float(self._expanded)
+        self.progressChanged.emit(self._progress)
+        self.body.setVisible(self._expanded)
+        self.setVisible(self._expanded)
+        # Let wrapped labels and asynchronously loaded lists resize normally.
+        self.body.setMinimumHeight(0)
+        self.setMinimumHeight(0)
+        self.setMaximumHeight(self._unbounded)
+
+    def hideEvent(self, event):
+        if self.animation.state() == QAbstractAnimation.State.Running:
+            self._finish()
+        super().hideEvent(event)
 
 
 class InteractionAnimation(QVariantAnimation):

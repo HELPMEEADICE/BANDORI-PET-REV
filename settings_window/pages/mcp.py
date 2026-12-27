@@ -198,7 +198,7 @@ class MCPPageMixin:
                 padding: 6px;
             }}
             QToolButton#disclosureToggle:focus {{
-                border-color: {BANDORI_PRIMARY};
+                border-color: {muted};
             }}
             QWidget#screenStatusBanner {{
                 background: {neutral_bg};
