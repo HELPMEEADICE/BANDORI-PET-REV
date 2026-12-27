@@ -1,5 +1,6 @@
 from settings_window.constants import *
 from settings_window.motion import stagger_in
+from settings_window.setting_cards import SettingsComboBox, SettingsGroup, page_layout, setting_hint
 from settings_window.widgets import *
 from settings_window.workers import *
 from bandori_core.process_utils import clamp_int
@@ -62,485 +63,282 @@ class LLMPageMixin:
 
     def _build_llm_page(self):
         page = self._make_theme_widget(QWidget())
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 0, 10, 0)
-        layout.setSpacing(8)
+        layout = page_layout(
+            page, _tr("SettingsWindow.llm_title"), _tr("SettingsWindow.llm_subtitle"),
+            accent="#8b5cf6", name="LlmPage",
+        )
+        self._build_llm_profiles(layout)
+        self._build_llm_connection(layout)
+        self._build_llm_auxiliary(layout)
+        self._build_llm_conversation(layout)
+        self._build_llm_web(layout)
+        self._build_llm_prompt(layout)
+        self._build_llm_commands(layout)
 
-        title = TitleLabel(_tr("SettingsWindow.llm_title"), page)
-        layout.addWidget(title)
-        subtitle = _wrap_label(SubtitleLabel(_tr("SettingsWindow.llm_subtitle"), page))
-        layout.addWidget(subtitle)
-        capability_hint = _wrap_label(BodyLabel(_tr(
-            "SettingsWindow.llm_capability_hint",
-            default="提示：图片理解、联网搜索、MCP 和 Computer Use 等能力，只有在当前模型支持多模态输入或工具调用时才会实际生效。",
-        ), page))
-        capability_hint.setObjectName("llmHint")
-        layout.addWidget(capability_hint)
+        self._llm_api_url.textChanged.connect(self._on_llm_api_mode_changed)
+        self._llm_api_mode.currentIndexChanged.connect(self._on_llm_api_mode_changed)
+        self._on_llm_api_mode_changed()
+        self._load_llm_config()
+        self._connect_llm_api_profile_change_tracking()
+        self._style_llm_inputs()
+        self._connect_theme_changed(self._style_llm_inputs)
+        return page
 
-        profile_header = QHBoxLayout()
-        profile_header.setContentsMargins(0, 0, 0, 0)
-        profile_header.setSpacing(8)
-        profile_label = BodyLabel(_tr("SettingsWindow.llm_api_profile", default="API 配置档案"), page)
-        profile_header.addWidget(profile_label)
-        self._llm_active_api_profile_label = BodyLabel("", page)
-        self._llm_active_api_profile_label.setWordWrap(False)
-        profile_header.addWidget(self._llm_active_api_profile_label)
-        profile_header.addStretch()
-        layout.addLayout(profile_header)
-        profile_row = QHBoxLayout()
-        profile_row.setSpacing(8)
-        self._llm_api_profile_combo = OpaqueDropDownComboBox(page)
+    @staticmethod
+    def _llm_edit(parent, placeholder, *, secret=False):
+        edit = FluentContextLineEdit(parent)
+        edit.setPlaceholderText(placeholder)
+        edit.setFixedHeight(36)
+        if secret:
+            edit.setEchoMode(QLineEdit.EchoMode.Password)
+        return edit
+
+    def _build_llm_profiles(self, layout):
+        group = self._llm_profile_group = SettingsGroup(
+            layout, _tr("SettingsWindow.llm_api_profile"), FluentIcon.FOLDER,
+            collapsible=True, summary=_tr("SettingsWindow.llm_api_profile_current_none"),
+        )
+        self._llm_api_profile_combo = SettingsComboBox(group.body)
         self._llm_api_profile_combo.setFixedHeight(36)
+        self._llm_api_profile_combo.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self._llm_api_profile_combo.currentIndexChanged.connect(self._on_llm_api_profile_selected)
-        profile_row.addWidget(self._llm_api_profile_combo, 1)
+        delete = PushButton(FluentIcon.DELETE, _tr("SettingsWindow.llm_api_profile_delete"), group.body)
+        delete.setFixedHeight(36)
+        delete.setEnabled(False)
+        delete.clicked.connect(self._confirm_llm_api_profile_delete)
+        group.add_field(
+            _tr("SettingsWindow.llm_profile_select"), self._llm_api_profile_combo, action=delete,
+        )
 
-        self._llm_api_profile_name = FluentContextLineEdit(page)
-        self._llm_api_profile_name.setPlaceholderText(_tr("SettingsWindow.llm_api_profile_name_placeholder", default="配置名称"))
-        self._llm_api_profile_name.setFixedHeight(36)
-        profile_row.addWidget(self._llm_api_profile_name, 1)
+        name = _tr("SettingsWindow.llm_api_profile_name_placeholder")
+        self._llm_api_profile_name = self._llm_edit(group.body, name)
 
-        save_profile_btn = PrimaryPushButton(FluentIcon.SAVE, _tr("SettingsWindow.llm_api_profile_save", default="保存并应用"), page)
-        save_profile_btn.setFixedHeight(36)
-        save_profile_btn.clicked.connect(self._save_llm_api_profile)
-        profile_row.addWidget(save_profile_btn)
+        def update_delete():
+            combo = self._llm_api_profile_combo
+            delete.setEnabled(combo.currentIndex() > 0 or combo.findText(self._llm_api_profile_name.text().strip()) > 0)
 
-        delete_profile_btn = PushButton(FluentIcon.DELETE, _tr("SettingsWindow.llm_api_profile_delete", default="删除"), page)
-        delete_profile_btn.setFixedHeight(36)
-        delete_profile_btn.clicked.connect(self._delete_llm_api_profile)
-        profile_row.addWidget(delete_profile_btn)
-        layout.addLayout(profile_row)
-        profile_hint = _wrap_label(BodyLabel(_tr(
-            "SettingsWindow.llm_api_profile_save_hint",
-            default="保存并立即应用 API 地址/密钥、主/辅助模型、API 模式、联网、自动接话、上下文与思考显示设置；不包含系统提示词、用户档案或视角设置。",
-        ), page))
-        profile_hint.setObjectName("llmHint")
-        layout.addWidget(profile_hint)
+        self._llm_api_profile_combo.currentIndexChanged.connect(update_delete)
+        self._llm_api_profile_name.textChanged.connect(update_delete)
+        save = PrimaryPushButton(FluentIcon.SAVE, _tr("SettingsWindow.llm_api_profile_save"), group.body)
+        save.setFixedHeight(36)
+        save.clicked.connect(self._save_llm_api_profile)
+        group.add_field(
+            name, self._llm_api_profile_name, _tr("SettingsWindow.llm_api_profile_save_hint"), action=save,
+        )
 
-        api_url_label = BodyLabel(_tr("SettingsWindow.llm_api_url"), page)
-        layout.addWidget(api_url_label)
-        self._llm_api_url = FluentContextLineEdit(page)
-        self._llm_api_url.setPlaceholderText(_tr("SettingsWindow.llm_api_url_placeholder"))
-        self._llm_api_url.setFixedHeight(36)
-        self._llm_api_url.textChanged.connect(lambda: self._on_llm_api_mode_changed(self._llm_api_mode.currentIndex()) if hasattr(self, "_llm_api_mode") else None)
-        api_url_input_col = QVBoxLayout()
-        api_url_input_col.setContentsMargins(0, 0, 0, 0)
-        api_url_input_col.setSpacing(4)
-        api_url_input_col.addWidget(self._llm_api_url)
-        self._llm_api_url_hint = _wrap_label(BodyLabel(_tr("SettingsWindow.llm_api_url_hint"), page))
-        self._llm_api_url_hint.setObjectName("llmHint")
-        api_url_input_col.addWidget(self._llm_api_url_hint)
-        layout.addLayout(api_url_input_col)
+    def _build_llm_connection(self, layout):
+        group = SettingsGroup(layout, _tr("SettingsWindow.llm_primary_section"), FluentIcon.ROBOT)
+        self._llm_api_mode = SettingsComboBox(group.body)
+        self._llm_api_mode.addItem(_tr("SettingsWindow.llm_api_mode_chat"), userData="chat_completions")
+        self._llm_api_mode.addItem(_tr("SettingsWindow.llm_api_mode_responses"), userData="responses")
+        self._llm_api_mode.setFixedHeight(36)
+        group.add_row(_tr("SettingsWindow.llm_api_mode"), self._llm_api_mode)
 
-        api_key_label = BodyLabel(_tr("SettingsWindow.llm_api_key"), page)
-        layout.addWidget(api_key_label)
-        self._llm_api_key = FluentContextLineEdit(page)
-        self._llm_api_key.setPlaceholderText(_tr("SettingsWindow.llm_api_key_placeholder"))
-        self._llm_api_key.setEchoMode(QLineEdit.EchoMode.Password)
-        self._llm_api_key.setFixedHeight(36)
-        layout.addWidget(self._llm_api_key)
-
-        model_label = BodyLabel(_tr("SettingsWindow.llm_primary_model_id"), page)
-        layout.addWidget(model_label)
-
-        model_row = QHBoxLayout()
-        model_row.setSpacing(8)
-        self._llm_model_id = FluentContextLineEdit(page)
-        self._llm_model_id.setPlaceholderText(_tr("SettingsWindow.llm_model_id_placeholder"))
-        self._llm_model_id.setFixedHeight(36)
-        model_row.addWidget(self._llm_model_id, 1)
-
-        fetch_btn = PushButton(FluentIcon.SYNC, _tr("SettingsWindow.llm_fetch"), page)
-        fetch_btn.setFixedHeight(36)
-        fetch_btn.clicked.connect(lambda: self._fetch_models(self._llm_model_id))
-        model_row.addWidget(fetch_btn)
-        layout.addLayout(model_row)
-
-        thinking_label = BodyLabel(_tr("SettingsWindow.llm_enable_thinking"), page)
-        layout.addWidget(thinking_label)
-        self._llm_enable_thinking = OpaqueDropDownComboBox(page)
-        self._llm_enable_thinking.addItems([
-            _tr("SettingsWindow.llm_enable_thinking_default"),
-            _tr("SettingsWindow.llm_enable_thinking_on"),
-            _tr("SettingsWindow.llm_enable_thinking_off"),
-        ])
-        self._llm_enable_thinking.setFixedHeight(36)
-        self._llm_enable_thinking.setCurrentIndex(0)
-        layout.addWidget(self._llm_enable_thinking)
-
-        show_reasoning_row = QHBoxLayout()
-        show_reasoning_row.setContentsMargins(0, 0, 0, 0)
-        show_reasoning_label = BodyLabel(_tr("SettingsWindow.llm_show_reasoning"), page)
-        self._llm_show_reasoning = SwitchButton(page)
-        self._llm_show_reasoning.setChecked(True)
-        show_reasoning_row.addWidget(show_reasoning_label)
-        show_reasoning_row.addStretch()
-        show_reasoning_row.addWidget(self._llm_show_reasoning)
-        layout.addLayout(show_reasoning_row)
-
+        self._llm_api_url = self._llm_edit(group.body, _tr("SettingsWindow.llm_api_url_placeholder"))
+        self._llm_api_url_hint = group.add_field(
+            _tr("SettingsWindow.llm_api_url"), self._llm_api_url, _tr("SettingsWindow.llm_api_url_hint_chat_tools"),
+        )
+        self._llm_api_key = self._llm_edit(group.body, _tr("SettingsWindow.llm_api_key_placeholder"), secret=True)
+        group.add_field(_tr("SettingsWindow.llm_api_key"), self._llm_api_key)
+        self._llm_model_id = self._llm_edit(group.body, _tr("SettingsWindow.llm_model_id_placeholder"))
         (
             self._llm_primary_model_combo_label,
             self._llm_primary_model_scroll,
             self._llm_primary_model_list,
             self._llm_primary_model_list_layout,
-        ) = self._create_llm_model_picker(page)
-        layout.addWidget(self._llm_primary_model_combo_label)
-        layout.addWidget(self._llm_primary_model_scroll)
+        ) = self._create_llm_model_picker(group, _tr("SettingsWindow.llm_primary_model_id"), self._llm_model_id)
 
-        aux_api_url_label = BodyLabel(_tr("SettingsWindow.llm_aux_api_url", default="辅助模型 API 地址"), page)
-        layout.addWidget(aux_api_url_label)
-        self._llm_aux_api_url = FluentContextLineEdit(page)
-        self._llm_aux_api_url.setPlaceholderText(_tr(
-            "SettingsWindow.llm_aux_api_url_placeholder",
-            default="留空则复用主模型 API 地址",
-        ))
-        self._llm_aux_api_url.setFixedHeight(36)
-        layout.addWidget(self._llm_aux_api_url)
+        test = PushButton(FluentIcon.WIFI, _tr("SettingsWindow.llm_test_primary"), group.body)
+        test.setFixedHeight(36)
+        test.clicked.connect(self._test_connection)
+        apply = PrimaryPushButton(FluentIcon.ACCEPT, _tr("SettingsWindow.llm_apply_current"), group.body)
+        apply.setFixedHeight(36)
+        apply.clicked.connect(self._save_llm_config)
+        actions = QHBoxLayout()
+        actions.setSpacing(8)
+        actions.addWidget(test)
+        actions.addWidget(apply, 1)
+        group.body_layout.addLayout(actions)
 
-        aux_api_key_label = BodyLabel(_tr("SettingsWindow.llm_aux_api_key", default="辅助模型 API 密钥"), page)
-        layout.addWidget(aux_api_key_label)
-        self._llm_aux_api_key = FluentContextLineEdit(page)
-        self._llm_aux_api_key.setPlaceholderText(_tr(
-            "SettingsWindow.llm_aux_api_key_placeholder",
-            default="留空则复用主模型 API 密钥",
-        ))
-        self._llm_aux_api_key.setEchoMode(QLineEdit.EchoMode.Password)
-        self._llm_aux_api_key.setFixedHeight(36)
-        layout.addWidget(self._llm_aux_api_key)
+    @staticmethod
+    def _llm_thinking_combo(parent):
+        combo = SettingsComboBox(parent)
+        combo.addItems([
+            _tr("SettingsWindow.llm_enable_thinking_default"),
+            _tr("SettingsWindow.llm_enable_thinking_on"),
+            _tr("SettingsWindow.llm_enable_thinking_off"),
+        ])
+        combo.setFixedHeight(36)
+        return combo
 
-        aux_model_label = BodyLabel(_tr("SettingsWindow.llm_aux_model_id"), page)
-        layout.addWidget(aux_model_label)
-        self._llm_aux_model_id = FluentContextLineEdit(page)
-        self._llm_aux_model_id.setPlaceholderText(_tr("SettingsWindow.llm_aux_model_id_placeholder"))
-        self._llm_aux_model_id.setFixedHeight(36)
-        aux_model_row = QHBoxLayout()
-        aux_model_row.setSpacing(8)
-        aux_model_row.addWidget(self._llm_aux_model_id, 1)
-        aux_fetch_btn = PushButton(FluentIcon.SYNC, _tr("SettingsWindow.llm_fetch"), page)
-        aux_fetch_btn.setFixedHeight(36)
-        aux_fetch_btn.clicked.connect(lambda: self._fetch_models(self._llm_aux_model_id))
-        aux_model_row.addWidget(aux_fetch_btn)
-        layout.addLayout(aux_model_row)
+    def _build_llm_auxiliary(self, layout):
+        group = SettingsGroup(
+            layout, _tr("SettingsWindow.llm_aux_section"), FluentIcon.PHOTO,
+            collapsible=True, summary=_tr("SettingsWindow.llm_aux_summary"),
+        )
+        self._llm_aux_api_url = self._llm_edit(group.body, _tr("SettingsWindow.llm_aux_api_url_placeholder"))
+        group.add_field(_tr("SettingsWindow.llm_aux_api_url"), self._llm_aux_api_url)
+        self._llm_aux_api_key = self._llm_edit(group.body, _tr("SettingsWindow.llm_aux_api_key_placeholder"), secret=True)
+        group.add_field(_tr("SettingsWindow.llm_aux_api_key"), self._llm_aux_api_key)
+        self._llm_aux_model_id = self._llm_edit(group.body, _tr("SettingsWindow.llm_aux_model_id_placeholder"))
         (
             self._llm_aux_model_combo_label,
             self._llm_aux_model_scroll,
             self._llm_aux_model_list,
             self._llm_aux_model_list_layout,
-        ) = self._create_llm_model_picker(page)
-        layout.addWidget(self._llm_aux_model_combo_label)
-        layout.addWidget(self._llm_aux_model_scroll)
+        ) = self._create_llm_model_picker(group, _tr("SettingsWindow.llm_aux_model_id"), self._llm_aux_model_id)
+        test = PushButton(FluentIcon.WIFI, _tr("SettingsWindow.llm_aux_test"), group.body)
+        test.setFixedHeight(36)
+        test.clicked.connect(self._test_aux_connection)
+        group.body_layout.addWidget(test)
 
-        aux_thinking_label = BodyLabel(_tr("SettingsWindow.llm_aux_enable_thinking"), page)
-        layout.addWidget(aux_thinking_label)
-        self._llm_aux_enable_thinking = OpaqueDropDownComboBox(page)
-        self._llm_aux_enable_thinking.addItems([
-            _tr("SettingsWindow.llm_enable_thinking_default"),
-            _tr("SettingsWindow.llm_enable_thinking_on"),
-            _tr("SettingsWindow.llm_enable_thinking_off"),
-        ])
-        self._llm_aux_enable_thinking.setFixedHeight(36)
-        self._llm_aux_enable_thinking.setCurrentIndex(0)
-        layout.addWidget(self._llm_aux_enable_thinking)
+        self._llm_aux_enable_thinking = self._llm_thinking_combo(group.body)
+        group.add_row(_tr("SettingsWindow.llm_aux_enable_thinking"), self._llm_aux_enable_thinking)
+        self._llm_aux_vision_fallback_enabled = SwitchButton(group.body)
+        group.add_row(_tr("SettingsWindow.llm_aux_vision_fallback_enabled"), self._llm_aux_vision_fallback_enabled)
+        self._llm_live2d_outfit_recognition_enabled = SwitchButton(group.body)
+        group.add_row(
+            _tr("SettingsWindow.llm_live2d_outfit_recognition_enabled"), self._llm_live2d_outfit_recognition_enabled,
+            _tr("SettingsWindow.llm_live2d_outfit_recognition_hint"),
+        )
 
-        aux_vision_row = QHBoxLayout()
-        aux_vision_row.setContentsMargins(0, 0, 0, 0)
-        aux_vision_label = BodyLabel(_tr("SettingsWindow.llm_aux_vision_fallback_enabled", default="辅助模型视觉解析"), page)
-        self._llm_aux_vision_fallback_enabled = SwitchButton(page)
-        aux_vision_row.addWidget(aux_vision_label)
-        aux_vision_row.addStretch()
-        aux_vision_row.addWidget(self._llm_aux_vision_fallback_enabled)
-        layout.addLayout(aux_vision_row)
+    def _build_llm_conversation(self, layout):
+        group = SettingsGroup(
+            layout, _tr("SettingsWindow.llm_conversation_section"), FluentIcon.CHAT, collapsible=True,
+        )
+        self._llm_enable_thinking = self._llm_thinking_combo(group.body)
+        group.add_row(_tr("SettingsWindow.llm_enable_thinking"), self._llm_enable_thinking)
+        self._llm_show_reasoning = SwitchButton(group.body)
+        self._llm_show_reasoning.setChecked(True)
+        group.add_row(_tr("SettingsWindow.llm_show_reasoning"), self._llm_show_reasoning)
 
-        outfit_recognition_row = QHBoxLayout()
-        outfit_recognition_row.setContentsMargins(0, 0, 0, 0)
-        outfit_recognition_label = BodyLabel(_tr(
-            "SettingsWindow.llm_live2d_outfit_recognition_enabled",
-            default="识别 Live2D 服装",
-        ), page)
-        self._llm_live2d_outfit_recognition_enabled = SwitchButton(page)
-        outfit_recognition_row.addWidget(outfit_recognition_label)
-        outfit_recognition_row.addStretch()
-        outfit_recognition_row.addWidget(self._llm_live2d_outfit_recognition_enabled)
-        layout.addLayout(outfit_recognition_row)
-        outfit_recognition_hint = _wrap_label(BodyLabel(_tr(
-            "SettingsWindow.llm_live2d_outfit_recognition_hint",
-            default="开启后，会用当前主/辅助视觉模型识别 Live2D 当前服装，并在自然涉及穿着时提供给角色参考。",
-        ), page))
-        outfit_recognition_hint.setObjectName("llmHint")
-        layout.addWidget(outfit_recognition_hint)
-
-        api_mode_label = BodyLabel(_tr("SettingsWindow.llm_api_mode", default="API 模式"), page)
-        layout.addWidget(api_mode_label)
-        self._llm_api_mode = OpaqueDropDownComboBox(page)
-        self._llm_api_mode.addItem(_tr("SettingsWindow.llm_api_mode_chat", default="兼容 Chat Completions"), userData="chat_completions")
-        self._llm_api_mode.addItem(_tr("SettingsWindow.llm_api_mode_responses", default="OpenAI Responses"), userData="responses")
-        self._llm_api_mode.setFixedHeight(36)
-        self._llm_api_mode.currentIndexChanged.connect(self._on_llm_api_mode_changed)
-        layout.addWidget(self._llm_api_mode)
-
-        web_search_row = QHBoxLayout()
-        web_search_row.setContentsMargins(0, 0, 0, 0)
-        web_search_label = BodyLabel(_tr("SettingsWindow.llm_web_search_enabled", default="联网搜索"), page)
-        self._llm_web_search_enabled = SwitchButton(page)
-        self._llm_web_search_enabled.checkedChanged.connect(self._on_llm_web_search_enabled_changed)
-        web_search_row.addWidget(web_search_label)
-        web_search_row.addStretch()
-        web_search_row.addWidget(self._llm_web_search_enabled)
-        layout.addLayout(web_search_row)
-
-        web_search_engine_label = BodyLabel(_tr("SettingsWindow.llm_web_search_engine", default="搜索引擎"), page)
-        layout.addWidget(web_search_engine_label)
-        self._llm_web_search_engine = OpaqueDropDownComboBox(page)
-        self._llm_web_search_engine.addItem(_tr("SettingsWindow.search_engine_bing", default="Bing"), userData="bing")
-        self._llm_web_search_engine.addItem(_tr("SettingsWindow.search_engine_bing_cn", default="Bing CN"), userData="bing_cn")
-        self._llm_web_search_engine.addItem(_tr("SettingsWindow.search_engine_google", default="Google"), userData="google")
-        self._llm_web_search_engine.addItem(_tr("SettingsWindow.search_engine_duckduckgo", default="DuckDuckGo"), userData="duckduckgo")
-        self._llm_web_search_engine.addItem(_tr("SettingsWindow.search_engine_baidu", default="Baidu"), userData="baidu")
-        self._llm_web_search_engine.setFixedHeight(36)
-        layout.addWidget(self._llm_web_search_engine)
-
-        web_search_sources_row = QHBoxLayout()
-        web_search_sources_row.setContentsMargins(0, 0, 0, 0)
-        sources_label = BodyLabel(_tr("SettingsWindow.llm_web_search_show_sources", default="显示联网来源"), page)
-        self._llm_web_search_show_sources = SwitchButton(page)
-        web_search_sources_row.addWidget(sources_label)
-        web_search_sources_row.addStretch()
-        web_search_sources_row.addWidget(self._llm_web_search_show_sources)
-        layout.addLayout(web_search_sources_row)
-
-        web_fetch_row = QHBoxLayout()
-        web_fetch_row.setContentsMargins(0, 0, 0, 0)
-        web_fetch_label = BodyLabel(_tr("SettingsWindow.llm_web_fetch_enabled", default="WebFetch 访问链接"), page)
-        self._llm_web_fetch_enabled = SwitchButton(page)
-        web_fetch_row.addWidget(web_fetch_label)
-        web_fetch_row.addStretch()
-        web_fetch_row.addWidget(self._llm_web_fetch_enabled)
-        layout.addLayout(web_fetch_row)
-        web_fetch_hint = _wrap_label(BodyLabel(_tr(
-            "SettingsWindow.llm_web_fetch_hint",
-            default="开启后，模型可以读取用户提供的网页链接；同时开启联网搜索时，也可以进一步读取搜索结果里的网页。",
-        ), page))
-        web_fetch_hint.setObjectName("llmHint")
-        layout.addWidget(web_fetch_hint)
-
-        auto_continue_row = QHBoxLayout()
-        auto_continue_row.setContentsMargins(0, 0, 0, 0)
-        auto_continue_label = BodyLabel(_tr(
-            "SettingsWindow.llm_auto_continue_enabled",
-            default="单人对话自动接话",
-        ), page)
-        self._llm_auto_continue_enabled = SwitchButton(page)
-        auto_continue_row.addWidget(auto_continue_label)
-        auto_continue_row.addStretch()
-        auto_continue_row.addWidget(self._llm_auto_continue_enabled)
-        layout.addLayout(auto_continue_row)
-
-        auto_continue_limit_row = QHBoxLayout()
-        auto_continue_limit_row.setContentsMargins(16, 0, 0, 0)
-        auto_continue_limit_label = BodyLabel(_tr(
-            "SettingsWindow.llm_auto_continue_max_turns",
-            default="接话硬上限",
-        ), page)
-        self._llm_auto_continue_max_turns = SpinBox(page)
+        self._llm_auto_continue_enabled = SwitchButton(group.body)
+        group.add_row(
+            _tr("SettingsWindow.llm_auto_continue_enabled"), self._llm_auto_continue_enabled,
+            _tr("SettingsWindow.llm_auto_continue_hint"),
+        )
+        self._llm_auto_continue_max_turns = SpinBox(group.body)
         self._llm_auto_continue_max_turns.setRange(1, 20)
         self._llm_auto_continue_max_turns.setValue(5)
-        self._llm_auto_continue_max_turns.setFixedHeight(34)
-        auto_continue_limit_row.addWidget(auto_continue_limit_label)
-        auto_continue_limit_row.addStretch()
-        auto_continue_limit_row.addWidget(self._llm_auto_continue_max_turns)
-        layout.addLayout(auto_continue_limit_row)
-        auto_continue_hint = _wrap_label(BodyLabel(_tr(
-            "SettingsWindow.llm_auto_continue_hint",
-            default="开启后，单人聊天里的模型可以通过 continue_conversation 工具主动续说；达到上限后继续调用会被忽略。",
-        ), page))
-        auto_continue_hint.setObjectName("llmHint")
-        layout.addWidget(auto_continue_hint)
+        self._llm_auto_continue_max_turns.setFixedHeight(36)
+        group.add_row(_tr("SettingsWindow.llm_auto_continue_max_turns"), self._llm_auto_continue_max_turns)
 
-        chat_history_limit_row = QHBoxLayout()
-        chat_history_limit_row.setContentsMargins(0, 0, 0, 0)
-        chat_history_limit_row.setSpacing(10)
-        chat_history_limit_label = _wrap_label(BodyLabel(_tr(
-            "SettingsWindow.llm_chat_history_message_limit",
-            default="群聊 / 私聊完整对话窗上下文消息数",
-        ), page))
-        chat_history_limit_label.setMinimumWidth(0)
-        chat_history_limit_label.setSizePolicy(
-            QSizePolicy.Policy.Ignored,
-            QSizePolicy.Policy.Preferred,
+        def history_slider(title, initial):
+            slider = Slider(Qt.Orientation.Horizontal, group.body)
+            slider.setRange(2, HISTORY_MESSAGE_LIMIT_SLIDER_MAX)
+            slider.setSingleStep(1)
+            slider.setValue(initial)
+            value = BodyLabel(str(initial), group.body)
+            slider.valueChanged.connect(lambda count: value.setText(self._history_message_limit_label(count)))
+            group.add_slider(title, slider, value)
+            return slider, value
+
+        self._llm_chat_history_message_limit, self._llm_chat_history_message_limit_value = history_slider(
+            _tr("SettingsWindow.llm_chat_history_message_limit"), 40,
         )
-        self._llm_chat_history_message_limit = Slider(Qt.Orientation.Horizontal, page)
-        self._llm_chat_history_message_limit.setRange(2, HISTORY_MESSAGE_LIMIT_SLIDER_MAX)
-        self._llm_chat_history_message_limit.setSingleStep(1)
-        self._llm_chat_history_message_limit.setValue(40)
-        self._llm_chat_history_message_limit_value = BodyLabel("40", page)
-        self._llm_chat_history_message_limit_value.setFixedWidth(48)
-        self._llm_chat_history_message_limit_value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        self._llm_chat_history_message_limit.valueChanged.connect(
-            lambda value: self._llm_chat_history_message_limit_value.setText(
-                self._history_message_limit_label(value)
-            )
+        self._llm_compact_history_message_limit, self._llm_compact_history_message_limit_value = history_slider(
+            _tr("SettingsWindow.llm_compact_history_message_limit"), 12,
         )
-        chat_history_limit_row.addWidget(chat_history_limit_label)
-        chat_history_limit_row.addWidget(self._llm_chat_history_message_limit, 1)
-        chat_history_limit_row.addWidget(self._llm_chat_history_message_limit_value)
-        layout.addLayout(chat_history_limit_row)
-
-        compact_history_limit_row = QHBoxLayout()
-        compact_history_limit_row.setContentsMargins(0, 0, 0, 0)
-        compact_history_limit_row.setSpacing(10)
-        compact_history_limit_label = _wrap_label(BodyLabel(_tr(
-            "SettingsWindow.llm_compact_history_message_limit",
-            default="悬浮窗上下文消息数",
-        ), page))
-        compact_history_limit_label.setMinimumWidth(0)
-        compact_history_limit_label.setSizePolicy(
-            QSizePolicy.Policy.Ignored,
-            QSizePolicy.Policy.Preferred,
+        group.body_layout.addWidget(setting_hint(_tr("SettingsWindow.llm_history_message_limit_hint"), group.body))
+        self._llm_cross_chat_history_enabled = SwitchButton(group.body)
+        group.add_row(
+            _tr("SettingsWindow.llm_cross_chat_history_enabled"), self._llm_cross_chat_history_enabled,
+            _tr("SettingsWindow.llm_cross_chat_history_enabled_hint"),
         )
-        self._llm_compact_history_message_limit = Slider(Qt.Orientation.Horizontal, page)
-        self._llm_compact_history_message_limit.setRange(2, HISTORY_MESSAGE_LIMIT_SLIDER_MAX)
-        self._llm_compact_history_message_limit.setSingleStep(1)
-        self._llm_compact_history_message_limit.setValue(12)
-        self._llm_compact_history_message_limit_value = BodyLabel("12", page)
-        self._llm_compact_history_message_limit_value.setFixedWidth(48)
-        self._llm_compact_history_message_limit_value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        self._llm_compact_history_message_limit.valueChanged.connect(
-            lambda value: self._llm_compact_history_message_limit_value.setText(
-                self._history_message_limit_label(value)
-            )
+
+        def refresh_summary():
+            group.setSummary(_tr(
+                "SettingsWindow.llm_conversation_summary",
+                thinking=self._llm_enable_thinking.currentText(),
+                chat=self._llm_chat_history_message_limit_value.text(),
+                compact=self._llm_compact_history_message_limit_value.text(),
+            ))
+
+        self._llm_enable_thinking.currentIndexChanged.connect(refresh_summary)
+        self._llm_chat_history_message_limit.valueChanged.connect(refresh_summary)
+        self._llm_compact_history_message_limit.valueChanged.connect(refresh_summary)
+        refresh_summary()
+
+    def _build_llm_web(self, layout):
+        group = SettingsGroup(
+            layout, _tr("SettingsWindow.llm_web_section"), FluentIcon.GLOBE, collapsible=True,
         )
-        compact_history_limit_row.addWidget(compact_history_limit_label)
-        compact_history_limit_row.addWidget(self._llm_compact_history_message_limit, 1)
-        compact_history_limit_row.addWidget(self._llm_compact_history_message_limit_value)
-        layout.addLayout(compact_history_limit_row)
-
-        history_limit_hint = _wrap_label(BodyLabel(_tr(
-            "SettingsWindow.llm_history_message_limit_hint",
-            default="控制每次请求附带的当前会话历史消息条数。最右侧“不限”会发送全部历史；上下文越多，输入 Token 消耗也越高。",
-        ), page))
-        history_limit_hint.setObjectName("llmHint")
-        layout.addWidget(history_limit_hint)
-
-        cross_chat_history_row = QHBoxLayout()
-        cross_chat_history_row.setContentsMargins(0, 0, 0, 0)
-        cross_chat_history_label = BodyLabel(_tr(
-            "SettingsWindow.llm_cross_chat_history_enabled",
-            default="注入跨聊天记录",
-        ), page)
-        self._llm_cross_chat_history_enabled = SwitchButton(page)
-        cross_chat_history_row.addWidget(cross_chat_history_label)
-        cross_chat_history_row.addStretch()
-        cross_chat_history_row.addWidget(self._llm_cross_chat_history_enabled)
-        layout.addLayout(cross_chat_history_row)
-        cross_chat_hint = _wrap_label(BodyLabel(_tr(
-            "SettingsWindow.llm_cross_chat_history_enabled_hint",
-            default="关闭后，模型不会额外读取其他私聊或群聊的历史摘录，只保留当前会话、长期记忆和当前时间等上下文。",
-        ), page))
-        cross_chat_hint.setObjectName("llmHint")
-        layout.addWidget(cross_chat_hint)
-
-        layout.addWidget(SubtitleLabel(_tr("SettingsWindow.llm_chat_commands_title", default="LLM 对话命令"), page))
-        command_stop_hint = _wrap_label(BodyLabel(_tr(
-            "SettingsWindow.llm_chat_commands_hint",
-            default="@stop / @停止 / @中断：强制中断当前模型输出。好感度、记忆和关系数值命令在\u201c好感度 / 记忆\u201d页说明。",
-        ), page))
-        command_stop_hint.setObjectName("llmHint")
-        layout.addWidget(command_stop_hint)
-        command_cot_hint = _wrap_label(BodyLabel(_tr(
-            "SettingsWindow.llm_chat_commands_cot",
-            default="@cot [开/关]：快速开启或关闭思维链显示；省略参数则切换当前状态。",
-        ), page))
-        command_cot_hint.setObjectName("llmHint")
-        layout.addWidget(command_cot_hint)
-        command_websearch_hint = _wrap_label(BodyLabel(_tr(
-            "SettingsWindow.llm_chat_commands_websearch",
-            default="@websearch [开/关]：快速开启或关闭联网搜索；省略参数则切换当前状态。",
-        ), page))
-        command_websearch_hint.setObjectName("llmHint")
-        layout.addWidget(command_websearch_hint)
-        command_sys_hint = _wrap_label(BodyLabel(_tr(
-            "SettingsWindow.llm_chat_commands_sys_instruction",
-            default="@sys-instruction [开/关]：开启或关闭最高优先级系统提示词预设；省略参数则切换当前状态。",
-        ), page))
-        command_sys_hint.setObjectName("llmHint")
-        layout.addWidget(command_sys_hint)
-
-        custom_system_row = QHBoxLayout()
-        custom_system_row.setContentsMargins(0, 0, 0, 0)
-        custom_system_label = BodyLabel(_tr(
-            "SettingsWindow.llm_custom_system_prompt",
-            default="最高优先级系统提示词",
-        ), page)
-        self._llm_custom_system_prompt_enabled = SwitchButton(page)
-        self._llm_custom_system_prompt_enabled.checkedChanged.connect(
-            self._on_llm_custom_system_prompt_enabled_changed
+        self._llm_web_search_enabled = SwitchButton(group.body)
+        group.add_row(_tr("SettingsWindow.llm_web_search_enabled"), self._llm_web_search_enabled)
+        self._llm_web_search_engine = SettingsComboBox(group.body)
+        for engine in ("bing", "bing_cn", "google", "duckduckgo", "baidu"):
+            self._llm_web_search_engine.addItem(_tr("SettingsWindow.search_engine_" + engine), userData=engine)
+        self._llm_web_search_engine.setFixedHeight(36)
+        group.add_row(_tr("SettingsWindow.llm_web_search_engine"), self._llm_web_search_engine)
+        self._llm_web_search_show_sources = SwitchButton(group.body)
+        group.add_row(_tr("SettingsWindow.llm_web_search_show_sources"), self._llm_web_search_show_sources)
+        self._llm_web_search_enabled.checkedChanged.connect(self._on_llm_web_search_enabled_changed)
+        self._on_llm_web_search_enabled_changed(self._llm_web_search_enabled.isChecked())
+        self._llm_web_fetch_enabled = SwitchButton(group.body)
+        group.add_row(
+            _tr("SettingsWindow.llm_web_fetch_enabled"), self._llm_web_fetch_enabled,
+            _tr("SettingsWindow.llm_web_fetch_hint"),
         )
-        custom_system_row.addWidget(custom_system_label)
-        custom_system_row.addStretch()
-        custom_system_row.addWidget(BodyLabel(_tr(
-            "SettingsWindow.llm_custom_system_prompt_enabled",
-            default="启用",
-        ), page))
-        custom_system_row.addWidget(self._llm_custom_system_prompt_enabled)
-        layout.addLayout(custom_system_row)
-        self._llm_custom_system_prompt = FluentContextTextEdit(page)
-        self._llm_custom_system_prompt.setPlaceholderText(_tr(
-            "SettingsWindow.llm_custom_system_prompt_placeholder",
-            default="关闭开关可临时禁用且保留内容。这里的内容会在每次聊天请求中置于角色设定之前。",
-        ))
-        _horizontal_scroll_text_edit(self._llm_custom_system_prompt)
-        self._llm_custom_system_prompt.setMinimumHeight(64)
-        self._llm_custom_system_prompt.setMaximumHeight(96)
-        layout.addWidget(self._llm_custom_system_prompt)
-        custom_system_hint = _wrap_label(BodyLabel(_tr(
-            "SettingsWindow.llm_custom_system_prompt_hint",
-            default="这段指令优先级高于角色档案、长期记忆和会话历史；建议只写全局行为约束，避免与角色身份或动作标签规则冲突。",
-        ), page))
-        custom_system_hint.setObjectName("llmHint")
-        layout.addWidget(custom_system_hint)
+        group.body_layout.addWidget(setting_hint(_tr("SettingsWindow.llm_capability_hint"), group.body))
 
-        layout.addStretch()
+        def refresh_summary():
+            off = _tr("ChatCommand.state_off")
+            group.setSummary(_tr(
+                "SettingsWindow.llm_web_summary",
+                engine=self._llm_web_search_engine.currentText() if self._llm_web_search_enabled.isChecked() else off,
+                access=_tr("ChatCommand.state_on") if self._llm_web_fetch_enabled.isChecked() else off,
+            ))
 
-        btn_row = QGridLayout()
-        btn_row.setSpacing(8)
-        btn_row.setColumnStretch(0, 1)
-        btn_row.setColumnStretch(1, 1)
+        self._llm_web_search_enabled.checkedChanged.connect(refresh_summary)
+        self._llm_web_search_engine.currentIndexChanged.connect(refresh_summary)
+        self._llm_web_fetch_enabled.checkedChanged.connect(refresh_summary)
+        refresh_summary()
 
-        test_btn = PushButton(
-            FluentIcon.WIFI,
-            _tr("SettingsWindow.llm_test_primary", default="测试主模型"),
-            page,
+    def _build_llm_prompt(self, layout):
+        title = _tr("SettingsWindow.llm_custom_system_prompt")
+        group = SettingsGroup(
+            layout, title, FluentIcon.EDIT, collapsible=True, summary=_tr("SettingsWindow.llm_custom_system_prompt_hint"),
         )
-        test_btn.setFixedHeight(36)
-        test_btn.clicked.connect(self._test_connection)
-        btn_row.addWidget(test_btn, 0, 0)
+        self._llm_custom_system_prompt_enabled = SwitchButton(group.body)
+        group.add_row(_tr("SettingsWindow.llm_custom_system_prompt_enabled"), self._llm_custom_system_prompt_enabled)
+        self._llm_custom_system_prompt = FluentContextTextEdit(group.body)
+        self._llm_custom_system_prompt.setAccessibleName(title)
+        self._llm_custom_system_prompt.setPlaceholderText(_tr("SettingsWindow.llm_custom_system_prompt_placeholder"))
+        self._llm_custom_system_prompt.setFixedHeight(128)
+        self._llm_custom_system_prompt_enabled.checkedChanged.connect(self._on_llm_custom_system_prompt_enabled_changed)
+        self._on_llm_custom_system_prompt_enabled_changed(self._llm_custom_system_prompt_enabled.isChecked())
+        group.body_layout.addWidget(self._llm_custom_system_prompt)
 
-        aux_test_btn = PushButton(
-            FluentIcon.WIFI,
-            _tr("SettingsWindow.llm_aux_test", default="测试辅助模型"),
-            page,
+    @staticmethod
+    def _build_llm_commands(layout):
+        group = SettingsGroup(
+            layout, _tr("SettingsWindow.llm_chat_commands_title"), FluentIcon.COMMAND_PROMPT,
+            collapsible=True, summary="@stop   ·   @tokens   ·   @cot   ·   @websearch   ·   @sys-instruction",
         )
-        aux_test_btn.setFixedHeight(36)
-        aux_test_btn.clicked.connect(self._test_aux_connection)
-        btn_row.addWidget(aux_test_btn, 0, 1)
+        for text in (
+            _tr("SettingsWindow.llm_chat_commands_hint"),
+            _tr("SettingsWindow.llm_chat_commands_cot"),
+            _tr("SettingsWindow.llm_chat_commands_websearch"),
+            _tr("SettingsWindow.llm_chat_commands_sys_instruction"),
+        ):
+            command = BodyLabel(text, group.body)
+            command.setWordWrap(True)
+            command.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            group.body_layout.addWidget(command)
 
-        save_btn = PrimaryPushButton(FluentIcon.ACCEPT, _tr("SettingsWindow.llm_apply_current", default="应用当前配置"), page)
-        save_btn.setFixedHeight(36)
-        save_btn.clicked.connect(self._save_llm_config)
-        btn_row.addWidget(save_btn, 1, 0, 1, 2)
-        layout.addLayout(btn_row)
+    def _create_llm_model_picker(self, group, title, edit):
+        parent = group.body
+        fetch = PushButton(FluentIcon.SYNC, _tr("SettingsWindow.llm_fetch"), parent)
+        fetch.setFixedHeight(36)
+        fetch.clicked.connect(lambda: self._fetch_models(edit))
+        group.add_field(title, edit, action=fetch)
 
-        self._load_llm_config()
-        self._connect_llm_api_profile_change_tracking()
-        self._style_llm_inputs()
-        self._connect_theme_changed(self._style_llm_inputs)
-
-        return page
-
-    def _create_llm_model_picker(self, parent: QWidget):
-        label = BodyLabel(_tr("SettingsWindow.llm_available_models"), parent)
+        label = setting_hint(_tr("SettingsWindow.llm_available_models"), parent)
+        group.body_layout.addWidget(label)
         label.hide()
 
-        scroll = ScrollArea()
+        scroll = ScrollArea(parent)
+        group.body_layout.addWidget(scroll)
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -549,6 +347,7 @@ class LLMPageMixin:
         scroll.hide()
 
         list_widget = QWidget(parent)
+        list_widget.setObjectName("modelChoices")
         list_layout = QVBoxLayout(list_widget)
         list_layout.setContentsMargins(0, 2, 0, 2)
         list_layout.setSpacing(1)
@@ -600,7 +399,7 @@ class LLMPageMixin:
         return all(
             hasattr(self, attr)
             for attr in (
-                "_llm_active_api_profile_label",
+                "_llm_profile_group",
                 "_llm_api_url",
                 "_llm_api_key",
                 "_llm_model_id",
@@ -709,13 +508,24 @@ class LLMPageMixin:
         self._llm_aux_model_id.setStyleSheet(style)
         self._llm_api_profile_name.setStyleSheet(style)
         self._llm_custom_system_prompt.setStyleSheet(style)
+        for choices in (self._llm_primary_model_list, self._llm_aux_model_list):
+            choices.setStyleSheet(f"""
+                QWidget#modelChoices {{ background: {input_bg}; }}
+                QPushButton {{
+                    text-align: left;
+                    padding: 6px 14px;
+                    border: none;
+                    border-radius: 6px;
+                    background: transparent;
+                    font-size: 13px;
+                    color: {text_color};
+                }}
+                QPushButton:hover, QPushButton:focus {{
+                    background: {BANDORI_PRIMARY_SOFT_DARK_HOVER if dark else BANDORI_PRIMARY_SOFT_HOVER};
+                }}
+            """)
         self._user_name.setStyleSheet(style)
         self._pov_custom_prompt.setStyleSheet(style)
-        hint_color = "#a7b0bf" if dark else "#687385"
-        self._llm_api_url_hint.setStyleSheet(f"color: {hint_color}; font-size: 13px;")
-        for hint in self._llm_api_url.window().findChildren(QLabel, "llmHint"):
-            hint.setStyleSheet(f"color: {hint_color}; font-size: 12px; line-height: 16px;")
-        self._llm_active_api_profile_label.setStyleSheet(f"color: {hint_color}; font-size: 13px;")
         self._style_avatar_buttons()
         self._update_user_avatar_preview()
 
@@ -1026,11 +836,15 @@ class LLMPageMixin:
                 if modified else
                 "SettingsWindow.llm_api_profile_current"
             )
-            self._llm_active_api_profile_label.setText(_tr(key, name=name))
+            # A long, unbroken profile name must not widen the entire settings pane.
+            summary = self._llm_profile_group.summary
+            display_name = summary.fontMetrics().elidedText(name, Qt.TextElideMode.ElideMiddle, 220)
+            self._llm_profile_group.setSummary(_tr(key, name=display_name))
+            self._llm_profile_group.toggle.setAccessibleDescription(_tr(key, name=name))
         elif modified:
-            self._llm_active_api_profile_label.setText(_tr("SettingsWindow.llm_api_profile_current_custom"))
+            self._llm_profile_group.setSummary(_tr("SettingsWindow.llm_api_profile_current_custom"))
         else:
-            self._llm_active_api_profile_label.setText(_tr("SettingsWindow.llm_api_profile_current_none"))
+            self._llm_profile_group.setSummary(_tr("SettingsWindow.llm_api_profile_current_none"))
 
     def _reload_llm_api_profiles(self, selected_name: str = ""):
         self._loading_llm_profile = True
@@ -1171,6 +985,25 @@ class LLMPageMixin:
             )
             return False
 
+    def _confirm_llm_api_profile_delete(self):
+        name = self._llm_api_profile_combo.currentData() or self._llm_api_profile_name.text().strip()
+        if not name:
+            return
+        dialog = MessageBoxBase(self)
+        dialog.viewLayout.addWidget(SubtitleLabel(_tr("SettingsWindow.memory_delete_confirm_title"), dialog))
+        question = BodyLabel(dialog)
+        question.setTextFormat(Qt.TextFormat.PlainText)
+        question.setWordWrap(True)
+        question.setText(_tr("SettingsWindow.llm_api_profile_confirm_delete", name=name))
+        dialog.viewLayout.addWidget(question)
+        dialog.widget.setFixedWidth(440)
+        dialog.yesButton.setText(_tr("Common.delete"))
+        dialog.cancelButton.setText(_tr("SettingsWindow.custom_model_import_cancel"))
+        dialog.cancelButton.setFocus()
+        if dialog.exec():
+            self._delete_llm_api_profile()
+        dialog.deleteLater()
+
     def _delete_llm_api_profile(self):
         if not self._cfg or not self._llm_config_widgets_ready():
             return False
@@ -1210,33 +1043,21 @@ class LLMPageMixin:
             )
             return False
 
-    def _on_llm_api_mode_changed(self, index: int):
-        mode = self._llm_api_mode.itemData(index)
-        responses = mode == "responses"
+    def _on_llm_api_mode_changed(self, *_args):
+        responses = self._llm_api_mode.currentData() == "responses"
         api_url = self._llm_api_url.text().strip()
-        self._llm_web_search_enabled.setEnabled(True)
-        self._llm_web_search_engine.setEnabled(
-            bool(self._llm_web_search_enabled.isChecked())
-        )
-        self._llm_web_search_show_sources.setEnabled(
-            bool(self._llm_web_search_enabled.isChecked())
-        )
         if responses:
+            placeholder = "https://api.openai.com/v1/responses"
             if api_url and not self._supports_openai_responses_api(api_url):
-                self._llm_api_url_hint.setText(_tr(
-                    "SettingsWindow.llm_api_url_hint_responses_fallback",
-                    default="此服务商不支持 OpenAI Responses，运行时会自动使用 Chat Completions 兼容模式；联网、MCP 和 Computer Use 会通过 tool_calls/function calling 接入。",
-                ))
+                hint = _tr("SettingsWindow.llm_api_url_hint_responses_fallback")
             else:
-                self._llm_api_url_hint.setText(_tr(
-                    'SettingsWindow.llm_api_url_hint_responses',
-                    default='Responses 模式可填写 https://api.openai.com/v1/responses；OpenAI 官方可用原生工具，MCP/Computer 相关选项在\u201c屏幕感知与工具控制\u201d页配置。',
-                ))
+                hint = _tr("SettingsWindow.llm_api_url_hint_responses")
         else:
-            self._llm_api_url_hint.setText(_tr(
-                'SettingsWindow.llm_api_url_hint_chat_tools',
-                default='别忘记在 API 地址末尾写 /v1/chat/completions。Chat Completions 兼容接口也可以通过 tool_calls/function calling 使用工具；联网搜索、本地 MCP 代理和 Computer Use 的开关在\u201c屏幕感知与工具控制\u201d页。',
-            ))
+            placeholder = _tr("SettingsWindow.llm_api_url_placeholder")
+            hint = _tr("SettingsWindow.llm_api_url_hint_chat_tools")
+        self._llm_api_url.setPlaceholderText(placeholder)
+        self._llm_api_url.setAccessibleDescription(hint)
+        self._llm_api_url_hint.setText(hint)
 
     def _on_llm_web_search_enabled_changed(self, enabled: bool):
         self._llm_web_search_engine.setEnabled(bool(enabled))
@@ -1434,7 +1255,6 @@ class LLMPageMixin:
         )
 
     def _fetch_models(self, target_input=None):
-        self._llm_model_fetch_target = target_input or self._llm_model_id
         is_aux_target = target_input is self._llm_aux_model_id
         api_url = (self._llm_aux_api_url.text().strip() if is_aux_target else "") or self._llm_api_url.text().strip()
         api_key = (self._llm_aux_api_key.text().strip() if is_aux_target else "") or self._llm_api_key.text().strip()
@@ -1457,7 +1277,7 @@ class LLMPageMixin:
 
         self._fetch_worker = FetchModelsWorker(models_url, api_key, parent=self)
         self._fetch_worker._bandori_target = "aux" if is_aux_target else "main"
-        self._fetch_worker._bandori_target_input = self._llm_model_fetch_target
+        self._fetch_worker._bandori_target_input = target_input or self._llm_model_id
         self._fetch_worker.finished.connect(self._on_models_fetched)
         self._fetch_worker.error.connect(self._on_test_error)
         self._fetch_worker.start()
@@ -1484,33 +1304,18 @@ class LLMPageMixin:
             if item and item.widget():
                 item.widget().deleteLater()
 
-        dark = isDarkTheme()
         for model_name in models:
             btn = QPushButton(model_name, list_widget)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setToolTip(model_name)
             btn.setFixedHeight(34)
-            btn.setStyleSheet(f"""
-                QPushButton {{
-                    text-align: left;
-                    padding: 6px 14px;
-                    border: none;
-                    border-radius: 6px;
-                    background: transparent;
-                    font-size: 13px;
-                    color: {'#e8e8e8' if dark else '#333333'};
-                }}
-                QPushButton:hover {{
-                    background: {BANDORI_PRIMARY_SOFT_DARK_HOVER if dark else BANDORI_PRIMARY_SOFT_HOVER};
-                }}
-            """)
-            btn.clicked.connect(lambda checked, mn=model_name: self._set_fetched_model_id(mn))
+            # Bind the correct input to each result. Both lists remain usable
+            # for trying another model without repeating the network request.
+            btn.clicked.connect(lambda checked, mn=model_name: target.setText(mn))
             list_layout.addWidget(btn)
         stagger_in(list_layout.itemAt(i).widget() for i in range(list_layout.count()))
         list_layout.addStretch()
 
+        label.setText(_tr("SettingsWindow.llm_available_models" if models else "SettingsWindow.llm_models_empty"))
         label.show()
-        scroll.show()
-
-    def _set_fetched_model_id(self, model_name: str):
-        target = self._llm_model_fetch_target
-        target.setText(model_name)
+        scroll.setVisible(bool(models))

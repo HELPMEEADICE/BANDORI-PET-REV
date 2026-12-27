@@ -182,6 +182,28 @@ class NativePetServices(QObject):
         data.update(character=character, command=command)
         self.broadcast("NATIVE_CONTROL\t" + json.dumps(data, ensure_ascii=False))
 
+    def _reset_pet_positions(self):
+        """Center the pets on the primary work area, offsetting overlapping roles."""
+        screen = QGuiApplication.primaryScreen()
+        for index, char in enumerate(self.roles):
+            pos = self._position(char)
+            width, height = pos.get("w"), pos.get("h")
+            if not screen or not all(isinstance(v, int) and v > 0 for v in (width, height)):
+                # Before the first geometry report the renderer can still recover
+                # a window that is outside the monitor's work area.
+                self.control(char, "reset")
+                continue
+            # PEER_POS and NATIVE_CONTROL use physical pixels. The Qt work area
+            # and the 48 px spacing from the desktop layout are in logical units.
+            scale = screen.devicePixelRatio()
+            area = screen.availableGeometry()
+            left, top = round(area.left() * scale), round(area.top() * scale)
+            dx = max(0, round(area.width() * scale) - width)
+            dy = max(0, round(area.height() * scale) - height)
+            offset = round((index - (len(self.roles) - 1) / 2) * 48 * scale)
+            x = left + max(0, min(dx, dx // 2 + offset))
+            self.control(char, "position", x=x, y=top + dy // 2)
+
     def handle_event(self, event):
         if not isinstance(event, dict):
             return
@@ -280,6 +302,8 @@ class NativePetServices(QObject):
                         overlay = self._ensure_overlay(char)
                     if overlay is not None:
                         overlay.apply_compact_setting(data["compact_ai_window_enabled"])
+            if data.get("reset_pet_positions") is True:
+                self._reset_pet_positions()
             if data.get("compact_ai_window_reset_position", False):
                 for char, overlay in self._overlays.items():
                     overlay.reset_position_offset()

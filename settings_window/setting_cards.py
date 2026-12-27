@@ -10,7 +10,7 @@ from settings_window.constants import (
     BodyLabel, ComboBox, FluentIcon, Slider, StrongBodyLabel, SwitchButton, TitleLabel,
     _tr, accent_color, isDarkTheme,
 )
-from settings_window.widgets import connect_theme_changed_weak
+from settings_window.widgets import OpaqueDropDownComboBox, connect_theme_changed_weak
 from qfluentwidgets import IconWidget
 
 
@@ -43,6 +43,27 @@ def page_layout(page, title, subtitle, *, accent, name="SettingsPage"):
         heading.addWidget(description)
     layout.addLayout(heading)
     return layout
+
+
+class SettingsComboBox(OpaqueDropDownComboBox):
+    """The bundled Fluent combo normally opens only on mouse release."""
+
+    def keyPressEvent(self, event):
+        key = event.key()
+        if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space, Qt.Key.Key_F4):
+            if not event.isAutoRepeat():
+                self._toggleComboMenu()
+        elif key in (Qt.Key.Key_Up, Qt.Key.Key_Down):
+            step = 1 if key == Qt.Key.Key_Down else -1
+            index = self.currentIndex() + step
+            while 0 <= index < self.count():
+                if self.items[index].isEnabled:
+                    self._onItemClicked(index)
+                    break
+                index += step
+        else:
+            return super().keyPressEvent(event)
+        event.accept()
 
 
 class _Rule(QWidget):

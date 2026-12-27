@@ -951,7 +951,7 @@ class DataManagementPageMixin:
                     self._quality_combo.setCurrentIndex(index)
                     self._quality_combo.blockSignals(False)
                     break
-            self._quality_detail.setText(self._quality_detail_text(self._live2d_quality))
+            self._on_quality_changed(self._quality_combo.currentIndex())
         if hasattr(self, "_live2d_scale_slider"):
             self._live2d_scale_slider.blockSignals(True)
             self._live2d_scale_slider.setValue(self._live2d_scale)
@@ -987,7 +987,7 @@ class DataManagementPageMixin:
             self._gpu_acceleration_switch.setChecked(self._gpu_acceleration)
             self._gpu_acceleration_switch.blockSignals(False)
         if hasattr(self, "_opacity_slider"):
-            self._opacity_slider.setValue(max(20, min(100, int(self._opacity * 100))))
+            self._opacity_slider.setValue(max(20, min(100, round(self._opacity * 100))))
             self._game_topmost_switch.setChecked(self._game_topmost)
             self._obs_window_capture_compatible_switch.setChecked(
                 self._obs_window_capture_compatible

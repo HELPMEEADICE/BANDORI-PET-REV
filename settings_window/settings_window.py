@@ -234,7 +234,6 @@ class SettingsWindow(
         self._loading_user_profile = False
         self._loading_llm_profile = False
         self._compact_window_reset_position_pending = False
-        self._pet_positions_reset_pending = False
         self._defer_config_save = False
         self._keep_alive_on_close = bool(keep_alive_on_close)
 
@@ -809,6 +808,7 @@ class SettingsWindow(
         self._pages["costumes"] = self._costume_page
 
         page_scroll = ScrollArea()
+        self._page_scroll = page_scroll
         page_scroll.setWidgetResizable(True)
         page_scroll.setWidget(self._page_stack)
         page_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
@@ -1907,6 +1907,9 @@ class SettingsWindow(
             elif nav_key == "plugins":
                 self._refresh_plugins_page()
         if nav_key != self._current_page:
+            # Pages share one scroll area. Don't open the new page halfway down.
+            self._page_scroll.verticalScrollBar().setValue(0)
+            self._page_scroll.horizontalScrollBar().setValue(0)
             fade_in(page.findChild(TitleLabel))
         self._current_page = nav_key
         self._update_window_brand()
@@ -3363,8 +3366,6 @@ class SettingsWindow(
             screen_draft = {}
         if compact_reset_pending:
             settings["compact_ai_window_reset_position"] = True
-        if self._pet_positions_reset_pending:
-            settings["reset_pet_positions"] = True
         if self._cfg:
             self._cfg.set("language", settings["language"])
             self._cfg.set("fps", settings["fps"])
@@ -3419,6 +3420,7 @@ class SettingsWindow(
         self._finish_apply()
 
     def _finish_apply(self):
+        self._compact_window_reset_position_pending = False
         if self._should_emit_model_selection_on_apply():
             self.model_selected.emit(self._current_char, self._selected_costume)
         if self._show_launch:
