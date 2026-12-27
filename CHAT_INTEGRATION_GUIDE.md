@@ -1,15 +1,17 @@
 # BandoriPet 聊天接入说明
 
-这个功能用于接收外部聊天软件、机器人或脚本推送的消息，让 BandoriPet 保存最近聊天上下文，并在桌宠悬浮窗显示未读摘要。
+在「设置」→「聊天接入」选择连接方式。两种方式可以同时使用，同一批 QQ 消息只需接入一次。
 
-## 推荐配置流程
+- **接收聊天软件、机器人或脚本推送的消息**，使用「本机 HTTP 接入」。
+- **接收 QQ 消息并自动回复**，直接看下方「QQ 接入（NapCat）」。只使用 NapCat 时不需要启用 HTTP。
 
-1. 打开设置，进入「聊天接入」。
-2. 开启「启用本地聊天接入端口」。
-3. 点击「生成 Token」。如果只是自己电脑上的本地脚本，也可以留空。
-4. 点击「保存聊天接入配置」。
-5. 点击「发送测试消息」。看到测试成功后，说明端口已经可用。
-6. 点击「复制接入信息」，把接收地址、Token 和字段说明粘贴到聊天软件的 Webhook/HTTP 转发配置里。
+## 本机 HTTP 接入
+
+1. 启动桌宠，打开「接收外部消息」。服务只监听本机地址。
+2. 展开「端口、令牌与请求示例」。可以修改端口或填写已有令牌。令牌留空时，启用并保存会自动生成一个。
+3. 点击「保存全部接入设置」，或按 Ctrl+S。点击「发送测试消息」也会启用 HTTP 并保存本页全部设置，包括 NapCat 设置。
+4. 看到测试成功后，点击「复制完整接入信息」，把地址和令牌填入转发工具。页面示例会隐藏令牌，复制的完整信息包含真实令牌，请勿分享。
+5. 需要更换令牌时，点击「生成令牌」，保存并同步更新转发工具。
 
 默认接收地址：
 
@@ -19,31 +21,32 @@ http://127.0.0.1:38473/chat-events
 
 设置页里的端口如果改成别的数字，接收地址也会自动变。
 
-## QQ 接入建议
+## QQ 接入（NapCat）
 
 QQ 不能像普通网页服务那样直接填写账号密码读取所有聊天。推荐把 QQ 侧单独作为一个“消息转发器”，再把消息转发到 BandoriPet 的本地接收地址。
 
 ### 推荐：NapCat 正向 WebSocket（应用内直连，支持自动回复）
 
-这是最接近 AstrBot OneBot 适配的方式：BandoriPet 作为客户端**主动连接** NapCat 的 WebSocket 服务器，既能接收消息，也能让角色 AI **自动把回复发回 QQ 群/私聊**。无需配置 webhook 上报，也不需要本地接入端口。
+BandoriPet 会主动连接 NapCat 的 WebSocket 服务器。可以只接收消息，也可以让角色把回复发回 QQ 群或私聊。
 
 配置步骤：
 
 1. 在 NapCat WebUI 里新建一个 **WebSocket 服务器**（OneBot v11 正向 WS），记下端口（默认 `3001`），可选设置 Access Token。
 2. 用手机 QQ 扫码登录 NapCat。
-3. 打开 BandoriPet 设置 →「聊天接入」→ 最下方「NapCat 适配（正向 WebSocket）」。
-4. 打开「启用 NapCat 连接」，在「WS 地址」填 `ws://127.0.0.1:3001`（端口与上面一致），如设了 Token 就填到「Token」。
-5. 点「测试连接」，显示「已连接 ✓」即说明通了。
-6. 保存聊天接入配置。
+3. 打开 BandoriPet 设置 →「聊天接入」→「QQ 接入（NapCat）」，打开「启用 NapCat 连接」。
+4. 在「WebSocket 地址」填入 `ws://127.0.0.1:3001`，端口要与 NapCat 一致。如果服务器设置了 Access Token，请填入「NapCat 令牌（选填）」。这里使用的是 NapCat 服务器自己的令牌。
+5. 点击「测试连接」。看到「测试成功」后，点击「保存全部接入设置」或按 Ctrl+S。测试连接只验证当前地址和令牌。
 
-自动回复：
+**需要自动回复时**，先到「LLM 配置」填好 API 地址、密钥和模型，再回到本页展开「QQ 自动回复」，开启「自动向 QQ 发送 AI 回复」并保存。回复角色默认取第一个已配置的桌宠。
 
-- 打开「启用自动回复」，角色 AI 会读取消息并把回复发回 QQ。回复角色默认取第一个已配置的桌宠。
-- 「私聊自动回复」控制私聊是否自动回。
-- 「群聊仅在 @机器人 时回复」默认开启，避免群里刷屏；关闭后群里每条消息都会触发回复。
-- 自动回复需要先在「AI 设置」里配好 LLM 接口（API 地址 / Key / 模型）。
+- 「私聊自动回复」控制是否回复私聊。
+- 「群聊中仅在 @机器人 时回复」默认开启。关闭后，每条群消息都可能触发回复。
+- 「回复开头 @ 发消息的人」控制是否在群聊回复里提及对方。
 
-NapCat 正向 WS 与下面的 HTTP 上报脚本二选一即可；正向 WS 更省事且支持双向回复。
+### 消息显示与记录管理
+
+- 在「消息显示与上下文」中，可分别控制悬浮窗摘要和角色聊天上下文。启用 HTTP 接入并允许使用外部消息后，最近保存的外部消息会随聊天请求发送给模型。
+- 展开「外部聊天记录」可选择 NapCat 消息保存方式，分别设置群聊、私聊的保留时间。**清理和删除会影响所有接入来源**，删除后无法撤销。
 
 ### 一键脚本：NapCat 接入 BandoriPet（HTTP 上报，单向）
 
@@ -62,7 +65,7 @@ tools\setup_napcat_bandori.cmd
 5. 等你在 WebUI 中用手机 QQ 扫码登录。
 6. 检测到 `onebot11_<QQ号>.json` 后，再次把 BandoriPet 上报配置写入当前 QQ 账号配置。
 
-如果你在 BandoriPet 聊天接入里设置了 Token，请用命令行运行：
+请用下面的命令将「本机 HTTP 接入」的访问令牌传给脚本。更改过端口时，还要提供 `-BandoriPort`。
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\setup_napcat_bandori.ps1 -BandoriToken "你的Token"
@@ -143,7 +146,7 @@ http://127.0.0.1:38473/chat-events
 http://127.0.0.1:38473/chat-events?platform=qq&thread_id=default&thread_name=群聊名&sender_name=发送人&text=消息内容
 ```
 
-如果设置了 Token，在 URL 最后追加：
+在 URL 最后追加经过 URL 编码的访问令牌。URL 可能被写入日志，支持请求头的工具建议使用下方的 JSON 方式。
 
 ```text
 &token=你的Token
@@ -187,7 +190,7 @@ http://127.0.0.1:38473/chat-events?platform=qq&thread_id=default&thread_name=群
 | `message_id` | 外部消息 ID；填写后可避免重复入库 |
 | `character` | 可选目标角色 key；留空会广播给所有桌宠 |
 
-PowerShell 示例：
+PowerShell 示例中请用「复制令牌」取得的 HTTP 访问令牌替换 `your-token`。下方表单、纯文本和标记已读请求也使用同一请求头。
 
 ```powershell
 $body = @{
@@ -201,19 +204,9 @@ $body = @{
 Invoke-RestMethod `
   -Method Post `
   -Uri "http://127.0.0.1:38473/chat-events" `
-  -ContentType "application/json" `
-  -Body $body
-```
-
-如果设置了 Token：
-
-```powershell
-Invoke-RestMethod `
-  -Method Post `
-  -Uri "http://127.0.0.1:38473/chat-events" `
   -Headers @{ Authorization = "Bearer your-token" } `
-  -ContentType "application/json" `
-  -Body $body
+  -ContentType "application/json; charset=utf-8" `
+  -Body ([Text.Encoding]::UTF8.GetBytes($body))
 ```
 
 ## 表单模式
@@ -224,8 +217,9 @@ Invoke-RestMethod `
 Invoke-RestMethod `
   -Method Post `
   -Uri "http://127.0.0.1:38473/chat-events" `
+  -Headers @{ Authorization = "Bearer your-token" } `
   -ContentType "application/x-www-form-urlencoded" `
-  -Body "platform=qq&thread_id=default&sender_name=发送人&text=消息内容"
+  -Body @{ platform="qq"; thread_id="default"; sender_name="发送人"; text="消息内容" }
 ```
 
 ## 纯文本模式
@@ -236,8 +230,9 @@ Invoke-RestMethod `
 Invoke-RestMethod `
   -Method Post `
   -Uri "http://127.0.0.1:38473/chat-events" `
-  -ContentType "text/plain" `
-  -Body "消息内容"
+  -Headers @{ Authorization = "Bearer your-token" } `
+  -ContentType "text/plain; charset=utf-8" `
+  -Body ([Text.Encoding]::UTF8.GetBytes("消息内容"))
 ```
 
 ## 标记已读
