@@ -128,7 +128,7 @@ impl Desktop {
                 let result = self.request(&source, &method, &params);
                 self.host.respond(id, result)?;
             }
-            Event::Compact { .. } => {}
+            Event::Compact { .. } | Event::PeerPosition(_) => {}
         }
         Ok(())
     }

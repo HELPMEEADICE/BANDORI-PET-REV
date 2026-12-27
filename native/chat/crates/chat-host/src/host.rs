@@ -72,8 +72,9 @@ impl Bus {
         if dropped != self.control.dropped_messages() {
             events.push(Event::Settings);
         }
-        let broadcast = self.broadcast.read().map_err(|e| e.to_string())?;
-        for line in commands.into_iter().chain(broadcast) {
+        // All chat commands are on the control lane. In particular the desktop
+        // should never lock or decode the ring carrying every pet's mouth poses.
+        for line in commands {
             let Ok(envelope) = serde_json::from_str::<Envelope>(&line) else {
                 continue;
             };
@@ -108,6 +109,23 @@ impl Bus {
                     }
                 }
                 _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn read_positions(&mut self, events: &mut Vec<Event>) -> Result<()> {
+        for raw in self.broadcast.read().map_err(|e| e.to_string())? {
+            let Ok(message) = serde_json::from_str::<Envelope>(&raw) else {
+                continue;
+            };
+            if message.exclude == self.id {
+                continue;
+            }
+            if let Some(data) = message.line.strip_prefix("PEER_POS\t") {
+                if let Ok(value) = serde_json::from_str(data) {
+                    events.push(Event::PeerPosition(value));
+                }
             }
         }
         Ok(())
@@ -311,6 +329,14 @@ impl Host {
         if events.contains(&Event::Shutdown) {
             return vec![Event::Shutdown];
         }
+        // Apply the latest positions after any open/close or display topology
+        // changes read from the authenticated parent pipe in the same tick.
+        if let Some(bus) = self.bus.as_mut().filter(|_| self.compact) {
+            if let Err(e) = bus.read_positions(&mut events) {
+                eprintln!("compact position read failed: {e}");
+                return vec![Event::Shutdown];
+            }
+        }
         events
     }
 
@@ -468,6 +494,33 @@ mod tests {
         assert_eq!(host.poll(), [Event::Shutdown]);
         drop(host);
         assert!(Host::open(&args).unwrap().is_some());
+    }
+
+    #[test]
+    fn only_compact_consumes_native_positions_and_public_frames_cannot_open_a_bubble() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut args, mut queues) = session(&tmp);
+        let mut desktop = Host::open(&args).unwrap().unwrap();
+        args.compact = true;
+        args.lock = Some(tmp.path().join("compact.lock"));
+        let mut compact = Host::open(&args).unwrap().unwrap();
+        let position = json!({"character":"雪","instance":"pet-1","x":123,"y":0,"w":80,"h":150});
+        let id = compact.bus.as_ref().unwrap().id.clone();
+        for (exclude, line) in [
+            ("", "LIP\t雪\t0.1\t0.2".to_owned()),
+            ("", "compact\topen".to_owned()),
+            ("", "PEER_POS\tbad".to_owned()),
+            (id.as_str(), format!("PEER_POS\t{position}")),
+            ("", format!("PEER_POS\t{position}")),
+        ] {
+            queues[2]
+                .publish(&json!({"line":line,"exclude":exclude}).to_string())
+                .unwrap();
+        }
+        assert_eq!(compact.poll(), [Event::PeerPosition(position)]);
+        assert!(compact.poll().is_empty());
+        assert!(desktop.poll().is_empty());
+        assert_eq!(desktop.bus.as_ref().unwrap().broadcast.cursor(), 0);
     }
 
     #[test]

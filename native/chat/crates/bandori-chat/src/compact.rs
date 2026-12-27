@@ -35,8 +35,34 @@ enum Mode {
     Reply,
 }
 
+struct Output {
+    geometry: [i32; 4],
+    bounds: [i32; 4],
+    scale: f64,
+}
+
+impl Output {
+    fn from_parent(data: &Value) -> Option<Self> {
+        Some(Self {
+            geometry: serde_json::from_value(data["geometry"].clone()).ok()?,
+            bounds: serde_json::from_value(data["bounds"].clone()).ok()?,
+            scale: data["scale"].as_f64()?.clamp(0.5, 8.),
+        })
+    }
+
+    fn contains_center(&self, [x, y, w, h]: [i32; 4]) -> bool {
+        // Match QRect::center, including negative virtual desktop coordinates.
+        let cx = (2 * x + w - 1) / 2;
+        let cy = (2 * y + h - 1) / 2;
+        let [left, top, width, height] = self.geometry;
+        (left..left.saturating_add(width)).contains(&cx)
+            && (top..top.saturating_add(height)).contains(&cy)
+    }
+}
+
 struct Placement {
     pet: [i32; 4],
+    outputs: Vec<Output>,
     offset: Option<[i32; 2]>,
     bounds: Option<[i32; 4]>,
     origin: [i32; 2],
@@ -49,6 +75,7 @@ impl Placement {
     fn new(pet: [i32; 4]) -> Self {
         Self {
             pet,
+            outputs: Vec::new(),
             offset: None,
             bounds: None,
             origin: [0, 0],
@@ -67,6 +94,61 @@ impl Placement {
         self.bounds = serde_json::from_value(data["bounds"].clone()).ok();
         self.origin = serde_json::from_value(data["origin"].clone()).unwrap_or_default();
         self.scale = data["scale"].as_f64().unwrap_or(1.).clamp(0.5, 8.);
+        if let Some(screens) = data["screens"].as_array() {
+            self.outputs = screens.iter().filter_map(Output::from_parent).collect();
+        }
+        self.dirty = true;
+    }
+
+    // Only the private pipe supplies work areas and opens a bubble. Live
+    // geometry comes straight from the corresponding native pet instance.
+    fn follow(&mut self, instance: &str, data: &Value) {
+        if instance.is_empty() || data["instance"] != instance {
+            return;
+        }
+        let mut rect = [0; 4];
+        for (field, key) in rect.iter_mut().zip(["x", "y", "w", "h"]) {
+            let Some(n) = data[key].as_i64() else {
+                return;
+            };
+            *field = n.clamp(-1_000_000, 1_000_000) as i32;
+        }
+        if rect[2] <= 0 || rect[3] <= 0 {
+            return;
+        }
+        let (scale, origin) = if let Some(scale) = data["wayland_scale"].as_f64() {
+            (scale, [0, 0])
+        } else if let (Some(scale), Some(x), Some(y)) = (
+            data["scale"].as_f64(),
+            data["output_origin"][0].as_i64(),
+            data["output_origin"][1].as_i64(),
+        ) {
+            (scale, [x, y])
+        } else {
+            (1., [0, 0])
+        };
+        if scale <= 0. {
+            return;
+        }
+        for (i, value) in rect.iter_mut().enumerate() {
+            let start = origin.get(i).copied().unwrap_or(0) as f64;
+            *value = (start + ((f64::from(*value) - start) / scale).round_ties_even())
+                .clamp(-1_000_000., 1_000_000.) as i32;
+        }
+        if self.pet == rect {
+            return;
+        }
+        self.pet = rect;
+        if let Some(output) = self
+            .outputs
+            .iter()
+            .find(|m| m.contains_center(rect))
+            .or_else(|| self.outputs.first())
+        {
+            self.bounds = Some(output.bounds);
+            self.origin = [output.geometry[0], output.geometry[1]];
+            self.scale = output.scale;
+        }
         self.dirty = true;
     }
 
@@ -1132,6 +1214,11 @@ impl CompactHost {
     fn event(&mut self, event: Event) -> Result {
         match event {
             Event::Settings => self.settings()?,
+            Event::PeerPosition(data) => {
+                if let Some(b) = self.roles.get_mut(string(&data["character"])) {
+                    b.placement.follow(&b.instance, &data);
+                }
+            }
             Event::History(data) if data["user_key"] == self.view.svc.user_key() => {
                 if let Some(b) = self.roles.get_mut(string(&data["character"])) {
                     b.sync_target(&self.view)?;
@@ -1370,6 +1457,35 @@ mod tests {
             Err("timeout")
         );
     }
+    #[test]
+    fn native_positions_follow_the_open_instance_across_outputs() {
+        let mut p = Placement::new([0; 4]);
+        p.update(&json!({"screens":[
+            {"geometry":[0,0,1920,1080],"bounds":[0,0,1920,1040],"scale":1.},
+            {"geometry":[-1920,0,1280,720],"bounds":[-1920,0,1280,680],"scale":1.5}
+        ]}));
+        let mut frame = json!({"instance":"new","output_origin":[-1920,0],"scale":1.5,
+            "x":-1740,"y":48,"w":270,"h":330});
+        p.follow("old", &frame);
+        assert_eq!(p.pet, [0; 4]);
+        p.follow("new", &frame);
+        assert_eq!(p.pet, [-1800, 32, 180, 220]);
+        assert_eq!(p.bounds, Some([-1920, 0, 1280, 680]));
+        assert_eq!(p.physical([-1800, 32]), [-1740, 48]);
+        p.dirty = false;
+        p.follow("new", &frame);
+        assert!(!p.dirty);
+        frame["x"] = json!(245);
+        frame["wayland_scale"] = json!(2.);
+        p.follow("new", &frame);
+        assert!(p.dirty);
+        assert_eq!(p.pet, [122, 24, 135, 165]);
+        assert_eq!(p.bounds, Some([0, 0, 1920, 1040]));
+        assert_eq!(p.physical([122, 24]), [122, 24]);
+        p.follow("new", &json!({"instance":"new","x":1,"h":2}));
+        assert_eq!(p.pet, [122, 24, 135, 165]);
+    }
+
     #[test]
     fn mixed_dpi_roundtrip_on_negative_monitor() {
         let mut p = Placement::new([0; 4]);

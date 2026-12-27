@@ -33,6 +33,8 @@ pub enum Event {
     Settings,
     History(Value),
     Poke(Value),
+    /// Shared state can move an existing bubble, never create one or run RPCs.
+    PeerPosition(Value),
     Compact {
         character: String,
         command: String,
