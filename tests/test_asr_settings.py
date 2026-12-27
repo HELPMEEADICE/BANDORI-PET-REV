@@ -121,6 +121,7 @@ class ASRSettingsTest(unittest.TestCase):
         h.page.setParent(h)
         h.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
         h.show()
+        h._asr_options_group.setExpanded(True)
         h.page.resize(648, 900)
         h.page.show()
         name = "USB Audio Interface " * 12
@@ -133,33 +134,67 @@ class ASRSettingsTest(unittest.TestCase):
         self.assertEqual(h._asr_auto_send.indicator.accessibleDescription(),
                          tr("SettingsWindow.asr_auto_send_hint"))
         draft = h._current_asr_config()
+        mic = h._asr_microphone_combo
+        wide_x = mic.x()
         h.page.resize(396, 1100)
         self.app.processEvents()
-        self.assertLess(h._asr_language.y(), h._asr_insert_mode.y())
-        self.assertEqual(h._asr_microphone_combo.toolTip(), name.strip())
-        self.assertEqual(h._asr_microphone_combo.currentData(), "mic:usb")
-        self.assertNotEqual(h._asr_microphone_combo.text(), name.strip())
+        self.assertLess(mic.x(), wide_x)
+        self.assertEqual(mic.toolTip(), name.strip())
+        self.assertEqual(mic.currentData(), "mic:usb")
+        self.assertNotEqual(mic.text(), name.strip())
         h.page.resize(648, 900)
         self.app.processEvents()
-        self.assertLess(h._asr_language.x(), h._asr_insert_mode.x())
+        self.assertEqual(mic.x(), wide_x)
+        self.assertEqual(h._current_asr_config(), draft)
+        h._cfg.save.assert_not_called()
+
+    def test_advanced_options_summary_tracks_the_draft_even_when_collapsed(self):
+        h = self.h
+        group = h._asr_options_group
+        self.assertFalse(group.toggle.isChecked())
+        QTest.keyClick(group.toggle, Qt.Key.Key_Return)
+        self.assertTrue(group.toggle.isChecked())
+        h._asr_auto_send.setChecked(True)
+        h._asr_max_record_seconds.setValue(77)
+        h._asr_streaming.setChecked(False)
+        h._asr_insert_mode.setCurrentIndex(1)
+        draft = h._current_asr_config()
+        QTest.keyClick(group.toggle, Qt.Key.Key_Space)
+        self.assertFalse(group.toggle.isChecked())
+        expected = tr(
+            "SettingsWindow.asr_options_summary", mode=h._asr_insert_mode.currentText(),
+            seconds=77, streaming=tr("ChatCommand.state_off"), send=tr("ChatCommand.state_on"),
+        )
+        self.assertEqual(group.summary.text(), expected)
+        self.assertEqual(group.toggle.accessibleDescription(), expected)
         self.assertEqual(h._current_asr_config(), draft)
         h._cfg.save.assert_not_called()
 
     def test_progress_cancel_retry_and_download_without_changing_preferences(self):
         h = self.h
+        group = h._asr_model_group
+        self.assertTrue(group.toggle.isChecked())
+        group.setExpanded(False)
+        h._refresh_asr_model()
+        self.assertFalse(group.toggle.isChecked())
+        group.setExpanded(True)
         self.assertFalse(h._asr_test_button.isEnabled())
         h._asr_download_button.click()
         first = h._asr_download_worker
         first.progress.emit(38)
         self.assertEqual(h._asr_progress.value(), 38)
+        self.assertIn("38%", group.summary.text())
         h._asr_download_button.click()
         first.cancel.assert_called_once()
         self.assertFalse(h._asr_download_button.isEnabled())
         first.finished.emit()
         self.assertTrue(h._asr_download_button.isEnabled())
         h._asr_download_button.click()
+        group.setExpanded(False)
         h._asr_download_worker.error.emit("disk full")
         h._asr_download_worker.finished.emit()
+        self.assertTrue(group.toggle.isChecked())
+        self.assertIn(tr("SettingsWindow.asr_model_failed"), group.summary.text())
         self.assertIn("disk full", h._asr_model_error.text())
         self.assertFalse(h._asr_test_button.isEnabled())
         h._asr_download_button.click()
@@ -260,10 +295,12 @@ class ASRSettingsTest(unittest.TestCase):
         self.ready.return_value = True
         h.data.update(asr_device="vulkan:missing")
         h._load_asr_config()
+        h._asr_model_group.setExpanded(False)
         h.page.show()
         self.assertEqual(h._current_asr_config()["asr_device"], "vulkan:missing")
         h._asr_device_query.devices.emit([])
         h._asr_device_query.finished.emit()
+        self.assertTrue(h._asr_model_group.toggle.isChecked())
         self.assertFalse(h._asr_device_notice.isHidden())
         self.assertFalse(h._asr_test_button.isEnabled())
         self.assertTrue(h._save_asr_config(show_info=False))

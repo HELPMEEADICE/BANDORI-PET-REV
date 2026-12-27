@@ -3,13 +3,13 @@
 from bandori_audio import asr_manager
 from bandori_core.process_utils import clamp_int
 from settings_window.constants import (
-    BodyLabel, CardWidget, FluentContextTextEdit, FluentIcon, InfoBar, InfoBarPosition,
+    BodyLabel, FluentContextTextEdit, FluentIcon, InfoBar, InfoBarPosition,
     PrimaryPushButton, ProgressBar, PushButton, QHBoxLayout, QSizePolicy,
-    Qt, QTextCursor, QUrl, QVBoxLayout, QWidget, Signal, SpinBox, StrongBodyLabel,
-    SwitchButton, TitleLabel, _fluent_scrollbar_qss, _require_config_saved, _tr, _wrap_label,
+    Qt, QTextCursor, QUrl, QVBoxLayout, QWidget, Signal, SpinBox,
+    SwitchButton, TitleLabel, _fluent_scrollbar_qss, _require_config_saved, _tr,
     isDarkTheme,
 )
-from settings_window.setting_cards import SettingsComboBox, _label_control, setting_hint
+from settings_window.setting_cards import SettingsComboBox, SettingsGroup, setting_hint
 from PySide6.QtCore import QSignalBlocker
 from qfluentwidgets import HyperlinkLabel
 
@@ -46,31 +46,6 @@ class _ASRPage(QWidget):
         super().hideEvent(event)
         # Also covers the first-run wizard and a keep-alive settings window.
         self.hidden.emit()
-
-
-def _card(page, layout):
-    card = CardWidget(page)
-    card.setBorderRadius(9)
-    content = QVBoxLayout(card)
-    content.setContentsMargins(16, 10, 16, 10)
-    content.setSpacing(9)
-    layout.addWidget(card)
-    return card, content
-
-
-def _switch_row(card, layout, title, hint=""):
-    row = QHBoxLayout()
-    labels = QVBoxLayout()
-    labels.setSpacing(3)
-    labels.addWidget(_wrap_label((BodyLabel if hint else StrongBodyLabel)(title, card)))
-    if hint:
-        labels.addWidget(setting_hint(hint, card))
-    switch = SwitchButton(card)
-    _label_control(switch, title, hint)
-    row.addLayout(labels, 1)
-    row.addWidget(switch)
-    layout.addLayout(row)
-    return switch
 
 
 class _DeviceCombo(SettingsComboBox):
@@ -172,6 +147,11 @@ class _DeviceCombo(SettingsComboBox):
         self._fit_text()
         self.availabilityChanged.emit()
 
+    @property
+    def unavailable(self):
+        # A saved device is still being resolved until its first query returns.
+        return self.missing and self._devices is not None
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._fit_text()
@@ -188,6 +168,9 @@ class ASRPageMixin:
         page = self._make_theme_widget(_ASRPage())
         self._asr_download_worker = None
         self._asr_test_session = None
+        self._asr_model_attention = False
+        page.setProperty("sectionAccent", "#06b6d4")
+        page.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Ignored)
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
@@ -201,16 +184,59 @@ class ASRPageMixin:
         header.addWidget(save)
         layout.addLayout(header)
 
-        model, content = _card(page, layout)
+        self._build_asr_input(page, layout)
+        self._build_asr_model(page, layout)
+        self._build_asr_options(layout)
+        self._build_asr_test(page, layout)
+        layout.addStretch()
+
+        self._style_asr_result()
+        self._connect_theme_changed(self._style_asr_result)
+        self._load_asr_config()
+        self._refresh_asr_device()
+        page.shown.connect(self._refresh_asr_model)
+        page.shown.connect(self._refresh_asr_device)
+        for combo in (self._asr_device_combo, self._asr_microphone_combo):
+            combo.availabilityChanged.connect(self._refresh_asr_model)
+            page.shown.connect(combo.refresh)
+        page.hidden.connect(self._cancel_asr_test)
+        return page
+
+    def _build_asr_input(self, page, layout):
+        group = SettingsGroup(
+            layout, _tr("SettingsWindow.asr_input_group"), FluentIcon.MICROPHONE,
+            summary=_tr("SettingsWindow.asr_subtitle"),
+        )
+        settings, content = group.body, group.body_layout
+        content.setSpacing(8)
+        self._asr_enabled = SwitchButton(settings)
+        group.add_row(_tr("SettingsWindow.asr_enabled"), self._asr_enabled)
+        group.divider()
+        self._asr_microphone_combo = _DeviceCombo(
+            settings, "SettingsWindow.asr_microphone",
+            {"default": _tr("SettingsWindow.asr_microphone_default")},
+            asr_manager.ASRMicrophoneQuery,
+        )
+        self._asr_microphone_combo.add_to(page, content)
+        self._asr_microphone_refresh_button = self._asr_microphone_combo.refresh_button
+        self._asr_language = SettingsComboBox(settings)
+        for code, key in (
+            ("auto", "auto"), ("zh", "chinese"), ("en", "english"),
+            ("ja", "japanese"), ("ko", "korean"), ("yue", "cantonese"),
+        ):
+            self._asr_language.addItem(_tr(f"SettingsWindow.asr_language_{key}"), userData=code)
+        self._asr_language.setMaxVisibleItems(6)
+        self._asr_language.setFixedHeight(34)
+        group.add_row(_tr("SettingsWindow.asr_language"), self._asr_language)
+
+    def _build_asr_model(self, page, layout):
+        group = self._asr_model_group = SettingsGroup(
+            layout, _tr("SettingsWindow.asr_model_group"), FluentIcon.CLOUD_DOWNLOAD, collapsible=True,
+        )
+        model, content = group.body, group.body_layout
         content.setSpacing(8)
         row = page.adaptive_row()
-        details = QVBoxLayout()
-        details.setSpacing(4)
-        details.addWidget(StrongBodyLabel("SenseVoice Small  ·  FP32", model))
-        self._asr_model_status = setting_hint("", model)
-        details.addWidget(self._asr_model_status)
-        details.addWidget(setting_hint(_tr("SettingsWindow.asr_subtitle"), model))
-        row.addLayout(details, 1)
+        row.addWidget(setting_hint("ModelScope  ·  FP32  ·  936 MB", model), 1)
         actions = QHBoxLayout()
         actions.addStretch()
         actions.addWidget(HyperlinkLabel(
@@ -247,60 +273,50 @@ class ASRPageMixin:
         self._asr_model_error.hide()
         content.addWidget(self._asr_model_error)
 
-        settings, content = _card(page, layout)
-        self._asr_enabled = _switch_row(settings, content, _tr("SettingsWindow.asr_enabled"))
-        self._asr_microphone_combo = _DeviceCombo(
-            settings, "SettingsWindow.asr_microphone",
-            {"default": _tr("SettingsWindow.asr_microphone_default")},
-            asr_manager.ASRMicrophoneQuery,
+    def _build_asr_options(self, layout):
+        group = self._asr_options_group = SettingsGroup(
+            layout, _tr("SettingsWindow.asr_options_group"), FluentIcon.MIX_VOLUMES, collapsible=True,
         )
-        self._asr_microphone_combo.add_to(page, content)
-        self._asr_microphone_refresh_button = self._asr_microphone_combo.refresh_button
-        self._asr_language = SettingsComboBox(settings)
-        for code, key in (
-            ("auto", "auto"), ("zh", "chinese"), ("en", "english"),
-            ("ja", "japanese"), ("ko", "korean"), ("yue", "cantonese"),
-        ):
-            self._asr_language.addItem(_tr(f"SettingsWindow.asr_language_{key}"), userData=code)
-        self._asr_language.setMaxVisibleItems(6)
-        self._asr_insert_mode = SettingsComboBox(settings)
+        self._asr_insert_mode = SettingsComboBox(group.body)
         for mode in ("append", "replace"):
             self._asr_insert_mode.addItem(_tr(f"SettingsWindow.asr_insert_{mode}"), userData=mode)
         self._asr_insert_mode.setMaxVisibleItems(2)
-        self._asr_max_record_seconds = SpinBox(settings)
+        self._asr_insert_mode.setFixedHeight(34)
+        group.add_row(_tr("SettingsWindow.asr_insert_mode"), self._asr_insert_mode)
+        self._asr_max_record_seconds = SpinBox(group.body)
         self._asr_max_record_seconds.setRange(3, 300)
-        fields = page.adaptive_row()
-        fields.setSpacing(12)
-        for column, (field, key) in enumerate((
-            (self._asr_language, "language"),
-            (self._asr_insert_mode, "insert_mode"),
-            (self._asr_max_record_seconds, "max_record_seconds"),
-        )):
-            title = _tr(f"SettingsWindow.asr_{key}")
-            _label_control(field, title, "")
-            field.setFixedHeight(34)
-            field.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-            pair = QVBoxLayout()
-            pair.setSpacing(5)
-            pair.addWidget(_wrap_label(BodyLabel(title, settings)))
-            pair.addWidget(field)
-            fields.addLayout(pair, (3, 5, 3)[column])
-        content.addLayout(fields)
-        self._asr_streaming = _switch_row(
-            settings, content, _tr("SettingsWindow.asr_streaming"), _tr("SettingsWindow.asr_streaming_hint"),
+        self._asr_max_record_seconds.setFixedSize(156, 34)
+        group.add_row(_tr("SettingsWindow.asr_max_record_seconds"), self._asr_max_record_seconds)
+        self._asr_streaming = SwitchButton(group.body)
+        group.add_row(
+            _tr("SettingsWindow.asr_streaming"), self._asr_streaming, _tr("SettingsWindow.asr_streaming_hint"),
         )
-        self._asr_auto_send = _switch_row(
-            settings, content, _tr("SettingsWindow.asr_auto_send"), _tr("SettingsWindow.asr_auto_send_hint"),
+        self._asr_auto_send = SwitchButton(group.body)
+        group.add_row(
+            _tr("SettingsWindow.asr_auto_send"), self._asr_auto_send, _tr("SettingsWindow.asr_auto_send_hint"),
         )
+        self._asr_insert_mode.currentIndexChanged.connect(self._refresh_asr_options)
+        self._asr_max_record_seconds.valueChanged.connect(self._refresh_asr_options)
+        self._asr_streaming.checkedChanged.connect(self._refresh_asr_options)
+        self._asr_auto_send.checkedChanged.connect(self._refresh_asr_options)
 
-        test, content = _card(page, layout)
+    def _refresh_asr_options(self):
+        def state(switch):
+            return _tr("ChatCommand.state_on" if switch.isChecked() else "ChatCommand.state_off")
+
+        self._asr_options_group.setSummary(_tr(
+            "SettingsWindow.asr_options_summary", mode=self._asr_insert_mode.currentText(),
+            seconds=self._asr_max_record_seconds.value(), streaming=state(self._asr_streaming),
+            send=state(self._asr_auto_send),
+        ))
+
+    def _build_asr_test(self, page, layout):
+        group = SettingsGroup(layout, _tr("SettingsWindow.asr_test_title"), FluentIcon.HEADPHONE)
+        test, content = group.body, group.body_layout
+        content.setSpacing(8)
         row = page.adaptive_row()
-        test_header = QVBoxLayout()
-        test_header.setSpacing(3)
-        test_header.addWidget(_wrap_label(StrongBodyLabel(_tr("SettingsWindow.asr_test_title"), test)))
         self._asr_test_status = setting_hint("", test)
-        test_header.addWidget(self._asr_test_status)
-        row.addLayout(test_header, 1)
+        row.addWidget(self._asr_test_status, 1)
         actions = QHBoxLayout()
         actions.addStretch()
         self._asr_test_cancel = PushButton(_tr("ChatWindow.asr_cancel"), test)
@@ -319,19 +335,6 @@ class ASRPageMixin:
         self._asr_test_result.setReadOnly(True)
         self._asr_test_result.setFixedHeight(68)
         content.addWidget(self._asr_test_result)
-        layout.addStretch()
-
-        self._style_asr_result()
-        self._connect_theme_changed(self._style_asr_result)
-        self._load_asr_config()
-        self._refresh_asr_device()
-        page.shown.connect(self._refresh_asr_model)
-        page.shown.connect(self._refresh_asr_device)
-        for combo in (self._asr_device_combo, self._asr_microphone_combo):
-            combo.availabilityChanged.connect(self._refresh_asr_model)
-            page.shown.connect(combo.refresh)
-        page.hidden.connect(self._cancel_asr_test)
-        return page
 
     def _style_asr_result(self):
         dark = isDarkTheme()
@@ -363,6 +366,7 @@ class ASRPageMixin:
         self._asr_max_record_seconds.setValue(clamp_int(cfg.get("asr_max_record_seconds"), 3, 300, 60))
         self._asr_device_combo.load(cfg.get("asr_device"))
         self._asr_microphone_combo.load(cfg.get("asr_microphone"))
+        self._refresh_asr_options()
         self._refresh_asr_model()
 
     def _current_asr_config(self):
@@ -406,11 +410,19 @@ class ASRPageMixin:
             return
         ready = asr_manager.model_ready()
         status = _tr("SettingsWindow.asr_model_ready" if ready else "SettingsWindow.asr_model_missing")
-        self._asr_model_status.setText(f"ModelScope  ·  936 MB  ·  {status}")
         if self._asr_model_error.text():
             label = _tr("SettingsWindow.asr_model_retry")
         else:
             label = _tr("SettingsWindow.asr_model_repair" if ready else "SettingsWindow.asr_model_download")
+        device = self._asr_device_combo
+        selected = device.fontMetrics().elidedText(device.currentText(), Qt.TextElideMode.ElideRight, 240)
+        summary = _tr("SettingsWindow.asr_model_failed") if self._asr_model_error.text() else status
+        self._asr_model_group.setSummary(f"SenseVoice Small  ·  {summary}  ·  {selected}")
+        # Open once per problem, so an unrelated refresh respects a manual collapse.
+        attention = not ready or device.unavailable
+        if attention and not self._asr_model_attention:
+            self._asr_model_group.setExpanded(True)
+        self._asr_model_attention = attention
         self._asr_download_button.setText(label)
         self._asr_download_button.setIcon(FluentIcon.SYNC if ready else FluentIcon.DOWNLOAD)
         self._asr_download_button.setEnabled(True)
@@ -464,11 +476,12 @@ class ASRPageMixin:
 
     def _asr_download_progress(self, percent):
         self._asr_progress.setValue(percent)
-        self._asr_model_status.setText(f"ModelScope  ·  936 MB  ·  {percent}%")
+        self._asr_model_group.setSummary(f"SenseVoice Small  ·  936 MB  ·  {percent}%")
 
     def _asr_download_error(self, message):
         self._asr_model_error.setText(f"{_tr('SettingsWindow.asr_model_failed')}\n{message}")
         self._asr_model_error.show()
+        self._asr_model_group.setExpanded(True)
 
     def _asr_download_finished(self):
         self._asr_download_worker.deleteLater()

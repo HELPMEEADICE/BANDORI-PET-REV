@@ -132,11 +132,22 @@ def test_reveal_respects_disabled_motion_and_uses_neutral_input_focus(window, mo
         assert max(ink.getRgb()[:3]) - min(ink.getRgb()[:3]) < 15
 
 
-@pytest.mark.parametrize("key", ["llm", "compact_window", "quality", "pov", "character_persona"])
-def test_reveal_never_paints_a_partially_updated_layout(window, monkeypatch, key):
+@pytest.mark.parametrize(("key", "index"), [
+    ("llm", 0), ("compact_window", 0), ("quality", 0), ("pov", 0), ("character_persona", 0),
+    ("asr", 0), ("asr", 1),
+])
+def test_reveal_never_paints_a_partially_updated_layout(window, monkeypatch, key, index):
+    if key == "asr":
+        from bandori_audio import asr_manager
+        monkeypatch.setattr(asr_manager, "model_ready", lambda: True)
+        monkeypatch.setattr(asr_manager, "last_device", lambda: "")
+        monkeypatch.setattr(asr_manager.ASRDeviceQuery, "start", lambda query: query.finished.emit())
+        # Keep the collapsed form taller than the viewport so each pixel
+        # revealed also moves the bottom of the scroll area content.
+        window._page_scroll.setFixedHeight(400)
     window._on_nav_selected(key)
     page = window._pages[key]
-    group = next(g for g in page.findChildren(SettingsGroup) if g.toggle)
+    group = [g for g in page.findChildren(SettingsGroup) if g.toggle][index]
     scroll = window._page_scroll
     QApplication.processEvents()
     scroll.ensureWidgetVisible(group.toggle, 10, 120)
