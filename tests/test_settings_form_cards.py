@@ -165,6 +165,7 @@ def test_reveal_respects_disabled_motion_and_uses_neutral_input_focus(window, mo
     ("llm", 0), ("compact_window", 0), ("quality", 0), ("pov", 0), ("character_persona", 0),
     ("asr", 0), ("asr", 1),
     ("chat_integration", 0), ("chat_integration", 1), ("chat_integration", 2), ("companion", 0),
+    ("download_management", 1), ("plugins", 0), ("plugins", 1),
 ])
 def test_reveal_never_paints_a_partially_updated_layout(window, monkeypatch, key, index):
     if key == "asr":
@@ -172,12 +173,31 @@ def test_reveal_never_paints_a_partially_updated_layout(window, monkeypatch, key
         monkeypatch.setattr(asr_manager, "model_ready", lambda: True)
         monkeypatch.setattr(asr_manager, "last_device", lambda: "")
         monkeypatch.setattr(asr_manager.ASRDeviceQuery, "start", lambda query: query.finished.emit())
-    if key in {"asr", "companion"}:
+    if key == "download_management":
+        # Two collections exercise the nested list layouts without scanning disk.
+        monkeypatch.setattr(window, "_refresh_download_management_page", lambda: None)
+        monkeypatch.setattr(window, "_download_manager_band_data", lambda: [
+            {"id": "band", "characters": ["one"]},
+            {"id": "rs_school_a", "characters": ["two", "three"]},
+        ])
+    if key == "plugins":
+        window._plugin_bridge = SimpleNamespace(
+            connect=lambda: True,
+            plugin_admin=lambda *args, **kwargs: [{"id": "my.plugin", "language": "lua"}],
+            contributions=lambda *args: [],
+        )
+    if key in {"asr", "companion", "download_management", "plugins"}:
         # Keep the collapsed form taller than the viewport so each pixel
         # revealed also moves the bottom of the scroll area content.
-        window._page_scroll.setFixedHeight(400)
+        window._page_scroll.setFixedHeight(320 if key in {"download_management", "plugins"} else 400)
     window._on_nav_selected(key)
     page = window._pages[key]
+    if key == "download_management":
+        window._populate_download_management_page([
+            dict(character=name, display=name, archives=[], folders=[], archive_size=0, folder_size=0, catalogued=True)
+            for name in ("one", "two", "three")
+        ])
+        QTest.qWait(25)  # The first batch of rows is created on the next event loop turn.
     group = [g for g in page.findChildren(SettingsGroup) if g.toggle][index]
     scroll = window._page_scroll
     QApplication.processEvents()
