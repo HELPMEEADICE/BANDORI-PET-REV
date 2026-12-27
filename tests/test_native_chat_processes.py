@@ -2,6 +2,8 @@
 
 Runs with isolated assets, settings, database, IPC rings and a loopback SSE fixture.
 The opt-in test briefly opens two compact windows on the test desktop.
+Set BANDORI_CHAT_AUDIO_PET_EXE to a native pet executable to also exercise
+desktop playback. This test sends a quiet calibration tone to the default device.
 """
 from contextlib import contextmanager, ExitStack
 import base64
@@ -47,7 +49,7 @@ def eventually(predicate):
 
 
 @contextmanager
-def model_fixture():
+def model_fixture(*, speech=None):
     requests = Queue()
     finish = threading.Event()
 
@@ -62,7 +64,7 @@ def model_fixture():
             if self.path == "/v1/voice/":
                 self.send_header("Content-Type", "audio/wav")
                 self.end_headers()
-                self.wfile.write(silence())
+                self.wfile.write(silence() if speech is None else speech)
                 return
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
@@ -340,6 +342,130 @@ def test_dual_process_chat_and_compact(tmp_path, monkeypatch):
         if os.name == "nt":
             assert not (tmp_path / "chat.compact.lock").exists()
             assert not chat_runtime.chat_window_is_active()
+
+
+@pytest.mark.skipif(not os.getenv("BANDORI_CHAT_AUDIO_PET_EXE"),
+                    reason="Requires a native pet executable and desktop audio output")
+def test_desktop_playback_reaches_native_pets_while_python_holds_the_gil(tmp_path):
+    """Observe only pet status responses. Neither Python nor Qt handles poses."""
+    import ctypes
+    import math
+    import struct
+
+    from bandori_core._pet_ipc import NativeRouter
+
+    pet_exe = Path(os.environ["BANDORI_CHAT_AUDIO_PET_EXE"]).resolve(strict=True)
+    shutil.copy2(Path(EXE).resolve(strict=True), tmp_path / PACKAGED_NAME)
+    if os.name == "nt":
+        from PySide6.QtCore import QProcessEnvironment
+        from bandori_audio.chat_libraries import configure_chat_audio
+
+        hints = QProcessEnvironment()
+        configure_chat_audio(hints)
+        for name in ["BANDORI_CHAT_SNDFILE_DLL", "BANDORI_CHAT_PORTAUDIO_DLL"]:
+            src = Path(hints.value(name))
+            assert src.is_file(), f"Missing {name} from the installed audio wheels"
+            dst = tmp_path / "lib" / Path(*src.parts[src.parts.index("site-packages") + 1:])
+            dst.parent.mkdir(exist_ok=True, parents=True)
+            shutil.copy2(src, dst)
+
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as audio:
+        rate = 44100
+        audio.setparams((1, 2, rate, 0, "NONE", "not compressed"))
+        audio.writeframes(b"".join(
+            struct.pack("<h", round(300 * math.sin(2 * math.pi * 260 * i / rate)))
+            for i in range(3 * rate)
+        ))
+
+    with ExitStack() as stack:
+        url, requests, finish = stack.enter_context(model_fixture(speech=buffer.getvalue()))
+        finish.set()
+        settings = tmp_path / "config.json"
+        settings.write_text(json.dumps({
+            "character": "a", "models": [{"character": "a"}, {"character": "b"}],
+            "user_name": "isolated", "companion_enabled": True,
+            "llm_api_url": url, "llm_model_id": "offline", "llm_custom_system_prompt": "test-only",
+            "tts_enabled": True, "tts_preset": "irodori", "tts_api_url": url + "/voice",
+            "tts_streaming": False, "tts_translate_to_selected_language": False,
+        }), encoding="utf-8")
+        queues = ["inbound", "reliable-inbound", "broadcast", "control"]
+        paths = [tmp_path / name for name in queues]
+        channels = [arg for name in queues for arg in ("--" + name, tmp_path / name)]
+        router = NativeRouter(paths, "audio-test", ["NATIVE_EVENT"])
+        stack.callback(router.close)
+        pets = {}
+        for role in ("a", "b"):
+            pet = stack.enter_context(subprocess.Popen([
+                pet_exe, "--headless", "--exit-after", "30", "--parent-pid", str(os.getpid()),
+                "--assets-root", tmp_path, "--root", tmp_path, "--config", settings,
+                "--character", role, "--costume", "one", "--model-path", "headless.model3.json",
+                *channels,
+            ], cwd=tmp_path, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)))
+            stack.callback(lambda p=pet: p.kill() if p.poll() is None else None)
+            pets[role] = pet
+            router.own_pet(f"native-pet-{pet.pid}", role, "one")
+        eventually(lambda: sum(kind == "PET" for _, kind, *_ in router.peers()) == 2)
+        chat = Native(stack, tmp_path, queues, compact=False)
+
+        def poses():
+            result = {}
+            for role in pets:
+                assert router.publish("NATIVE_CONTROL\t" + json.dumps({"character": role, "command": "status"}))
+
+            def received():
+                for sender, line in router.drain():
+                    topic, payload = line.split("\t", 1)
+                    assert topic == "NATIVE_EVENT"
+                    event = json.loads(payload)
+                    if event["event"] == "status":
+                        role = event["character"]
+                        assert sender == f"native-pet-{pets[role].pid}"
+                        assert role not in result
+                        result[role] = event["data"]["mouth"]
+                return len(result) == len(pets)
+
+            eventually(received)
+            assert result["b"] == [0, 0], result
+            return result["a"]
+
+        assert poses() == [0, 0]
+        assert chat.request("chat.send", source="plugin", text="offline")["result"]["queued"]
+        assert requests.get(timeout=TIMEOUT)[0] != "/v1/voice/"
+        assert requests.get(timeout=TIMEOUT)[0] == "/v1/voice/"
+        eventually(lambda: poses()[0] > 0)
+        before = router.stats()
+        # Hold the GIL beyond the pet's 750 ms stale-pose timeout. An active
+        # pose afterwards requires a new frame while Python could not relay.
+        start = time.monotonic()
+        if os.name == "nt":
+            ctypes.PyDLL("kernel32.dll").Sleep(1000)
+        else:
+            ctypes.PyDLL(None).sleep(1)
+        held = time.monotonic() - start
+        assert held > 0.75
+        after = router.stats()
+        assert after["forwarded"] > before["forwarded"] + 5, (before, after)
+        active = poses()
+        assert active[0] > 0
+        start = time.monotonic()
+        assert chat.request("chat.interrupt", source="plugin")["result"]["ok"]
+        time.sleep(0.25)
+        assert poses() == [0, 0]
+        reset = time.monotonic() - start
+        assert reset < 0.75, "The worker should reset the pose before the stale-frame timeout"
+        assert router.publish("SHUTDOWN")
+        for p in [chat.process, *pets.values()]:
+            assert p.wait(timeout=TIMEOUT) == 0
+        router.sync()
+        assert not router.peers()
+        stats = router.stats()
+        for counter in ["dropped_reliable", "dropped_transient", "event_overflow",
+                        "read_errors", "publish_errors", "rejected"]:
+            assert not stats[counter], stats
+        print(json.dumps({"gil_held_seconds": held, "mouth": active, "reset_observed_seconds": reset,
+                          "forwarded_while_blocked": after["forwarded"] - before["forwarded"], **stats}))
+    assert not any(path.exists() for path in paths)
 
 
 def test_real_controller_pipes_and_compact_future(tmp_path, monkeypatch):

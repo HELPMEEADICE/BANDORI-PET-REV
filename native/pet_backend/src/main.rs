@@ -117,6 +117,7 @@ struct App {
     last_click: Instant,
     fatal: Option<String>,
     shutdown: bool,
+    stopped: bool,
     music_source: music_source::MusicSource,
     music_active: Option<bool>,
 }
@@ -221,6 +222,7 @@ impl App {
             last_click: Instant::now() - Duration::from_secs(1),
             fatal: None,
             shutdown: false,
+            stopped: false,
             music_source: music_source::MusicSource::new(),
             music_active: None,
         })
@@ -761,6 +763,11 @@ impl App {
     }
 
     fn stop(&mut self, event_loop: &ActiveEventLoop) {
+        // winit can call about_to_wait again while draining the exit request.
+        // Persist placement and unregister only once for the session.
+        if std::mem::replace(&mut self.stopped, true) {
+            return;
+        }
         self.position(true);
         let _ = self
             .bus
@@ -829,6 +836,9 @@ impl ApplicationHandler for App {
         window_id: WindowId,
         event: WindowEvent,
     ) {
+        if self.stopped {
+            return;
+        }
         let Some(role) = self.role.as_mut().filter(|r| r.window.id() == window_id) else {
             return;
         };
@@ -887,6 +897,9 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if self.stopped {
+            return;
+        }
         #[cfg(target_os = "linux")]
         if let Some(role) = self.role.as_mut().filter(|role| role.wayland.is_some()) {
             role.poll_wayland(&self.config, self.args.index);
