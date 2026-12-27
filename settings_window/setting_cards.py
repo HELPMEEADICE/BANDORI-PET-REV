@@ -244,11 +244,15 @@ class _RowTitle(BodyLabel):
 class SettingsGroup(QWidget):
     """A group of related settings. Collapsing it preserves the draft controls."""
 
-    def __init__(self, layout, title, icon, *, collapsible=False, expanded=False, summary=""):
+    def __init__(self, layout, title, icon, *, collapsible=False, expanded=False, summary="", header_action=None):
         super().__init__(layout.parentWidget())
         layout.addWidget(self, 0, Qt.AlignmentFlag.AlignTop)
         self.setAccessibleName(title)
-        self._accent = QColor(self.parentWidget().property("sectionAccent"))
+        # Dynamic lists can have several containers between a group and its page.
+        ancestor = self.parentWidget()
+        while ancestor is not None and not ancestor.property("sectionAccent"):
+            ancestor = ancestor.parentWidget()
+        self._accent = QColor(ancestor.property("sectionAccent")) if ancestor else self.palette().highlight().color()
         self._icon = icon
         column = QVBoxLayout(self)
         column.setContentsMargins(1, 1, 1, 1)
@@ -267,7 +271,9 @@ class SettingsGroup(QWidget):
         row.addWidget(self._symbol)
         labels = QVBoxLayout()
         labels.setSpacing(2)
-        caption = StrongBodyLabel(title, header)
+        caption = StrongBodyLabel(header)
+        caption.setTextFormat(Qt.TextFormat.PlainText)
+        caption.setText(title)
         caption.setWordWrap(True)
         caption.pixelFontSize = 16
         labels.addWidget(caption)
@@ -275,6 +281,10 @@ class SettingsGroup(QWidget):
         labels.addWidget(self.summary)
         self.setSummary(summary)
         row.addLayout(labels, 1)
+        if header_action is not None:
+            # Clicking the switch label must not also toggle the expander.
+            header_action.setAttribute(Qt.WidgetAttribute.WA_NoMousePropagation)
+            row.addWidget(header_action, 0, Qt.AlignmentFlag.AlignVCenter)
         self._panel = RevealPanel(self.toggle) if self.toggle else QWidget(self)
         self.body = self._panel.body if self.toggle else self._panel
         column.addWidget(self._panel)
@@ -319,7 +329,9 @@ class SettingsGroup(QWidget):
                 painter.drawLine(QLineF(1, y, self.width() - 1, y))
 
     def divider(self):
-        self.body_layout.addWidget(_Rule(self.body))
+        rule = _Rule(self.body)
+        self.body_layout.addWidget(rule)
+        return rule
 
     def _row(self, title, control, hint, *, slider=False):
         if self.body_layout.count():

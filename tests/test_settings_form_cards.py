@@ -9,13 +9,13 @@ import pytest
 from PySide6.QtCore import QAbstractAnimation, QCoreApplication, QEvent, QObject, Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QLabel, QLineEdit
+from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QVBoxLayout, QWidget
 
 from bandori_core.config_manager import ConfigManager
 from bandori_core.data_package import DATA_CATEGORY_CHAT
 from bandori_core.i18n_manager import current_language, set_language, tr
 from bandori_models.model_manager import ModelManager
-from settings_window.constants import MessageBoxBase
+from settings_window.constants import FluentIcon, MessageBoxBase, StrongBodyLabel, SwitchButton
 from settings_window.setting_cards import SettingsGroup, relative_luminance, swatch_ink
 from settings_window.settings_window import SettingsWindow
 
@@ -38,6 +38,33 @@ def window(tmp_path, monkeypatch):
     panel.deleteLater()
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     set_language(previous)
+
+
+def test_nested_group_keeps_header_switch_independent_from_disclosure(window, monkeypatch):
+    monkeypatch.setattr("settings_window.motion.can_animate", lambda widget: False)
+    page = QWidget(window)
+    page.setProperty("sectionAccent", "#7c3aed")
+    listing = QWidget(page)
+    QVBoxLayout(page).addWidget(listing)
+    switch = SwitchButton(listing)
+    title = "<b>Example</b>"
+    group = SettingsGroup(QVBoxLayout(listing), title, FluentIcon.DEVELOPER_TOOLS,
+                          collapsible=True, header_action=switch)
+    page.resize(440, 270)
+    page.show()
+    QApplication.processEvents()
+    assert group._accent == QColor("#7c3aed")
+    caption = group.findChild(StrongBodyLabel)
+    assert caption.textFormat() == Qt.TextFormat.PlainText and caption.text() == title
+    for child in (switch.label, switch.indicator):
+        before = switch.isChecked()
+        QTest.mouseClick(child, Qt.MouseButton.LeftButton)
+        assert switch.isChecked() != before
+        assert not group.toggle.isChecked() and group.body.isHidden()
+    QTest.keyClick(group.toggle, Qt.Key.Key_Return)
+    assert group.body.isVisible() and not switch.isChecked()
+    QTest.keyClick(switch.indicator, Qt.Key.Key_Space)
+    assert group.body.isVisible() and switch.isChecked()
 
 
 def test_navigation_keyboard_and_wrapping(window):
