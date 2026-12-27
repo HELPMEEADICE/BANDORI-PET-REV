@@ -161,7 +161,7 @@ python tools/build_screen.py
 
 `tools/build_config.py` 为当前 Python 构建配置保存扩展。它使用现有的 `config.json` 和 `config.json.lock`，在锁内重新读取、合并并原子替换配置文件。
 
-`tools/build_screen.py` 为屏幕感知与 Computer Use 构建 `bandori_core._pet_screen`。更新共享的 `pet-screen` 后，请重新构建 Python 扩展和原生聊天程序。构建时的导入检查不会截取桌面。
+`tools/build_screen.py` 为屏幕感知与 Computer Use 构建 `bandori_core._pet_screen`。更新共享的 [pet-screen](docs/rust-screen.md) 后，请重新构建 Python 扩展和原生聊天程序。构建时的导入检查不会截取桌面。
 
 > 在 Plasma 6 或 GNOME 的 Wayland 会话下，桌宠使用 winit 和 Vulkan，设置使用 Qt Wayland，聊天使用 Slint 的 winit 后端。在“设置 → 角色行为 → Wayland 原生集成”安装桌面伴侣即可使用窗口外鼠标追踪、窗口定位和透明区域点击穿透。详见 [Wayland 运行指南](docs/WAYLAND_NATIVE.md)。
 
