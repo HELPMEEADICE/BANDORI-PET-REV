@@ -52,10 +52,18 @@ def build(*, release=True, target=None, crate="pet-ipc-python", module="_pet_ipc
         if stale != destination and stale.exists():
             stale.unlink()
     shutil.copy2(libraries[0], destination)
-    subprocess.run([sys.executable, "-c", (
-        f"from bandori_core import {module}; "
-        f"assert {module}.BACKEND == {backend!r}; print({module}.__file__)"
-    )], cwd=ROOT, check=True)
+    if module == "_pet_ipc":
+        # Older queue-only extensions use the same BACKEND identifier.
+        if __package__:
+            from .smoke_frozen_ipc import smoke
+        else:
+            from smoke_frozen_ipc import smoke
+        smoke(destination, extension=True)
+    else:
+        subprocess.run([sys.executable, "-c", (
+            f"from bandori_core import {module}; "
+            f"assert {module}.BACKEND == {backend!r}; print({module}.__file__)"
+        )], cwd=ROOT, check=True)
     return destination
 
 
