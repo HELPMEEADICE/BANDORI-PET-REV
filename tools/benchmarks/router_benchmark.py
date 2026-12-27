@@ -66,7 +66,6 @@ class PythonRelay:
         scope["settings_ingress"] = SettingsIngress(None, scope["read_ipc_messages"], None)
         scope["settings_relay"] = SettingsRelay(scope["broadcast_ipc_line"])
         self.close = scope["stop_ipc_server"]
-        self.rss_before = psutil.Process().memory_info().rss
         scope["init_ipc_server"]()
 
     def stats(self):
@@ -92,10 +91,10 @@ def measure(args, app, pets, hz):
     keys = [ipc_bus.ipc_inbound_queue_key(), ipc_bus.ipc_reliable_inbound_queue_key(),
             ipc_bus.ipc_broadcast_queue_key(), ipc_bus.ipc_control_queue_key()]
     paths = [str(queue_file_path(key)) for key in keys]
-    rss_before = psutil.Process().memory_info().rss
+    process = psutil.Process()
+    existing_threads = {t.id for t in process.threads()}
     if args.baseline:
         router = PythonRelay(args.project, app)
-        rss_before = router.rss_before
     elif args.defaults:
         router = _pet_ipc.NativeRouter(paths, "main-load", [])
     else:
@@ -119,8 +118,8 @@ def measure(args, app, pets, hz):
     peer = QProcess()
     peer.finished.connect(app.quit)
     try:
-        process = psutil.Process()
         before = {t.id: t.user_time + t.system_time for t in process.threads()}
+        router_threads = before.keys() - existing_threads if not args.baseline else set()
         cpu, main_cpu, start = time.process_time(), time.thread_time(), time.perf_counter()
         if pets:
             watchdog.start((args.seconds + 15) * 1000)
@@ -139,7 +138,7 @@ def measure(args, app, pets, hz):
         elapsed = time.perf_counter() - start
         cpu, main_cpu = time.process_time() - cpu, time.thread_time() - main_cpu
         worker_cpu = sum(t.user_time + t.system_time - before[t.id] for t in process.threads()
-                         if t.id in before and t.id != threading.get_native_id())
+                         if t.id in router_threads)
         rss = process.memory_info().rss
         if peer.state() != QProcess.ProcessState.NotRunning:
             raise TimeoutError("load peer timed out")
@@ -148,14 +147,15 @@ def measure(args, app, pets, hz):
         traffic = json.loads(bytes(peer.readAllStandardOutput())) if pets else {}
         stats = router.stats()
         if not args.baseline:
+            stats["router_received"] = stats.pop("received")
             events = router.drain()
             stats.update(python_received=len(events),
                          python_realtime=sum(line.startswith(("LIP\t", "PEER_POS\t")) for _, line in events),
                          pyo3_data_calls=calls)
         return {
             "pets": pets, "hz": hz, "wall_s": elapsed, "cpu_s": cpu,
-            "main_thread_s": main_cpu, "other_threads_s": worker_cpu,
-            "rss_mib": rss / 2**20, "rss_delta_mib": (rss - rss_before) / 2**20,
+            "main_thread_s": main_cpu, "router_thread_s": worker_cpu,
+            "router_threads": len(router_threads), "rss_mib": rss / 2**20,
             "cpu_pct": 100 * cpu / elapsed,
             "pyo3_data_calls_per_s": stats["pyo3_data_calls"] / elapsed,
             **stats, **traffic,
