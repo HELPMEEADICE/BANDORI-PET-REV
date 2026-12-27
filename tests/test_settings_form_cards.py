@@ -85,9 +85,11 @@ def test_quick_settings_keep_hidden_compatibility_choices_when_applying(window, 
     assert window._cfg.get("game_topmost") and window._cfg.get("obs_window_capture_compatible")
 
 
-def test_about_preserves_update_state_and_project_destinations(window, monkeypatch):
+@pytest.mark.parametrize("language", ["zh_CN", "ru_RU"])
+def test_about_preserves_update_state_and_project_destinations(window, monkeypatch, language):
     from settings_window.pages import about
 
+    set_language(language)
     monkeypatch.setattr("settings_window.motion.can_animate", lambda widget: False)
     opened = []
     monkeypatch.setattr(about.QDesktopServices, "openUrl", lambda url: opened.append(url.toString()))
@@ -101,12 +103,15 @@ def test_about_preserves_update_state_and_project_destinations(window, monkeypat
     for width in (410, 662):
         window._page_scroll.setFixedWidth(width)
         details.setExpanded(width == 410)
-        QApplication.processEvents()
+        QTest.qWait(40)  # Let the scroll area apply the stacked button rows.
         assert window._page_scroll.horizontalScrollBar().maximum() == 0
         assert window._apply_update_btn.isEnabled() and window._pending_update_info is info
         assert info.latest_version in window._apply_update_btn.text()
         assert info.asset_name in window._update_detail_label.text()
         assert window._about_links.isVisible() == (width == 410)
+        for label in details.body.findChildren(QLabel):
+            if label.isVisible() and label.wordWrap():
+                assert label.height() >= label.heightForWidth(label.width()) - 1
     for button in window._about_page.findChildren(about.PushButton):
         if button.toolTip().startswith("https://"):
             button.click()

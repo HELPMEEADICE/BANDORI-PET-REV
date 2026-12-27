@@ -27,6 +27,9 @@ class AboutPageMixin:
             layout, _tr("SettingsWindow.update_title"), FluentIcon.CLOUD_DOWNLOAD,
             summary=_tr("SettingsWindow.about_version", version=APP_VERSION),
         )
+        # The page already aligns its contents to the top. A second alignment on
+        # this card can reserve extra space when the version buttons stack.
+        layout.setAlignment(updates, Qt.AlignmentFlag(0))
         self._update_status_label = setting_hint(
             _tr("SettingsWindow.update_idle", channel=self._update_channel_label(detect_update_channel())),
             updates.body,
