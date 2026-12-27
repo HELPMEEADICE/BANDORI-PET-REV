@@ -8,12 +8,10 @@ use crate::{
 };
 use libloading::Library;
 use pet_audio::{DevicePlayback, PlaybackPacket, SndFileApi};
-use reqwest::multipart;
 use serde_json::{json, Value};
 use std::{
     path::{Path, PathBuf},
     sync::{
-        atomic::Ordering,
         mpsc::{self, Receiver, Sender},
         OnceLock,
     },
@@ -23,6 +21,9 @@ use std::{
 #[derive(Debug, Clone)]
 pub enum VoiceEvent {
     Recording,
+    Transcribing,
+    /// Replacement snapshot, including any completed segments.
+    Partial(String),
     Transcribed(String),
     Playing,
     /// The device queue drained. A streaming request can still resume.
@@ -110,7 +111,7 @@ fn library(assets: &Path, device: bool) -> Result<(Library, PathBuf)> {
     Err(format!("找不到音频运行库 {}", names[0]))
 }
 
-fn portaudio(assets: &Path) -> Result<&'static Path> {
+pub(crate) fn portaudio(assets: &Path) -> Result<&'static Path> {
     // Keep PortAudio initialized across devices and serialize the first startup.
     static PA: OnceLock<Result<(Library, PathBuf)>> = OnceLock::new();
     PA.get_or_init(|| {
@@ -162,105 +163,7 @@ fn field<'a>(v: &'a Value, key: &str, default: &'a str) -> &'a str {
     }
 }
 
-fn asr_url(raw: &str) -> Result<reqwest::Url> {
-    let raw = if raw.contains("://") {
-        raw.to_owned()
-    } else {
-        format!("http://{raw}")
-    };
-    let mut url = reqwest::Url::parse(&raw).map_err(|_| "语音识别地址无效")?;
-    match url.path().trim_end_matches('/') {
-        "" => url.set_path("/v1/audio/transcriptions"),
-        "/v1" | "/v1/audio" => url.set_path("/v1/audio/transcriptions"),
-        _ if url.path().ends_with('/') => {
-            url.set_path(&format!("{}v1/audio/transcriptions", url.path()))
-        }
-        _ => {}
-    }
-    Ok(url)
-}
-
-/// The settings window owns installation. Start only the existing managed
-/// service, only for the configured local endpoint, never for custom endpoints.
-async fn ensure_local_asr(root: &Path, url: &reqwest::Url) -> Result<()> {
-    use std::process::Stdio;
-    use tokio::{net::TcpStream, time::sleep};
-    let port = std::env::var("ASR_PORT")
-        .ok()
-        .and_then(|s| s.parse::<u16>().ok())
-        .unwrap_or(8000);
-    if url.scheme() != "http"
-        || !matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
-        || url.port_or_known_default() != Some(port)
-        || url.path().trim_end_matches('/') != "/v1/audio/transcriptions"
-    {
-        return Ok(());
-    }
-    let host = if url.host_str() == Some("[::1]") {
-        "::1"
-    } else {
-        "127.0.0.1"
-    };
-    if TcpStream::connect((host, port)).await.is_ok() {
-        return Ok(());
-    }
-    let dir = root.join(".runtime/asr-server");
-    let python = dir.join(if cfg!(windows) {
-        ".venv/Scripts/python.exe"
-    } else {
-        ".venv/bin/python"
-    });
-    let script = dir.join("server.py");
-    if !python.is_file() || !script.is_file() {
-        return Ok(());
-    }
-    let owner = std::env::var("BANDORI_PET_MAIN_PID")
-        .ok()
-        .and_then(|v| v.parse::<u32>().ok())
-        .filter(|&id| id > 0)
-        .unwrap_or_else(std::process::id);
-    let mut cmd = std::process::Command::new(python);
-    for (key, default) in [
-        ("ASR_MODEL", "Systran/faster-whisper-small"),
-        ("ASR_DEVICE", "cpu"),
-        ("ASR_COMPUTE_TYPE", "int8"),
-    ] {
-        if std::env::var_os(key).is_none() {
-            cmd.env(key, default);
-        }
-    }
-    cmd.current_dir(&dir)
-        .arg(script)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .env("ASR_OWNER_PID", owner.to_string())
-        .env("ASR_HOST", host)
-        .env("ASR_PORT", port.to_string());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
-    }
-    let mut child = cmd.spawn().map_err(|e| format!("本地 ASR 启动失败：{e}"))?;
-    // Keep the child alive for subsequent requests and reap it on Unix. Its
-    // own owner monitor exits with the desktop application.
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
-    for _ in 0..120 {
-        sleep(Duration::from_millis(250)).await;
-        if TcpStream::connect((host, port)).await.is_ok() {
-            return Ok(());
-        }
-    }
-    Err("本地 ASR 服务启动超时".into())
-}
-
 impl ChatService {
-    pub fn record_and_transcribe(&self) -> (CancelToken, Receiver<VoiceEvent>) {
-        self.voice(None, None)
-    }
     pub fn speak(&self, character: &str, text: &str) -> (CancelToken, Receiver<VoiceEvent>) {
         let (input, job) = self.speak_stream(character);
         input.finish(text);
@@ -289,19 +192,13 @@ impl ChatService {
         sink: Option<MouthSink>,
     ) -> (SpeechInput, (CancelToken, Receiver<VoiceEvent>)) {
         let (input, source) = realtime::input();
-        (input, self.voice(Some((character.into(), source)), sink))
-    }
-    fn voice(
-        &self,
-        speech: Option<(String, Source)>,
-        mut sink: Option<MouthSink>,
-    ) -> (CancelToken, Receiver<VoiceEvent>) {
+        let character = character.to_owned();
+        let mut sink = sink;
         let (tx, rx) = mpsc::channel();
         let token = CancelToken::new();
         let cancel = token.clone();
         let svc = self.clone();
         std::thread::spawn(move || {
-            let playback = speech.is_some();
             let mut pose = |level, open, form| {
                 if let Some(sink) = sink.as_mut() {
                     sink(open, form);
@@ -313,19 +210,11 @@ impl ChatService {
             let result = runtime().and_then(|rt| {
                 rt.block_on(async {
                     let cfg = svc.settings()?;
-                    let task = async {
-                        if let Some((character, text)) = speech {
-                            svc.play_voice(&cfg, &character, text, &tx, &mut pose).await
-                        } else {
-                            svc.transcribe(&cfg, &tx, &cancel).await
-                        }
-                    };
+                    let task = svc.play_voice(&cfg, &character, source, &tx, &mut pose);
                     tokio::select! {biased;_=cancel.cancelled()=>Ok(()), result=task=>result}
                 })
             });
-            if playback {
-                pose(0., 0., 0.);
-            }
+            pose(0., 0., 0.);
             drop(sink);
             let _ = tx.send(if cancel.is_cancelled() {
                 VoiceEvent::Cancelled
@@ -335,87 +224,7 @@ impl ChatService {
                 VoiceEvent::Done
             });
         });
-        (token, rx)
-    }
-
-    async fn transcribe(
-        &self,
-        cfg: &Value,
-        tx: &Sender<VoiceEvent>,
-        cancel: &CancelToken,
-    ) -> Result<()> {
-        let library = portaudio(&self.inner.assets)?;
-        let rate = cfg["asr_sample_rate"]
-            .as_u64()
-            .unwrap_or(16000)
-            .clamp(8000, 192000) as u32;
-        let max = cfg["asr_max_record_seconds"]
-            .as_f64()
-            .unwrap_or(60.)
-            .clamp(1., 300.);
-        let _ = tx.send(VoiceEvent::Recording);
-        // SAFETY: portaudio() initialized the library once and retains it.
-        let bytes = unsafe {
-            pet_audio::record_microphone(
-                library,
-                rate,
-                max,
-                |duration| {
-                    std::thread::sleep(duration);
-                    cancel.is_cancelled() || cancel.stop_recording.load(Ordering::Acquire)
-                },
-                |_| Ok(()),
-                |s| s,
-            )
-        }?
-        .ok_or("没有可提交的录音")?;
-        if cancel.is_cancelled() {
-            return Ok(());
-        }
-        let file = multipart::Part::bytes(bytes)
-            .file_name("speech.wav")
-            .mime_str("audio/wav")
-            .map_err(network_error)?;
-        let mut form = multipart::Form::new().part("file", file).text(
-            "model",
-            field(cfg, "asr_model_id", "whisper-large-v3").to_owned(),
-        );
-        if let Some(language) = cfg["asr_language"].as_str().filter(|s| !s.is_empty()) {
-            form = form.text("language", language.to_owned())
-        }
-        let url = asr_url(field(
-            cfg,
-            "asr_api_url",
-            "http://127.0.0.1:8000/v1/audio/transcriptions",
-        ))?;
-        ensure_local_asr(self.inner.config.parent().unwrap_or(Path::new(".")), &url).await?;
-        let mut request = client()?
-            .post(url)
-            .multipart(form)
-            .timeout(Duration::from_secs(
-                cfg["asr_timeout_seconds"]
-                    .as_u64()
-                    .unwrap_or(60)
-                    .clamp(5, 600),
-            ));
-        let key = string(&cfg["asr_api_key"]);
-        if !key.is_empty() {
-            request = request.bearer_auth(key)
-        }
-        let result = request
-            .send()
-            .await
-            .and_then(|r| r.error_for_status())
-            .map_err(network_error)?
-            .json::<Value>()
-            .await
-            .map_err(network_error)?;
-        let text = transcription(&result);
-        if text.is_empty() {
-            return Err("未识别到语音".into());
-        }
-        let _ = tx.send(VoiceEvent::Transcribed(text));
-        Ok(())
+        (input, (token, rx))
     }
 
     /// A companion receives the original WAV file, never local speaker output.
@@ -593,23 +402,6 @@ async fn deliver(
     )
     .await?;
     Ok(())
-}
-
-fn transcription(result: &Value) -> String {
-    for key in ["text", "transcript", "result"] {
-        let value = string(&result[key]);
-        if !value.is_empty() {
-            return value.to_owned();
-        }
-    }
-    result["segments"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|s| s["text"].as_str())
-        .collect::<String>()
-        .trim()
-        .into()
 }
 
 fn clean_speech(text: &str) -> String {
@@ -892,26 +684,7 @@ mod tests {
     }
 
     #[test]
-    fn asr_paths_and_speech_cleanup() {
-        assert_eq!(
-            transcription(&json!({"text":"","transcript":" 测试 "})),
-            "测试"
-        );
-        assert_eq!(
-            transcription(&json!({"segments":[{"text":"hello"},{"text":" world"}]})),
-            "hello world"
-        );
-        for suffix in ["", "/", "/v1", "/v1/audio/", "/v1/audio/transcriptions"] {
-            let url = asr_url(&format!("127.0.0.1:8000{suffix}")).unwrap();
-            assert_eq!(
-                url.as_str(),
-                "http://127.0.0.1:8000/v1/audio/transcriptions"
-            );
-        }
-        assert_eq!(
-            asr_url("https://asr.test/custom").unwrap().path(),
-            "/custom"
-        );
+    fn speech_cleanup() {
         assert_eq!(clean_speech(" [love]你好！[DONE] "), "你好！");
     }
 

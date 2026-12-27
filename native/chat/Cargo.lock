@@ -104,6 +104,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c7a9e344b352bef7873e51ff425c2f90d5aa2a252db2b84289c93ff30beb3d7"
 
 [[package]]
+name = "anyhow"
+version = "1.0.105"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
+
+[[package]]
 name = "arboard"
 version = "3.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -668,6 +674,7 @@ dependencies = [
  "pet-screen",
  "regex",
  "reqwest",
+ "sensevkoice",
  "serde",
  "serde_json",
  "tempfile",
@@ -1791,6 +1798,8 @@ dependencies = [
  "allocator-api2",
  "equivalent",
  "foldhash 0.2.0",
+ "serde",
+ "serde_core",
 ]
 
 [[package]]
@@ -1828,6 +1837,12 @@ name = "hex"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
+
+[[package]]
+name = "hound"
+version = "3.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "62adaabb884c94955b19907d60019f4e145d091c75345379e70d1ee696f7854f"
 
 [[package]]
 name = "htmlparser"
@@ -3015,6 +3030,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "num-complex"
+version = "0.4.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "73f88a1307638156682bada9d7604135552957b7818057dcef22705b4d509495"
+dependencies = [
+ "num-traits",
+]
+
+[[package]]
+name = "num-integer"
+version = "0.1.47"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7ce2d95d4b3734dc35aa2f45e1aa22cd416814592a4f9d9205e11affd5b8e10b"
+dependencies = [
+ "num-traits",
+]
+
+[[package]]
 name = "num-traits"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3794,6 +3827,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "primal-check"
+version = "0.3.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc0d895b311e3af9902528fbb8f928688abbd95872819320517cc24ca6b2bd08"
+dependencies = [
+ "num-integer",
+]
+
+[[package]]
 name = "proc-macro-crate"
 version = "3.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4107,7 +4149,6 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "futures-core",
- "futures-util",
  "http",
  "http-body",
  "http-body-util",
@@ -4116,7 +4157,6 @@ dependencies = [
  "hyper-util",
  "js-sys",
  "log",
- "mime_guess",
  "percent-encoding",
  "pin-project-lite",
  "quinn",
@@ -4287,6 +4327,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustfft"
+version = "6.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "21db5f9893e91f41798c88680037dba611ca6674703c1a18601b01a72c8adb89"
+dependencies = [
+ "num-complex",
+ "num-integer",
+ "num-traits",
+ "primal-check",
+ "strength_reduce",
+ "transpose",
+]
+
+[[package]]
 name = "rustix"
 version = "0.38.44"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4360,6 +4414,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
+name = "safetensors"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "79b079b829cb27a1c3c374341345ed2e8b2c0c839034522cee576c140bd7f846"
+dependencies = [
+ "hashbrown 0.16.1",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "same-file"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4404,6 +4471,77 @@ name = "semver"
 version = "1.0.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
+
+[[package]]
+name = "sensevkoice"
+version = "0.1.0"
+source = "git+https://github.com/HELPMEEADICE/SenseVKoice?rev=1e6d07f847d5de8ce03c084daf642f5a282873f2#1e6d07f847d5de8ce03c084daf642f5a282873f2"
+dependencies = [
+ "anyhow",
+ "rayon",
+ "sensevkoice-audio",
+ "sensevkoice-backend",
+ "sensevkoice-core",
+ "sensevkoice-decoder",
+ "sensevkoice-model",
+ "serde",
+]
+
+[[package]]
+name = "sensevkoice-audio"
+version = "0.1.0"
+source = "git+https://github.com/HELPMEEADICE/SenseVKoice?rev=1e6d07f847d5de8ce03c084daf642f5a282873f2#1e6d07f847d5de8ce03c084daf642f5a282873f2"
+dependencies = [
+ "anyhow",
+ "hound",
+ "rayon",
+ "rustfft",
+ "sensevkoice-core",
+]
+
+[[package]]
+name = "sensevkoice-backend"
+version = "0.1.0"
+source = "git+https://github.com/HELPMEEADICE/SenseVKoice?rev=1e6d07f847d5de8ce03c084daf642f5a282873f2#1e6d07f847d5de8ce03c084daf642f5a282873f2"
+dependencies = [
+ "anyhow",
+ "ash",
+ "sensevkoice-core",
+ "serde",
+]
+
+[[package]]
+name = "sensevkoice-core"
+version = "0.1.0"
+source = "git+https://github.com/HELPMEEADICE/SenseVKoice?rev=1e6d07f847d5de8ce03c084daf642f5a282873f2#1e6d07f847d5de8ce03c084daf642f5a282873f2"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "sensevkoice-decoder"
+version = "0.1.0"
+source = "git+https://github.com/HELPMEEADICE/SenseVKoice?rev=1e6d07f847d5de8ce03c084daf642f5a282873f2#1e6d07f847d5de8ce03c084daf642f5a282873f2"
+dependencies = [
+ "anyhow",
+ "sensevkoice-core",
+]
+
+[[package]]
+name = "sensevkoice-model"
+version = "0.1.0"
+source = "git+https://github.com/HELPMEEADICE/SenseVKoice?rev=1e6d07f847d5de8ce03c084daf642f5a282873f2#1e6d07f847d5de8ce03c084daf642f5a282873f2"
+dependencies = [
+ "anyhow",
+ "ash",
+ "bytemuck",
+ "half",
+ "rayon",
+ "safetensors",
+ "sensevkoice-backend",
+ "sensevkoice-core",
+ "serde_json",
+]
 
 [[package]]
 name = "serde"
@@ -4804,6 +4942,12 @@ name = "static_assertions"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
+
+[[package]]
+name = "strength_reduce"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fe895eb47f22e2ddd4dabc02bce419d2e643c8e3b585c78158b349195bc24d82"
 
 [[package]]
 name = "strict-num"
@@ -5282,6 +5426,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a"
 dependencies = [
  "once_cell",
+]
+
+[[package]]
+name = "transpose"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1ad61aed86bc3faea4300c7aee358b4c6d0c8d6ccc36524c96e4c92ccf26e77e"
+dependencies = [
+ "num-integer",
+ "strength_reduce",
 ]
 
 [[package]]

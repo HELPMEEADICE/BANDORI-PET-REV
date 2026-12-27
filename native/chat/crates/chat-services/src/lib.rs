@@ -1,5 +1,6 @@
 //! Non-UI services shared by the main chat and compact pet windows.
 //! The worker owns network I/O. Consumers drain a receiver on their own event loop.
+mod asr;
 mod attachments;
 mod commands;
 mod computer;
@@ -20,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
+pub use asr::test_microphone;
 pub use attachments::remote::PendingImage;
 pub use model::CancelToken;
 pub use realtime::SpeechInput;
