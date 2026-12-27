@@ -1,0 +1,14 @@
+[package]
+name = "bandori-wasm-worker"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow = "1"
+serde_json.workspace = true
+wasmi = { version = "2.0.6", default-features = false, features = ["stable", "std", "validate", "auto-dispatch"] }
+
+[dev-dependencies]
+wat = "1"
