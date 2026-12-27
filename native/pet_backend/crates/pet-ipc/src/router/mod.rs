@@ -68,6 +68,11 @@ struct Session {
     stopping: bool,
     subscriptions: HashSet<String>,
     pending: VecDeque<Event>,
+    // Bounded separately by the peer table and the single settings child.
+    // A busy GUI must not miss its only first-position or exit notification.
+    positions_ready: HashSet<String>,
+    settings_exited: Option<String>,
+    settings_drained: Option<String>,
     notified: bool,
     generation: u64,
     reliable_generation: u64,
@@ -77,6 +82,12 @@ struct Session {
 }
 
 impl Session {
+    fn idle(&self) -> bool {
+        self.pending.is_empty()
+            && self.positions_ready.is_empty()
+            && self.settings_drained.is_none()
+    }
+
     fn send(&mut self, line: &str, exclude: &str, defer: bool) -> Result<()> {
         let lane = is_reliable(line) as usize;
         encode_into(&mut self.encoded, &self.id, line, exclude, "", lane == 1)
@@ -117,10 +128,13 @@ impl Session {
         if self.pending.len() == MAILBOX_SIZE {
             self.stats.event_overflow += 1;
             // Drop a transient first. A stalled UI never blocks native delivery.
-            let victim = self.pending.iter().position(|(_, old)| !is_reliable(old));
+            let victim = self
+                .pending
+                .iter()
+                .position(|(_, old)| !old.starts_with("CONVERSATION_LEFT\t") && !is_reliable(old));
             if let Some(i) = victim {
                 self.pending.remove(i);
-            } else if !is_reliable(line) {
+            } else if !line.starts_with("CONVERSATION_LEFT\t") && !is_reliable(line) {
                 return;
             } else {
                 eprintln!("pet-ipc: business event mailbox overflow");
@@ -164,6 +178,9 @@ impl Session {
             }
             self.stats.received += batch.len() as u64;
             self.route_batch(batch, now, index == 0);
+            if index == 1 && self.settings_exited.is_some() {
+                self.settings_drained = self.settings_exited.take();
+            }
         }
         if now >= self.next_cleanup {
             self.expire(now);
@@ -229,6 +246,9 @@ impl Router {
             encoded: Vec::with_capacity(512),
             subscriptions: topics.into_iter().collect(),
             pending: VecDeque::new(),
+            positions_ready: HashSet::new(),
+            settings_exited: None,
+            settings_drained: None,
             peers: HashMap::new(),
             owned: HashMap::new(),
             mouths: HashMap::new(),
@@ -251,9 +271,9 @@ impl Router {
                     let delay = {
                         let mut guard = state.lock();
                         let Some(session) = guard.as_mut() else { break };
-                        let before = session.pending.is_empty();
+                        let before = session.idle();
                         let delay = session.pump();
-                        if before && !session.pending.is_empty() {
+                        if before && !session.idle() {
                             state.changed.notify_one();
                         }
                         state.synced.notify_all();
@@ -272,9 +292,9 @@ impl Router {
     fn with<T>(&self, f: impl FnOnce(&mut Session) -> T) -> Result<T> {
         let mut state = self.shared.lock();
         let session = state.as_mut().ok_or(Error::Detached)?;
-        let empty = session.pending.is_empty();
+        let empty = session.idle();
         let result = f(session);
-        if empty && !session.pending.is_empty() {
+        if empty && !session.idle() {
             self.shared.changed.notify_one();
         }
         Ok(result)
@@ -292,9 +312,15 @@ impl Router {
                 if line == "SHUTDOWN" {
                     s.stopping = true;
                 }
-                match s.send(line, exclude, false) {
+                // A committed configuration supersedes its predecessor even
+                // when the control writer is busy. Never replay a stale patch.
+                let snapshot = replay && matches!(split(line).0, "SETTINGS" | "SCREEN_STATUS");
+                match s.send(line, exclude, snapshot) {
                     Ok(()) => {
-                        if replay {
+                        if snapshot {
+                            if s.outputs[1].pending() {
+                                s.wake[1].signal();
+                            }
                             match split(line).0 {
                                 "SETTINGS" => s.settings = Some(line.to_owned()),
                                 "SCREEN_STATUS" => s.status = Some(line.to_owned()),
@@ -305,6 +331,13 @@ impl Router {
                     }
                     Err(Error::InUse) if Instant::now() < deadline => None,
                     Err(error) => {
+                        if snapshot {
+                            if split(line).0 == "SETTINGS" {
+                                s.settings = None;
+                            } else {
+                                s.status = None;
+                            }
+                        }
                         s.stats.publish_errors += 1;
                         eprintln!("pet-ipc: owner publish failed: {error}");
                         Some(false)
@@ -326,7 +359,7 @@ impl Router {
     pub fn wait_ready(&self) -> bool {
         let mut state = self.shared.lock();
         while let Some(s) = state.as_mut() {
-            if !s.pending.is_empty() && !s.notified {
+            if !s.idle() && !s.notified {
                 s.notified = true;
                 return true;
             }
@@ -378,10 +411,28 @@ impl Router {
         state.as_ref().map(|_| ()).ok_or(Error::Detached)
     }
 
+    /// Preserve the current wizard's authority until we have seen every
+    /// already committed command. A replaced child has no authority.
+    pub fn settings_exited(&self, peer: String) -> Result<()> {
+        self.with(|s| {
+            s.settings_exited = Some(peer);
+            s.wake[1].signal();
+        })
+    }
+
     pub fn drain(&self) -> Result<Vec<Event>> {
         self.with(|s| {
             s.notified = false;
-            s.pending.drain(..).collect()
+            let mut events: Vec<_> = s.pending.drain(..).collect();
+            for id in s.positions_ready.drain() {
+                if let Some(data) = s.peers.get(&id).and_then(|p| p.position.as_ref()) {
+                    events.push((id, format!("PEER_POS\t{data}")));
+                }
+            }
+            if let Some(peer) = s.settings_drained.take() {
+                events.push((peer, "SETTINGS_DRAINED".into()));
+            }
+            events
         })
     }
 

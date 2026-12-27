@@ -47,8 +47,8 @@ class SettingsIngress:
 
     _prefix = "owned-settings"
 
-    def __init__(self, dispatch, read_batch, quit_wizard, *, sync=None):
-        self._sync = sync
+    def __init__(self, dispatch, read_batch, quit_wizard, *, notify_exit=None):
+        self._notify_exit = notify_exit
         self._again = False
         self._dispatch = dispatch
         self._read_batch = read_batch
@@ -84,9 +84,14 @@ class SettingsIngress:
 
     def finished(self, process):
         if self.process is process:
-            self._ended = process
-            if self._sync:
-                self._sync()
+            if self._notify_exit:
+                self._notify_exit(self._peer)
+            else:
+                self.drained(self._peer)
+
+    def drained(self, peer):
+        if peer == self._peer and self.process is not None:
+            self._ended = self.process
             self.poll()
 
     def poll(self):

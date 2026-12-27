@@ -298,3 +298,69 @@ fn offline_discards_motion_queued_behind_a_stalled_consumer() -> Test {
     assert_eq!(r.stats()?.coalesced, 1);
     Ok(())
 }
+
+#[test]
+fn a_stalled_output_cannot_replay_obsolete_settings() -> Test {
+    let (dir, router, [_, mut reliable, _, mut control]) = fixture(&[]);
+    let old = "SETTINGS\t{\"language\":\"en\"}";
+    let new = "SETTINGS\t{\"language\":\"zh\"}";
+    assert!(router.publish(old, "", true)?);
+    assert_eq!(read(&mut control), [("".into(), old.into())]);
+    let mut stalled = crate::MappedRegion::attach(&dir.path().join("control"))?;
+    let bytes = stalled.lock()?;
+    assert!(router.publish(new, "settings", true)?);
+    reliable.publish(&encode("p", "REGISTER\tPET\tc", "", "", true))?;
+    router.sync_settings()?;
+    stalled.unlock(&bytes)?;
+    router.sync()?;
+    assert_eq!(
+        read(&mut control),
+        [("settings".into(), new.into()), ("".into(), new.into())]
+    );
+    assert!(!router.publish(
+        &format!("SETTINGS\t{}", "a".repeat(SLOT_BYTES as usize)),
+        "",
+        true
+    )?);
+    reliable.publish(&encode("other", "REGISTER\tPET\tc", "", "", true))?;
+    router.sync()?;
+    assert!(read(&mut control).is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_full_mailbox_preserves_the_current_pose_and_wizard_completion() -> Test {
+    let (_dir, r, [mut input, mut reliable, _, _]) = fixture(&["NATIVE_EVENT", "POSITION_READY"]);
+    reliable.publish(&encode("p", "REGISTER\tPET\tc", "", "", true))?;
+    for _ in 0..MAILBOX_SIZE / 16 {
+        r.sync_settings()?;
+        for _ in 0..16 {
+            reliable.publish(&encode(
+                "p",
+                "NATIVE_EVENT\t{\"character\":\"c\"}",
+                "",
+                "",
+                true,
+            ))?;
+        }
+    }
+    r.sync_settings()?;
+    for x in 0..2 {
+        let pos = format!(
+            "PEER_POS\t{{\"character\":\"c\",\"instance\":\"p\",\"x\":{x},\"w\":2,\"h\":2}}"
+        );
+        input.publish(&encode("p", &pos, "", "", false))?;
+        r.sync()?;
+    }
+    r.settings_exited("child".into())?;
+    r.sync_settings()?;
+    let events = r.drain()?;
+    assert_eq!(events.len(), MAILBOX_SIZE + 2);
+    assert!(events[MAILBOX_SIZE].1.contains("\"x\":1"));
+    assert_eq!(
+        events.last().unwrap(),
+        &("child".into(), "SETTINGS_DRAINED".into())
+    );
+    assert_eq!(r.stats()?.event_overflow, 0);
+    Ok(())
+}

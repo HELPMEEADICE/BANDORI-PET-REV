@@ -931,6 +931,8 @@ def main():
             cfg.save()
         elif line.startswith("OPEN_SETTINGS"):
             handle_open_settings_request(line)
+        elif line == "SETTINGS_DRAINED":
+            settings_ingress.drained(source_peer_id)
         elif settings_stdout_command(line):
             settings_ingress.receive(line, source_peer_id)
         elif services:
@@ -1231,7 +1233,10 @@ def main():
         elif line == "EXIT":
             quit_all()
 
-    settings_ingress = SettingsIngress(handle_settings_line, dispatch_business_events, quit_all, sync=ipc.sync)
+    settings_ingress = SettingsIngress(
+        handle_settings_line, dispatch_business_events, quit_all,
+        notify_exit=lambda peer: ipc.router.settings_exited(peer),
+    )
 
     def handle_open_settings_request(line: str):
         parts = line.split("\t")

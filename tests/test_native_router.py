@@ -111,6 +111,52 @@ def test_late_terminal_drag_and_poke_do_not_loop_back(tmp_path):
         assert not control.read_available()
 
 
+def test_wizard_exit_waits_for_locked_reliable_batch_without_blocking_ui(tmp_path):
+    import struct
+    import time
+    from bandori_core.settings_bus import SettingsIngress
+
+    paths = [tmp_path / name for name in ("in", "reliable", "out", "control")]
+    applied, exits = [], []
+    child = object()
+    with closing(native.NativeRouter(paths, "owner", ["SETTINGS", "LAUNCH"])) as router, \
+            closing(native.NativeMemory.attach(paths[1])) as held:
+        def dispatch():
+            events = router.drain()
+            for peer, line in events:
+                if line == "SETTINGS_DRAINED":
+                    ingress.drained(peer)
+                else:
+                    ingress.receive(line, peer)
+            return bool(events)
+
+        ingress = SettingsIngress(lambda line, peer: applied.append(line), dispatch,
+                                  lambda: exits.append(True), notify_exit=router.settings_exited)
+        peer = ingress.bind(child, first_run=True)
+        batch = ["SETTINGS\t{}", "LAUNCH"]
+        # Simulate a v1 producer stopped in a transaction, including the last
+        # two commands. Its commit becomes visible only after releasing the lock.
+        buf = bytearray(held.lock())
+        try:
+            size, = struct.unpack_from("<I", buf, 16)
+            for seq, line in enumerate(batch):
+                raw = encode_ipc_envelope(peer, line, reliable=True).encode()
+                start = 28 + seq * (12 + size)
+                struct.pack_into("<QI", buf, start, seq, len(raw))
+                buf[start + 12:start + 12 + len(raw)] = raw
+            struct.pack_into("<Q", buf, 20, len(batch))
+            ingress.finished(child)
+            time.sleep(.55)
+            ingress.poll()
+            assert ingress.process is child and not exits and not applied
+        finally:
+            held.unlock(buf)
+        router.sync_settings()
+        assert router.wait_ready()
+        ingress.poll()
+        assert applied == batch and ingress.process is None and not exits
+
+
 def test_native_session_qt_delivery_reentrancy_shutdown_and_restart(monkeypatch):
     # Use an isolated QCoreApplication so the test needs no desktop or widgets.
     monkeypatch.setenv("BANDORI_PET_IPC_SERVER_NAME", "subscriber-" + uuid.uuid4().hex)
@@ -151,7 +197,7 @@ def _qt_main():
                     app.processEvents()
                     time.sleep(.001)
             return bool(events)
-        ingress = SettingsIngress(None, read, None, sync=ipc.sync)
+        ingress = SettingsIngress(None, read, None)
         ipc.start(ingress.poll, {})
         try:
             assert ipc_bus.send_ipc_message("SETTINGS\t{}")

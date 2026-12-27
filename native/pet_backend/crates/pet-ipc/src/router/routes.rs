@@ -247,8 +247,13 @@ impl Session {
             }
         }
         self.publish(line, sender);
-        if availability && self.subscriptions.contains("POSITION_READY") {
-            self.enqueue(sender, line);
+        if topic == "PEER_POS"
+            && self.subscriptions.contains("POSITION_READY")
+            && !self.subscriptions.contains(topic)
+        {
+            if availability && self.positions_ready.insert(sender.into()) {
+                self.stats.events += 1;
+            }
         } else {
             self.event(sender, line);
         }
@@ -357,6 +362,7 @@ impl Session {
         if peer.kind != "PET" {
             return;
         }
+        self.positions_ready.remove(id);
         self.stats.coalesced += self.outputs[0].forget(id, None);
         if !notify {
             return;
