@@ -8,14 +8,15 @@ from PySide6.QtWidgets import (
 
 from settings_window.constants import (
     BodyLabel, ComboBox, FluentIcon, Slider, StrongBodyLabel, SwitchButton, TitleLabel,
-    _tr, _wrap_label, accent_color, isDarkTheme,
+    _tr, accent_color, isDarkTheme,
 )
 from settings_window.widgets import connect_theme_changed_weak
 from qfluentwidgets import IconWidget
 
 
 def setting_hint(text: str, parent: QWidget) -> BodyLabel:
-    label = _wrap_label(BodyLabel(parent))
+    label = BodyLabel(parent)
+    label.setWordWrap(True)
     label.setTextFormat(Qt.TextFormat.PlainText)
     label.setText(text)
     label.pixelFontSize = 13
@@ -31,7 +32,8 @@ def page_layout(page, title, subtitle, *, accent, name="SettingsPage"):
     layout.setAlignment(Qt.AlignmentFlag.AlignTop)
     heading = QVBoxLayout()
     heading.setSpacing(4)
-    label = _wrap_label(TitleLabel(title, page))
+    label = TitleLabel(title, page)
+    label.setWordWrap(True)
     label.setObjectName(name + "Title")
     heading.addWidget(label)
     if subtitle:
@@ -102,7 +104,8 @@ class _RowTitle(BodyLabel):
     def __init__(self, title, parent, control):
         super().__init__(parent)
         self.setText(title)
-        _wrap_label(self)
+        # Keep QLabel's height-for-width policy so the grid reserves wrapped lines.
+        self.setWordWrap(True)
         target = control.indicator if isinstance(control, SwitchButton) else control
         target.installEventFilter(self)
         if not target.isEnabled():
@@ -122,10 +125,14 @@ class _RowTitle(BodyLabel):
         if event.type() == QEvent.Type.EnabledChange:
             self._sync_enabled(target)
         elif event.type() in (QEvent.Type.FocusIn, QEvent.Type.FocusOut):
-            self.underline = event.type() == QEvent.Type.FocusIn and event.reason() in (
+            keyboard_focus = event.type() == QEvent.Type.FocusIn and event.reason() in (
                 Qt.FocusReason.TabFocusReason, Qt.FocusReason.BacktabFocusReason,
             )
-        return super().eventFilter(target, event)
+            font = self.font()
+            if font.underline() != keyboard_focus:
+                font.setUnderline(keyboard_focus)
+                self.setFont(font)
+        return False
 
 
 class SettingsGroup(QWidget):
@@ -154,7 +161,8 @@ class SettingsGroup(QWidget):
         row.addWidget(self._symbol)
         labels = QVBoxLayout()
         labels.setSpacing(2)
-        caption = _wrap_label(StrongBodyLabel(title, header))
+        caption = StrongBodyLabel(title, header)
+        caption.setWordWrap(True)
         caption.pixelFontSize = 16
         labels.addWidget(caption)
         self.summary = setting_hint("", header)
@@ -242,7 +250,9 @@ class SettingsGroup(QWidget):
     def add_field(self, title, control, hint="", *, action=None):
         field = QVBoxLayout()
         field.setSpacing(5)
-        field.addWidget(_wrap_label(BodyLabel(title, self.body)))
+        label = BodyLabel(title, self.body)
+        label.setWordWrap(True)
+        field.addWidget(label)
         _label_control(control, title, hint)
         inputs = QHBoxLayout()
         inputs.setSpacing(8)
