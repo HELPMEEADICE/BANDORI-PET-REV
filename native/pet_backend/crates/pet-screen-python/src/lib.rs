@@ -109,7 +109,7 @@ fn _from_rgb(
     limit: u32,
 ) -> PyResult<Pixels> {
     py.detach(|| {
-        Bounds::pixels(w, h)?;
+        Bounds::pixels(w, h)?.raster()?;
         if rgb.len() != (w * h) as usize * 3 {
             return Err(Error::InvalidDimensions);
         }

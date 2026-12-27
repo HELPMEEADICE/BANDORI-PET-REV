@@ -270,7 +270,7 @@ fn wayland_image(path: &OsStr, runtime: &Path) -> Result<RgbImage> {
         .into_decoder()
         .map_err(unavailable)?;
     let (width, height) = decoder.dimensions();
-    Bounds::pixels(width, height)?;
+    Bounds::pixels(width, height)?.raster()?;
     Ok(DynamicImage::from_decoder(decoder)
         .map_err(unavailable)?
         .into_rgb8())

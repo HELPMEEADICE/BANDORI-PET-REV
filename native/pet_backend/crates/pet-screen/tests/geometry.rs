@@ -24,6 +24,10 @@ fn limits_and_overflow() {
     .checked()
     .is_err());
     assert_eq!(output_size(1, 64_000_000, 0), Ok((1, 640)));
+    assert_eq!(
+        Snapshot::new(None, (1, 64_000_000), 640),
+        Err(Error::InvalidDimensions)
+    );
     assert_eq!(output_size(1080, 1920, 1280), Ok((720, 1280)));
     assert_eq!(output_size(3840, 2160, u32::MAX), Ok((1920, 1080)));
     assert_eq!(output_size(4480, 1440, 1280), Ok((1280, 411)));

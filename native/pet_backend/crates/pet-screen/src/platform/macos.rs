@@ -86,7 +86,8 @@ fn to_rgb(image: &CGImage) -> Result<RgbImage> {
     let pixels = Bounds::pixels(
         w.try_into().map_err(|_| Error::InvalidDimensions)?,
         h.try_into().map_err(|_| Error::InvalidDimensions)?,
-    )?;
+    )?
+    .raster()?;
     // Normalize channel order, row padding and color space, including wide-gamut
     // displays. The crate's bitmap constructor panics on allocation failure.
     let mut data = vec![0_u8; w * h * 4];

@@ -31,6 +31,15 @@ impl Bounds {
         .checked()
     }
 
+    /// Bound convolution coefficients and platform row lengths as well as area.
+    /// Very thin images can stay below the pixel cap with a huge single axis.
+    pub fn raster(self) -> Result<Self> {
+        if self.width.max(self.height) > u16::MAX as u32 {
+            return Err(Error::InvalidDimensions);
+        }
+        self.checked()
+    }
+
     pub fn contains(self, x: i32, y: i32) -> bool {
         self.checked().is_ok()
             && x >= self.left
@@ -124,7 +133,7 @@ impl Snapshot {
     /// None describes a screenshot provided without trusted input geometry.
     pub fn new(layout: Option<Layout>, original: (u32, u32), limit: u32) -> Result<Self> {
         let layout = layout.map(Layout::checked).transpose()?;
-        let pixels = Bounds::pixels(original.0, original.1)?;
+        let pixels = Bounds::pixels(original.0, original.1)?.raster()?;
         Ok(Self {
             desktop: layout.as_ref().map_or(pixels, |l| l.bounds),
             layout,

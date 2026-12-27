@@ -41,7 +41,7 @@ fn monitor_info(handle: HMONITOR) -> Option<Monitor> {
     // SAFETY: both initialized structures have their full sizes, and szDevice
     // is the system-provided, nul-terminated device name for this monitor.
     let scale = unsafe {
-        if !GetMonitorInfoW(handle, &mut info.monitorInfo).as_bool()
+        if !GetMonitorInfoW(handle, std::ptr::from_mut(&mut info).cast()).as_bool()
             || !EnumDisplaySettingsW(
                 PCWSTR(info.szDevice.as_ptr()),
                 ENUM_CURRENT_SETTINGS,
@@ -204,7 +204,7 @@ impl Drop for Surface {
 }
 
 fn read_pixels(source: HDC, bounds: Bounds, op: ROP_CODE) -> Result<RgbImage> {
-    let b = bounds.checked()?;
+    let b = bounds.raster()?;
     let (w, h) = (b.width as i32, b.height as i32);
     // A top-down, 24-bit DIB fits in the final RGB allocation plus at most
     // three alignment bytes per row. The area limit also bounds stride * h.
