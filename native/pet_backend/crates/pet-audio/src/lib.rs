@@ -12,6 +12,7 @@ pub use decode::{DecodedAudio, SndFileApi};
 pub use lip_sync::Pose;
 use lip_sync::{LipSync, Viseme};
 pub use output::DevicePlayback;
+pub use portaudio::{AudioSession, Microphone};
 pub use recording::record_microphone;
 pub use streaming::stream_microphone;
 

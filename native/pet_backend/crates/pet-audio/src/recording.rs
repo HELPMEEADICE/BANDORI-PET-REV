@@ -53,8 +53,9 @@ pub unsafe fn record_microphone<E>(
     };
     // SAFETY: The caller supplies the initialized PortAudio library, with a
     // mono input and a callback that understands CallbackData.
-    let mut input = unsafe { Stream::open(library, sample_rate, 1, 0, capture_samples, data) }
-        .map_err(&device_error)?;
+    let mut input =
+        unsafe { Stream::open(library, sample_rate, 1, 0, None, capture_samples, data) }
+            .map_err(&device_error)?;
     input.start().map_err(&device_error)?;
     let deadline = Instant::now() + Duration::from_secs_f64(max_seconds);
     loop {

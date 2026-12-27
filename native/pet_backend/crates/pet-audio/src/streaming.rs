@@ -23,6 +23,17 @@ const POLL: Duration = Duration::from_millis(30);
 pub unsafe fn stream_microphone(
     library: &Path,
     max_seconds: f64,
+    wait_for_stop: impl FnMut(Duration) -> bool,
+    on_chunk: impl FnMut(Vec<f32>) -> Result<(), String>,
+) -> Result<(), String> {
+    // SAFETY: The caller provides the initialized PortAudio library.
+    unsafe { stream_input(library, None, max_seconds, wait_for_stop, on_chunk) }
+}
+
+pub(crate) unsafe fn stream_input(
+    library: &Path,
+    input_device: Option<c_int>,
+    max_seconds: f64,
     mut wait_for_stop: impl FnMut(Duration) -> bool,
     mut on_chunk: impl FnMut(Vec<f32>) -> Result<(), String>,
 ) -> Result<(), String> {
@@ -39,8 +50,17 @@ pub unsafe fn stream_microphone(
             let ring = Arc::new(Input::new(rate, channels, max_seconds));
             // SAFETY: The caller retains PortAudio. capture reads exactly the
             // channel count requested here, with this Arc<Input> as context.
-            let opened =
-                unsafe { Stream::open(library, rate, channels as c_int, 0, capture, ring.clone()) };
+            let opened = unsafe {
+                Stream::open(
+                    library,
+                    rate,
+                    channels as c_int,
+                    0,
+                    input_device,
+                    capture,
+                    ring.clone(),
+                )
+            };
             let mut stream = match opened {
                 Ok(stream) => stream,
                 Err(e) => {

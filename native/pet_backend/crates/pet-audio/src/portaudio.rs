@@ -4,6 +4,9 @@ use std::path::Path;
 use std::ptr::{self, NonNull};
 use std::sync::Mutex;
 
+mod microphones;
+pub use microphones::{AudioSession, Microphone};
+
 const PA_FLOAT32: c_ulong = 1;
 pub(crate) const PA_CONTINUE: c_int = 0;
 pub(crate) const PA_COMPLETE: c_int = 1;
@@ -105,12 +108,13 @@ impl PortAudio {
     }
 
     // Called under CONTROL. Use the driver's own interactive buffering
-    // recommendation on the same default device. In particular, avoid
+    // recommendation on the requested device. In particular, avoid
     // leaving a large final input block on the device when dictation stops.
     fn try_open_interactive(
         &self,
         stream: &mut *mut c_void,
         (input, output): (c_int, c_int),
+        input_device: Option<c_int>,
         rate: u32,
         callback: StreamCallback,
         context: *mut c_void,
@@ -119,15 +123,18 @@ impl PortAudio {
         // SAFETY: The open PortAudio library and callback context are retained
         // by the stream. These symbols and layouts are defined by portaudio.h.
         unsafe {
-            let get_default = match (input, output) {
-                (1.., 0) => library.get::<GetDefaultDevice>(b"Pa_GetDefaultInputDevice\0"),
-                (0, 1..) => library.get::<GetDefaultDevice>(b"Pa_GetDefaultOutputDevice\0"),
+            let device = match (input_device, input, output) {
+                (Some(index), 1.., 0) => index,
+                (None, 1.., 0) => library
+                    .get::<GetDefaultDevice>(b"Pa_GetDefaultInputDevice\0")
+                    .ok()?(),
+                (None, 0, 1..) => library
+                    .get::<GetDefaultDevice>(b"Pa_GetDefaultOutputDevice\0")
+                    .ok()?(),
                 _ => return None,
-            }
-            .ok()?;
+            };
             let get_info = library.get::<GetDeviceInfo>(b"Pa_GetDeviceInfo\0").ok()?;
             let open = library.get::<OpenStream>(b"Pa_OpenStream\0").ok()?;
-            let device = get_default();
             if device < 0 {
                 return None;
             }
@@ -137,7 +144,8 @@ impl PortAudio {
             } else {
                 (info.low_output_latency, info.high_output_latency)
             };
-            if !latency.is_finite() || latency < 0.0 || latency >= high {
+            if !latency.is_finite() || latency < 0.0 || (input_device.is_none() && latency >= high)
+            {
                 return None;
             }
             let parameters = StreamParameters {
@@ -157,7 +165,7 @@ impl PortAudio {
                 callback,
                 context,
             );
-            (code == 0).then_some(code)
+            (code == 0 || input_device.is_some()).then_some(code)
         }
     }
 }
@@ -184,6 +192,7 @@ impl<T> Stream<T> {
         sample_rate: u32,
         input_channels: c_int,
         output_channels: c_int,
+        input_device: Option<c_int>,
         callback: StreamCallback,
         data: T,
     ) -> Result<Self, String> {
@@ -201,25 +210,31 @@ impl<T> Stream<T> {
             let interactive = result.api.try_open_interactive(
                 &mut stream,
                 (input_channels, output_channels),
+                input_device,
                 sample_rate,
                 callback,
                 context,
             );
-            interactive.unwrap_or_else(|| {
-                stream = ptr::null_mut();
-                unsafe {
-                    (result.api.open_default_stream)(
-                        &mut stream,
-                        input_channels,
-                        output_channels,
-                        PA_FLOAT32,
-                        f64::from(sample_rate),
-                        0,
-                        callback,
-                        context,
-                    )
-                }
-            })
+            if input_device.is_some() {
+                // Never fall through to a different mic if an explicit open fails.
+                interactive.ok_or("无法打开所选麦克风，请刷新录音设备列表")?
+            } else {
+                interactive.unwrap_or_else(|| {
+                    stream = ptr::null_mut();
+                    unsafe {
+                        (result.api.open_default_stream)(
+                            &mut stream,
+                            input_channels,
+                            output_channels,
+                            PA_FLOAT32,
+                            f64::from(sample_rate),
+                            0,
+                            callback,
+                            context,
+                        )
+                    }
+                })
+            }
         };
         result.api.check(code)?;
         result.stream = Some(NonNull::new(stream).ok_or("PortAudio returned no stream")?);
@@ -229,7 +244,7 @@ impl<T> Stream<T> {
     pub(crate) fn start(&mut self) -> Result<(), String> {
         let stream = self.stream.ok_or("PortAudio stream already closed")?;
         let _control = CONTROL.lock().unwrap();
-        // SAFETY: A successful Pa_OpenDefaultStream returns a valid stream.
+        // SAFETY: Only successfully opened streams reach this point.
         self.api
             .check(unsafe { (self.api.start_stream)(stream.as_ptr()) })
     }

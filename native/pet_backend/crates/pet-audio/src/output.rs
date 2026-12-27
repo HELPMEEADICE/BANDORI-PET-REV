@@ -63,7 +63,7 @@ impl DevicePlayback {
         // SAFETY: The caller supplies PortAudio, and the callback reads this
         // stream's OutputContext and writes interleaved float32 output.
         let mut stream =
-            unsafe { Stream::open(library, rate, 0, device_channels, render, context) }?;
+            unsafe { Stream::open(library, rate, 0, device_channels, None, render, context) }?;
         self.playback
             .lock()
             .unwrap()
