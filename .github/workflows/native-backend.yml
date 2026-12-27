@@ -53,7 +53,7 @@ jobs:
           if [[ "$RUNNER_OS" == Linux ]]; then
             display=(xvfb-run -a)
           fi
-          "${display[@]}" cargo test --manifest-path native/chat/Cargo.toml -p bandori-radial --locked
+          "${display[@]}" cargo test --manifest-path native/chat/Cargo.toml -p bandori-radial -p chat-host --locked
           "${display[@]}" python -m pytest tests/test_native_radial.py -q
       - name: Show and dismiss a native Wayland popup without XWayland
         if: runner.os == 'Linux'
