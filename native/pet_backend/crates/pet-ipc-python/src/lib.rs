@@ -1,5 +1,6 @@
 //! Thin, batch-oriented Python adapter. Never hold the GIL while waiting on an
 //! OS lock or our per-object Mutex; never call Python with that Mutex held.
+mod router;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -201,6 +202,7 @@ impl NativeQueue {
 #[pymodule]
 fn _pet_ipc(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(cleanup_music_level, module)?)?;
+    router::install(module)?;
     module.add_class::<NativeQueue>()?;
     module.add_class::<NativeMemory>()?;
     module.add("BACKEND", "rust-pet-ipc")?;
