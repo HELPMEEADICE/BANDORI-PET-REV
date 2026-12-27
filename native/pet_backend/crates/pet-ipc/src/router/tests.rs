@@ -1,0 +1,204 @@
+use super::*;
+use crate::{message::encode, Envelope};
+use serde_json::json;
+use std::error::Error;
+
+type Test = std::result::Result<(), Box<dyn Error>>;
+
+fn fixture(topics: &[&str]) -> (tempfile::TempDir, Router, [Queue; 4]) {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = ["in", "reliable", "out", "control"].map(|n| dir.path().join(n));
+    let r = Router::start(
+        paths.clone(),
+        "owner".into(),
+        topics.iter().map(|s| s.to_string()).collect(),
+        [32; 4],
+    )
+    .unwrap();
+    let queues = paths.map(|p| Queue::attach(&p, true).unwrap());
+    (dir, r, queues)
+}
+
+fn read(q: &mut Queue) -> Vec<(String, String)> {
+    q.read()
+        .unwrap()
+        .iter()
+        .map(|raw| {
+            let e: Envelope = serde_json::from_str(raw).unwrap();
+            assert_eq!(e.sender, "owner");
+            assert_eq!(e.reliable, is_reliable(&e.line));
+            (e.exclude, e.line)
+        })
+        .collect()
+}
+
+#[test]
+fn two_instances_authority_and_last_offline() -> Test {
+    let (_dir, r, [mut input, mut ctl, mut out, mut commands]) =
+        fixture(&["PEER_OFFLINE", "POSITION_READY"]);
+    for id in ["a", "b"] {
+        ctl.publish(&encode(id, "REGISTER\tPET\t雪", "", "", true))?;
+    }
+    r.sync()?;
+    assert!(r.has_pet()?);
+    for i in 0..3 {
+        for id in ["a", "b"] {
+            let pos = format!(
+                "PEER_POS\t{}",
+                json!({"character":"雪","instance":id,"x":i,"w":220,"h":400,"wayland_scale":1.5})
+            );
+            input.publish(&encode(id, &pos, "", "", false))?;
+            r.sync()?;
+            assert_eq!(read(&mut out), [(id.to_owned(), pos.clone())]);
+            assert_eq!(r.position(id)?.as_deref(), Some(split(&pos).1));
+        }
+    }
+    assert_eq!(r.drain()?.len(), 2);
+    input.publish(&encode(
+        "a",
+        "PEER_POS\t{\"character\":\"雪\",\"instance\":\"b\"}",
+        "",
+        "",
+        false,
+    ))?;
+    input.publish(&encode(
+        "x",
+        "PEER_POS\t{\"character\":\"雪\"}",
+        "",
+        "",
+        false,
+    ))?;
+    ctl.publish(&encode("x", "SHUTDOWN", "", "", true))?;
+    r.sync()?;
+    assert!(read(&mut out).is_empty() && read(&mut commands).is_empty());
+    assert_eq!(r.stats()?.rejected, 3);
+    ctl.publish(&encode("a", "UNREGISTER\t", "", "", true))?;
+    r.sync()?;
+    let events = read(&mut commands);
+    assert_eq!(events.len(), 1);
+    assert!(events[0].1.contains("\"instance\":\"a\""));
+    assert!(r.position("a")?.is_none() && r.position("b")?.is_some());
+    assert!(r.drain()?.is_empty());
+    r.with(|s| s.expire(Instant::now() + TTL + Duration::from_secs(1)))?;
+    assert!(!r.has_pet()?);
+    assert_eq!(
+        read(&mut commands),
+        [("b".into(), "PEER_OFFLINE\t{\"character\":\"雪\"}".into())]
+    );
+    assert_eq!(r.drain()?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn reliable_history_settings_replay_and_late_shutdown() -> Test {
+    let (_dir, r, [_, mut ctl, _, mut commands]) =
+        fixture(&["SETTINGS", "CHAT_INTERACTION", "CONVERSATION_LEFT"]);
+    let setting = "SETTINGS\t{\"fps\":90}";
+    assert!(r.publish(setting, "source", true)?);
+    assert!(r.publish("SCREEN_STATUS\t{}", "", true)?);
+    assert_eq!(read(&mut commands).len(), 2);
+    let msg = |line| encode("chat-1", line, "forged", "", false);
+    let history = "SCREEN_HISTORY\t{\"character\":\"a\",\"user_key\":\"u\",\"conv_id\":7}";
+    for line in [
+        history,
+        "REGISTER\tCHAT\ta",
+        "REGISTER\tCHAT\ta",
+        history,
+        "SCREEN_HISTORY\t{\"character\":\"a\",\"user_key\":\"u\",\"conv_id\":true}",
+        "CHAT_INTERACTION\t[false,\"u\",\"a\",7]",
+        "CHAT_INTERACTION\t[false,\"u\",\"a\",7]",
+        "CHAT_INTERACTION\t[true,\"u\",\"b\",8]",
+        "SETTINGS\t{\"pending\":true}",
+    ] {
+        ctl.publish(&msg(line))?;
+    }
+    r.sync()?;
+    assert_eq!(
+        read(&mut commands),
+        [
+            ("".into(), setting.into()),
+            ("chat-1".into(), history.into())
+        ]
+    );
+    assert!(r.chat_busy()?);
+    let events = r.drain()?;
+    assert_eq!(events.len(), 4);
+    assert_eq!(events[1].1, "CONVERSATION_LEFT\t[\"u\",\"a\",7]");
+    assert_eq!(events[3].1, "SETTINGS\t{\"pending\":true}");
+    r.publish("SHUTDOWN", "", false)?;
+    for _ in 0..3 {
+        ctl.publish(&msg("REGISTER\tCHAT\ta"))?;
+    }
+    r.sync()?;
+    assert_eq!(
+        read(&mut commands),
+        vec![(String::new(), "SHUTDOWN".to_string()); 2]
+    );
+    assert_eq!(r.stats()?.shutdown_replies, 1);
+    Ok(())
+}
+
+#[test]
+fn newest_pose_and_owned_double_click_are_native() -> Test {
+    let (_dir, r, [_, _, mut out, mut commands]) =
+        fixture(&["POKE_USER", "NATIVE_EVENT", "UNREGISTER"]);
+    let msg = |line| encode("chat-1", line, "", "", false);
+    let pet = |line| encode("pet", line, "", "", true);
+    let click="NATIVE_EVENT\t{\"character\":\"c\",\"costume\":\"d\",\"event\":\"double_click\",\"data\":{}}";
+    let now = Instant::now();
+    r.with(|s| {
+        s.route_batch(
+            vec![
+                msg("REGISTER\tCHAT\tc"),
+                pet("REGISTER\tPET\tc"),
+                pet(click),
+            ],
+            now,
+            false,
+        );
+        s.route_batch(
+            vec![
+                msg("LIP\tc\t0.10"),
+                msg("ACTION\tc\tjump"),
+                msg("LIP\tc\t0.85"),
+            ],
+            now,
+            true,
+        );
+    })?;
+    assert!(read(&mut commands).is_empty());
+    assert_eq!(
+        read(&mut out),
+        [
+            ("".into(), "ACTION\tc\tjump".into()),
+            ("".into(), "LIP\tc\t0.85".into())
+        ]
+    );
+    r.own_pet("pet".into(), "c".into(), "d".into())?;
+    r.with(|s| s.route_batch(vec![msg("UNREGISTER\t"), pet(click)], now, false))?;
+    assert_eq!(read(&mut out), [("".into(), "LIP\tc\t0.000\t0.000".into())]);
+    assert_eq!(read(&mut commands).len(), 1);
+    let business = r.drain()?;
+    assert_eq!(business.len(), 2);
+    assert!(business[1].1.starts_with("POKE_USER\t"));
+    assert_eq!(r.stats()?.coalesced, 1);
+    Ok(())
+}
+
+#[test]
+fn close_unblocks_waiter_and_releases_all_owners() -> Test {
+    let (dir, router, queues) = fixture(&[]);
+    drop(queues);
+    std::thread::scope(|s| {
+        let waiter = s.spawn(|| router.wait_ready());
+        router.close();
+        assert!(!waiter.join().unwrap());
+    });
+    router.close();
+    for name in ["in", "reliable", "out", "control"] {
+        assert!(!dir.path().join(name).exists());
+        assert!(!dir.path().join(format!("{name}.wake")).exists());
+        Queue::create(&dir.path().join(name), 4, 512)?;
+    }
+    Ok(())
+}

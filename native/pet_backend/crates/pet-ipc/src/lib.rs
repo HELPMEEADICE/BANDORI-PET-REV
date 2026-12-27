@@ -1,12 +1,15 @@
 //! The single BDIPC01! shared-memory queue implementation for Python and Rust.
 //!
 //! A Queue owns an independent cursor. Use &mut access (or a Mutex) per handle;
-//! separate handles/processes synchronize through OS file locks. No workers or
-//! polling loops are created. The v1 ring is bounded and overwrites old entries.
+//! separate handles/processes synchronize through OS file locks. Only Router starts a worker; no
+//! worker is required for ordinary queue I/O. The v1 ring is bounded and overwrites old entries.
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 pub mod level;
+pub mod lip;
+pub mod message;
 mod protocol;
 mod region;
+pub mod router;
 mod storage;
 mod wake;
 
