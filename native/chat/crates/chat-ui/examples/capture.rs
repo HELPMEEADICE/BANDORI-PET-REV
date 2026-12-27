@@ -425,6 +425,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let stage = std::cell::Cell::new(0);
     let last_size = std::cell::Cell::new(None);
     let attempts = std::cell::Cell::new(0);
+    let mut first_saved_frame = None;
     timer.start(
         slint::TimerMode::Repeated,
         Duration::from_millis(155),
@@ -573,6 +574,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return;
             }
             attempts.set(0);
+            if scene == "arrival-saved" {
+                // A new delegate here would replay the avatar and panel
+                // transition, even though the settled result looks correct.
+                assert!(
+                    first_saved_frame.take().as_deref() == Some(pixels.as_bytes()),
+                    "saving the streaming reply must not restart its entrance"
+                );
+            }
             image::save_buffer(
                 dir.join(format!("{scene}.png")),
                 pixels.as_bytes(),
@@ -620,6 +629,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let mut line = rows.row_data(1).unwrap();
                     line.streaming = next != "arrival-saved";
                     rows.set_row_data(1, line);
+                    if next == "arrival-saved" {
+                        first_saved_frame = Some(win.take_snapshot().unwrap().as_bytes().to_vec());
+                    }
                 }
                 "ChatWindow" if next == "speech-start" => chat.set_playing_message("2".into()),
                 "ChatWindow" if next == "speech-playing" => {}

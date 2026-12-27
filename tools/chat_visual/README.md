@@ -73,6 +73,32 @@ python tools/chat_visual/capture.py --slint native/chat/target/debug/examples/ca
 
 语音场景只模拟播放事件，不会访问音频设备。`speech-start` 和 `speech-playing` 应在同一条回复的圆角边缘显示不同强度的粉色波纹，正文与其他消息始终保持不变。`speech-ended` 应与 `messages` 逐像素一致。
 
+## 过渡动画与输入
+
+同一条 `--interactions` 命令还会采集以下场景。中间帧用于检查运动方向和范围，稳定帧用于逐像素复核。
+
+| 操作 | 检查要点 |
+| --- | --- |
+| 新消息、流式更新、保存 | `arrival-start` 到 `arrival-rest` 只有头像和气泡底板移动，正文与“接收中”保持原位。保存时去掉“接收中”，`arrival-saved` 应与 `messages` 一致。 |
+| 发送、停止、恢复 | `send-switch` 在切换途中，`send-stop` 显示停止图标，`send-restored` 回到 `messages`。按钮的点击范围保持固定。 |
+| 文件拖入 | 对比 `drop-enter` 和默认场景 `drop`。静态采集等卡片回弹结束后再记录控件坐标。 |
+| 重命名 | `rename-enter` 到 `rename-rest` 检查遮罩和面板。`rename-dismissed` 在关闭的同一轮事件中向主输入框输入“测”，程序会校验草稿。 |
+| 迷你聊天 | `mini-enter` 到 `mini-rest` 仅改变透明度。`mini-busy` 检查按钮反馈，`mini-hiding` 淡出时重新唤起，`mini-restored` 应与 `mini-rest` 一致。 |
+
+## 本机性能对比
+
+在同一台 Windows 机器上交替运行两版程序，保持渲染后端、缩放、构建配置和系统负载一致。比较更早的版本时，在两份工作树中使用相同的 `motion_probe.rs`。该示例只使用合成数据。
+
+```powershell
+$env:SLINT_BACKEND = "winit-femtovg-wgpu"
+$env:SLINT_SCALE_FACTOR = "1"
+cargo run --locked --manifest-path native/chat/Cargo.toml -p chat-ui --example motion_probe
+```
+
+探针打开一个含 120 条消息的主窗口和两个迷你窗口。输出 `idle` 后有 3 秒静置期，可在此时采样进程 CPU。接着滚动 100 次，再模拟 100 次流式更新和按键，同时切换发送状态。每阶段跳过前 5 次，输出 95 个样本的中位数和第 95 百分位数，单位为微秒。
+
+`scroll_interval` 和 `stream_interval` 测量连续两次定时回调的间隔。`scroll_snapshot` 和 `key_to_snapshot` 分别从滚动更新之后、按键派发之前计时，直到主窗口完成截图。读回 GPU 像素会增加开销，结果仅适合同机相对比较，不能换算为屏幕帧率或实际按键显示延迟。
+
 ## 透明边缘诊断
 
 Windows 主进程、迷你进程和采集程序都通过 `chat-ui` 的安装函数绑定同一套绘制回调。纯色底上的中英文标签使用 DirectWrite，半透明底上的文字使用单通道覆盖率。缺少目标字体、复杂文字或不支持的尺寸会交回 Slint 绘制。窗口仍通过 Slint 负责事件分发、键盘选择和输入法。
