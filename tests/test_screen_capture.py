@@ -1,10 +1,14 @@
 import base64
 import io
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
+import pytest
 from PIL import Image
 
+from bandori_core import _pet_screen as native
 from bandori_platform import screen_capture as screen
 from bandori_platform.screen_capture import _int
 
@@ -29,13 +33,11 @@ class ScreenCaptureTest(unittest.TestCase):
         ):
             calls = []
 
-            def grab(**kwargs):
+            def grab(limit):
                 calls.append("grab")
-                return Image.new("RGB", size, (17, 127, 243))
+                return native._from_rgb(*size, bytes((17, 127, 243)) * (size[0] * size[1]), (0, 0, *size), limit)
 
-            with patch.object(screen.ImageGrab, "grab", grab), patch.object(
-                screen, "desktop_bounds", return_value=(0, 0, *size)
-            ):
+            with patch.object(native, "grab", grab):
                 result = screen.capture_screenshot_data_url(limit, before_grab=lambda: calls.append("check"))
             self.assertEqual(["check", "grab"], calls)
             self.assertEqual((*expected, *size), result[1:])
@@ -49,13 +51,75 @@ class ScreenCaptureTest(unittest.TestCase):
         def revoke():
             raise PermissionError("revoked")
 
-        with patch.object(screen.ImageGrab, "grab", side_effect=OSError("private")) as grab:
+        with patch.object(native, "grab", side_effect=OSError("private")) as grab:
             with self.assertRaisesRegex(PermissionError, "^revoked$"):
                 screen.capture_screenshot_data_url(before_grab=revoke)
             grab.assert_not_called()
             with self.assertRaisesRegex(RuntimeError, "^Screen capture unavailable$"):
                 screen.capture_screenshot_data_url()
             grab.assert_called_once()
+
+
+def test_snapshot_preserves_retina_dimensions_origin_and_ties_to_even():
+    data = bytes(range(27))
+    frame = native._from_rgb(3, 3, data, (-3, -2, 6, 8), 640)
+    _, shot = frame.encode()
+    assert shot.desktop == (-3, -2, 6, 8)
+    assert shot.output == shot.original == (3, 3)
+    assert shot.map(0, 0) == (-3, -2)
+    assert shot.map(1, 1) == (-1, 2)
+    assert shot.map(2, 2) == (2, 5)
+    with pytest.raises(RuntimeError):
+        frame.encode()
+    for point in ((3, 0), (-1, 1), (0, 3), (10**80, 0), (float("nan"), 0), (0, float("inf"))):
+        with pytest.raises((ValueError, TypeError, OverflowError)):
+            shot.map(*point)
+
+
+def test_rejects_invalid_dimensions_and_keeps_bounds_fallback():
+    for w, h in ((0, 1), (1, 0), (-1, 10), (2**32-1, 2**32-1), (10**80, 1)):
+        with pytest.raises((ValueError, OverflowError)):
+            native.output_size(w, h, 640)
+    with pytest.raises(ValueError):
+        native._from_rgb(5, 6, b"short", (0, 0, 5, 6), 640)
+    with patch.object(native, "desktop_bounds", side_effect=RuntimeError):
+        assert screen.desktop_bounds(0, 25) == (0, 0, 1, 25)
+    with patch.object(native, "desktop_bounds", return_value=(-1920, -900, 3840, 1980)):
+        assert screen.desktop_bounds(5, 6) == (-1920, -900, 3840, 1980)
+
+
+def test_consent_is_checked_inside_the_lock_after_waiting(monkeypatch):
+    entered = threading.Event()
+    waiting = threading.Event()
+    release = threading.Event()
+    calls = []
+
+    def grab(limit):
+        assert screen._SCREENSHOT_LOCK.locked()
+        calls.append(limit)
+        entered.set()
+        assert release.wait(5)
+        return native._from_rgb(1, 1, bytes(3), (0, 0, 1, 1), limit)
+
+    def denied():
+        assert screen._SCREENSHOT_LOCK.locked()
+        raise TimeoutError
+
+    def second():
+        waiting.set()
+        screen.capture_screenshot_data_url(640, before_grab=denied)
+
+    monkeypatch.setattr(native, "grab", grab)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(screen.capture_screenshot_data_url)
+        assert entered.wait(5)
+        task = pool.submit(second)
+        assert waiting.wait(5)
+        release.set()
+        assert first.result(timeout=5)[1:] == (1, 1, 1, 1)
+        with pytest.raises(TimeoutError):
+            task.result(timeout=5)
+    assert calls == [1280]
 
 
 if __name__ == "__main__":
