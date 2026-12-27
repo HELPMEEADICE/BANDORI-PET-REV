@@ -1,298 +1,281 @@
-from settings_window.constants import *
-from settings_window.widgets import *
-from settings_window.workers import *
+"""Relationship guide and per-user memory editor in the settings window."""
+
+import html
+import re
+
+from PySide6.QtCore import QSignalBlocker, Qt
+from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QMessageBox, QScrollArea, QSizePolicy, QVBoxLayout, QWidget
+from qfluentwidgets import ToolButton
+
+from settings_window.constants import (
+    GLOBAL_MEMORY_CHARACTER, MEMORY_KIND_LABELS, MEMORY_KIND_ORDER, BodyLabel, CheckBox, DatabaseManager,
+    FluentContextTextEdit, FluentIcon, InfoBar, InfoBarPosition, PrimaryPushButton, ProgressBar,
+    PushButton, Slider, StrongBodyLabel, _fluent_scrollbar_qss, _tr, affection_label, display_user_name,
+    isDarkTheme, mood_label, role_character_from_user_key, user_key_from_config,
+)
+from settings_window.setting_cards import SettingsGroup, SettingsNameComboBox, page_layout, setting_hint
+
+
+def _readable(text):
+    """Give labels break points in unbroken strings. The editor keeps the original text."""
+    return re.sub(r"(\S{24})(?=\S)", r"\1" + "\u200b", text)
+
+
+def _memory_label(parent, text="", *, strong=False):
+    label = (StrongBodyLabel if strong else BodyLabel)(parent)
+    label.setTextFormat(Qt.TextFormat.PlainText)
+    label.setWordWrap(True)
+    label.setText(text)
+    return label
+
+
+class _MemoryRow(QWidget):
+    """Keep the action for editing distinct from the bulk selection checkbox."""
+
+    def __init__(self, parent, activate):
+        super().__init__(parent)
+        self._activate = activate
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+            self._activate()
+            event.accept()
+        else:
+            super().keyPressEvent(event)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._activate()
+            event.accept()
+        else:
+            super().mousePressEvent(event)
+
+
+class _RelationshipStats(QWidget):
+    """Stack the captions above values when two columns would split the text."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.lines = []
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.arrange()
+
+    def arrange(self):
+        widths = (caption.fontMetrics().horizontalAdvance(caption.text())
+                  + score.fontMetrics().horizontalAdvance(score.text()) + line.spacing()
+                  for line, caption, score in self.lines)
+        stacked = max(widths, default=0) * 2 + self.layout().horizontalSpacing() > self.width()
+        direction = QHBoxLayout.Direction
+        for line, _, score in self.lines:
+            line.setDirection(direction.TopToBottom if stacked else direction.LeftToRight)
+            score.setAlignment(Qt.AlignmentFlag.AlignLeft if stacked else Qt.AlignmentFlag.AlignRight)
 
 
 class MemoryPageMixin:
     """Mixin providing memory editor and relationship guide pages for SettingsWindow."""
 
+    def _sync_memory_characters(self, combo, *, include_global=False):
+        # A download can replace the model manager while either page is hidden.
+        choices = [(key, self._model_manager.get_display_name(key)) for key in self._model_manager.characters]
+        if choices == getattr(combo, "_memory_choices", None):
+            return
+        selected = combo.currentData() or self._current_char or self._selected_list_character
+        with QSignalBlocker(combo):
+            combo.clear()
+            if include_global:
+                combo.add_choice(_tr("SettingsWindow.memory_global_profile"), GLOBAL_MEMORY_CHARACTER)
+            for key, name in choices:
+                combo.add_choice(name, key)
+            index = combo.findData(selected)
+            if combo.count():
+                combo.setCurrentIndex(index if index >= 0 else int(include_global and bool(choices)))
+        combo._memory_choices = choices
+
     def _build_relationship_guide_page(self):
         page = self._make_theme_widget(QWidget())
         page.setObjectName("relationshipGuidePage")
-        page.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(14)
-
-        title = TitleLabel(_tr("SettingsWindow.relationship_guide_title"), page)
-        layout.addWidget(title)
-        subtitle = _wrap_label(SubtitleLabel(_tr("SettingsWindow.relationship_guide_subtitle"), page))
-        layout.addWidget(subtitle)
-
-        for title_key, body_key in (
-            ("SettingsWindow.relationship_guide_affection_title", "SettingsWindow.relationship_guide_affection_body"),
-            ("SettingsWindow.relationship_guide_trust_title", "SettingsWindow.relationship_guide_trust_body"),
-            ("SettingsWindow.relationship_guide_familiarity_title", "SettingsWindow.relationship_guide_familiarity_body"),
-            ("SettingsWindow.relationship_guide_mood_title", "SettingsWindow.relationship_guide_mood_body"),
-            ("SettingsWindow.relationship_guide_memory_title", "SettingsWindow.relationship_guide_memory_body"),
-            ("SettingsWindow.relationship_guide_pov_title", "SettingsWindow.relationship_guide_pov_body"),
-            ("SettingsWindow.relationship_guide_commands_title", "SettingsWindow.relationship_guide_commands_body"),
+        layout = page_layout(
+            page, _tr("SettingsWindow.relationship_guide_title"), _tr("SettingsWindow.relationship_guide_subtitle"),
+            accent="#06b6d4", name="RelationshipGuide",
+        )
+        for topic, icon in (
+            ("affection", FluentIcon.HEART),
+            ("trust", FluentIcon.CERTIFICATE),
+            ("familiarity", FluentIcon.PEOPLE),
+            ("mood", FluentIcon.EMOJI_TAB_SYMBOLS),
+            ("memory", FluentIcon.LIBRARY),
+            ("pov", FluentIcon.FINGERPRINT),
+            ("commands", FluentIcon.COMMAND_PROMPT),
         ):
-            panel = QWidget(page)
-            panel.setObjectName("relationshipGuidePanel")
-            panel.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-            panel_layout = QVBoxLayout(panel)
-            panel_layout.setContentsMargins(16, 14, 16, 14)
-            panel_layout.setSpacing(6)
-            section_title = StrongBodyLabel(_tr(title_key), panel)
-            section_body = BodyLabel(_tr(body_key), panel)
-            section_body.setWordWrap(True)
-            section_body.setObjectName("relationshipGuideText")
-            panel_layout.addWidget(section_title)
-            panel_layout.addWidget(section_body)
-            layout.addWidget(panel)
-
-        layout.addStretch()
-        self._style_relationship_guide_page(page)
-        self._connect_theme_changed(lambda: self._style_relationship_guide_page(page))
+            key = f"SettingsWindow.relationship_guide_{topic}"
+            group = SettingsGroup(
+                layout, _tr(key + "_title"), icon, collapsible=True,
+                expanded=topic == "affection", summary=_tr(key + "_hint"),
+            )
+            text = _memory_label(group.body, _tr(key + "_body"))
+            text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            group.body_layout.addWidget(text)
         return page
-
-    def _style_relationship_guide_page(self, page: QWidget):
-        dark = isDarkTheme()
-        page_bg = _BG_DARK if dark else _BG_LIGHT
-        panel_bg = "#252525" if dark else "#ffffff"
-        panel_border = "#3b3b3b" if dark else "#e4d9df"
-        muted = "#a7b0bf" if dark else "#687385"
-        text = "#f3f3f6" if dark else "#202126"
-        page.setStyleSheet(f"""
-            QWidget#relationshipGuidePage {{
-                background: {page_bg};
-            }}
-            QWidget#relationshipGuidePanel {{
-                background: {panel_bg};
-                border: 1px solid {panel_border};
-                border-radius: 10px;
-            }}
-            BodyLabel#relationshipGuideText {{
-                color: {text};
-                font-size: 13px;
-                line-height: 1.35em;
-            }}
-            SubtitleLabel {{
-                color: {muted};
-            }}
-        """)
 
     def _build_memory_page(self):
         page = self._make_theme_widget(QWidget())
         page.setObjectName("memoryPage")
-        page.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(14)
-
-        title = TitleLabel(_tr("SettingsWindow.memory_title"), page)
-        layout.addWidget(title)
-        subtitle = _wrap_label(SubtitleLabel(_tr("SettingsWindow.memory_subtitle"), page))
-        layout.addWidget(subtitle)
-
-        selector_row = QHBoxLayout()
-        selector_row.setContentsMargins(0, 0, 0, 0)
-        selector_row.setSpacing(10)
-        selector_row.addWidget(BodyLabel(_tr("SettingsWindow.memory_character"), page))
-        self._memory_character_combo = OpaqueDropDownComboBox(page)
-        self._memory_character_combo.setFixedHeight(36)
-        self._memory_character_combo.addItem(
-            _tr("SettingsWindow.memory_global_profile", default="用户偏好（全局 · 对所有角色生效）"),
-            userData=GLOBAL_MEMORY_CHARACTER,
+        refresh = PushButton(FluentIcon.SYNC, _tr("SettingsWindow.memory_refresh"), page)
+        refresh.setFixedHeight(36)
+        refresh.clicked.connect(lambda: self._refresh_memory_page())
+        layout = page_layout(
+            page, _tr("SettingsWindow.memory_title"), _tr("SettingsWindow.memory_subtitle"),
+            accent="#10b981", name="Memory", header_action=refresh,
         )
-        selected_character = self._current_char or self._selected_list_character
-        selected_index = 1 if self._model_manager.characters else 0
-        for char_key in self._model_manager.characters:
-            self._memory_character_combo.addItem(
-                self._model_manager.get_display_name(char_key),
-                userData=char_key,
-            )
-            if char_key == selected_character:
-                selected_index = self._memory_character_combo.count() - 1
-        self._memory_character_combo.setCurrentIndex(selected_index)
-        self._memory_character_combo.currentIndexChanged.connect(lambda _i: self._refresh_memory_page())
-        selector_row.addWidget(self._memory_character_combo, 1)
-        self._memory_user_label = BodyLabel("", page)
-        self._memory_user_label.setMinimumWidth(0)
-        selector_row.addWidget(self._memory_user_label, 1)
-        layout.addLayout(selector_row)
+        page.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        self._build_memory_scope(layout)
+        self._build_memory_list(layout)
+        self._build_memory_editor(layout)
+        self._build_memory_commands(layout)
+        self._style_memory_page(page)
+        self._connect_theme_changed(lambda: self._style_memory_page(page))
+        # _on_nav_selected refreshes the list both on initial activation and on return.
+        return page
 
-        self._memory_global_hint = _wrap_label(BodyLabel(
-            _tr("SettingsWindow.memory_global_hint",
-                default="全局用户偏好会整理你的长期信息（昵称、喜好、底线等），并在与任何角色开启新对话时自动提供，让 AI 更快了解你。"),
-            page,
-        ))
-        self._memory_global_hint.setObjectName("memoryHint")
-        self._memory_global_hint.setVisible(False)
-        layout.addWidget(self._memory_global_hint)
+    def _build_memory_scope(self, layout):
+        guide = ToolButton(FluentIcon.HELP, layout.parentWidget())
+        guide.setToolTip(_tr("SettingsWindow.nav_relationship_guide"))
+        guide.setAccessibleName(guide.toolTip())
+        guide.setFixedSize(36, 36)
+        guide.clicked.connect(lambda: self._on_nav_selected("relationship_guide"))
+        group = self._memory_scope_group = SettingsGroup(
+            layout, _tr("SettingsWindow.memory_scope"), FluentIcon.PEOPLE, header_action=guide,
+        )
+        self._memory_user_label = group.summary
+        combo = self._memory_character_combo = SettingsNameComboBox(group.body)
+        combo.setAccessibleName(_tr("SettingsWindow.memory_character"))
+        self._sync_memory_characters(combo, include_global=True)
+        combo.currentIndexChanged.connect(lambda: self._refresh_memory_page())
+        group.body_layout.addWidget(combo)
 
-        status_panel = QWidget(page)
-        status_panel.setObjectName("memoryStatusPanel")
-        status_panel.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self._memory_status_panel = status_panel
-        status_layout = QGridLayout(status_panel)
-        status_layout.setContentsMargins(16, 14, 16, 14)
-        status_layout.setHorizontalSpacing(18)
-        status_layout.setVerticalSpacing(12)
-        self._memory_affection_value = StrongBodyLabel("", status_panel)
-        self._memory_trust_value = StrongBodyLabel("", status_panel)
-        self._memory_familiarity_value = StrongBodyLabel("", status_panel)
-        self._memory_mood_value = StrongBodyLabel("", status_panel)
-        self._memory_affection_bar = ProgressBar(status_panel)
-        self._memory_trust_bar = ProgressBar(status_panel)
-        self._memory_familiarity_bar = ProgressBar(status_panel)
-        self._memory_mood_bar = ProgressBar(status_panel)
-        self._memory_updated_value = BodyLabel("", status_panel)
-        for bar in (
-            self._memory_affection_bar,
-            self._memory_trust_bar,
-            self._memory_familiarity_bar,
-            self._memory_mood_bar,
-        ):
+        self._memory_global_hint = setting_hint(_tr("SettingsWindow.memory_global_hint"), group.body)
+        group.body_layout.addWidget(self._memory_global_hint)
+        status = self._memory_status_panel = _RelationshipStats(group.body)
+        group.body_layout.addWidget(status)
+        stats = QGridLayout(status)
+        stats.setContentsMargins(0, 0, 0, 0)
+        stats.setHorizontalSpacing(20)
+        stats.setVerticalSpacing(8)
+        for index, key in enumerate(("affection", "trust", "familiarity", "mood")):
+            row, col = divmod(index, 2)
+            caption = _tr("SettingsWindow.memory_" + key)
+            line = QHBoxLayout()
+            line.setSpacing(6)
+            label = _memory_label(status, caption)
+            line.addWidget(label, 1)
+            score = _memory_label(status, strong=True)
+            line.addWidget(score)
+            status.lines.append((line, label, score))
+            stats.addLayout(line, row * 2, col)
+            stats.setColumnStretch(col, 1)
+            bar = ProgressBar(status)
+            bar.setAccessibleName(caption)
             bar.setRange(0, 100)
-            bar.setFixedHeight(8)
-        for index, (label_key, value_label, bar) in enumerate((
-            ("SettingsWindow.memory_affection", self._memory_affection_value, self._memory_affection_bar),
-            ("SettingsWindow.memory_trust", self._memory_trust_value, self._memory_trust_bar),
-            ("SettingsWindow.memory_familiarity", self._memory_familiarity_value, self._memory_familiarity_bar),
-            ("SettingsWindow.memory_mood", self._memory_mood_value, self._memory_mood_bar),
-        )):
-            row = (index // 2) * 2
-            column = (index % 2) * 2
-            caption = BodyLabel(_tr(label_key), status_panel)
-            caption.setObjectName("memoryStatCaption")
-            status_layout.addWidget(caption, row, column)
-            status_layout.addWidget(value_label, row, column + 1, alignment=Qt.AlignmentFlag.AlignRight)
-            status_layout.addWidget(bar, row + 1, column, 1, 2)
-            status_layout.setColumnStretch(column, 1)
-            status_layout.setColumnStretch(column + 1, 1)
-        self._memory_updated_value.setObjectName("memoryUpdated")
-        status_layout.addWidget(self._memory_updated_value, 4, 0, 1, 4)
-        layout.addWidget(status_panel)
+            bar.setFixedHeight(5)
+            bar.setCustomBarColor("#068561", "#35d6a5")
+            stats.addWidget(bar, row * 2 + 1, col)
+            setattr(self, f"_memory_{key}_value", score)
+            setattr(self, f"_memory_{key}_bar", bar)
+        self._memory_updated_value = setting_hint("", status)
+        stats.addWidget(self._memory_updated_value, 4, 0, 1, 2)
 
-        memory_title = SubtitleLabel(_tr("SettingsWindow.memory_editor_title"), page)
-        layout.addWidget(memory_title)
-        memory_hint = _wrap_label(BodyLabel(_tr("SettingsWindow.memory_editor_hint"), page))
-        memory_hint.setObjectName("memoryHint")
-        layout.addWidget(memory_hint)
-
-        list_panel = QWidget(page)
-        list_panel.setObjectName("memoryListPanel")
-        list_panel.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        list_layout = QVBoxLayout(list_panel)
-        list_layout.setContentsMargins(12, 10, 12, 12)
-        list_layout.setSpacing(8)
-
-        list_toolbar = QHBoxLayout()
-        list_toolbar.setContentsMargins(0, 0, 0, 0)
-        list_toolbar.setSpacing(8)
-        self._memory_count_label = BodyLabel("", list_panel)
-        self._memory_count_label.setObjectName("memoryListMeta")
-        self._memory_select_all_check = CheckBox(_tr("SettingsWindow.memory_select_all", default="全选"), list_panel)
-        self._memory_select_all_check.setTristate(True)
-        self._memory_select_all_check.stateChanged.connect(self._toggle_all_memory_selection)
-        self._memory_batch_delete_btn = PushButton(
-            FluentIcon.DELETE,
-            _tr("SettingsWindow.memory_delete_selected", default="删除所选"),
-            list_panel,
+    def _build_memory_list(self, layout):
+        new = PushButton(FluentIcon.ADD, _tr("SettingsWindow.memory_new"), layout.parentWidget())
+        new.setFixedHeight(36)
+        new.clicked.connect(self._start_new_memory)
+        group = self._memory_list_group = SettingsGroup(
+            layout, _tr("SettingsWindow.memory_list_title"), FluentIcon.LIBRARY, header_action=new,
         )
-        self._memory_batch_delete_btn.setFixedHeight(32)
-        self._memory_batch_delete_btn.clicked.connect(self._delete_selected_memory_items)
-        list_toolbar.addWidget(self._memory_count_label)
-        list_toolbar.addStretch()
-        list_toolbar.addWidget(self._memory_select_all_check)
-        list_toolbar.addWidget(self._memory_batch_delete_btn)
-        list_layout.addLayout(list_toolbar)
-
-        self._memory_list_scroll = QScrollArea(list_panel)
-        self._memory_list_scroll.setObjectName("memoryListScroll")
-        self._memory_list_scroll.setWidgetResizable(True)
-        self._memory_list_scroll.setMinimumHeight(150)
-        self._memory_list_scroll.setMaximumHeight(230)
-        self._memory_list_container = QWidget(self._memory_list_scroll)
+        self._memory_count_label = group.summary
+        scroll = self._memory_list_scroll = QScrollArea(group.body)
+        scroll.setObjectName("memoryListScroll")
+        scroll.setAccessibleName(_tr("SettingsWindow.memory_list_title"))
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._memory_list_container = QWidget(scroll)
+        self._memory_list_container.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self._memory_list_layout = QVBoxLayout(self._memory_list_container)
         self._memory_list_layout.setContentsMargins(0, 0, 0, 0)
         self._memory_list_layout.setSpacing(6)
-        self._memory_list_scroll.setWidget(self._memory_list_container)
-        list_layout.addWidget(self._memory_list_scroll)
-        layout.addWidget(list_panel)
+        scroll.setWidget(self._memory_list_container)
+        group.body_layout.addWidget(scroll)
 
-        edit_row = QHBoxLayout()
-        edit_row.setContentsMargins(0, 0, 0, 0)
-        edit_row.setSpacing(10)
-        edit_row.addWidget(BodyLabel(_tr("SettingsWindow.memory_kind"), page))
-        self._memory_kind_combo = OpaqueDropDownComboBox(page)
-        self._memory_kind_combo.setFixedHeight(36)
-        for kind in MEMORY_KIND_ORDER:
-            self._memory_kind_combo.addItem(self._memory_kind_label(kind), userData=kind)
-        edit_row.addWidget(self._memory_kind_combo, 1)
-        edit_row.addSpacing(8)
-        edit_row.addWidget(BodyLabel(_tr("SettingsWindow.memory_importance"), page))
-        self._memory_importance_slider = Slider(Qt.Orientation.Horizontal, page)
-        self._memory_importance_slider.setRange(1, 100)
-        self._memory_importance_slider.setSingleStep(1)
-        self._memory_importance_slider.setValue(70)
-        self._memory_importance_value = BodyLabel("70", page)
-        self._memory_importance_slider.valueChanged.connect(
-            lambda v: self._memory_importance_value.setText(str(v))
+        toolbar = QHBoxLayout()
+        select = self._memory_select_all_check = CheckBox(_tr("SettingsWindow.memory_select_all"), group.body)
+        select.setTristate(True)
+        select.stateChanged.connect(self._toggle_all_memory_selection)
+        remove = self._memory_batch_delete_btn = PushButton(
+            FluentIcon.DELETE, _tr("SettingsWindow.memory_delete_selected"), group.body,
         )
-        edit_row.addWidget(self._memory_importance_slider, 1)
-        edit_row.addWidget(self._memory_importance_value)
-        layout.addLayout(edit_row)
+        remove.setFixedHeight(36)
+        remove.clicked.connect(self._delete_selected_memory_items)
+        toolbar.addWidget(select)
+        toolbar.addStretch()
+        toolbar.addWidget(remove)
+        group.body_layout.addLayout(toolbar)
 
-        self._memory_content = FluentContextTextEdit(page)
-        self._memory_content.setPlaceholderText(_tr("SettingsWindow.memory_content_placeholder"))
-        _horizontal_scroll_text_edit(self._memory_content)
-        self._memory_content.setMinimumHeight(96)
-        self._memory_content.setMaximumHeight(150)
-        layout.addWidget(self._memory_content)
+    def _build_memory_editor(self, layout):
+        group = self._memory_editor_group = SettingsGroup(
+            layout, _tr("SettingsWindow.memory_editor_title"), FluentIcon.EDIT,
+            summary=_tr("SettingsWindow.memory_editor_hint"),
+        )
+        combo = self._memory_kind_combo = SettingsNameComboBox(group.body)
+        for kind in MEMORY_KIND_ORDER:
+            combo.add_choice(self._memory_kind_label(kind), kind)
+        combo.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        group.add_row(_tr("SettingsWindow.memory_kind"), combo)
+        combo.setFixedWidth(196)
+        slider = self._memory_importance_slider = Slider(Qt.Orientation.Horizontal, group.body)
+        slider.setRange(1, 100)
+        slider.setSingleStep(1)
+        slider.setValue(70)
+        self._memory_importance_value = BodyLabel("70", group.body)
+        slider.valueChanged.connect(lambda value: self._memory_importance_value.setText(str(value)))
+        group.add_slider(_tr("SettingsWindow.memory_importance"), slider, self._memory_importance_value)
 
-        btn_row = QHBoxLayout()
-        btn_row.setContentsMargins(0, 0, 0, 0)
-        btn_row.setSpacing(8)
-        new_btn = PushButton(FluentIcon.ADD, _tr("SettingsWindow.memory_new"), page)
-        new_btn.setFixedHeight(36)
-        new_btn.clicked.connect(self._start_new_memory)
-        save_btn = PrimaryPushButton(FluentIcon.SAVE, _tr("SettingsWindow.memory_save"), page)
-        save_btn.setFixedHeight(36)
-        save_btn.clicked.connect(self._save_memory_item)
-        self._memory_delete_btn = PushButton(FluentIcon.DELETE, _tr("SettingsWindow.memory_delete"), page)
-        self._memory_delete_btn.setFixedHeight(36)
-        self._memory_delete_btn.clicked.connect(self._delete_memory_item)
-        refresh_btn = PushButton(FluentIcon.SYNC, _tr("SettingsWindow.memory_refresh"), page)
-        refresh_btn.setFixedHeight(36)
-        refresh_btn.clicked.connect(lambda: self._refresh_memory_page())
-        btn_row.addWidget(new_btn)
-        btn_row.addWidget(save_btn)
-        btn_row.addWidget(self._memory_delete_btn)
-        btn_row.addWidget(refresh_btn)
-        btn_row.addStretch()
-        layout.addLayout(btn_row)
+        edit = self._memory_content = FluentContextTextEdit(group.body)
+        edit.setPlaceholderText(_tr("SettingsWindow.memory_content_placeholder"))
+        edit.setAccessibleName(_tr("SettingsWindow.memory_editor_title"))
+        edit.setAcceptRichText(False)
+        edit.setTabChangesFocus(True)
+        edit.setFixedHeight(110)
+        group.body_layout.addWidget(edit)
+        actions = QHBoxLayout()
+        actions.setSpacing(8)
+        save = self._memory_save_btn = PrimaryPushButton(
+            FluentIcon.SAVE, _tr("SettingsWindow.memory_save"), group.body,
+        )
+        save.setFixedHeight(36)
+        save.clicked.connect(self._save_memory_item)
+        remove = self._memory_delete_btn = PushButton(FluentIcon.DELETE, _tr("SettingsWindow.memory_delete"), group.body)
+        remove.setFixedHeight(36)
+        remove.clicked.connect(self._delete_memory_item)
+        actions.addWidget(save, 1)
+        actions.addWidget(remove)
+        group.body_layout.addLayout(actions)
 
-        command_panel = QWidget(page)
-        command_panel.setObjectName("memoryCommandPanel")
-        command_panel.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        command_layout = QVBoxLayout(command_panel)
-        command_layout.setContentsMargins(16, 14, 16, 14)
-        command_layout.setSpacing(8)
-        command_layout.addWidget(SubtitleLabel(_tr("SettingsWindow.memory_commands_title"), command_panel))
-        for key in (
-            "SettingsWindow.memory_command_memory",
-            "SettingsWindow.memory_command_status",
-            "SettingsWindow.memory_command_remember",
-            "SettingsWindow.memory_command_forget",
-            "SettingsWindow.memory_command_affection",
-            "SettingsWindow.memory_command_trust",
-            "SettingsWindow.memory_command_familiarity",
-            "SettingsWindow.memory_command_mood",
-        ):
-            line = BodyLabel(_tr(key), command_panel)
-            line.setWordWrap(True)
-            line.setObjectName("memoryCommandLine")
-            command_layout.addWidget(line)
-        layout.addWidget(command_panel)
-
-        layout.addStretch()
-        self._style_memory_page(page)
-        self._connect_theme_changed(lambda: self._style_memory_page(page))
-        self._refresh_memory_page()
-        return page
+    def _build_memory_commands(self, layout):
+        group = SettingsGroup(
+            layout, _tr("SettingsWindow.memory_commands_title"), FluentIcon.COMMAND_PROMPT,
+            collapsible=True, summary="@memory  ·  @status  ·  @remember  ·  @forget",
+        )
+        for index, command in enumerate((
+            "memory", "status", "remember", "forget", "affection", "trust", "familiarity", "mood",
+        )):
+            if index:
+                group.divider()
+            line = _memory_label(group.body, _tr("SettingsWindow.memory_command_" + command))
+            line.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            group.body_layout.addWidget(line)
 
     def _memory_database(self) -> DatabaseManager:
         if self._memory_db is None:
@@ -384,6 +367,7 @@ class MemoryPageMixin:
             item = self._memory_list_layout.takeAt(0)
             widget = item.widget()
             if widget:
+                widget.hide()
                 widget.deleteLater()
 
     def _repolish_memory_row(self, row: QWidget):
@@ -405,7 +389,7 @@ class MemoryPageMixin:
 
         count = len(memories)
         selected_count = len(selected_ids)
-        self._memory_count_label.setText(
+        self._memory_list_group.setSummary(
             _tr(
                 "SettingsWindow.memory_list_count",
                 default="{count} 条记忆 · 已选择 {selected} 条",
@@ -432,29 +416,30 @@ class MemoryPageMixin:
         valid_ids = {int(item.get("id") or 0) for item in self._memory_items if item.get("id")}
         self._selected_memory_ids &= valid_ids
 
+        self._memory_list_scroll.setFixedHeight(214 if self._memory_items else 56)
         if not self._memory_items:
-            empty = BodyLabel(_tr("SettingsWindow.memory_no_items", default="暂无长期记忆。"), self._memory_list_container)
-            empty.setObjectName("memoryListEmpty")
+            empty = setting_hint(_tr("SettingsWindow.memory_no_items"), self._memory_list_container)
             empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            empty.setMinimumHeight(84)
             self._memory_list_layout.addWidget(empty)
-            self._memory_list_layout.addStretch()
             self._update_memory_bulk_actions()
             return
 
         for memory in self._memory_items:
             memory_id = int(memory.get("id") or 0)
-            row = QWidget(self._memory_list_container)
+            row = _MemoryRow(self._memory_list_container, lambda mid=memory_id: self._select_memory_item_by_id(mid))
             row.setObjectName("memoryListRow")
             row.setProperty("selected", memory_id == int(getattr(self, "_selected_memory_id", 0) or 0))
             row.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-            row.setCursor(Qt.CursorShape.PointingHandCursor)
-            row.setToolTip(str(memory.get("content", "") or ""))
+            original = str(memory.get("content") or _tr("SettingsWindow.memory_empty_content"))
+            row.setToolTip(f"<qt>{html.escape(original)}</qt>")
+            row.setAccessibleName(original)
             row_layout = QHBoxLayout(row)
             row_layout.setContentsMargins(10, 8, 10, 8)
             row_layout.setSpacing(10)
 
             check = CheckBox(row)
+            check.setAccessibleName(original)
+            check.setFixedWidth(24)
             check.setChecked(memory_id in self._selected_memory_ids)
             check.stateChanged.connect(lambda state, mid=memory_id: self._update_memory_selection(mid, state))
             row_layout.addWidget(check, alignment=Qt.AlignmentFlag.AlignTop)
@@ -462,30 +447,19 @@ class MemoryPageMixin:
             text_col = QVBoxLayout()
             text_col.setContentsMargins(0, 0, 0, 0)
             text_col.setSpacing(3)
-            top_row = QHBoxLayout()
-            top_row.setContentsMargins(0, 0, 0, 0)
-            top_row.setSpacing(8)
-            kind = StrongBodyLabel(self._memory_kind_label(memory.get("kind", "note")), row)
-            kind.setObjectName("memoryRowKind")
-            meta = BodyLabel(self._memory_item_meta(memory), row)
-            meta.setObjectName("memoryRowMeta")
-            top_row.addWidget(kind)
-            top_row.addStretch()
-            top_row.addWidget(meta)
-            content = BodyLabel(str(memory.get("content", "") or _tr("SettingsWindow.memory_empty_content")), row)
+            kind = self._memory_kind_label(memory.get("kind", "note"))
+            meta = setting_hint(f"{kind}  ·  {self._memory_item_meta(memory)}", row)
+            content = _memory_label(row, _readable(original))
             content.setObjectName("memoryRowContent")
-            content.setWordWrap(True)
-            text_col.addLayout(top_row)
+            text_col.addWidget(meta)
             text_col.addWidget(content)
             row_layout.addLayout(text_col, 1)
 
-            row.mousePressEvent = lambda event, mid=memory_id: self._select_memory_item_by_id(mid)
             self._memory_list_layout.addWidget(row)
             self._memory_row_widgets[memory_id] = (row, check)
 
         self._memory_list_layout.addStretch()
         self._update_memory_bulk_actions()
-        self._sync_memory_row_selection()
 
     def _update_memory_selection(self, memory_id: int, state):
         selected_ids = set(getattr(self, "_selected_memory_ids", set()))
@@ -511,6 +485,10 @@ class MemoryPageMixin:
             check.blockSignals(False)
         self._update_memory_bulk_actions()
 
+    def _memory_editor_values(self):
+        return (self._memory_kind_combo.currentData(), self._memory_importance_slider.value(),
+                self._memory_content.toPlainText())
+
     def _load_memory_item(self, memory_id: int):
         self._selected_memory_id = int(memory_id or 0)
         memory = next((item for item in self._memory_items if item.get("id") == self._selected_memory_id), None)
@@ -524,16 +502,21 @@ class MemoryPageMixin:
             self._memory_importance_slider.setValue(70)
             self._memory_content.clear()
             self._memory_delete_btn.setEnabled(False)
+        self._memory_editor_baseline = self._memory_editor_values()
         self._sync_memory_row_selection()
 
     def _select_memory_item_by_id(self, memory_id: int):
         if not self._memory_page_ready():
             return
-        self._load_memory_item(memory_id)
+        if memory_id != self._selected_memory_id:
+            self._load_memory_item(memory_id)
+        self._memory_content.setFocus()
+        self._page_scroll.ensureWidgetVisible(self._memory_content, 0, 88)
 
     def _refresh_memory_page(self, prefer_memory_id: int | None = None):
         if not self._memory_page_ready():
             return
+        self._sync_memory_characters(self._memory_character_combo, include_global=True)
         character = self._selected_memory_character()
         if not character:
             return
@@ -547,7 +530,7 @@ class MemoryPageMixin:
         if hasattr(self, "_memory_global_hint"):
             self._memory_global_hint.setVisible(is_global)
 
-        self._memory_user_label.setText(_tr("SettingsWindow.memory_current_user", display=user_display))
+        self._memory_scope_group.setSummary(_readable(_tr("SettingsWindow.memory_current_user", display=user_display)))
         if not is_global:
             state = db.get_relationship_state(character, user_key)
             self._memory_affection_value.setText(
@@ -572,21 +555,33 @@ class MemoryPageMixin:
             self._memory_mood_bar.setValue(int(state["mood_intensity"]))
             updated_at = state.get("updated_at") or _tr("SettingsWindow.memory_never_updated")
             self._memory_updated_value.setText(_tr("SettingsWindow.memory_updated_at", time=updated_at))
+            self._memory_status_panel.arrange()
 
         self._memory_items = db.get_character_memories(character, user_key, limit=100)
         target_id = self._selected_memory_id if prefer_memory_id is None else int(prefer_memory_id or 0)
         valid_ids = {int(item.get("id") or 0) for item in self._memory_items if item.get("id")}
         if target_id not in valid_ids:
             target_id = 0
+        # Navigation and unrelated saves can refresh a hidden page. Keep local
+        # edits only while the same profile, character and record are selected.
+        context = (character, user_key)
+        same_scope = getattr(self, "_memory_scope", None) == context
+        preserve = (same_scope and prefer_memory_id is None and target_id == self._selected_memory_id
+                    and self._memory_editor_values() != self._memory_editor_baseline)
+        if not same_scope:
+            self._selected_memory_ids = set()
+        self._memory_scope = context
         self._selected_memory_id = target_id
         self._render_memory_list()
-        self._load_memory_item(target_id)
+        if not preserve:
+            self._load_memory_item(target_id)
 
     def _start_new_memory(self):
         if not self._memory_page_ready():
             return
         self._load_memory_item(0)
         self._memory_content.setFocus()
+        self._page_scroll.ensureWidgetVisible(self._memory_content, 0, 88)
 
     def _save_memory_item(self):
         if not self._memory_page_ready():
@@ -701,10 +696,9 @@ class MemoryPageMixin:
         user_key = user_key_from_config(self._cfg)
         try:
             deleted = self._memory_database().delete_character_memories(selected_ids, character, user_key)
-            if self._selected_memory_id in selected_ids:
-                self._selected_memory_id = 0
+            editing_deleted_item = self._selected_memory_id in selected_ids
             self._selected_memory_ids = set()
-            self._refresh_memory_page(self._selected_memory_id)
+            self._refresh_memory_page(0 if editing_deleted_item else None)
             InfoBar.success(
                 _tr("SettingsWindow.memory_deleted_title"),
                 _tr(
@@ -727,78 +721,36 @@ class MemoryPageMixin:
 
     def _style_memory_page(self, page: QWidget):
         dark = isDarkTheme()
-        page_bg = _BG_DARK if dark else _BG_LIGHT
-        panel_bg = "#252525" if dark else "#ffffff"
-        panel_border = "#3b3b3b" if dark else "#e4d9df"
-        muted = "#a7b0bf" if dark else "#687385"
-        text = "#f3f3f6" if dark else "#202126"
-        input_bg = "#282828" if dark else "#ffffff"
-        input_border = "#505050" if dark else "#d0d0d0"
         page.setStyleSheet(f"""
-            QWidget#memoryPage {{
-                background: {page_bg};
-            }}
-            QWidget#memoryStatusPanel,
-            QWidget#memoryListPanel,
-            QWidget#memoryCommandPanel {{
-                background: {panel_bg};
-                border: 1px solid {panel_border};
-                border-radius: 12px;
-            }}
-            BodyLabel#memoryStatCaption,
-            BodyLabel#memoryUpdated,
-            BodyLabel#memoryHint {{
-                color: {muted};
-                font-size: 13px;
-            }}
-            BodyLabel#memoryCommandLine {{
-                color: {text};
-                font-size: 13px;
-            }}
-            BodyLabel#memoryListMeta,
-            BodyLabel#memoryListEmpty,
-            BodyLabel#memoryRowMeta {{
-                color: {muted};
-                font-size: 12px;
-            }}
-            QScrollArea#memoryListScroll {{
+            QScrollArea#memoryListScroll, QScrollArea#memoryListScroll > QWidget > QWidget {{
                 background: transparent;
                 border: none;
             }}
-            QScrollArea#memoryListScroll > QWidget > QWidget {{
-                background: transparent;
-            }}
             QWidget#memoryListRow {{
-                background: {"#2f2f2f" if dark else "#fbfbfc"};
-                border: 1px solid {"#404040" if dark else "#ece6ea"};
-                border-radius: 8px;
+                background: {"#303030" if dark else "#f7f7f7"};
+                border: 1px solid {"#414141" if dark else "#e6e6e6"};
+                border-radius: 7px;
             }}
             QWidget#memoryListRow:hover {{
-                background: {"#363636" if dark else "#fff5f8"};
-                border-color: {BANDORI_PRIMARY_DARK if dark else BANDORI_PRIMARY_SOFT_HOVER};
+                background: {"#383838" if dark else "#eeeeee"};
             }}
             QWidget#memoryListRow[selected="true"] {{
-                background: {"#3a2630" if dark else "#fff0f5"};
-                border-color: {BANDORI_PRIMARY_DARK if dark else BANDORI_PRIMARY};
+                background: {"#1f3933" if dark else "#e1f6ed"};
+                border-color: {"#438878" if dark else "#79bda7"};
             }}
-            BodyLabel#memoryRowContent {{
-                color: {text};
-                font-size: 13px;
-            }}
-            StrongBodyLabel#memoryRowKind {{
-                color: {text};
-                font-size: 13px;
+            QWidget#memoryListRow:focus {{
+                border-color: {"#d4d4d4" if dark else "#424242"};
             }}
             QTextEdit {{
-                background: {input_bg};
-                color: {text};
-                border: 1px solid {input_border};
-                border-radius: 6px;
+                background: {"#303030" if dark else "#ffffff"};
+                color: {"#f3f3f6" if dark else "#202126"};
+                border: 1px solid {"#505050" if dark else "#d0d0d0"};
+                border-radius: 5px;
                 padding: 6px 10px;
-                font-size: 13px;
+                font-size: 14px;
             }}
             QTextEdit:focus {{
-                border-color: {BANDORI_PRIMARY_DARK if dark else BANDORI_PRIMARY};
+                border-color: {"#c2c6cb" if dark else "#54595f"};
             }}
             {_fluent_scrollbar_qss(dark=dark)}
         """)
