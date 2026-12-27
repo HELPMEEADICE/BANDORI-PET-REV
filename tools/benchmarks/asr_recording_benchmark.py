@@ -1,7 +1,8 @@
-"""Compare Qt ASR recording with identical synthetic PortAudio input.
+"""Compare historical Qt recording workers on identical synthetic PortAudio input.
 
-Build the release audio extension first, then run this script from the checkout.
-The benchmark requires a C compiler (CC or cc) and the normal Python runtime deps.
+Measurements cover memory usage and stop-to-WAV latency.
+Build the release audio extension first. Requires Git history, a C compiler
+(CC or cc) and the normal Python runtime dependencies.
 """
 
 import argparse
@@ -21,6 +22,8 @@ from zlib import crc32
 
 
 ROOT = Path(__file__).resolve().parents[2]
+PYTHON_QT_REVISION = "498d22aa1e7d04546f8328fc7a84f045029c4f1d"
+RUST_QT_REVISION = "d9d70472675ccbcb82b37109a9d781d33e7657f8"
 SAMPLE_RATE = 16_000
 MIB = 1024 * 1024
 CALLBACK = C.CFUNCTYPE(C.c_int, C.POINTER(C.c_float), C.c_void_p, C.c_ulong,
@@ -35,7 +38,7 @@ def peak_rss(process):
     return peak if sys.platform == "darwin" else peak * 1024
 
 
-def child(mode, fixture_path, legacy_path, seconds, repetitions):
+def child(mode, fixture_path, worker_path, seconds, repetitions):
     # Warm both processes with the same libraries before recording. Report
     # the recording's memory cost independently of import-time savings.
     import numpy as np
@@ -43,7 +46,6 @@ def child(mode, fixture_path, legacy_path, seconds, repetitions):
     import sounddevice
     import soundfile  # noqa: F401
     from PySide6.QtCore import QCoreApplication, Qt
-    from bandori_audio.asr_manager import ASRRecorderWorker
     from bandori_core import _pet_audio  # noqa: F401
 
     app = QCoreApplication([])
@@ -78,12 +80,10 @@ def child(mode, fixture_path, legacy_path, seconds, repetitions):
         def __exit__(self, *_exc):
             assert fixture.Pa_CloseStream(self.stream) == 0
 
+    worker_class = runpy.run_path(worker_path)["ASRRecorderWorker"]
     if mode == "python":
-        legacy = runpy.run_path(legacy_path)
-        worker_class = legacy["ASRRecorderWorker"]
         worker_class.run.__globals__["_SOUNDDEVICE_MODULE"] = SimpleNamespace(InputStream=LegacyInputStream)
     else:
-        worker_class = ASRRecorderWorker
         sounddevice._libname = fixture_path
 
     process = psutil.Process()
@@ -133,7 +133,7 @@ def child(mode, fixture_path, legacy_path, seconds, repetitions):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--baseline", default="498d22a")
+    parser.add_argument("--baseline", default=PYTHON_QT_REVISION, help="Trusted Python Qt recorder revision")
     parser.add_argument("--seconds", type=int, nargs="+", default=[60, 180])
     parser.add_argument("--repetitions", type=int, default=30)
     options = parser.parse_args()
@@ -141,10 +141,18 @@ def main():
         parser.error("Use positive repetitions and clips from 1 to 299 seconds")
     with tempfile.TemporaryDirectory(prefix="bandori-asr-bench-") as temp:
         directory = Path(temp)
-        legacy = directory / "legacy_asr.py"
-        legacy.write_bytes(subprocess.check_output(
-            ["git", "show", f"{options.baseline}:bandori_audio/asr_manager.py"], cwd=ROOT,
-        ))
+        # The production settings window no longer records or assembles WAVs.
+        # Run both Qt adapters from history without importing the current ASR.
+        workers = {}
+        for mode, revision in (("python", options.baseline), ("rust", RUST_QT_REVISION)):
+            source = subprocess.run(
+                ["git", "show", f"{revision}:bandori_audio/asr_manager.py"],
+                cwd=ROOT, capture_output=True,
+            )
+            if source.returncode:
+                parser.error(f"Cannot read Qt recorder at {revision}. Check local Git history.")
+            workers[mode] = directory / f"{mode}_asr.py"
+            workers[mode].write_bytes(source.stdout)
         filename = {"win32": "fixture.dll", "darwin": "fixture.dylib"}.get(sys.platform, "fixture.so")
         fixture = directory / filename
         flags = ["-dynamiclib"] if sys.platform == "darwin" else ["-shared"]
@@ -155,9 +163,9 @@ def main():
                         str(Path(__file__).with_name("asr_portaudio_fixture.c"))], check=True)
         for seconds in options.seconds:
             reports = []
-            for mode in ("python", "rust"):
+            for mode, worker in workers.items():
                 reports.append(json.loads(subprocess.check_output([
-                    sys.executable, __file__, "--child", mode, str(fixture), str(legacy),
+                    sys.executable, __file__, "--child", mode, str(fixture), str(worker),
                     str(seconds), str(options.repetitions),
                 ], cwd=ROOT, text=True)))
             assert reports[0]["wav_crc32"] == reports[1]["wav_crc32"]
@@ -167,7 +175,7 @@ def main():
 if __name__ == "__main__":
     sys.path.insert(0, str(ROOT))
     if len(sys.argv) > 1 and sys.argv[1] == "--child":
-        _, _, mode, fixture_path, legacy_path, seconds, repeats = sys.argv
-        child(mode, fixture_path, legacy_path, int(seconds), int(repeats))
+        _, _, mode, fixture_path, worker_path, seconds, repeats = sys.argv
+        child(mode, fixture_path, worker_path, int(seconds), int(repeats))
     else:
         main()
