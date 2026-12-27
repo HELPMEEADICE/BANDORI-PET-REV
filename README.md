@@ -42,7 +42,7 @@ QQ群：1033517952
 - 📌 **始终置顶 + 无边框** — 趴在你的窗口上方，赶都赶不走（误）。
 - 🔔 **系统托盘** — 右键一键切角色 / 开设置 / 优雅退场。
 - 🔊 **TTS 语音合成** — 接入 Qwen3TTS 后端，角色说话时自动语音播放 + Live2D 口型同步，支持中日英多语言。
-- 🎙️ **ASR 语音输入** — 普通聊天和悬浮聊天内嵌 [SenseVKoice](https://github.com/HELPMEEADICE/SenseVKoice)，支持流式预览、插入模式和自动发送。安装包不含模型。可在设置中下载模型，选择自动、CPU 或指定显卡，试录并查看实际推理设备。详见 [ASR_VOICE_INPUT_GUIDE.md](ASR_VOICE_INPUT_GUIDE.md)。
+- 🎙️ **ASR 语音输入** — 普通聊天和悬浮聊天内嵌 [SenseVKoice](https://github.com/HELPMEEADICE/SenseVKoice)，支持流式预览、插入模式和自动发送。安装包不含模型。可在设置中下载模型，选择系统默认或指定麦克风，设置推理设备（自动、CPU 或指定显卡），试录并查看实际推理设备。详见 [ASR_VOICE_INPUT_GUIDE.md](ASR_VOICE_INPUT_GUIDE.md)。
 - 🔗 **聊天软件接入** — 本地 Webhook 端口可接收 QQ/微信/Telegram/Discord 等机器人转发消息，设置页支持复制地址、生成 Token 和一键测试。
 - 👥 **多角色同时显示** — 不止一个！你想放几个就放几个（只要你 GPU 撑得住）。
 - 🤖 **MCP + Computer Use 支持** — 通过 MCP 协议集成文件系统操作、浏览器控制等 AI Agent 扩展能力，让角色拥有"手"和"眼睛"。
