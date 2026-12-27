@@ -1,6 +1,7 @@
 from PySide6.QtCore import QSignalBlocker
 
 from settings_window.constants import *
+from settings_window.setting_cards import SettingsComboBox, SettingsGroup, page_layout, setting_hint
 from settings_window.widgets import *
 from settings_window.workers import *
 from qfluentwidgets import SegmentedWidget
@@ -10,68 +11,84 @@ class _TTSPresetSlider(SegmentedWidget):
     def __init__(self, parent):
         super().__init__(parent)
         self.setFixedHeight(36)
-        self.setIndicatorColor(BANDORI_PRIMARY, BANDORI_PRIMARY_DARK)
+        self.setIndicatorColor("#a65600", "#ffbb55")
         self.hBoxLayout.setAlignment(Qt.AlignmentFlag(0))
         for key, name in (("qwen3", "Qwen-3-TTS"), ("irodori", "Irodori-TTS-v5-Small")):
             item = self.addItem(key, name)
             item.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
             item.setCursor(Qt.CursorShape.PointingHandCursor)
+            item.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            item.setAccessibleName(name)
+            item.installEventFilter(self)
             font = item.font()
             font.setWeight(QFont.Weight.DemiBold)
             item.setFont(font)
         self.setCurrentItem("qwen3")
+
+    def eventFilter(self, item, event):
+        if event.type() == QEvent.Type.KeyPress:
+            if event.key() in (Qt.Key.Key_Left, Qt.Key.Key_Right):
+                key = "qwen3" if event.key() == Qt.Key.Key_Left else "irodori"
+                self.setCurrentItem(key)
+                self.widget(key).setFocus(Qt.FocusReason.TabFocusReason)
+                return True
+            if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                item.click()
+                return True
+        elif event.type() in (QEvent.Type.FocusIn, QEvent.Type.FocusOut):
+            font = item.font()
+            font.setUnderline(event.type() == QEvent.Type.FocusIn and event.reason() != Qt.FocusReason.MouseFocusReason)
+            item.setFont(font)
+        return super().eventFilter(item, event)
 
 
 class TTSPageMixin:
 
     def _build_tts_page(self):
         page = self._make_theme_widget(QWidget())
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(16)
+        layout = page_layout(
+            page, _tr("SettingsWindow.tts_title"), _tr("SettingsWindow.tts_subtitle"),
+            accent="#f59e0b", name="TtsPage",
+        )
+        self._build_tts_service(layout)
+        self._build_tts_voice(layout)
+        self._build_tts_parameters(layout)
+        self._build_tts_preview(layout)
+        self._load_tts_config()
+        self._style_tts_inputs()
+        self._connect_theme_changed(self._style_tts_inputs)
+        return page
 
-        title = TitleLabel(_tr("SettingsWindow.tts_title", "聊天与提醒 TTS"), page)
-        layout.addWidget(title)
-        subtitle = _wrap_label(SubtitleLabel(_tr(
-            "SettingsWindow.tts_subtitle",
-            "配置聊天回复和提醒播报的语音合成、参考音频和非中文 TTS 翻译。",
-        ), page))
-        layout.addWidget(subtitle)
-
-        tts_enable_row = QHBoxLayout()
-        tts_enable_row.setContentsMargins(0, 0, 0, 0)
-        tts_enable_label = BodyLabel(_tr("SettingsWindow.tts_enabled", "启用聊天与提醒语音合成"), page)
-        self._tts_enabled = SwitchButton(page)
-        tts_enable_row.addWidget(tts_enable_label)
-        tts_enable_row.addStretch()
-        tts_enable_row.addWidget(self._tts_enabled)
-        layout.addLayout(tts_enable_row)
-
+    def _build_tts_service(self, layout):
+        service = SettingsGroup(layout, _tr("SettingsWindow.tts_service"), FluentIcon.MICROPHONE)
+        self._tts_enabled = SwitchButton(service.body)
+        service.add_row(_tr("SettingsWindow.tts_enabled"), self._tts_enabled)
+        service.divider()
         self._tts_qwen_settings = {}
-        self._tts_preset = _TTSPresetSlider(page)
+        self._tts_preset = _TTSPresetSlider(service.body)
+        self._tts_preset.setAccessibleName(_tr("SettingsWindow.tts_service"))
         self._tts_preset.currentItemChanged.connect(self._switch_tts_preset)
-        layout.addWidget(self._tts_preset)
-
-        tts_api_label = BodyLabel(_tr("SettingsWindow.tts_api_url", "TTS API 地址"), page)
-        layout.addWidget(tts_api_label)
-        self._tts_api_url = FluentContextLineEdit(page)
+        presets = QVBoxLayout()
+        presets.setSpacing(5)
+        presets.addWidget(self._tts_preset)
+        self._tts_preset_hint = setting_hint(_tr("SettingsWindow.tts_qwen_hint"), service.body)
+        presets.addWidget(self._tts_preset_hint)
+        service.body_layout.addLayout(presets)
+        self._tts_api_url = FluentContextLineEdit(service.body)
         self._tts_api_url.setPlaceholderText("http://127.0.0.1:9880/")
         self._tts_api_url.setFixedHeight(36)
-        layout.addWidget(self._tts_api_url)
+        service.add_field(_tr("SettingsWindow.tts_api_url"), self._tts_api_url)
 
-        tts_lang_label = BodyLabel(_tr("SettingsWindow.tts_language", "TTS 文本语言"), page)
-        layout.addWidget(tts_lang_label)
-        self._tts_language = OpaqueDropDownComboBox(page)
-        self._tts_language.addItem(_tr("SettingsWindow.tts_language_chinese", "中文"), userData="Chinese")
-        self._tts_language.addItem(_tr("SettingsWindow.tts_language_japanese", "日语"), userData="Japanese")
-        self._tts_language.addItem(_tr("SettingsWindow.tts_language_english", "英语"), userData="English")
+    def _build_tts_voice(self, layout):
+        voice = SettingsGroup(layout, _tr("SettingsWindow.tts_voice"), FluentIcon.LANGUAGE)
+        self._tts_language = SettingsComboBox(voice.body)
+        self._tts_language.addItem(_tr("SettingsWindow.tts_language_chinese"), userData="Chinese")
+        self._tts_language.addItem(_tr("SettingsWindow.tts_language_japanese"), userData="Japanese")
+        self._tts_language.addItem(_tr("SettingsWindow.tts_language_english"), userData="English")
         self._tts_language.setFixedHeight(36)
-        layout.addWidget(self._tts_language)
-
-        tts_ref_label = BodyLabel(_tr("SettingsWindow.tts_reference", "参考音频角色"), page)
-        layout.addWidget(tts_ref_label)
-        self._tts_reference_character = OpaqueDropDownComboBox(page)
-        self._tts_reference_character.addItem(_tr("SettingsWindow.tts_reference_auto", "跟随当前角色"), userData="")
+        voice.add_row(_tr("SettingsWindow.tts_language"), self._tts_language)
+        self._tts_reference_character = SettingsComboBox(voice.body)
+        self._tts_reference_character.addItem(_tr("SettingsWindow.tts_reference_auto"), userData="")
         ref_paths = []
         for folder in ("audio_reference", "revue_starlight_audio_reference"):
             ref_dir = app_base_dir() / folder
@@ -86,80 +103,71 @@ class TTSPageMixin:
             display = self._model_manager.get_display_name(key) if key in self._model_manager.characters else key
             self._tts_reference_character.addItem(display, userData=key)
         self._tts_reference_character.setFixedHeight(36)
-        layout.addWidget(self._tts_reference_character)
+        voice.add_row(_tr("SettingsWindow.tts_reference"), self._tts_reference_character)
+        self._tts_translate_to_selected_language = SwitchButton(voice.body)
+        self._tts_translate_to_selected_language.setChecked(True)
+        voice.add_row(
+            _tr("SettingsWindow.tts_translate_to_selected_language"), self._tts_translate_to_selected_language,
+            _tr("SettingsWindow.tts_translate_hint"),
+        )
+        self._tts_use_reference_text = SwitchButton(voice.body)
+        voice.add_row(
+            _tr("SettingsWindow.tts_use_reference_text"), self._tts_use_reference_text,
+            _tr("SettingsWindow.tts_reference_text_hint"),
+        )
 
-        tts_temperature_label = BodyLabel(_tr("SettingsWindow.tts_temperature", "TTS 温度参数"), page)
-        layout.addWidget(tts_temperature_label)
-        self._tts_temperature = FluentContextLineEdit(page)
+    def _build_tts_parameters(self, layout):
+        group = self._tts_parameters = SettingsGroup(
+            layout, _tr("SettingsWindow.tts_parameters"), FluentIcon.MIX_VOLUMES, collapsible=True,
+        )
+        self._tts_temperature = FluentContextLineEdit(group.body)
         self._tts_temperature.setPlaceholderText("0.9")
-        self._tts_temperature.setFixedHeight(36)
+        self._tts_temperature.setFixedSize(100, 36)
+        self._tts_temperature.setAlignment(Qt.AlignmentFlag.AlignRight)
         temp_validator = QDoubleValidator(0.01, 2.0, 2, self._tts_temperature)
         temp_validator.setNotation(QDoubleValidator.Notation.StandardNotation)
         self._tts_temperature.setValidator(temp_validator)
-        layout.addWidget(self._tts_temperature)
-
-        tts_stream_row = QHBoxLayout()
-        tts_stream_row.setContentsMargins(0, 0, 0, 0)
-        self._tts_stream_label = BodyLabel(_tr("SettingsWindow.tts_streaming", "启用 TTS 流式请求"), page)
-        self._tts_streaming = SwitchButton(page)
+        group.add_row(
+            _tr("SettingsWindow.tts_temperature"), self._tts_temperature,
+            _tr("SettingsWindow.tts_temperature_hint"),
+        )
+        self._tts_streaming = SwitchButton(group.body)
         self._tts_streaming.setChecked(True)
-        tts_stream_row.addWidget(self._tts_stream_label)
-        tts_stream_row.addStretch()
-        tts_stream_row.addWidget(self._tts_streaming)
-        layout.addLayout(tts_stream_row)
+        self._tts_stream_label = group.add_row(
+            _tr("SettingsWindow.tts_streaming"), self._tts_streaming, _tr("SettingsWindow.tts_stream_hint"),
+        )
+        self._tts_temperature.textChanged.connect(self._refresh_tts_parameters)
+        self._tts_streaming.checkedChanged.connect(self._refresh_tts_parameters)
+        self._refresh_tts_parameters()
 
-        tts_translate_row = QHBoxLayout()
-        tts_translate_row.setContentsMargins(0, 0, 0, 0)
-        tts_translate_label = BodyLabel(_tr("SettingsWindow.tts_translate_to_selected_language", "非中文 TTS 时用快速模型逐段翻译到所选语言"), page)
-        self._tts_translate_to_selected_language = SwitchButton(page)
-        self._tts_translate_to_selected_language.setChecked(True)
-        tts_translate_row.addWidget(tts_translate_label)
-        tts_translate_row.addStretch()
-        tts_translate_row.addWidget(self._tts_translate_to_selected_language)
-        layout.addLayout(tts_translate_row)
-
-        tts_reference_text_row = QHBoxLayout()
-        tts_reference_text_row.setContentsMargins(0, 0, 0, 0)
-        tts_reference_text_label = BodyLabel(_tr("SettingsWindow.tts_use_reference_text", "使用参考文本"), page)
-        self._tts_use_reference_text = SwitchButton(page)
-        self._tts_use_reference_text.setChecked(False)
-        tts_reference_text_row.addWidget(tts_reference_text_label)
-        tts_reference_text_row.addStretch()
-        tts_reference_text_row.addWidget(self._tts_use_reference_text)
-        layout.addLayout(tts_reference_text_row)
-
-        tts_test_label = BodyLabel(_tr("SettingsWindow.tts_test_text", default="测试文本"), page)
-        layout.addWidget(tts_test_label)
-        self._tts_test_text = FluentContextTextEdit(page)
-        self._tts_test_text.setPlaceholderText(_tr(
-            "SettingsWindow.tts_test_text_placeholder",
-            default="留空则使用默认测试文案。",
+    def _refresh_tts_parameters(self):
+        state = _tr("ChatCommand.state_on" if self._tts_streaming.isChecked() else "ChatCommand.state_off")
+        temperature = self._tts_temperature.text().strip() or "0.9"
+        self._tts_parameters.setSummary(_tr(
+            "SettingsWindow.tts_parameters_summary", temperature=temperature, streaming=state,
         ))
-        _horizontal_scroll_text_edit(self._tts_test_text)
-        self._tts_test_text.setFixedHeight(92)
-        layout.addWidget(self._tts_test_text)
 
-        layout.addStretch()
-
-        btn_row = QHBoxLayout()
-        btn_row.setSpacing(8)
-        self._tts_test_button = PushButton(FluentIcon.PLAY, _tr("SettingsWindow.tts_test_button", default="测试播放"), page)
+    def _build_tts_preview(self, layout):
+        preview = SettingsGroup(layout, _tr("SettingsWindow.tts_preview"), FluentIcon.HEADPHONE)
+        self._tts_test_text = FluentContextTextEdit(preview.body)
+        self._tts_test_text.setPlaceholderText(_tr("SettingsWindow.tts_test_default_text"))
+        self._tts_test_text.setFixedHeight(84)
+        preview.add_field(
+            _tr("SettingsWindow.tts_test_text"), self._tts_test_text,
+            _tr("SettingsWindow.tts_test_text_placeholder"),
+        )
+        actions = QHBoxLayout()
+        actions.setSpacing(8)
+        self._tts_test_button = PushButton(FluentIcon.PLAY, _tr("SettingsWindow.tts_test_button"), preview.body)
         self._tts_test_button.setFixedHeight(36)
         self._tts_test_button.setEnabled(_SETTINGS_TTS_AVAILABLE)
         self._tts_test_button.clicked.connect(self._test_tts)
-        btn_row.addWidget(self._tts_test_button)
-        save_btn = PrimaryPushButton(FluentIcon.SAVE, _tr("SettingsWindow.llm_save"), page)
-        save_btn.setFixedHeight(36)
-        save_btn.clicked.connect(self._save_tts_config)
-        btn_row.addWidget(save_btn)
-        btn_row.addStretch()
-        layout.addLayout(btn_row)
-
-        self._load_tts_config()
-        self._style_tts_inputs()
-        self._connect_theme_changed(self._style_tts_inputs)
-
-        return page
+        actions.addWidget(self._tts_test_button)
+        save = PrimaryPushButton(FluentIcon.SAVE, _tr("SettingsWindow.llm_save"), preview.body)
+        save.setFixedHeight(36)
+        save.clicked.connect(lambda: self._save_tts_config())
+        actions.addWidget(save, 1)
+        preview.body_layout.addLayout(actions)
 
     def _tts_config_widgets_ready(self) -> bool:
         return all(
@@ -185,7 +193,7 @@ class TTSPageMixin:
         input_border = "#505050" if dark else "#d0d0d0"
         text_color = "#e8e8e8" if dark else "#000000"
         style = f"""
-            QLineEdit {{
+            QLineEdit, QTextEdit {{
                 background: {input_bg};
                 color: {text_color};
                 border: 1px solid {input_border};
@@ -193,19 +201,11 @@ class TTSPageMixin:
                 padding: 4px 10px;
                 font-size: 13px;
             }}
-            QLineEdit:focus {{
-                border-color: {BANDORI_PRIMARY_DARK if dark else BANDORI_PRIMARY};
-            }}
             QTextEdit {{
-                background: {input_bg};
-                color: {text_color};
-                border: 1px solid {input_border};
-                border-radius: 6px;
                 padding: 6px 10px;
-                font-size: 13px;
             }}
-            QTextEdit:focus {{
-                border-color: {BANDORI_PRIMARY_DARK if dark else BANDORI_PRIMARY};
+            QLineEdit:focus, QTextEdit:focus {{
+                border-color: {"#c2c6cb" if dark else "#54595f"};
             }}
             {_fluent_scrollbar_qss(dark=dark)}
         """
@@ -240,10 +240,15 @@ class TTSPageMixin:
         )
         self._tts_translate_to_selected_language.setEnabled(not irodori)
         self._tts_streaming.setChecked(bool(options.get("tts_streaming", not irodori)))
-        label = _tr("SettingsWindow.tts_streaming", "启用 TTS 流式请求")
+        preset_hint = _tr("SettingsWindow.tts_irodori_hint" if irodori else "SettingsWindow.tts_qwen_hint")
+        self._tts_preset_hint.setText(preset_hint)
+        self._tts_preset.setAccessibleDescription(preset_hint)
+        stream_hint = _tr("SettingsWindow.tts_stream_hint")
         if irodori:
-            label += _tr("SettingsWindow.tts_not_recommended", "（不推荐）")
-        self._tts_stream_label.setText(label)
+            stream_hint += _tr("SettingsWindow.tts_not_recommended")
+        self._tts_stream_label.setText(stream_hint)
+        self._tts_streaming.setAccessibleDescription(stream_hint)
+        self._tts_streaming.indicator.setAccessibleDescription(stream_hint)
 
     def _load_tts_config(self):
         if self._cfg and self._tts_config_widgets_ready():
@@ -262,7 +267,7 @@ class TTSPageMixin:
 
     def _current_tts_config(self, include_llm: bool = False) -> dict:
         try:
-            temperature = max(0.01, min(2.0, float(self._tts_temperature.text().strip() or "0.9")))
+            temperature = max(0.01, min(2.0, float(self._tts_temperature.text().strip().replace(",", ".") or "0.9")))
         except ValueError:
             temperature = 0.9
         self._tts_temperature.setText(str(temperature))
@@ -363,7 +368,11 @@ class TTSPageMixin:
         self._tts_test_failed = False
         self._tts_test_received_audio = False
         if getattr(self, "_tts_test_player", None) is None:
-            self._tts_test_player = _TTSPlayer(self)
+            try:
+                self._tts_test_player = _TTSPlayer(self)
+            except (ImportError, OSError, RuntimeError) as exc:
+                self._on_tts_test_error(str(exc))
+                return
             self._tts_test_player.error.connect(self._on_tts_test_error)
             self._tts_test_player.playback_finished.connect(self._on_tts_test_playback_finished)
         self._tts_test_worker = _TTSRequestWorker(0, 0, test_text, test_character, config, self)
@@ -373,8 +382,10 @@ class TTSPageMixin:
         self._tts_test_worker.start()
 
     def _set_tts_test_running(self, running: bool):
+        self._tts_test_running = running
         button = getattr(self, "_tts_test_button", None)
         if button is not None:
+            button.setText(_tr("SettingsWindow.tts_test_running" if running else "SettingsWindow.tts_test_button"))
             button.setEnabled(_SETTINGS_TTS_AVAILABLE and not running)
 
     def _stop_tts_test_playback(self):

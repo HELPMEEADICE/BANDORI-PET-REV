@@ -45,8 +45,11 @@ class TTSReferenceTextTests(unittest.TestCase):
             page = window._build_tts_page()
             self.assertFalse(window._tts_use_reference_text.isChecked())
             self.assertFalse(tts_config_snapshot(config)["tts_use_reference_text"])
-            rows = [page.layout().itemAt(i).layout() for i in range(page.layout().count())]
-            translate_row = next(i for i, row in enumerate(rows) if row and
+            body = window._tts_translate_to_selected_language.parentWidget()
+            self.assertIs(window._tts_use_reference_text.parentWidget(), body)
+            rows = [body.layout().itemAt(i).layout() for i in range(body.layout().count())
+                    if body.layout().itemAt(i).layout() is not None]
+            translate_row = next(i for i, row in enumerate(rows) if
                                  row.indexOf(window._tts_translate_to_selected_language) >= 0)
             self.assertGreaterEqual(rows[translate_row + 1].indexOf(window._tts_use_reference_text), 0)
             for enabled in (True, False):

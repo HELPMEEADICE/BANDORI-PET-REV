@@ -1,4 +1,5 @@
 from settings_window.constants import *
+from settings_window.setting_cards import SettingsComboBox, SettingsGroup, page_layout, setting_hint
 from settings_window.widgets import *
 from settings_window.workers import *
 from bandori_live2d.click_motion_presets import (
@@ -7,6 +8,19 @@ from bandori_live2d.click_motion_presets import (
     preset_combo_label,
     resolve_preset_to_actions,
 )
+
+
+class _PokeComboBox(SettingsComboBox):
+    """Keep long model-defined action names out of the adjacent label."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setFixedSize(222, 36)
+
+    def setText(self, text):
+        short = self.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, self.width() - 48)
+        self.setToolTip(text if short != text else "")
+        super().setText(short)
 
 
 class BehaviorPageMixin:
@@ -100,21 +114,17 @@ class BehaviorPageMixin:
             QMessageBox.warning(self, "Wayland 集成", detail)
         self._refresh_wayland_status()
 
-    def _build_wayland_status_widget(self, parent):
-        widget = CardWidget(parent)
-        layout = QVBoxLayout(widget)
-        layout.setContentsMargins(16, 14, 16, 14)
-        layout.setSpacing(8)
-        title = StrongBodyLabel("Wayland 原生集成", widget)
-        layout.addWidget(title)
+    def _build_wayland_status_widget(self, column):
+        group = SettingsGroup(column, "Wayland 原生集成", FluentIcon.APPLICATION)
+        layout = group.body_layout
+        widget = group.body
         self._wayland_status_label = BodyLabel(self._wayland_status_summary(), widget)
         self._wayland_status_label.setWordWrap(True)
         layout.addWidget(self._wayland_status_label)
-        hint = BodyLabel(
+        hint = setting_hint(
             "在 Plasma 和 GNOME 中安装伴侣后，可在角色行为设置中开启头部跟随鼠标。",
             widget,
         )
-        hint.setWordWrap(True)
         layout.addWidget(hint)
         buttons = QHBoxLayout()
         from wayland.environment import detect_compositor
@@ -135,9 +145,7 @@ class BehaviorPageMixin:
         buttons.addWidget(install_button)
         buttons.addWidget(remove_button)
         buttons.addWidget(refresh_button)
-        buttons.addStretch()
         layout.addLayout(buttons)
-        return widget
 
     def _update_switch_button_style(self):
         dark = isDarkTheme()
@@ -198,15 +206,11 @@ class BehaviorPageMixin:
     def _sync_live2d_behavior_switches(self):
         for attr in ("_live2d_idle_actions_switch", "_behavior_idle_actions_switch"):
             self._set_switch_state(getattr(self, attr, None), self._live2d_idle_actions_enabled)
-        for attr in ("_behavior_random_actions_switch",):
-            self._set_switch_state(
-                getattr(self, attr, None),
-                self._live2d_random_actions_enabled,
-                self._live2d_idle_actions_enabled,
-            )
-        random_row = getattr(self, "_behavior_random_actions_row", None)
-        if random_row is not None:
-            random_row.setEnabled(self._live2d_idle_actions_enabled)
+        self._set_switch_state(
+            getattr(self, "_behavior_random_actions_switch", None),
+            self._live2d_random_actions_enabled,
+            self._live2d_idle_actions_enabled,
+        )
         for attr in ("_live2d_head_tracking_switch", "_behavior_head_tracking_switch"):
             self._set_switch_state(
                 getattr(self, attr, None),
@@ -215,8 +219,12 @@ class BehaviorPageMixin:
             )
         for attr in ("_live2d_mutual_gaze_switch", "_behavior_mutual_gaze_switch"):
             self._set_switch_state(getattr(self, attr, None), self._live2d_mutual_gaze_enabled)
-        for attr in ("_emotion_behavior_switch",):
-            self._set_switch_state(getattr(self, attr, None), self._emotion_behavior_enabled)
+        self._set_switch_state(getattr(self, "_emotion_behavior_switch", None), self._emotion_behavior_enabled)
+        for switch, description, hint, unavailable in getattr(self, "_behavior_dependent_hints", ()):
+            text = hint if switch.isEnabled() else unavailable
+            description.setText(text)
+            switch.setAccessibleDescription(text)
+            switch.indicator.setAccessibleDescription(text)
 
     def _save_live2d_behavior_config(self):
         if not self._cfg:
@@ -943,169 +951,81 @@ class BehaviorPageMixin:
         )
         return scope if scope in CLICK_MOTION_SCOPES else CLICK_MOTION_SCOPE_COSTUME
 
-    def _build_behavior_switch_row(
-        self,
-        parent: QWidget,
-        title_key: str,
-        hint_key: str,
-        switch_attr: str,
-        checked: bool,
-        handler,
-        enabled: bool = True,
-    ):
-        row_widget = QWidget(parent)
-        row_layout = QVBoxLayout(row_widget)
-        row_layout.setContentsMargins(0, 0, 0, 0)
-        row_layout.setSpacing(6)
-
-        switch_row = QHBoxLayout()
-        switch_row.setContentsMargins(0, 0, 0, 0)
-        switch_row.setSpacing(12)
-        label = StrongBodyLabel(_tr(title_key), row_widget)
-        switch = SwitchButton(row_widget)
-        switch.setChecked(bool(checked))
-        switch.setEnabled(bool(enabled))
+    def _behavior_switch(self, group, title, hint, checked, handler, *, unavailable=""):
+        switch = SwitchButton(group.body)
+        switch.setChecked(checked)
         switch.checkedChanged.connect(handler)
-        setattr(self, switch_attr, switch)
-        switch_row.addWidget(label, 1)
-        switch_row.addWidget(switch, 0, Qt.AlignmentFlag.AlignRight)
-        row_layout.addLayout(switch_row)
-
-        hint = BodyLabel(_tr(hint_key), row_widget)
-        hint.setWordWrap(True)
-        row_layout.addWidget(hint)
-        return row_widget
+        description = group.add_row(title, switch, hint)
+        if unavailable:
+            self._behavior_dependent_hints.append((switch, description, hint, unavailable))
+        return switch
 
     def _build_behavior_page(self):
         page = self._make_theme_widget(QWidget())
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(16)
-
-        title = TitleLabel(_tr("SettingsWindow.behavior_title", default="角色行为"), page)
-        layout.addWidget(title)
-        subtitle = SubtitleLabel(_tr(
-            "SettingsWindow.behavior_subtitle",
-            default="设置角色的待机动作、视线跟随和多角色互动行为。",
-        ), page)
-        subtitle.setWordWrap(True)
-        layout.addWidget(subtitle)
-
-        section = StrongBodyLabel(_tr("SettingsWindow.behavior_live2d_section", default="Live2D 行为"), page)
-        layout.addWidget(section)
-
-        layout.addWidget(self._build_behavior_switch_row(
-            page,
-            "SettingsWindow.live2d_idle_actions",
-            "SettingsWindow.live2d_idle_actions_hint",
-            "_behavior_idle_actions_switch",
-            self._live2d_idle_actions_enabled,
-            self._on_live2d_idle_actions_changed,
-        ))
-        random_row = self._build_behavior_switch_row(
-            page,
-            "SettingsWindow.live2d_random_actions",
-            "SettingsWindow.live2d_random_actions_hint",
-            "_behavior_random_actions_switch",
-            self._live2d_random_actions_enabled,
-            self._on_live2d_random_actions_changed,
-            enabled=self._live2d_idle_actions_enabled,
+        layout = page_layout(
+            page, _tr("SettingsWindow.behavior_title", default="角色行为"),
+            _tr("SettingsWindow.behavior_subtitle"), accent="#f97316",
         )
-        self._behavior_random_actions_row = random_row
-        random_row.setEnabled(self._live2d_idle_actions_enabled)
-        layout.addWidget(random_row)
-        layout.addWidget(self._build_behavior_switch_row(
-            page,
-            "SettingsWindow.live2d_head_tracking",
-            "SettingsWindow.live2d_head_tracking_hint",
-            "_behavior_head_tracking_switch",
-            self._live2d_head_tracking_enabled,
-            self._on_live2d_head_tracking_changed,
-            enabled=not self._live2d_mutual_gaze_enabled,
-        ))
-        layout.addWidget(self._build_behavior_switch_row(
-            page,
-            "SettingsWindow.live2d_mutual_gaze",
-            "SettingsWindow.live2d_mutual_gaze_hint",
-            "_behavior_mutual_gaze_switch",
-            self._live2d_mutual_gaze_enabled,
-            self._on_live2d_mutual_gaze_changed,
-        ))
-        layout.addWidget(self._build_behavior_switch_row(
-            page,
-            "SettingsWindow.emotion_behavior",
-            "SettingsWindow.emotion_behavior_hint",
-            "_emotion_behavior_switch",
-            self._emotion_behavior_enabled,
-            self._on_emotion_behavior_changed,
-        ))
+        self._behavior_dependent_hints = []
+        actions = SettingsGroup(layout, _tr("SettingsWindow.behavior_live2d_section"), FluentIcon.GAME)
+        self._behavior_idle_actions_switch = self._behavior_switch(
+            actions, _tr("SettingsWindow.live2d_idle_actions"), _tr("SettingsWindow.live2d_idle_actions_hint"),
+            self._live2d_idle_actions_enabled, self._on_live2d_idle_actions_changed,
+        )
+        self._behavior_random_actions_switch = self._behavior_switch(
+            actions, _tr("SettingsWindow.live2d_random_actions"), _tr("SettingsWindow.live2d_random_actions_hint"),
+            self._live2d_random_actions_enabled, self._on_live2d_random_actions_changed,
+            unavailable=_tr("SettingsWindow.behavior_random_unavailable", default="先开启待机动作，才能使用随机动作。"),
+        )
+        self._emotion_behavior_switch = self._behavior_switch(
+            actions, _tr("SettingsWindow.emotion_behavior"), _tr("SettingsWindow.emotion_behavior_hint"),
+            self._emotion_behavior_enabled, self._on_emotion_behavior_changed,
+        )
 
-        poke_section = StrongBodyLabel(_tr("SettingsWindow.poke_feedback_section", default="戳一戳设置"), page)
-        layout.addWidget(poke_section)
+        interaction = SettingsGroup(
+            layout, _tr("SettingsWindow.behavior_interaction_section", default="视线与多角色互动"), FluentIcon.PEOPLE,
+        )
+        self._behavior_head_tracking_switch = self._behavior_switch(
+            interaction, _tr("SettingsWindow.live2d_head_tracking"), _tr("SettingsWindow.live2d_head_tracking_hint"),
+            self._live2d_head_tracking_enabled, self._on_live2d_head_tracking_changed,
+            unavailable=_tr("SettingsWindow.behavior_tracking_unavailable", default="先关闭角色对视，才能让视线跟随鼠标。"),
+        )
+        self._behavior_mutual_gaze_switch = self._behavior_switch(
+            interaction, _tr("SettingsWindow.live2d_mutual_gaze"), _tr("SettingsWindow.live2d_mutual_gaze_hint"),
+            self._live2d_mutual_gaze_enabled, self._on_live2d_mutual_gaze_changed,
+        )
+        self._move_all_roles_together_switch = self._behavior_switch(
+            interaction, _tr("SettingsWindow.move_all_roles_together"), _tr("SettingsWindow.move_all_roles_together_hint"),
+            self._move_all_roles_together, self._on_move_all_roles_together_changed,
+        )
 
-        poke_widget = QWidget(page)
-        poke_layout = QVBoxLayout(poke_widget)
-        poke_layout.setContentsMargins(0, 0, 0, 0)
-        poke_layout.setSpacing(8)
-        poke_hint = BodyLabel(_tr(
-            "SettingsWindow.poke_feedback_hint",
-            default="双击 Live2D 形象或聊天头像戳一戳时使用；留空会跟随当前角色头部点击反馈档案。",
-        ), poke_widget)
-        poke_hint.setWordWrap(True)
-        poke_layout.addWidget(poke_hint)
-
-        poke_row = QHBoxLayout()
-        poke_row.setContentsMargins(0, 0, 0, 0)
-        poke_row.setSpacing(8)
-        self._poke_motion_combo = OpaqueDropDownComboBox(poke_widget)
-        self._poke_motion_combo.setMinimumWidth(220)
+        poke = SettingsGroup(
+            layout, _tr("SettingsWindow.poke_feedback_section"), FluentIcon.EXPRESSIVE_INPUT_ENTRY,
+            summary=_tr("SettingsWindow.poke_feedback_hint"),
+        )
+        self._poke_motion_combo = _PokeComboBox(poke.body)
         self._poke_motion_combo.currentIndexChanged.connect(self._on_poke_motion_changed)
         self._poke_motion_combo.activated.connect(self._on_poke_motion_preview)
-        poke_row.addWidget(self._poke_motion_combo, 1)
+        poke.add_row(_tr("SettingsWindow.click_motion_column_motion"), self._poke_motion_combo)
 
-        self._poke_expression_combo = OpaqueDropDownComboBox(poke_widget)
-        self._poke_expression_combo.setMinimumWidth(220)
+        self._poke_expression_combo = _PokeComboBox(poke.body)
         self._poke_expression_combo.currentIndexChanged.connect(self._on_poke_expression_changed)
         self._poke_expression_combo.activated.connect(self._on_poke_expression_preview)
-        poke_row.addWidget(self._poke_expression_combo, 1)
-        poke_layout.addLayout(poke_row)
-        layout.addWidget(poke_widget)
+        poke.add_row(_tr("SettingsWindow.click_motion_column_expression"), self._poke_expression_combo)
 
-        layout.addWidget(self._build_behavior_switch_row(
-            page,
-            "SettingsWindow.move_all_roles_together",
-            "SettingsWindow.move_all_roles_together_hint",
-            "_move_all_roles_together_switch",
-            self._move_all_roles_together,
-            self._on_move_all_roles_together_changed,
-        ))
-
-        notify_section = StrongBodyLabel(_tr(
-            "SettingsWindow.behavior_notifications_section",
-            default="提醒行为",
-        ), page)
-        layout.addWidget(notify_section)
-
-        layout.addWidget(self._build_behavior_switch_row(
-            page,
-            "SettingsWindow.birthday_tray_notifications",
-            "SettingsWindow.birthday_tray_notifications_hint",
-            "_birthday_tray_notifications_switch",
-            self._birthday_tray_notifications_enabled,
-            self._on_birthday_tray_notifications_changed,
-        ))
+        reminders = SettingsGroup(layout, _tr("SettingsWindow.behavior_notifications_section"), FluentIcon.RINGER)
+        self._birthday_tray_notifications_switch = self._behavior_switch(
+            reminders, _tr("SettingsWindow.birthday_tray_notifications"),
+            _tr("SettingsWindow.birthday_tray_notifications_hint"),
+            self._birthday_tray_notifications_enabled, self._on_birthday_tray_notifications_changed,
+        )
 
         from wayland.environment import is_wayland_session
 
         if is_wayland_session():
-            layout.addWidget(self._build_wayland_status_widget(page))
+            self._build_wayland_status_widget(layout)
 
-        note = BodyLabel(_tr(
-            "SettingsWindow.behavior_apply_hint",
-            default="这些选项会保存为全局设置；点击右侧应用后，当前桌宠会立即刷新。",
-        ), page)
-        note.setWordWrap(True)
-        layout.addWidget(note)
+        layout.addWidget(setting_hint(_tr("SettingsWindow.behavior_apply_hint"), page))
         layout.addStretch()
         self._populate_poke_feedback_combos()
         self._sync_live2d_behavior_switches()
