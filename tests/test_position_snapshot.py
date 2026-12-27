@@ -87,3 +87,25 @@ def test_private_open_and_screen_change_keep_logical_geometry(service):
     frame = child.post.call_args.kwargs
     assert frame["command"] == "position"
     assert [frame["data"][k] for k in ("x", "y", "w", "h")] == [40, 20, 160, 240]
+
+
+def test_streaming_overlay_events_do_not_refresh_positions(service):
+    ui, lookup = service
+    QCoreApplication.processEvents()
+    lookup.return_value = position(300)
+    child = QObject(ui)
+    child.runtime = ui.rust_chat
+    child.post = Mock(return_value=True)
+    ui.cfg["compact_ai_window_enabled"] = True
+    ui.rust_chat.overlay = Mock(return_value=CompactProxy(child, "a"))
+    for _ in range(80):
+        ui.handle_line('AI_EVENT\t{"character":"a","state":"stream","text":"."}')
+    lookup.assert_called_once_with("new")
+    commands = [call.kwargs["command"] for call in child.post.call_args_list]
+    assert commands.count("open") == 1 and "position" not in commands
+    assert commands.count("event") == 80
+    ui.roles["a"]["instance"] = "replacement"
+    lookup.return_value = position(250, instance="replacement")
+    ui._ensure_overlay("a")
+    assert child.post.call_args.kwargs["command"] == "open"
+    assert child.post.call_args.kwargs["data"]["instance"] == "replacement"

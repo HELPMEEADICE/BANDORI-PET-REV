@@ -318,7 +318,10 @@ class NativePetServices(QObject):
             if overlay is None:
                 return None
             self._overlays[char] = overlay
-        self._position_overlay(char, overlay)
+        # Streaming AI events can arrive much faster than screen changes.
+        # A bound compact view already tracks its own native pet.
+        if overlay.instance != self.roles.get(char, {}).get("instance", ""):
+            self._position_overlay(char, overlay)
         return overlay
 
     def _refresh_overlay_screens(self):
