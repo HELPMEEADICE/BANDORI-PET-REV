@@ -1,7 +1,14 @@
 //! Desktop snapshots for the native chat and Python screen consumers.
 //! The caller owns authorization, cancellation and the lifetime of each session.
+mod capture;
 mod geometry;
+mod platform;
+pub use capture::{Backend, Frame, Scope};
 pub use geometry::{output_size, Bounds, Layout, Monitor, Snapshot};
+#[cfg(target_os = "linux")]
+pub use platform::local_x11;
+#[cfg(windows)]
+pub use platform::with_physical_pixels;
 
 pub type Result<T> = std::result::Result<T, Error>;
 

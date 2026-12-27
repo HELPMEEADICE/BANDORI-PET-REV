@@ -8,3 +8,15 @@ description = "Desktop snapshots, image encoding and checked screenshot coordina
 
 [dependencies]
 thiserror.workspace = true
+image.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = ["Win32_UI_Shell_Common"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb.workspace = true
+tempfile.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-graphics = { version = "0.23", features = ["highsierra"] }
+foreign-types = "0.5"
