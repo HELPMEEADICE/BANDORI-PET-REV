@@ -386,7 +386,7 @@ class SettingsApplySaveSemanticsTest(unittest.TestCase):
 
     @patch("bandori_core.config_manager._native_config", None)
     @patch("settings_window.settings_window.is_startup_supported", return_value=False)
-    def test_apply_llm_and_basic_settings_without_native_config(self, _startup):
+    def test_apply_llm_asr_and_basic_settings_without_native_config(self, _startup):
         from settings_window.settings_window import SettingsWindow
 
         catalog = Mock(characters=[], bands=[])
@@ -398,6 +398,13 @@ class SettingsApplySaveSemanticsTest(unittest.TestCase):
             try:
                 page._on_nav_selected("llm")
                 page._llm_model_id.setText("test-model")
+                page._on_nav_selected("asr")
+                page._asr_enabled.setChecked(True)
+                page._asr_language.setCurrentIndex(page._asr_language.findData("yue"))
+                page._asr_insert_mode.setCurrentIndex(page._asr_insert_mode.findData("replace"))
+                page._asr_streaming.setChecked(False)
+                page._asr_auto_send.setChecked(True)
+                page._asr_max_record_seconds.setValue(18)
                 page._game_topmost_switch.setChecked(True)
                 updates = []
                 page.settings_changed.connect(updates.append)
@@ -405,6 +412,12 @@ class SettingsApplySaveSemanticsTest(unittest.TestCase):
                 self.assertEqual(len(updates), 1)
                 reloaded = ConfigManager(path)
                 self.assertEqual(reloaded.get("llm_model_id"), "test-model")
+                self.assertTrue(reloaded.get("asr_enabled"))
+                self.assertEqual(reloaded.get("asr_language"), "yue")
+                self.assertEqual(reloaded.get("asr_insert_mode"), "replace")
+                self.assertIs(reloaded.get("asr_streaming"), False)
+                self.assertTrue(reloaded.get("asr_auto_send"))
+                self.assertEqual(reloaded.get("asr_max_record_seconds"), 18)
                 self.assertTrue(reloaded.get("game_topmost"))
             finally:
                 page.close()

@@ -697,13 +697,15 @@ class SettingsWindow(
         worker_attrs = (
             '_test_worker', '_fetch_worker', '_mcp_test_worker',
             '_update_check_worker', '_update_apply_worker', '_tts_test_worker',
-            '_asr_test_worker', '_asr_test_request_worker', '_asr_install_worker',
+            '_asr_test_session', '_asr_download_worker',
             '_model_download_worker', '_model_detail_image_worker',
             '_model_detail_metadata_worker',
             '_download_manager_scan_worker',
             '_history_worker', '_history_filter_worker',
         )
-        workers = list(self._retired_settings_workers)
+        # A finished ASR worker may have been deleted between close retries.
+        retired = [worker for worker in self._retired_settings_workers if isValid(worker)]
+        workers = retired.copy()
         for attr in worker_attrs:
             worker = getattr(self, attr, None)
             if worker is not None:
@@ -726,10 +728,7 @@ class SettingsWindow(
                     break
                 worker.wait(min(remaining_ms, 100))
         running = [worker for worker in workers if worker.isRunning()]
-        self._retired_settings_workers = list(dict.fromkeys([
-            *self._retired_settings_workers,
-            *running,
-        ]))
+        self._retired_settings_workers = list(dict.fromkeys([*retired, *running]))
         if running:
             return False
         self._retired_settings_workers.clear()

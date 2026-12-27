@@ -1,415 +1,344 @@
-from settings_window.constants import *
-from settings_window.widgets import *
-from settings_window.workers import *
+"""Offline voice input settings and a private, non-sending microphone test."""
+
+from bandori_audio import asr_manager
 from bandori_core.process_utils import clamp_int
+from settings_window.constants import (
+    BodyLabel, CardWidget, FluentContextTextEdit, FluentIcon, InfoBar, InfoBarPosition,
+    PrimaryPushButton, ProgressBar, PushButton, QGridLayout, QHBoxLayout, QSizePolicy,
+    Qt, QTextCursor, QUrl, QVBoxLayout, QWidget, Signal, SpinBox, StrongBodyLabel,
+    SwitchButton, TitleLabel, _fluent_scrollbar_qss, _require_config_saved, _tr, _wrap_label,
+    isDarkTheme,
+)
+from settings_window.widgets import OpaqueDropDownComboBox
+from qfluentwidgets import CaptionLabel, HyperlinkLabel
+
+
+class _ASRPage(QWidget):
+    shown = Signal()
+    hidden = Signal()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.shown.emit()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        # Also covers the first-run wizard and a keep-alive settings window.
+        self.hidden.emit()
+
+
+def _card(page, layout):
+    card = CardWidget(page)
+    card.setBorderRadius(12)
+    content = QVBoxLayout(card)
+    content.setContentsMargins(16, 14, 16, 14)
+    content.setSpacing(12)
+    layout.addWidget(card)
+    return card, content
+
+
+def _caption(text, parent):
+    label = _wrap_label(CaptionLabel(text, parent))
+    label.setTextColor("#535d70", "#bdc4d1")
+    label.setTextFormat(Qt.TextFormat.PlainText)
+    return label
+
+
+def _switch_row(card, layout, title, hint=None):
+    row = QHBoxLayout()
+    labels = QVBoxLayout()
+    labels.setSpacing(3)
+    labels.addWidget(_wrap_label((BodyLabel if hint else StrongBodyLabel)(title, card)))
+    if hint:
+        labels.addWidget(_caption(hint, card))
+    switch = SwitchButton(card)
+    switch.setAccessibleName(title)
+    row.addLayout(labels, 1)
+    row.addWidget(switch)
+    layout.addLayout(row)
+    return switch
 
 
 class ASRPageMixin:
-
     def _build_asr_page(self):
-        page = self._make_theme_widget(QWidget())
+        page = self._make_theme_widget(_ASRPage())
+        self._asr_download_worker = None
+        self._asr_test_session = None
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(16)
+        layout.setSpacing(12)
 
-        title = TitleLabel(_tr("SettingsWindow.asr_title", default="聊天 ASR 语音输入"), page)
-        layout.addWidget(title)
-        subtitle = _wrap_label(SubtitleLabel(_tr(
-            "SettingsWindow.asr_subtitle",
-            default="配置聊天输入框的语音识别接口、语言和识别后的输入行为。",
-        ), page))
-        layout.addWidget(subtitle)
+        header = QHBoxLayout()
+        header.addWidget(_wrap_label(TitleLabel(_tr("SettingsWindow.asr_title"), page)), 1)
+        save = PushButton(FluentIcon.SAVE, _tr("SettingsWindow.llm_save"), page)
+        save.clicked.connect(lambda: self._save_asr_config())
+        header.addWidget(save)
+        layout.addLayout(header)
+        layout.addWidget(_wrap_label(BodyLabel(_tr("SettingsWindow.asr_subtitle"), page)))
 
-        asr_install_row = QHBoxLayout()
-        asr_install_row.setContentsMargins(0, 0, 0, 0)
-        asr_install_row.setSpacing(8)
-        self._asr_install_button = PrimaryPushButton(
-            FluentIcon.DOWNLOAD,
-            _tr("SettingsWindow.asr_one_click_install", default="一键安装本地 ASR"),
-            page,
-        )
-        self._asr_install_button.setFixedHeight(36)
-        self._asr_install_button.clicked.connect(self._install_local_asr_server)
-        self._asr_install_status = BodyLabel(
-            _tr("SettingsWindow.asr_one_click_status_idle", default="本地 ASR 会安装到 .runtime/asr-server，并自动使用 CPU 小模型。"),
-            page,
-        )
-        self._asr_install_status.setWordWrap(True)
-        asr_install_row.addWidget(self._asr_install_button)
-        asr_install_row.addWidget(self._asr_install_status, 1)
-        layout.addLayout(asr_install_row)
+        model, content = _card(page, layout)
+        row = QHBoxLayout()
+        details = QVBoxLayout()
+        details.setSpacing(4)
+        details.addWidget(StrongBodyLabel("SenseVoice Small  ·  FP32", model))
+        self._asr_model_status = _caption("", model)
+        details.addWidget(self._asr_model_status)
+        row.addLayout(details, 1)
+        row.addWidget(HyperlinkLabel(
+            QUrl("https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE"),
+            _tr("SettingsWindow.asr_model_license"), model,
+        ))
+        self._asr_download_button = PrimaryPushButton(FluentIcon.DOWNLOAD, "", model)
+        self._asr_download_button.clicked.connect(self._toggle_asr_download)
+        row.addWidget(self._asr_download_button)
+        content.addLayout(row)
+        self._asr_progress = ProgressBar(model)
+        self._asr_progress.hide()
+        content.addWidget(self._asr_progress)
+        self._asr_model_error = _caption("", model)
+        self._asr_model_error.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self._asr_model_error.setTextColor("#b42318", "#ffaaa4")
+        self._asr_model_error.hide()
+        content.addWidget(self._asr_model_error)
 
-        asr_enable_row = QHBoxLayout()
-        asr_enable_row.setContentsMargins(0, 0, 0, 0)
-        asr_enable_label = BodyLabel(_tr("SettingsWindow.asr_enabled", default="启用聊天语音输入"), page)
-        self._asr_enabled = SwitchButton(page)
-        asr_enable_row.addWidget(asr_enable_label)
-        asr_enable_row.addStretch()
-        asr_enable_row.addWidget(self._asr_enabled)
-        layout.addLayout(asr_enable_row)
-
-        asr_api_label = BodyLabel(_tr("SettingsWindow.asr_api_url", default="ASR API 地址"), page)
-        layout.addWidget(asr_api_label)
-        self._asr_api_url = FluentContextLineEdit(page)
-        self._asr_api_url.setPlaceholderText("http://127.0.0.1:8000/v1/audio/transcriptions")
-        self._asr_api_url.setFixedHeight(36)
-        layout.addWidget(self._asr_api_url)
-
-        asr_key_label = BodyLabel(_tr("SettingsWindow.asr_api_key", default="ASR API Key"), page)
-        layout.addWidget(asr_key_label)
-        self._asr_api_key = FluentContextLineEdit(page)
-        self._asr_api_key.setPlaceholderText(_tr("SettingsWindow.asr_api_key_placeholder", default="本地服务可留空"))
-        self._asr_api_key.setEchoMode(QLineEdit.EchoMode.Password)
-        self._asr_api_key.setFixedHeight(36)
-        layout.addWidget(self._asr_api_key)
-
-        asr_model_label = BodyLabel(_tr("SettingsWindow.asr_model_id", default="ASR 模型名"), page)
-        layout.addWidget(asr_model_label)
-        self._asr_model_id = FluentContextLineEdit(page)
-        self._asr_model_id.setPlaceholderText("whisper-large-v3")
-        self._asr_model_id.setFixedHeight(36)
-        layout.addWidget(self._asr_model_id)
-
-        asr_lang_label = BodyLabel(_tr("SettingsWindow.asr_language", default="识别语言"), page)
-        layout.addWidget(asr_lang_label)
-        self._asr_language = OpaqueDropDownComboBox(page)
-        self._asr_language.addItem(_tr("SettingsWindow.asr_language_auto", default="自动检测"), userData="")
-        self._asr_language.addItem(_tr("SettingsWindow.asr_language_chinese", default="中文"), userData="zh")
-        self._asr_language.addItem(_tr("SettingsWindow.asr_language_japanese", default="日语"), userData="ja")
-        self._asr_language.addItem(_tr("SettingsWindow.asr_language_english", default="英语"), userData="en")
-        self._asr_language.setMaxVisibleItems(4)
-        self._asr_language.setFixedHeight(36)
-        layout.addWidget(self._asr_language)
-
-        asr_insert_label = BodyLabel(_tr("SettingsWindow.asr_insert_mode", default="识别文本插入方式"), page)
-        layout.addWidget(asr_insert_label)
-        self._asr_insert_mode = OpaqueDropDownComboBox(page)
-        self._asr_insert_mode.addItem(_tr("SettingsWindow.asr_insert_append", default="追加到输入框"), userData="append")
-        self._asr_insert_mode.addItem(_tr("SettingsWindow.asr_insert_replace", default="替换输入框内容"), userData="replace")
+        settings, content = _card(page, layout)
+        self._asr_enabled = _switch_row(settings, content, _tr("SettingsWindow.asr_enabled"))
+        self._asr_language = OpaqueDropDownComboBox(settings)
+        for code, key in (
+            ("auto", "auto"), ("zh", "chinese"), ("en", "english"),
+            ("ja", "japanese"), ("ko", "korean"), ("yue", "cantonese"),
+        ):
+            self._asr_language.addItem(_tr(f"SettingsWindow.asr_language_{key}"), userData=code)
+        self._asr_language.setMaxVisibleItems(6)
+        self._asr_insert_mode = OpaqueDropDownComboBox(settings)
+        for mode in ("append", "replace"):
+            self._asr_insert_mode.addItem(_tr(f"SettingsWindow.asr_insert_{mode}"), userData=mode)
         self._asr_insert_mode.setMaxVisibleItems(2)
-        self._asr_insert_mode.setFixedHeight(36)
-        layout.addWidget(self._asr_insert_mode)
-
-        asr_auto_row = QHBoxLayout()
-        asr_auto_row.setContentsMargins(0, 0, 0, 0)
-        asr_auto_label = BodyLabel(_tr("SettingsWindow.asr_auto_send", default="识别完成后自动发送"), page)
-        self._asr_auto_send = SwitchButton(page)
-        asr_auto_row.addWidget(asr_auto_label)
-        asr_auto_row.addStretch()
-        asr_auto_row.addWidget(self._asr_auto_send)
-        layout.addLayout(asr_auto_row)
-
-        asr_max_label = BodyLabel(_tr("SettingsWindow.asr_max_record_seconds", default="最长录音秒数"), page)
-        layout.addWidget(asr_max_label)
-        self._asr_max_record_seconds = SpinBox(page)
+        self._asr_max_record_seconds = SpinBox(settings)
         self._asr_max_record_seconds.setRange(3, 300)
-        self._asr_max_record_seconds.setFixedHeight(36)
-        layout.addWidget(self._asr_max_record_seconds)
+        fields = QGridLayout()
+        fields.setHorizontalSpacing(12)
+        fields.setVerticalSpacing(5)
+        for column, (field, key) in enumerate((
+            (self._asr_language, "language"),
+            (self._asr_insert_mode, "insert_mode"),
+            (self._asr_max_record_seconds, "max_record_seconds"),
+        )):
+            title = _tr(f"SettingsWindow.asr_{key}")
+            field.setAccessibleName(title)
+            field.setFixedHeight(34)
+            field.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            fields.addWidget(_wrap_label(BodyLabel(title, settings)), 0, column)
+            fields.addWidget(field, 1, column)
+            fields.setColumnStretch(column, (3, 5, 3)[column])
+        content.addLayout(fields)
+        self._asr_streaming = _switch_row(
+            settings, content, _tr("SettingsWindow.asr_streaming"), _tr("SettingsWindow.asr_streaming_hint"),
+        )
+        self._asr_auto_send = _switch_row(
+            settings, content, _tr("SettingsWindow.asr_auto_send"), _tr("SettingsWindow.asr_auto_send_hint"),
+        )
 
-        asr_test_label = BodyLabel(_tr("SettingsWindow.asr_test_result", default="测试识别结果"), page)
-        layout.addWidget(asr_test_label)
-        self._asr_test_result = FluentContextTextEdit(page)
-        self._asr_test_result.setPlaceholderText(_tr("SettingsWindow.asr_test_placeholder", default="点击开始录音，再次点击停止并识别。"))
-        _horizontal_scroll_text_edit(self._asr_test_result)
-        self._asr_test_result.setFixedHeight(92)
-        layout.addWidget(self._asr_test_result)
-
+        test, content = _card(page, layout)
+        row = QHBoxLayout()
+        row.addWidget(_wrap_label(StrongBodyLabel(_tr("SettingsWindow.asr_test_title"), test)), 1)
+        self._asr_test_cancel = PushButton(_tr("ChatWindow.asr_cancel"), test)
+        self._asr_test_cancel.clicked.connect(self._cancel_asr_test)
+        self._asr_test_cancel.hide()
+        row.addWidget(self._asr_test_cancel)
+        self._asr_test_button = PushButton(
+            FluentIcon.MICROPHONE, _tr("SettingsWindow.asr_test_button_start"), test,
+        )
+        self._asr_test_button.clicked.connect(self._toggle_asr_test)
+        row.addWidget(self._asr_test_button)
+        content.addLayout(row)
+        self._asr_test_status = _caption("", test)
+        self._asr_test_status.hide()
+        content.addWidget(self._asr_test_status)
+        self._asr_test_result = FluentContextTextEdit(test)
+        self._asr_test_result.setAccessibleName(_tr("SettingsWindow.asr_test_title"))
+        self._asr_test_result.setReadOnly(True)
+        self._asr_test_result.setPlaceholderText(_tr("SettingsWindow.asr_test_placeholder"))
+        self._asr_test_result.setFixedHeight(86)
+        content.addWidget(self._asr_test_result)
         layout.addStretch()
 
-        btn_row = QHBoxLayout()
-        btn_row.setSpacing(8)
-        self._asr_test_button = PushButton(FluentIcon.MICROPHONE, _tr("SettingsWindow.asr_test_button_start", default="开始录音"), page)
-        self._asr_test_button.setFixedHeight(36)
-        self._asr_test_button.setEnabled(_SETTINGS_ASR_AVAILABLE)
-        self._asr_test_button.clicked.connect(self._toggle_asr_test)
-        btn_row.addWidget(self._asr_test_button)
-        save_btn = PrimaryPushButton(FluentIcon.SAVE, _tr("SettingsWindow.llm_save"), page)
-        save_btn.setFixedHeight(36)
-        save_btn.clicked.connect(self._save_asr_config)
-        btn_row.addWidget(save_btn)
-        btn_row.addStretch()
-        layout.addLayout(btn_row)
-
+        self._style_asr_result()
+        self._connect_theme_changed(self._style_asr_result)
         self._load_asr_config()
-        self._style_asr_inputs()
-        self._connect_theme_changed(self._style_asr_inputs)
-
+        self._refresh_asr_model()
+        page.shown.connect(self._refresh_asr_model)
+        page.hidden.connect(self._cancel_asr_test)
         return page
 
-    def _asr_config_widgets_ready(self) -> bool:
-        return all(
-            hasattr(self, attr)
-            for attr in (
-                "_asr_enabled",
-                "_asr_api_url",
-                "_asr_api_key",
-                "_asr_model_id",
-                "_asr_language",
-                "_asr_insert_mode",
-                "_asr_auto_send",
-                "_asr_max_record_seconds",
-            )
-        )
-
-    def _style_asr_inputs(self):
-        if not self._asr_config_widgets_ready():
-            return
+    def _style_asr_result(self):
         dark = isDarkTheme()
-        input_bg = "#282828" if dark else "#ffffff"
-        input_border = "#505050" if dark else "#d0d0d0"
-        text_color = "#e8e8e8" if dark else "#000000"
-        style = f"""
-            QLineEdit {{
-                background: {input_bg};
-                color: {text_color};
-                border: 1px solid {input_border};
-                border-radius: 6px;
-                padding: 4px 10px;
-                font-size: 13px;
-            }}
-            QLineEdit:focus {{
-                border-color: {BANDORI_PRIMARY_DARK if dark else BANDORI_PRIMARY};
-            }}
+        self._asr_test_result.setStyleSheet(f"""
             QTextEdit {{
-                background: {input_bg};
-                color: {text_color};
-                border: 1px solid {input_border};
+                background: {'#1e1e1e' if dark else '#fafafa'};
+                color: {'#f0f0f0' if dark else '#141414'};
+                border: 1px solid {'#505050' if dark else '#d0d0d0'};
                 border-radius: 6px;
-                padding: 6px 10px;
-                font-size: 13px;
-            }}
-            QTextEdit:focus {{
-                border-color: {BANDORI_PRIMARY_DARK if dark else BANDORI_PRIMARY};
+                padding: 6px 8px;
+                font-size: 14px;
             }}
             {_fluent_scrollbar_qss(dark=dark)}
-        """
-        self._asr_api_url.setStyleSheet(style)
-        self._asr_api_key.setStyleSheet(style)
-        self._asr_model_id.setStyleSheet(style)
-        self._asr_test_result.setStyleSheet(style)
+        """)
+
+    def _asr_config_widgets_ready(self):
+        return hasattr(self, "_asr_auto_send")
 
     def _load_asr_config(self):
-        if self._cfg and self._asr_config_widgets_ready():
-            self._asr_enabled.setChecked(bool(self._cfg.get("asr_enabled", False)))
-            self._asr_api_url.setText(self._cfg.get("asr_api_url", "http://127.0.0.1:8000/v1/audio/transcriptions"))
-            self._asr_api_key.setText(self._cfg.get("asr_api_key", ""))
-            self._asr_model_id.setText(self._cfg.get("asr_model_id", "whisper-large-v3"))
-            saved_language = self._cfg.get("asr_language", "zh")
-            for i in range(self._asr_language.count()):
-                if self._asr_language.itemData(i) == saved_language:
-                    self._asr_language.setCurrentIndex(i)
-                    break
-            saved_insert = self._cfg.get("asr_insert_mode", "append")
-            for i in range(self._asr_insert_mode.count()):
-                if self._asr_insert_mode.itemData(i) == saved_insert:
-                    self._asr_insert_mode.setCurrentIndex(i)
-                    break
-            self._asr_auto_send.setChecked(bool(self._cfg.get("asr_auto_send", False)))
-            max_record_seconds = clamp_int(
-                self._cfg.get("asr_max_record_seconds", 60) or 60,
-                3,
-                300,
-                60,
-            )
-            self._asr_max_record_seconds.setValue(max_record_seconds)
+        if not self._asr_config_widgets_ready():
+            return
+        cfg = self._cfg or {}
+        self._asr_enabled.setChecked(cfg.get("asr_enabled") is True)
+        self._asr_streaming.setChecked(cfg.get("asr_streaming", True) is True)
+        self._asr_auto_send.setChecked(cfg.get("asr_auto_send") is True)
+        for combo, key in ((self._asr_language, "asr_language"), (self._asr_insert_mode, "asr_insert_mode")):
+            # Legacy automatic detection used an empty string.
+            combo.setCurrentIndex(max(0, combo.findData(cfg.get(key))))
+        self._asr_max_record_seconds.setValue(clamp_int(cfg.get("asr_max_record_seconds"), 3, 300, 60))
 
-    def _current_asr_config(self) -> dict:
-        max_record_seconds = int(self._asr_max_record_seconds.value())
+    def _current_asr_config(self):
         return {
             "asr_enabled": self._asr_enabled.isChecked(),
-            "asr_api_url": self._asr_api_url.text().strip() or "http://127.0.0.1:8000/v1/audio/transcriptions",
-            "asr_api_key": self._asr_api_key.text().strip(),
-            "asr_model_id": self._asr_model_id.text().strip() or "whisper-large-v3",
-            "asr_language": self._asr_language.itemData(self._asr_language.currentIndex()) or "",
+            "asr_language": self._asr_language.currentData(),
+            "asr_insert_mode": self._asr_insert_mode.currentData(),
+            "asr_streaming": self._asr_streaming.isChecked(),
             "asr_auto_send": self._asr_auto_send.isChecked(),
-            "asr_insert_mode": self._asr_insert_mode.itemData(self._asr_insert_mode.currentIndex()) or "append",
-            "asr_sample_rate": 16000,
-            "asr_max_record_seconds": max_record_seconds,
-            "asr_timeout_seconds": 60,
+            "asr_max_record_seconds": self._asr_max_record_seconds.value(),
         }
 
-    def _install_local_asr_server(self):
-        worker = getattr(self, "_asr_install_worker", None)
-        if worker is not None and worker.isRunning():
-            return
+    def _save_asr_config(self, show_info=True):
+        if self._cfg is None or not self._asr_config_widgets_ready():
+            return True
+        config = self._current_asr_config()
         try:
-            from bandori_audio.asr_manager import ASRLocalServerInstallWorker
-        except Exception as exc:
-            InfoBar.error(
-                _tr("SettingsWindow.asr_install_failed_title", default="ASR 安装失败"),
-                str(exc),
-                duration=4000,
-                position=InfoBarPosition.TOP,
-                parent=self,
-            )
-            return
-
-        self._asr_install_button.setEnabled(False)
-        self._asr_install_button.setText(_tr("SettingsWindow.asr_installing", default="正在安装..."))
-        self._asr_install_status.setText(_tr("SettingsWindow.asr_install_starting", default="正在准备本地 ASR 服务..."))
-        self._asr_install_worker = ASRLocalServerInstallWorker(self)
-        self._asr_install_worker.progress.connect(self._on_asr_install_progress)
-        self._asr_install_worker.installed.connect(self._on_asr_install_done)
-        self._asr_install_worker.error.connect(self._on_asr_install_error)
-        self._asr_install_worker.start()
-
-    def _on_asr_install_progress(self, message: str):
-        if hasattr(self, "_asr_install_status"):
-            self._asr_install_status.setText(message)
-
-    def _on_asr_install_done(self, result: dict):
-        self._asr_install_worker = None
-        self._asr_install_button.setEnabled(True)
-        self._asr_install_button.setText(_tr("SettingsWindow.asr_one_click_install", default="一键安装本地 ASR"))
-        api_url = str(result.get("api_url") or "http://127.0.0.1:8000/v1/audio/transcriptions")
-        self._asr_enabled.setChecked(True)
-        self._asr_api_url.setText(api_url)
-        self._asr_api_key.setText("")
-        self._asr_model_id.setText("whisper-large-v3")
-        for i in range(self._asr_language.count()):
-            if self._asr_language.itemData(i) == "zh":
-                self._asr_language.setCurrentIndex(i)
-                break
-        self._save_asr_config(show_info=False)
-
-        ready = bool(result.get("ready"))
-        message = str(result.get("message") or "")
-        status = _tr(
-            "SettingsWindow.asr_install_ready" if ready else "SettingsWindow.asr_install_loading",
-            default="本地 ASR 已安装并启动。" if ready else "本地 ASR 已安装，模型仍在后台加载；稍后可点击测试录音。",
-        )
-        self._asr_install_status.setText(status)
-        InfoBar.success(
-            _tr("SettingsWindow.asr_install_done_title", default="ASR 已准备好"),
-            message or status,
-            duration=3500,
-            position=InfoBarPosition.TOP,
-            parent=self,
-        )
-
-    def _on_asr_install_error(self, message: str):
-        self._asr_install_worker = None
-        self._asr_install_button.setEnabled(True)
-        self._asr_install_button.setText(_tr("SettingsWindow.asr_one_click_install", default="一键安装本地 ASR"))
-        self._asr_install_status.setText(_tr("SettingsWindow.asr_install_failed_status", default="安装失败，请检查网络、Python 和 pip 环境。"))
-        InfoBar.error(
-            _tr("SettingsWindow.asr_install_failed_title", default="ASR 安装失败"),
-            message,
-            duration=6000,
-            position=InfoBarPosition.TOP,
-            parent=self,
-        )
-
-    def _save_asr_config(self, show_info: bool = True) -> bool:
-        if self._cfg and self._asr_config_widgets_ready():
-            config = self._current_asr_config()
             for key, value in config.items():
                 self._cfg.set(key, value)
-            try:
-                if not self._config_save_deferred():
-                    _require_config_saved(self._cfg)
-                if show_info:
-                    InfoBar.success(
-                        _tr("SettingsWindow.asr_saved_title", default="ASR 配置已保存"),
-                        _tr("SettingsWindow.asr_saved_content", default="聊天语音输入配置已更新。"),
-                        duration=2000,
-                        position=InfoBarPosition.TOP,
-                        parent=self,
-                    )
+            if self._config_save_deferred():
                 return True
-            except Exception as exc:
-                InfoBar.error(
-                    _tr("SettingsWindow.asr_save_failed_title", default="保存失败"),
-                    str(exc),
-                    duration=4000,
-                    position=InfoBarPosition.TOP,
-                    parent=self,
-                )
-                return False
+            _require_config_saved(self._cfg)
+        except Exception as exc:
+            InfoBar.error(
+                _tr("SettingsWindow.asr_save_failed_title"), str(exc),
+                duration=4000, position=InfoBarPosition.TOP, parent=self,
+            )
+            return False
+        if show_info:
+            self.settings_changed.emit(config)
+            InfoBar.success(
+                _tr("SettingsWindow.asr_saved_title"), _tr("SettingsWindow.asr_saved_content"),
+                duration=2000, position=InfoBarPosition.TOP, parent=self,
+            )
         return True
 
-    def _toggle_asr_test(self):
-        if getattr(self, "_asr_test_recording", False):
-            self._stop_asr_test_recording()
+    def _refresh_asr_model(self):
+        if self._asr_download_worker is not None or self._asr_test_session is not None:
             return
-        self._start_asr_test_recording()
+        ready = asr_manager.model_ready()
+        status = _tr("SettingsWindow.asr_model_ready" if ready else "SettingsWindow.asr_model_missing")
+        self._asr_model_status.setText(f"ModelScope  ·  936 MB  ·  {status}")
+        if self._asr_model_error.text():
+            label = _tr("SettingsWindow.asr_model_retry")
+        else:
+            label = _tr("SettingsWindow.asr_model_repair" if ready else "SettingsWindow.asr_model_download")
+        self._asr_download_button.setText(label)
+        self._asr_download_button.setIcon(FluentIcon.SYNC if ready else FluentIcon.DOWNLOAD)
+        self._asr_download_button.setEnabled(True)
+        self._asr_test_button.setEnabled(ready)
+        self._asr_test_button.setToolTip("" if ready else status)
 
-    def _start_asr_test_recording(self):
-        if not _ensure_settings_asr_available():
-            InfoBar.warning(
-                _tr("SettingsWindow.asr_test_unavailable_title", default="ASR 不可用"),
-                _tr("SettingsWindow.asr_test_unavailable_content", default="当前环境缺少录音或识别依赖，无法进行测试。"),
-                duration=3000,
-                position=InfoBarPosition.TOP,
-                parent=self,
-            )
+    def _toggle_asr_download(self):
+        if self._asr_download_worker is not None:
+            self._asr_download_button.setEnabled(False)
+            self._asr_download_worker.cancel()
             return
-        if not (self._cfg and self._asr_config_widgets_ready()):
-            return
-        from bandori_audio.asr_manager import ASRRecorderWorker as recorder_class
-        self._save_asr_config(show_info=False)
-        self._asr_test_recording = True
-        self._asr_test_result.setPlainText("")
-        self._asr_test_button.setText(_tr("SettingsWindow.asr_test_button_stop", default="停止并识别"))
-        self._asr_test_worker = recorder_class(self._current_asr_config(), self)
-        self._asr_test_worker.audio_ready.connect(self._on_asr_test_audio_ready)
-        self._asr_test_worker.error.connect(self._on_asr_test_error)
-        self._asr_test_worker.finished.connect(self._on_asr_test_recording_finished)
-        self._asr_test_worker.start()
-
-    def _stop_asr_test_recording(self):
-        worker = getattr(self, "_asr_test_worker", None)
-        if worker is not None and worker.isRunning():
-            worker.requestInterruption()
         self._asr_test_button.setEnabled(False)
+        self._asr_model_error.clear()
+        self._asr_model_error.hide()
+        self._asr_download_button.setText(_tr("ChatWindow.asr_cancel"))
+        self._asr_download_button.setIcon(FluentIcon.CLOSE)
+        self._asr_download_progress(0)
+        self._asr_progress.show()
+        worker = self._asr_download_worker = asr_manager.ASRDownloadWorker(self)
+        worker.progress.connect(self._asr_download_progress)
+        worker.error.connect(self._asr_download_error)
+        worker.finished.connect(self._asr_download_finished)
+        worker.start()
 
-    def _on_asr_test_recording_finished(self):
-        if self.sender() is not getattr(self, "_asr_test_worker", None):
-            return
-        self._asr_test_worker = None
-        self._asr_test_recording = False
-        if getattr(self, "_asr_test_request_worker", None) is None:
-            self._asr_test_button.setEnabled(True)
-            self._asr_test_button.setText(_tr("SettingsWindow.asr_test_button_start", default="开始录音"))
+    def _asr_download_progress(self, percent):
+        self._asr_progress.setValue(percent)
+        self._asr_model_status.setText(f"ModelScope  ·  936 MB  ·  {percent}%")
 
-    def _on_asr_test_audio_ready(self, audio: bytes, media_type: str):
-        if self.sender() is not getattr(self, "_asr_test_worker", None):
-            return
-        from bandori_audio.asr_manager import ASRRequestWorker as request_class
-        self._asr_test_result.setPlainText(_tr("SettingsWindow.asr_test_transcribing", default="正在识别..."))
-        self._asr_test_request_worker = request_class(audio, media_type, self._current_asr_config(), self)
-        self._asr_test_request_worker.text_ready.connect(self._on_asr_test_text_ready)
-        self._asr_test_request_worker.error.connect(self._on_asr_test_error)
-        self._asr_test_request_worker.finished.connect(self._on_asr_test_request_finished)
-        self._asr_test_request_worker.start()
+    def _asr_download_error(self, message):
+        self._asr_model_error.setText(f"{_tr('SettingsWindow.asr_model_failed')}\n{message}")
+        self._asr_model_error.show()
 
-    def _on_asr_test_text_ready(self, text: str):
-        if self.sender() is not getattr(self, "_asr_test_request_worker", None):
-            return
-        self._asr_test_result.setPlainText(text)
+    def _asr_download_finished(self):
+        self._asr_download_worker.deleteLater()
+        self._asr_download_worker = None
+        self._asr_progress.hide()
+        self._refresh_asr_model()
 
-    def _on_asr_test_request_finished(self):
-        if self.sender() is not getattr(self, "_asr_test_request_worker", None):
+    def _toggle_asr_test(self):
+        if self._asr_test_session is not None:
+            self._asr_test_transcribing()
+            self._asr_test_session.stop()
             return
-        self._asr_test_request_worker = None
-        self._asr_test_button.setEnabled(True)
-        self._asr_test_button.setText(_tr("SettingsWindow.asr_test_button_start", default="开始录音"))
-
-    def _on_asr_test_error(self, msg: str):
-        sender = self.sender()
-        if sender not in (
-            getattr(self, "_asr_test_worker", None),
-            getattr(self, "_asr_test_request_worker", None),
-        ):
-            return
-        self._asr_test_recording = False
-        self._asr_test_request_worker = None
-        self._asr_test_button.setEnabled(True)
-        self._asr_test_button.setText(_tr("SettingsWindow.asr_test_button_start", default="开始录音"))
-        InfoBar.error(
-            _tr("SettingsWindow.asr_test_failed_title", default="ASR 测试失败"),
-            msg,
-            duration=4000,
-            position=InfoBarPosition.TOP,
-            parent=self,
+        self._asr_download_button.setEnabled(False)
+        self._asr_test_result.clear()
+        self._asr_test_result.setPlaceholderText("")
+        self._asr_test_status.setText(_tr("ChatWindow.asr_preparing"))
+        self._asr_test_status.show()
+        self._asr_test_button.setEnabled(False)
+        self._asr_test_cancel.setEnabled(True)
+        self._asr_test_cancel.show()
+        session = self._asr_test_session = asr_manager.ASRTestSession(self)
+        session.recording.connect(self._asr_test_recording)
+        session.transcribing.connect(self._asr_test_transcribing)
+        session.partial.connect(self._asr_test_text)
+        session.transcribed.connect(self._asr_test_text)
+        session.cancelled.connect(self._asr_test_result.clear)
+        session.error.connect(self._asr_test_error)
+        session.finished.connect(self._asr_test_finished)
+        # Test the draft without saving or forwarding insertion / send options.
+        session.start(
+            self._asr_language.currentData(),
+            self._asr_streaming.isChecked(),
+            self._asr_max_record_seconds.value(),
         )
+
+    def _asr_test_recording(self):
+        self._asr_test_status.setText(_tr("ChatWindow.asr_recording"))
+        self._asr_test_button.setText(_tr("SettingsWindow.asr_test_button_stop"))
+        self._asr_test_button.setEnabled(True)
+
+    def _asr_test_transcribing(self):
+        self._asr_test_button.setEnabled(False)
+        self._asr_test_status.setText(_tr("SettingsWindow.asr_test_transcribing"))
+
+    def _asr_test_text(self, text):
+        self._asr_test_result.setPlainText(text)
+        self._asr_test_result.moveCursor(QTextCursor.MoveOperation.End)
+
+    def _asr_test_error(self, message):
+        self._asr_test_result.setPlainText(f"{_tr('SettingsWindow.asr_test_failed_title')}\n{message}")
+
+    def _cancel_asr_test(self):
+        if self._asr_test_session is not None:
+            self._asr_test_button.setEnabled(False)
+            self._asr_test_cancel.setEnabled(False)
+            self._asr_test_status.setText(_tr("ChatWindow.asr_stopping"))
+            self._asr_test_result.clear()
+            self._asr_test_session.cancel()
+
+    def _asr_test_finished(self):
+        self._asr_test_session.deleteLater()
+        self._asr_test_session = None
+        self._asr_test_status.hide()
+        self._asr_test_result.setPlaceholderText(_tr("SettingsWindow.asr_test_placeholder"))
+        self._asr_test_button.setText(_tr("SettingsWindow.asr_test_button_start"))
+        self._asr_test_cancel.hide()
+        self._refresh_asr_model()

@@ -106,10 +106,6 @@ TTSPlayer = None
 TTSRequestWorker = None
 _SETTINGS_TTS_AVAILABLE = True
 _SETTINGS_TTS_CHECKED = False
-ASRRecorderWorker = None
-ASRRequestWorker = None
-_SETTINGS_ASR_AVAILABLE = True
-_SETTINGS_ASR_CHECKED = False
 
 
 def _ensure_settings_tts_available() -> bool:
@@ -127,21 +123,6 @@ def _ensure_settings_tts_available() -> bool:
     _SETTINGS_TTS_AVAILABLE = True
     return True
 
-
-def _ensure_settings_asr_available() -> bool:
-    global ASRRecorderWorker, ASRRequestWorker, _SETTINGS_ASR_AVAILABLE, _SETTINGS_ASR_CHECKED
-    if _SETTINGS_ASR_CHECKED:
-        return _SETTINGS_ASR_AVAILABLE
-    _SETTINGS_ASR_CHECKED = True
-    try:
-        from bandori_audio.asr_manager import ASRRecorderWorker as recorder_class, ASRRequestWorker as request_class
-    except (ImportError, OSError):
-        _SETTINGS_ASR_AVAILABLE = False
-        return False
-    ASRRecorderWorker = recorder_class
-    ASRRequestWorker = request_class
-    _SETTINGS_ASR_AVAILABLE = True
-    return True
 
 import json
 
