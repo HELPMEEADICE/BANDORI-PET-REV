@@ -10,6 +10,7 @@ from settings_window.constants import (
     isDarkTheme,
 )
 from settings_window.widgets import OpaqueDropDownComboBox
+from PySide6.QtCore import QSignalBlocker
 from qfluentwidgets import CaptionLabel, HyperlinkLabel
 
 
@@ -31,8 +32,8 @@ def _card(page, layout):
     card = CardWidget(page)
     card.setBorderRadius(12)
     content = QVBoxLayout(card)
-    content.setContentsMargins(16, 14, 16, 14)
-    content.setSpacing(12)
+    content.setContentsMargins(16, 12, 16, 12)
+    content.setSpacing(10)
     layout.addWidget(card)
     return card, content
 
@@ -64,9 +65,11 @@ class ASRPageMixin:
         page = self._make_theme_widget(_ASRPage())
         self._asr_download_worker = None
         self._asr_test_session = None
+        self._asr_device_query = None
+        self._asr_gpus = None
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(12)
+        layout.setSpacing(10)
 
         header = QHBoxLayout()
         header.addWidget(_wrap_label(TitleLabel(_tr("SettingsWindow.asr_title"), page)), 1)
@@ -77,6 +80,7 @@ class ASRPageMixin:
         layout.addWidget(_wrap_label(BodyLabel(_tr("SettingsWindow.asr_subtitle"), page)))
 
         model, content = _card(page, layout)
+        content.setSpacing(8)
         row = QHBoxLayout()
         details = QVBoxLayout()
         details.setSpacing(4)
@@ -92,6 +96,24 @@ class ASRPageMixin:
         self._asr_download_button.clicked.connect(self._toggle_asr_download)
         row.addWidget(self._asr_download_button)
         content.addLayout(row)
+        select = QHBoxLayout()
+        select.setSpacing(12)
+        device_title = _tr("SettingsWindow.asr_device")
+        select.addWidget(BodyLabel(device_title, model))
+        self._asr_device_combo = OpaqueDropDownComboBox(model)
+        self._asr_device_combo.setAccessibleName(device_title)
+        self._asr_device_combo.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self._asr_device_combo.setFixedHeight(34)
+        self._asr_device_combo.setMaxVisibleItems(6)
+        self._asr_device_combo.currentIndexChanged.connect(self._asr_device_changed)
+        select.addWidget(self._asr_device_combo, 1)
+        self._asr_refresh_button = PushButton(FluentIcon.SYNC, _tr("SettingsWindow.asr_device_refresh"), model)
+        self._asr_refresh_button.clicked.connect(self._query_asr_devices)
+        select.addWidget(self._asr_refresh_button)
+        content.addLayout(select)
+        self._asr_device_notice = _caption("", model)
+        self._asr_device_notice.hide()
+        content.addWidget(self._asr_device_notice)
         device = QHBoxLayout()
         device.setSpacing(12)
         self._asr_device_label = BodyLabel(model)
@@ -150,6 +172,9 @@ class ASRPageMixin:
         test, content = _card(page, layout)
         row = QHBoxLayout()
         row.addWidget(_wrap_label(StrongBodyLabel(_tr("SettingsWindow.asr_test_title"), test)), 1)
+        self._asr_test_status = _caption("", test)
+        self._asr_test_status.hide()
+        row.addWidget(self._asr_test_status)
         self._asr_test_cancel = PushButton(_tr("ChatWindow.asr_cancel"), test)
         self._asr_test_cancel.clicked.connect(self._cancel_asr_test)
         self._asr_test_cancel.hide()
@@ -160,9 +185,6 @@ class ASRPageMixin:
         self._asr_test_button.clicked.connect(self._toggle_asr_test)
         row.addWidget(self._asr_test_button)
         content.addLayout(row)
-        self._asr_test_status = _caption("", test)
-        self._asr_test_status.hide()
-        content.addWidget(self._asr_test_status)
         self._asr_test_result = FluentContextTextEdit(test)
         self._asr_test_result.setAccessibleName(_tr("SettingsWindow.asr_test_title"))
         self._asr_test_result.setReadOnly(True)
@@ -174,10 +196,10 @@ class ASRPageMixin:
         self._style_asr_result()
         self._connect_theme_changed(self._style_asr_result)
         self._load_asr_config()
-        self._refresh_asr_model()
         self._refresh_asr_device()
         page.shown.connect(self._refresh_asr_model)
         page.shown.connect(self._refresh_asr_device)
+        page.shown.connect(self._query_asr_devices)
         page.hidden.connect(self._cancel_asr_test)
         return page
 
@@ -209,10 +231,13 @@ class ASRPageMixin:
             # Legacy automatic detection used an empty string.
             combo.setCurrentIndex(max(0, combo.findData(cfg.get(key))))
         self._asr_max_record_seconds.setValue(clamp_int(cfg.get("asr_max_record_seconds"), 3, 300, 60))
+        selected = cfg.get("asr_device")
+        self._set_asr_device_choices(selected if isinstance(selected, str) and selected else "auto")
 
     def _current_asr_config(self):
         return {
             "asr_enabled": self._asr_enabled.isChecked(),
+            "asr_device": self._asr_device_combo.currentData(),
             "asr_language": self._asr_language.currentData(),
             "asr_insert_mode": self._asr_insert_mode.currentData(),
             "asr_streaming": self._asr_streaming.isChecked(),
@@ -257,8 +282,65 @@ class ASRPageMixin:
         self._asr_download_button.setText(label)
         self._asr_download_button.setIcon(FluentIcon.SYNC if ready else FluentIcon.DOWNLOAD)
         self._asr_download_button.setEnabled(True)
-        self._asr_test_button.setEnabled(ready)
-        self._asr_test_button.setToolTip("" if ready else status)
+        unavailable = self._asr_device_combo.currentText() if self._asr_device_missing else ""
+        self._asr_test_button.setEnabled(ready and not self._asr_device_missing)
+        self._asr_test_button.setToolTip(unavailable if ready else status)
+
+    def _query_asr_devices(self):
+        if self._asr_device_query is not None:
+            return
+        self._asr_device_notice.hide()
+        self._asr_refresh_button.setEnabled(False)
+        self._asr_refresh_button.setText(_tr("SettingsWindow.asr_device_searching"))
+        query = self._asr_device_query = asr_manager.ASRDeviceQuery(self)
+        query.devices.connect(self._asr_devices_found)
+        query.error.connect(self._asr_devices_error)
+        query.finished.connect(self._asr_devices_finished)
+        query.start()
+
+    def _asr_devices_found(self, devices):
+        self._asr_gpus = dict(devices)
+        # Preserve edits made while the native process was enumerating GPUs.
+        self._set_asr_device_choices(self._asr_device_combo.currentData())
+        if not devices:
+            self._asr_device_notice.setText(_tr("SettingsWindow.asr_device_none"))
+            self._asr_device_notice.setToolTip("")
+            self._asr_device_notice.show()
+
+    def _asr_devices_error(self, message):
+        self._asr_devices_found([])
+        self._asr_device_notice.setText(_tr("SettingsWindow.asr_device_failed"))
+        self._asr_device_notice.setToolTip(message)
+
+    def _asr_devices_finished(self):
+        self._asr_device_query.deleteLater()
+        self._asr_device_query = None
+        self._asr_refresh_button.setText(_tr("SettingsWindow.asr_device_refresh"))
+        self._asr_refresh_button.setEnabled(True)
+
+    def _set_asr_device_choices(self, selected):
+        combo = self._asr_device_combo
+        with QSignalBlocker(combo):
+            combo._closeComboMenu()
+            combo.clear()
+            combo.addItem(_tr("SettingsWindow.asr_device_auto"), userData="auto")
+            combo.addItem("CPU", userData="cpu")
+            for key, name in (self._asr_gpus or {}).items():
+                combo.addItem(name, userData=key)
+            if combo.findData(selected) < 0:
+                # A disconnected GPU must not silently become an automatic choice on Apply.
+                label = _tr("SettingsWindow.asr_device_searching" if self._asr_gpus is None
+                            else "SettingsWindow.asr_device_unavailable")
+                combo.addItem(label, userData=selected)
+                combo.setItemEnabled(combo.count() - 1, False)
+            combo.setCurrentIndex(combo.findData(selected))
+        self._asr_device_changed()
+
+    def _asr_device_changed(self):
+        selected = self._asr_device_combo.currentData()
+        self._asr_device_missing = selected not in ("auto", "cpu") and selected not in (self._asr_gpus or {})
+        self._asr_device_combo.setToolTip(selected if self._asr_device_missing else self._asr_device_combo.currentText())
+        self._refresh_asr_model()
 
     def _refresh_asr_device(self):
         if self._asr_test_session is None:
@@ -268,9 +350,9 @@ class ASRPageMixin:
         self._asr_device_name = name
         recent = name and self._asr_test_session is None
         self._asr_device_label.setText(_tr(
-            "SettingsWindow.asr_device_last" if recent else "SettingsWindow.asr_device",
+            "SettingsWindow.asr_device_last" if recent else "SettingsWindow.asr_device_current",
         ))
-        self._asr_device.setText(name or _tr("SettingsWindow.asr_device_auto"))
+        self._asr_device.setText(name or _tr("SettingsWindow.asr_device_pending"))
 
     def _toggle_asr_download(self):
         if self._asr_download_worker is not None:
@@ -331,6 +413,7 @@ class ASRPageMixin:
             self._asr_language.currentData(),
             self._asr_streaming.isChecked(),
             self._asr_max_record_seconds.value(),
+            self._asr_device_combo.currentData(),
         )
 
     def _asr_test_recording(self):

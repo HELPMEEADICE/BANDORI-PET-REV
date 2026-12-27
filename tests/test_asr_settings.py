@@ -46,6 +46,10 @@ class _Download(QObject):
         self.wait = Mock()
 
 
+class _DeviceQuery(_Download):
+    devices = Signal(list)
+
+
 class _TestSession(_Download):
     device = Signal(str)
     recording = Signal()
@@ -68,7 +72,7 @@ class ASRSettingsTest(unittest.TestCase):
         self.last_device = Mock(return_value="")
         backend = patch.multiple(
             asr_manager, model_ready=self.ready, last_device=self.last_device,
-            ASRDownloadWorker=_Download, ASRTestSession=_TestSession,
+            ASRDownloadWorker=_Download, ASRTestSession=_TestSession, ASRDeviceQuery=_DeviceQuery,
         )
         backend.start()
         self.addCleanup(backend.stop)
@@ -91,6 +95,7 @@ class ASRSettingsTest(unittest.TestCase):
             h._load_asr_config()
             self.assertEqual(h._current_asr_config(), {
                 "asr_enabled": False, "asr_language": "auto", "asr_insert_mode": "append",
+                "asr_device": "auto",
                 "asr_streaming": True, "asr_auto_send": False, "asr_max_record_seconds": expected,
             })
 
@@ -140,7 +145,7 @@ class ASRSettingsTest(unittest.TestCase):
         h._asr_max_record_seconds.setValue(22)
         h._asr_test_button.click()
         session = h._asr_test_session
-        session.start.assert_called_once_with("ko", True, 22)
+        session.start.assert_called_once_with("ko", True, 22, "auto")
         self.assertFalse(h._asr_download_button.isEnabled())
         session.recording.emit()
         session.partial.emit("안")
@@ -175,15 +180,91 @@ class ASRSettingsTest(unittest.TestCase):
         self.ready.return_value = True
         h._refresh_asr_model()
         h._asr_streaming.setChecked(False)
+        h._asr_device_combo.setCurrentIndex(h._asr_device_combo.findData("cpu"))
         h._asr_test_button.click()
         session = h._asr_test_session
-        session.start.assert_called_once_with("auto", False, 60)
+        session.start.assert_called_once_with("auto", False, 60, "cpu")
         session.error.emit("no input device")
         session.finished.emit()
         self.assertIn("no input device", h._asr_test_result.toPlainText())
         self.assertTrue(h._asr_test_button.isEnabled())
         self.assertTrue(h._asr_download_button.isEnabled())
         self.assertTrue(h._asr_test_cancel.isHidden())
+
+    def test_device_query_preserves_draft_and_gpu_identity_across_reordering(self):
+        h = self.h
+        self.ready.return_value = True
+        combo = h._asr_device_combo
+        self.assertIsNone(h._asr_device_query)
+        h.page.show()
+        query = h._asr_device_query
+        query.start.assert_called_once()
+        self.assertFalse(h._asr_refresh_button.isEnabled())
+        self.assertEqual([combo.itemData(i) for i in range(combo.count())], ["auto", "cpu"])
+        combo.setCurrentIndex(combo.findData("cpu"))
+        cards = [("vulkan:one", "GPU A"), ("vulkan:two", "GPU B")]
+        query.devices.emit(cards)
+        query.finished.emit()
+        self.assertEqual(combo.currentData(), "cpu")
+        self.assertEqual(combo.count(), 4)
+        combo.setCurrentIndex(combo.findData("vulkan:two"))
+        h._asr_refresh_button.click()
+        h._asr_device_query.devices.emit(list(reversed(cards)))
+        h._asr_device_query.finished.emit()
+        self.assertEqual(combo.currentText(), "GPU B")
+        self.assertEqual(h._current_asr_config()["asr_device"], "vulkan:two")
+        h._asr_test_button.click()
+        h._asr_test_session.start.assert_called_once_with("auto", True, 60, "vulkan:two")
+        h._asr_test_session.finished.emit()
+        h._cfg.save.assert_not_called()
+        with patch("settings_window.pages.asr.InfoBar.success"):
+            h._save_asr_config()
+        self.assertEqual(h.updates[0]["asr_device"], "vulkan:two")
+
+    def test_missing_saved_gpu_is_preserved_until_reconnected_or_changed(self):
+        h = self.h
+        self.ready.return_value = True
+        h.data.update(asr_device="vulkan:missing")
+        h._load_asr_config()
+        h.page.show()
+        self.assertEqual(h._current_asr_config()["asr_device"], "vulkan:missing")
+        h._asr_device_query.devices.emit([])
+        h._asr_device_query.finished.emit()
+        self.assertFalse(h._asr_device_notice.isHidden())
+        self.assertFalse(h._asr_test_button.isEnabled())
+        self.assertTrue(h._save_asr_config(show_info=False))
+        h._cfg.set.assert_any_call("asr_device", "vulkan:missing")
+        h._asr_refresh_button.click()
+        h._asr_device_query.devices.emit([("vulkan:missing", "Reconnected GPU")])
+        h._asr_device_query.finished.emit()
+        self.assertEqual(h._asr_device_combo.currentText(), "Reconnected GPU")
+        self.assertTrue(h._asr_test_button.isEnabled())
+        self.assertTrue(h._asr_device_notice.isHidden())
+
+    def test_failed_query_keeps_auto_cpu_and_selected_gpu_without_falling_back(self):
+        h = self.h
+        self.ready.return_value = True
+        h.data.update(asr_device="vulkan:missing")
+        h._load_asr_config()
+        h.page.show()
+        h._asr_device_query.error.emit("driver unavailable")
+        h._asr_device_query.finished.emit()
+        self.assertEqual(h._asr_device_notice.toolTip(), "driver unavailable")
+        self.assertEqual(h._asr_device_combo.currentData(), "vulkan:missing")
+        self.assertFalse(h._asr_test_button.isEnabled())
+        for choice in ("auto", "cpu"):
+            h._asr_device_combo.setCurrentIndex(h._asr_device_combo.findData(choice))
+            self.assertTrue(h._asr_test_button.isEnabled())
+            self.assertEqual(h._current_asr_config()["asr_device"], choice)
+
+    def test_shutdown_cancels_device_query(self):
+        h = self.h
+        h.page.show()
+        query = h._asr_device_query
+        self.assertFalse(h._cleanup_workers())
+        query.cancel.assert_called_once()
+        query.finished.emit()
+        self.assertIsNone(h._asr_device_query)
 
     def test_device_reflects_chat_and_the_current_test(self):
         h = self.h
