@@ -52,7 +52,16 @@ class AdaptiveRow(QWidget):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         direction = QHBoxLayout.Direction
-        self.row.setDirection(direction.TopToBottom if self.width() < self._breakpoint else direction.LeftToRight)
+        target = direction.TopToBottom if self.width() < self._breakpoint else direction.LeftToRight
+        if self.row.direction() == target:
+            return
+        self.row.setDirection(target)
+        # A reveal measures synchronously. Invalidate any intermediate list's
+        # cached size hint now, before its queued layout request is delivered.
+        widget = self
+        while widget is not None and not isinstance(widget, (RevealPanel, SettingsGroup)):
+            widget.updateGeometry()
+            widget = widget.parentWidget()
 
 
 def page_layout(page, title, subtitle, *, accent, name="SettingsPage", header_action=None):

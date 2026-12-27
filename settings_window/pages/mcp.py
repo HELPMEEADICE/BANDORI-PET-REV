@@ -1,205 +1,141 @@
-from settings_window.constants import *
-from settings_window.widgets import *
-from settings_window.workers import *
+import json
+import os
+
+from settings_window.constants import (
+    BodyLabel, FluentIcon, InfoBar, InfoBarPosition, PrimaryPushButton, PushButton, QApplication,
+    QDesktopServices, QIntValidator, QSizePolicy, QUrl, QVBoxLayout, QWidget, Qt, StrongBodyLabel,
+    SwitchButton, _fluent_scrollbar_qss, _require_config_saved, _tr, _wrap_label, app_base_dir, isDarkTheme,
+)
+from settings_window.setting_cards import AdaptiveRow, SettingsGroup, _label_control, page_layout, setting_hint
+from settings_window.widgets import FluentContextLineEdit, JsonCodeEdit
+from settings_window.workers import McpConnectionTestWorker
 
 
 class MCPPageMixin:
-
     def _build_mcp_computer_page(self):
         page = self._make_theme_widget(QWidget())
         page.setObjectName("mcpComputerPage")
-        page.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        page.setMinimumWidth(0)
-        page.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(20)
-        layout.addWidget(_wrap_label(TitleLabel(_tr("SettingsWindow.mcp_computer_title"), page)))
-        subtitle = _wrap_label(BodyLabel(_tr("SettingsWindow.mcp_computer_subtitle"), page))
-        subtitle.setObjectName("screenAwarenessHint")
-        layout.addWidget(subtitle)
-        layout.addWidget(self._build_screen_awareness_section(page))
+        layout = page_layout(
+            page, _tr("SettingsWindow.mcp_computer_title"), _tr("SettingsWindow.mcp_computer_subtitle"),
+            name="ScreenTools", accent="#64748b",
+        )
+        page.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        # A top-aligned box can clamp the screen form to its unwrapped
+        # size hint. Place any spare space below the controls instead.
+        layout.setAlignment(Qt.AlignmentFlag(0))
+        layout.addWidget(self._build_screen_awareness_section(page), 0, Qt.AlignmentFlag.AlignTop)
+        self._build_mcp_tools(page, layout)
+        self._build_computer_controls(page, layout)
+        save_btn = PrimaryPushButton(FluentIcon.SAVE, _tr("SettingsWindow.mcp_save_all"), page)
+        save_btn.setFixedHeight(36)
+        save_btn.clicked.connect(self._save_screen_tools_config)
+        layout.addWidget(save_btn)
+        layout.addStretch()
+        self._load_mcp_computer_config()
+        self._style_mcp_computer_page(page)
+        self._connect_theme_changed(lambda: self._style_mcp_computer_page(page))
+        return page
 
-        def section(name, title_key, switch):
-            card = QWidget(page)
-            card.setObjectName(name)
-            card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-            content = QVBoxLayout(card)
-            content.setContentsMargins(18, 16, 18, 16)
-            content.setSpacing(12)
-            header = QHBoxLayout()
-            label = _wrap_label(StrongBodyLabel(_tr(title_key), card))
-            label.setObjectName("settingsCardTitle")
-            header.addWidget(label, 1)
-            switch.setAccessibleName(_tr(title_key))
-            header.addWidget(switch)
-            content.addLayout(header)
-            layout.addWidget(card)
-            return card, content
-
+    def _build_mcp_tools(self, page, layout):
         self._llm_mcp_enabled = SwitchButton(page)
-        mcp, mcp_layout = section("mcpToolsPanel", "SettingsWindow.mcp_title", self._llm_mcp_enabled)
-        mcp_layout.addWidget(_wrap_label(BodyLabel(_tr("SettingsWindow.mcp_capability_hint"), mcp)))
-        self._llm_hide_tool_call_details = SwitchButton(mcp)
-        self._llm_mcp_use_native = SwitchButton(mcp)
+        _label_control(self._llm_mcp_enabled, _tr("SettingsWindow.llm_mcp_enabled"), "")
+        group = SettingsGroup(
+            layout, _tr("SettingsWindow.mcp_title"), FluentIcon.CONNECT,
+            header_action=self._llm_mcp_enabled, summary=_tr("SettingsWindow.mcp_capability_hint"),
+        )
+        group.setObjectName("mcpToolsPanel")
+        self._llm_hide_tool_call_details = SwitchButton(group.body)
+        self._llm_mcp_use_native = SwitchButton(group.body)
         for key, switch in (
             ("llm_hide_tool_call_details", self._llm_hide_tool_call_details),
             ("llm_mcp_use_native", self._llm_mcp_use_native),
         ):
-            self._add_switch_row(mcp_layout, mcp, _tr("SettingsWindow." + key), switch)
-            switch.setToolTip(_tr("SettingsWindow." + key + "_hint"))
+            hint = _tr("SettingsWindow." + key + "_hint")
+            group.add_row(_tr("SettingsWindow." + key), switch, hint)
+            switch.setToolTip(hint)
 
-        self._mcp_servers_drawer = DisclosureSection(
-            _tr("SettingsWindow.llm_mcp_servers"), mcp,
-            expanded=bool(self._cfg and (self._cfg.get("llm_mcp_enabled") or self._cfg.get("llm_mcp_servers"))))
-        self._mcp_servers_drawer.setObjectName("mcpServersDrawer")
-        mcp_layout.addWidget(self._mcp_servers_drawer)
-        servers_layout = self._mcp_servers_drawer.body_layout
-        self._llm_mcp_servers_text = JsonCodeEdit(self._mcp_servers_drawer.body)
-        self._llm_mcp_servers_text.setPlaceholderText(self._default_mcp_servers_json())
-        self._llm_mcp_servers_text.setFixedHeight(240)
-        servers_layout.addWidget(self._llm_mcp_servers_text)
-        mcp_btn_grid = QGridLayout()
-        mcp_btn_grid.setHorizontalSpacing(8)
-        mcp_btn_grid.setVerticalSpacing(8)
-        mcp_btn_grid.setColumnStretch(0, 1)
-        mcp_btn_grid.setColumnStretch(1, 1)
-        for index, (icon, key, action) in enumerate((
+        drawer = self._mcp_servers_drawer = SettingsGroup(
+            layout, _tr("SettingsWindow.llm_mcp_servers"), FluentIcon.CODE, collapsible=True,
+            expanded=bool(self._cfg and (self._cfg.get("llm_mcp_enabled") or self._cfg.get("llm_mcp_servers"))),
+        )
+        drawer.setObjectName("mcpServersDrawer")
+        drawer.body_layout.addWidget(setting_hint(_tr("SettingsWindow.llm_mcp_servers_hint"), drawer.body))
+        editor = self._llm_mcp_servers_text = JsonCodeEdit(drawer.body)
+        editor.setAccessibleName(_tr("SettingsWindow.llm_mcp_servers"))
+        editor.setPlaceholderText(self._default_mcp_servers_json())
+        editor.setFixedHeight(240)
+        drawer.body_layout.addWidget(editor)
+        buttons = []
+        for icon, key, action in (
             (FluentIcon.INFO, "mcp_open_guide", self._open_mcp_guide),
             (FluentIcon.SYNC, "mcp_format_json", self._format_mcp_servers_json),
             (FluentIcon.COPY, "mcp_copy_json", self._copy_mcp_servers_json),
             (FluentIcon.WIFI, "mcp_test_connection", self._test_mcp_connection),
-        )):
-            button = PushButton(icon, _tr("SettingsWindow." + key), self._mcp_servers_drawer.body)
-            button.setMinimumWidth(0)
-            button.setSizePolicy(QSizePolicy.Policy.Expanding, button.sizePolicy().verticalPolicy())
+        ):
+            button = PushButton(icon, _tr("SettingsWindow." + key), drawer.body)
+            button.setFixedHeight(36)
+            button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
             button.clicked.connect(action)
-            mcp_btn_grid.addWidget(button, index // 2, index % 2)
-        servers_layout.addLayout(mcp_btn_grid)
-        servers_layout.addWidget(_wrap_label(BodyLabel(
-            _tr("SettingsWindow.llm_mcp_servers_hint"), self._mcp_servers_drawer.body)))
+            buttons.append(button)
+        breakpoint = 2 * max(b.sizeHint().width() for b in buttons) + 10
+        for pair in (buttons[:2], buttons[2:]):
+            actions = AdaptiveRow(drawer.body, breakpoint)
+            for button in pair:
+                actions.row.addWidget(button, 1)
+            drawer.body_layout.addWidget(actions)
         self._llm_mcp_enabled.checkedChanged.connect(
-            lambda enabled: self._mcp_servers_drawer.setExpanded(True) if enabled else None)
+            lambda enabled: drawer.setExpanded(True) if enabled else None)
 
+    def _build_computer_controls(self, page, layout):
         self._computer_use_enabled = SwitchButton(page)
-        computer, computer_layout = section(
-            "computerUsePanel", "SettingsWindow.computer_use_title", self._computer_use_enabled)
-        risk_panel = QWidget(computer)
+        _label_control(self._computer_use_enabled, _tr("SettingsWindow.computer_use_enabled"),
+                       _tr("SettingsWindow.computer_use_risk_text"))
+        computer = SettingsGroup(
+            layout, _tr("SettingsWindow.computer_use_title"), FluentIcon.APPLICATION,
+            header_action=self._computer_use_enabled,
+        )
+        computer.setObjectName("computerUsePanel")
+        risk_panel = QWidget(computer.body)
         risk_panel.setObjectName("mcpRiskPanel")
         risk_panel.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         risk_layout = QVBoxLayout(risk_panel)
         risk_layout.setContentsMargins(12, 10, 12, 10)
         risk_layout.setSpacing(4)
-        risk_layout.addWidget(StrongBodyLabel(_tr("SettingsWindow.computer_use_risk_title"), risk_panel))
+        risk_layout.addWidget(_wrap_label(StrongBodyLabel(_tr("SettingsWindow.computer_use_risk_title"), risk_panel)))
         risk_layout.addWidget(_wrap_label(BodyLabel(_tr("SettingsWindow.computer_use_risk_text"), risk_panel)))
-        computer_layout.addWidget(risk_panel)
-        self._computer_permissions = DisclosureSection(
-            _tr("SettingsWindow.computer_permissions", default="操作权限"), computer,
-            expanded=bool(self._cfg and self._cfg.get("computer_use_enabled")))
-        self._computer_permissions.setObjectName("computerUsePermsDrawer")
-        computer_layout.addWidget(self._computer_permissions)
-        permissions = self._computer_permissions.body_layout
-        permission_grid = QGridLayout()
-        permission_grid.setColumnStretch(0, 1)
-        permission_grid.setColumnStretch(1, 1)
-        permission_grid.setHorizontalSpacing(18)
-        permission_grid.setVerticalSpacing(12)
-        for index, key in enumerate((
+        computer.body_layout.addWidget(risk_panel)
+        perms = self._computer_permissions = SettingsGroup(
+            layout, _tr("SettingsWindow.computer_permissions"), FluentIcon.CERTIFICATE,
+            collapsible=True, expanded=bool(self._cfg and self._cfg.get("computer_use_enabled")),
+        )
+        perms.setObjectName("computerUsePermsDrawer")
+        for key in (
             "computer_use_auto_detect", "computer_use_send_screenshots", "computer_use_allow_screenshot",
             "computer_use_allow_mouse", "computer_use_allow_keyboard", "computer_use_allow_clipboard",
             "computer_use_allow_wait",
-        )):
-            cell = QWidget(self._computer_permissions.body)
-            cell_layout = QVBoxLayout(cell)
-            cell_layout.setContentsMargins(0, 0, 0, 0)
-            switch = SwitchButton(cell)
+        ):
+            switch = SwitchButton(perms.body)
             setattr(self, "_" + key, switch)
-            self._add_switch_row(cell_layout, cell, _tr("SettingsWindow." + key), switch)
-            permission_grid.addWidget(cell, index // 2, index % 2)
-        permissions.addLayout(permission_grid)
-        screenshot_row = QHBoxLayout()
-        screenshot_row.setSpacing(8)
-        screenshot_row.addWidget(_wrap_label(BodyLabel(
-            _tr("SettingsWindow.computer_use_max_screenshot_width"), self._computer_permissions.body)), 1)
-        self._computer_use_max_screenshot_width = FluentContextLineEdit(self._computer_permissions.body)
-        self._computer_use_max_screenshot_width.setValidator(QIntValidator(640, 1920, self._computer_use_max_screenshot_width))
-        self._computer_use_max_screenshot_width.setFixedHeight(36)
-        self._computer_use_max_screenshot_width.setMaximumWidth(120)
-        screenshot_row.addWidget(self._computer_use_max_screenshot_width)
-        permissions.addLayout(screenshot_row)
-        permissions.addWidget(_wrap_label(BodyLabel(
-            _tr("SettingsWindow.computer_use_hint"), self._computer_permissions.body)))
+            perms.add_row(_tr("SettingsWindow." + key), switch)
+        width = self._computer_use_max_screenshot_width = FluentContextLineEdit(perms.body)
+        width.setValidator(QIntValidator(640, 1920, width))
+        width.setFixedSize(120, 36)
+        perms.add_row(_tr("SettingsWindow.computer_use_max_screenshot_width"), width, "640–1920 px")
+        perms.body_layout.addWidget(setting_hint(_tr("SettingsWindow.computer_use_hint"), perms.body))
         self._computer_use_enabled.checkedChanged.connect(
-            lambda enabled: self._computer_permissions.setExpanded(True) if enabled else None)
-
-        save_btn = PrimaryPushButton(FluentIcon.SAVE, _tr("SettingsWindow.llm_save"), page)
-        save_btn.clicked.connect(self._save_screen_tools_config)
-        layout.addWidget(save_btn, 0, Qt.AlignmentFlag.AlignRight)
-        layout.addStretch()
-        self._load_mcp_computer_config()
-        self._load_screen_awareness_controls()
-        self._style_mcp_computer_page(page)
-        self._connect_theme_changed(lambda: self._style_mcp_computer_page(page))
-        return page
-
-    def _add_switch_row(self, layout: QVBoxLayout, page: QWidget, label: str, switch: SwitchButton):
-        row = QHBoxLayout()
-        row.setSpacing(12)
-        row.addWidget(_wrap_label(BodyLabel(label, page)), 1)
-        row.addWidget(switch)
-        layout.addLayout(row)
+            lambda enabled: perms.setExpanded(True) if enabled else None)
 
     def _style_mcp_computer_page(self, page: QWidget):
         dark = isDarkTheme()
-        page_bg = _BG_DARK if dark else _BG_LIGHT
-        risk_bg = "#2a2022" if dark else "#fff4e5"
+        risk_bg = "#362c1c" if dark else "#fff4e5"
         risk_border = "#8a5b20" if dark else "#ffd599"
         text_border = "#4a4a4a" if dark else "#d8d8d8"
         input_bg = "#2b2b2b" if dark else "#ffffff"
         text = "#f7f7fb" if dark else "#1f2328"
-        screen_panel_bg = "#252525" if dark else "#ffffff"
-        screen_panel_border = "#3b3b3b" if dark else "#d8e3ef"
-        muted = "#a7b0bf" if dark else "#687385"
-        neutral_bg = "#2c2d30" if dark else "#f6f8fa"
+        neutral_bg = "#303033" if dark else "#f1f3f6"
         running_bg = "#1d2b3a" if dark else "#eef5ff"
         error_bg = "#3a2024" if dark else "#fdecec"
-        warning_text = "#f0b44c" if dark else "#8a4d00"
         page.setStyleSheet(f"""
-            QWidget#mcpComputerPage {{
-                background: {page_bg};
-            }}
-            QWidget#screenAwarenessPanel, QWidget#mcpToolsPanel, QWidget#computerUsePanel {{
-                background: {screen_panel_bg};
-                border: 1px solid {screen_panel_border};
-                border-radius: 12px;
-            }}
-            BodyLabel, StrongBodyLabel {{
-                color: {text};
-            }}
-            StrongBodyLabel#settingsCardTitle {{
-                font-size: 16px;
-                font-weight: 600;
-            }}
-            BodyLabel#screenPrivacySummary, BodyLabel#disclosureSummary {{
-                color: {muted};
-                font-size: 13px;
-            }}
-            BodyLabel#screenVisionWarning, BodyLabel#disclosureSummary[privacySensitive="true"] {{
-                color: {warning_text};
-                font-size: 14px;
-            }}
-            QToolButton#disclosureToggle {{
-                color: {text};
-                background: transparent;
-                border: 1px solid transparent;
-                border-radius: 6px;
-                font-size: 14px;
-                font-weight: 600;
-                padding: 6px;
-            }}
-            QToolButton#disclosureToggle:focus {{
-                border-color: {muted};
-            }}
             QWidget#screenStatusBanner {{
                 background: {neutral_bg};
                 border-left: 3px solid #8c95a6;
@@ -217,11 +153,6 @@ class MCPPageMixin:
                 background: {error_bg};
                 border-left-color: #d13438;
             }}
-            BodyLabel#screenAwarenessHint,
-            BodyLabel#carePolicyHint {{
-                color: {muted};
-                font-size: 13px;
-            }}
             #mcpRiskPanel {{
                 background: {risk_bg};
                 border: 1px solid {risk_border};
@@ -230,7 +161,7 @@ class MCPPageMixin:
             #mcpRiskPanel QLabel {{
                 background: transparent;
             }}
-            QTextEdit, QPlainTextEdit, QLineEdit {{
+            QPlainTextEdit#JsonCodeEdit, FluentContextLineEdit {{
                 color: {text};
                 background: {input_bg};
                 border: 1px solid {text_border};
@@ -239,16 +170,15 @@ class MCPPageMixin:
             }}
             QPlainTextEdit#JsonCodeEdit {{
                 padding-left: 0px;
-                selection-background-color: {BANDORI_PRIMARY};
             }}
-            QSpinBox {{
-                color: {text};
-                font-size: 14px;
+            QPlainTextEdit#JsonCodeEdit:focus, FluentContextLineEdit:focus {{
+                border-bottom: 2px solid {"#c2c6cb" if dark else "#54595f"};
             }}
             {_fluent_scrollbar_qss(dark=dark)}
         """)
         self._refresh_theme_widget_styles(page)
-        self._refresh_json_code_edit_theme(getattr(self, "_llm_mcp_servers_text", None))
+        self._refresh_json_code_edit_theme(self._llm_mcp_servers_text)
+
 
     def _mcp_computer_widgets_ready(self) -> bool:
         return all(

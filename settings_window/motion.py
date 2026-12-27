@@ -53,9 +53,15 @@ class RevealPanel(QWidget):
             return
 
         self.body.show()
+        if self.isHidden():
+            # Hidden rows still have their old width. Give them a layout pass
+            # behind a closed clip so stacked fields can reflow before we
+            # measure the animation target, including after a window resize.
+            self.setFixedHeight(0)
+            self.show()
+            self._sync_layout()
         self._width = None
         self._advance(self._progress)
-        self.show()
         self.animation.start()
 
     def _advance(self, progress):
