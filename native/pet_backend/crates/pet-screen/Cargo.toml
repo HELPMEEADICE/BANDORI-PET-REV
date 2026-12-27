@@ -1,0 +1,10 @@
+[package]
+name = "pet-screen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Desktop snapshots, image encoding and checked screenshot coordinates"
+
+[dependencies]
+thiserror.workspace = true
