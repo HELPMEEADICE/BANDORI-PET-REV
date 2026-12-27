@@ -33,7 +33,7 @@ type OpenDefaultStream = unsafe extern "C" fn(
 ) -> c_int;
 type StreamOperation = unsafe extern "C" fn(*mut c_void) -> c_int;
 type ErrorText = unsafe extern "C" fn(c_int) -> *const c_char;
-type GetDefaultOutput = unsafe extern "C" fn() -> c_int;
+type GetDefaultDevice = unsafe extern "C" fn() -> c_int;
 type GetDeviceInfo = unsafe extern "C" fn(c_int) -> *const DeviceInfo;
 type OpenStream = unsafe extern "C" fn(
     *mut *mut c_void,
@@ -105,11 +105,12 @@ impl PortAudio {
     }
 
     // Called under CONTROL. Use the driver's own interactive buffering
-    // recommendation on the same default output device.
+    // recommendation on the same default device. In particular, avoid
+    // leaving a large final input block on the device when dictation stops.
     fn try_open_interactive(
         &self,
         stream: &mut *mut c_void,
-        channels: c_int,
+        (input, output): (c_int, c_int),
         rate: u32,
         callback: StreamCallback,
         context: *mut c_void,
@@ -118,9 +119,12 @@ impl PortAudio {
         // SAFETY: The open PortAudio library and callback context are retained
         // by the stream. These symbols and layouts are defined by portaudio.h.
         unsafe {
-            let get_default = library
-                .get::<GetDefaultOutput>(b"Pa_GetDefaultOutputDevice\0")
-                .ok()?;
+            let get_default = match (input, output) {
+                (1.., 0) => library.get::<GetDefaultDevice>(b"Pa_GetDefaultInputDevice\0"),
+                (0, 1..) => library.get::<GetDefaultDevice>(b"Pa_GetDefaultOutputDevice\0"),
+                _ => return None,
+            }
+            .ok()?;
             let get_info = library.get::<GetDeviceInfo>(b"Pa_GetDeviceInfo\0").ok()?;
             let open = library.get::<OpenStream>(b"Pa_OpenStream\0").ok()?;
             let device = get_default();
@@ -128,23 +132,25 @@ impl PortAudio {
                 return None;
             }
             let info = get_info(device).as_ref()?;
-            if !info.low_output_latency.is_finite()
-                || info.low_output_latency < 0.0
-                || info.low_output_latency >= info.high_output_latency
-            {
+            let (latency, high) = if input > 0 {
+                (info.low_input_latency, info.high_input_latency)
+            } else {
+                (info.low_output_latency, info.high_output_latency)
+            };
+            if !latency.is_finite() || latency < 0.0 || latency >= high {
                 return None;
             }
             let parameters = StreamParameters {
                 device,
-                channels,
+                channels: input.max(output),
                 format: PA_FLOAT32,
-                latency: info.low_output_latency,
+                latency,
                 host_info: ptr::null_mut(),
             };
             let code = open(
                 stream,
-                ptr::null(),
-                &parameters,
+                if input > 0 { &parameters } else { ptr::null() },
+                if output > 0 { &parameters } else { ptr::null() },
                 f64::from(rate),
                 0,
                 0,
@@ -192,17 +198,13 @@ impl<T> Stream<T> {
         let code = {
             let _control = CONTROL.lock().unwrap();
             let context = result.data.unwrap().as_ptr().cast();
-            let interactive = if input_channels == 0 && output_channels > 0 {
-                result.api.try_open_interactive(
-                    &mut stream,
-                    output_channels,
-                    sample_rate,
-                    callback,
-                    context,
-                )
-            } else {
-                None
-            };
+            let interactive = result.api.try_open_interactive(
+                &mut stream,
+                (input_channels, output_channels),
+                sample_rate,
+                callback,
+                context,
+            );
             interactive.unwrap_or_else(|| {
                 stream = ptr::null_mut();
                 unsafe {
