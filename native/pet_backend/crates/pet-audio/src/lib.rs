@@ -3,6 +3,7 @@ mod lip_sync;
 mod output;
 mod portaudio;
 mod recording;
+mod streaming;
 
 use std::collections::VecDeque;
 use std::mem::MaybeUninit;
@@ -12,6 +13,7 @@ pub use lip_sync::Pose;
 use lip_sync::{LipSync, Viseme};
 pub use output::DevicePlayback;
 pub use recording::record_microphone;
+pub use streaming::stream_microphone;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SampleFormat {
