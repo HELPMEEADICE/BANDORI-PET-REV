@@ -1,3 +1,5 @@
+import re
+
 from settings_window.constants import (
     ALARM_CONFIG_KEY, BodyLabel, CARE_DESKTOP_STATES, CheckBox, ComboBox, DISPLAY_MODE_FLOATING,
     DISPLAY_MODE_SYSTEM, FluentIcon, InfoBar, InfoBarPosition, LineEdit, POMODORO_CONFIG_KEY,
@@ -599,7 +601,12 @@ class ReminderPageMixin:
         heading.setWordWrap(True)
         heading.setText(title)
         text.addWidget(heading)
-        subtitle = setting_hint(description, row)
+        # Long URLs in user descriptions need break opportunities for Qt's
+        # height-for-width calculation. Keep the stored and spoken text intact.
+        wrapped = re.sub(r"([!-~]{16})(?=[!-~])", r"\1" + "\u200b", description)
+        subtitle = setting_hint(wrapped, row)
+        if wrapped != description:
+            subtitle.setAccessibleName(description)
         text.addWidget(subtitle)
         row.row.addLayout(text, 1)
         actions = QHBoxLayout()
