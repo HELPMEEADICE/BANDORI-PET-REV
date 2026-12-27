@@ -1,5 +1,6 @@
 //! Session owner. One native thread drives both ingress rings. Neither its
 //! forward progress nor its lifetime depends on an interpreter or UI callback.
+mod output;
 mod routes;
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -55,7 +56,7 @@ struct Session {
     // Destroy wake endpoints before dropping the queue owner locks.
     wake: Arc<[Wake; 2]>,
     inputs: [Queue; 2],
-    outputs: [Queue; 2],
+    outputs: [output::Lane; 2],
     id: String,
     encoded: Vec<u8>,
     peers: HashMap<String, Peer>,
@@ -69,29 +70,28 @@ struct Session {
     pending: VecDeque<Event>,
     notified: bool,
     generation: u64,
+    reliable_generation: u64,
+    retry_ms: u32,
     next_cleanup: Instant,
     stats: Stats,
 }
 
 impl Session {
+    fn send(&mut self, line: &str, exclude: &str, defer: bool) -> Result<()> {
+        let lane = is_reliable(line) as usize;
+        encode_into(&mut self.encoded, &self.id, line, exclude, "", lane == 1)
+            .map_err(std::io::Error::other)?;
+        let raw = std::str::from_utf8(&self.encoded).map_err(std::io::Error::other)?;
+        self.outputs[lane].send(raw, line, exclude, defer, &mut self.stats)
+    }
+
     fn publish(&mut self, line: &str, exclude: &str) -> bool {
-        let reliable = is_reliable(line);
-        if encode_into(&mut self.encoded, &self.id, line, exclude, "", reliable).is_err() {
+        if let Err(error) = self.send(line, exclude, true) {
             self.stats.publish_errors += 1;
+            eprintln!("pet-ipc: outbound publish failed: {error}");
             return false;
         }
-        let raw = std::str::from_utf8(&self.encoded).unwrap_or_default();
-        match self.outputs[reliable as usize].publish(raw) {
-            Ok(()) => {
-                self.stats.forwarded += 1;
-                true
-            }
-            Err(error) => {
-                self.stats.publish_errors += 1;
-                eprintln!("pet-ipc: outbound publish failed: {error}");
-                false
-            }
-        }
+        true
     }
 
     fn event(&mut self, sender: &str, line: &str) {
@@ -131,12 +131,18 @@ impl Session {
         self.pending.push_back((sender.to_owned(), line.to_owned()));
     }
 
-    fn pump(&mut self) {
+    fn pump(&mut self) -> u32 {
         let now = Instant::now();
+        let mut retry = false;
         for index in [1, 0] {
+            self.outputs[index].flush(&mut self.stats);
             let queue = &mut self.inputs[index];
             let previous = queue.dropped_messages();
-            let batch = match queue.read() {
+            let batch = match queue.read_inner(None, true) {
+                Err(Error::InUse) => {
+                    retry = true;
+                    continue;
+                }
                 Ok(lines) => lines,
                 Err(error) => {
                     self.stats.read_errors += 1;
@@ -144,6 +150,9 @@ impl Session {
                     continue;
                 }
             };
+            if index == 1 {
+                self.reliable_generation = self.reliable_generation.wrapping_add(1);
+            }
             let dropped = queue.dropped_messages() - previous;
             if dropped != 0 {
                 if index == 1 {
@@ -160,7 +169,14 @@ impl Session {
             self.expire(now);
             self.next_cleanup = now + Duration::from_millis(500);
         }
+        if retry || self.outputs.iter().any(output::Lane::pending) {
+            // A contended mapping must not hold up another lane or shutdown.
+            self.retry_ms = (self.retry_ms * 2).clamp(1, 50);
+            return self.retry_ms;
+        }
         self.generation = self.generation.wrapping_add(1);
+        self.retry_ms = 0;
+        250
     }
 }
 
@@ -208,7 +224,7 @@ impl Router {
         *shared.lock() = Some(Session {
             wake,
             inputs,
-            outputs,
+            outputs: outputs.map(output::Lane::new),
             id,
             encoded: Vec::with_capacity(512),
             subscriptions: topics.into_iter().collect(),
@@ -222,6 +238,8 @@ impl Router {
             stopping: false,
             notified: false,
             generation: 0,
+            reliable_generation: 0,
+            retry_ms: 0,
             next_cleanup: Instant::now(),
             stats: Stats::default(),
         });
@@ -230,18 +248,19 @@ impl Router {
             .name("pet-ipc-router".into())
             .spawn(move || {
                 loop {
-                    {
+                    let delay = {
                         let mut guard = state.lock();
                         let Some(session) = guard.as_mut() else { break };
                         let before = session.pending.is_empty();
-                        session.pump();
+                        let delay = session.pump();
                         if before && !session.pending.is_empty() {
                             state.changed.notify_one();
                         }
                         state.synced.notify_all();
-                    }
+                        delay
+                    };
                     // Compatibility sweep for pre-notifier binaries and killed writers.
-                    Wake::wait(&waiter, 250);
+                    Wake::wait(&waiter, delay);
                 }
             })?;
         Ok(Self {
@@ -265,19 +284,38 @@ impl Router {
     /// settings/status may be cached, not requests, plugin messages or receipts.
     pub fn publish(&self, line: &str, exclude: &str, replay: bool) -> Result<bool> {
         let line = line.trim_end_matches(['\r', '\n']);
-        self.with(|s| {
-            if line == "SHUTDOWN" {
-                s.stopping = true;
-            }
-            if replay && line.len() <= SLOT_BYTES as usize {
-                match split(line).0 {
-                    "SETTINGS" => s.settings = Some(line.to_owned()),
-                    "SCREEN_STATUS" => s.status = Some(line.to_owned()),
-                    _ => {}
+        let deadline = Instant::now() + Duration::from_millis(300);
+        loop {
+            // Owner calls report actual publication. Never sleep with the
+            // session mutex held, or jump ahead of a queued native command.
+            let result = self.with(|s| {
+                if line == "SHUTDOWN" {
+                    s.stopping = true;
                 }
+                match s.send(line, exclude, false) {
+                    Ok(()) => {
+                        if replay {
+                            match split(line).0 {
+                                "SETTINGS" => s.settings = Some(line.to_owned()),
+                                "SCREEN_STATUS" => s.status = Some(line.to_owned()),
+                                _ => {}
+                            }
+                        }
+                        Some(true)
+                    }
+                    Err(Error::InUse) if Instant::now() < deadline => None,
+                    Err(error) => {
+                        s.stats.publish_errors += 1;
+                        eprintln!("pet-ipc: owner publish failed: {error}");
+                        Some(false)
+                    }
+                }
+            })?;
+            if let Some(success) = result {
+                return Ok(success);
             }
-            s.publish(line, exclude)
-        })
+            thread::sleep(Duration::from_millis(1));
+        }
     }
 
     pub fn subscribe(&self, topics: Vec<String>) -> Result<()> {
@@ -304,16 +342,38 @@ impl Router {
     /// Wait for an ingress snapshot *after* a settings child has exited.
     /// A waiter never reads or routes the rings.
     pub fn sync(&self) -> Result<()> {
-        let mut state = self.shared.lock();
+        self.barrier(false)
+    }
+
+    pub fn sync_settings(&self) -> Result<()> {
+        self.barrier(true)
+    }
+
+    fn barrier(&self, settings_only: bool) -> Result<()> {
+        let sequence = |s: &Session| {
+            if settings_only {
+                s.reliable_generation
+            } else {
+                s.generation
+            }
+        };
+        let state = self.shared.lock();
         let session = state.as_ref().ok_or(Error::Detached)?;
-        let generation = session.generation;
+        let generation = sequence(session);
         session.wake[0].signal();
-        while state.as_ref().is_some_and(|s| s.generation == generation) {
-            state = self
-                .shared
-                .synced
-                .wait(state)
-                .unwrap_or_else(|e| e.into_inner());
+        let (state, timeout) = self
+            .shared
+            .synced
+            .wait_timeout_while(state, Duration::from_millis(500), |opt| {
+                opt.as_ref().is_some_and(|s| sequence(s) == generation)
+            })
+            .unwrap_or_else(|e| e.into_inner());
+        if timeout.timed_out() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "IPC snapshot timed out",
+            )
+            .into());
         }
         state.as_ref().map(|_| ()).ok_or(Error::Detached)
     }

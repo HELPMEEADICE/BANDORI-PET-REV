@@ -148,6 +148,10 @@ impl Queue {
     /// Publish one UTF-8 line; the sequence counter is committed last. Exhaustion
     /// returns an error rather than wrapping into an ambiguous generation.
     pub fn publish(&mut self, line: &str) -> Result<()> {
+        self.publish_inner(line, false)
+    }
+
+    fn publish_inner(&mut self, line: &str, nonblocking: bool) -> Result<()> {
         let line = line.trim_end_matches(['\r', '\n']);
         if line.is_empty() {
             return Err(Error::Empty);
@@ -156,7 +160,11 @@ impl Queue {
             return Err(Error::Oversize(self.size));
         }
         let file = self.storage.file.as_ref().ok_or(Error::Detached)?;
-        let _lock = Lock::exclusive(file)?;
+        let _lock = if nonblocking {
+            Lock::try_exclusive(file)?
+        } else {
+            Lock::exclusive(file)?
+        };
         let map = self.storage.map.as_mut().ok_or(Error::Detached)?;
         let h = Header::decode(map)?;
         if h.count != self.count || h.size != self.size {
@@ -184,11 +192,23 @@ impl Queue {
     /// Read a batch with one OS lock. Bad slots are skipped and counted; invalid
     /// UTF-8 is replaced, matching Python's errors="replace" compatibility rule.
     pub fn read_available(&mut self, max_messages: Option<usize>) -> Result<Vec<String>> {
+        self.read_inner(max_messages, false)
+    }
+
+    fn read_inner(
+        &mut self,
+        max_messages: Option<usize>,
+        nonblocking: bool,
+    ) -> Result<Vec<String>> {
         if max_messages == Some(0) || !self.is_attached() {
             return Ok(Vec::new());
         }
         let file = self.storage.file.as_ref().ok_or(Error::Detached)?;
-        let _lock = Lock::exclusive(file)?;
+        let _lock = if nonblocking {
+            Lock::try_exclusive(file)?
+        } else {
+            Lock::exclusive(file)?
+        };
         let map = self.storage.map.as_ref().ok_or(Error::Detached)?;
         let h = Header::decode(map)?;
         if h.count != self.count || h.size != self.size {

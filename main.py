@@ -1,5 +1,6 @@
 import sys
 import json
+import logging
 import signal
 import threading
 import os
@@ -883,7 +884,12 @@ def main():
     def dispatch_business_events():
         events = ipc.drain()
         for sender, line in events:
-            handle_business_event(line, sender)
+            try:
+                handle_business_event(line, sender)
+            except Exception:
+                # One failing UI handler must not discard an already dequeued
+                # settings commit or first-run launch later in the batch.
+                logging.exception("IPC business handler failed for %s", line.partition("\t")[0][:64])
         return bool(events)
 
     def handle_business_event(line: str, source_peer_id: str):
@@ -1060,6 +1066,12 @@ def main():
         old_processes = pet_window_ref["processes"]
         for process in old_processes:
             if isValid(process) and (instance := process.property("pet_instance")) and ipc.router:
+                # Target only the replaced generation, even when costumes or
+                # multiple processes have the same character name.
+                ipc.router.publish("NATIVE_CONTROL\t" + json.dumps({
+                    "character": process.property("pet_character"),
+                    "instance": instance, "command": "shutdown",
+                }))
                 ipc.router.retire_pet(instance, replacing=True)
         pet_window_ref["processes"] = []
         for idx, model in enumerate(models):
@@ -1079,6 +1091,8 @@ def main():
             process.setProcessChannelMode(QProcess.ProcessChannelMode.SeparateChannels)
             pet_window_ref["processes"].append(process)
             process.setWorkingDirectory(BASE_DIR)
+            process.setProperty("pet_character", model["character"])
+
             def started(p=process, character=model["character"], costume=model["costume"]):
                 instance = f"native-pet-{p.processId()}"
                 p.setProperty("pet_instance", instance)
@@ -1097,7 +1111,12 @@ def main():
             return
         processes = pet_window_ref.get("processes", [])
         if process in processes:
-            processes.remove(process)
+            # Placement is a final reliable event. Consume the last snapshot
+            # while the current QProcess still establishes its authority.
+            ipc.sync()
+            settings_ingress.poll()
+            if process in processes:
+                processes.remove(process)
         instance = process.property("pet_instance")
         if instance and ipc.router:
             ipc.router.retire_pet(instance)

@@ -106,6 +106,10 @@ impl NativeRouter {
         py.detach(|| self.0.sync().map_err(runtime))
     }
 
+    fn sync_settings(&self, py: Python<'_>) -> PyResult<()> {
+        py.detach(|| self.0.sync_settings().map_err(runtime))
+    }
+
     fn drain(&self, py: Python<'_>) -> PyResult<Vec<Event>> {
         py.detach(|| self.0.drain().map_err(runtime))
     }

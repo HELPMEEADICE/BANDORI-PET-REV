@@ -202,3 +202,99 @@ fn close_unblocks_waiter_and_releases_all_owners() -> Test {
     }
     Ok(())
 }
+
+#[test]
+fn held_transactions_do_not_stall_other_lanes_or_shutdown() -> Test {
+    let (dir, router, [mut input, mut reliable, mut output, mut control]) = fixture(&[]);
+    let mut locked = crate::MappedRegion::attach(&dir.path().join("in"))?;
+    let bytes = locked.lock()?;
+    reliable.publish(&encode("p", "FOCUS_SETTINGS", "", "", true))?;
+    router.sync_settings()?;
+    assert_eq!(read(&mut control), [("p".into(), "FOCUS_SETTINGS".into())]);
+    locked.unlock(&bytes)?;
+    let mut blocked = crate::MappedRegion::attach(&dir.path().join("control"))?;
+    let bytes = blocked.lock()?;
+    for i in 0..8 {
+        reliable.publish(&encode("p", &format!("CHAT_EVENT\t{i}"), "", "", true))?;
+    }
+    router.sync_settings()?;
+    input.publish(&encode("p", "ACTION\tjump", "", "", false))?;
+    let start = Instant::now();
+    while output.cursor() == 0 {
+        if let Some(frame) = read(&mut output).first() {
+            assert_eq!(frame.1, "ACTION\tjump");
+        }
+        assert!(start.elapsed() < Duration::from_secs(2));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    blocked.unlock(&bytes)?;
+    router.sync()?;
+    let got = read(&mut control);
+    assert_eq!(got.len(), 8);
+    for (i, (_, line)) in got.iter().enumerate() {
+        assert_eq!(*line, format!("CHAT_EVENT\t{i}"));
+    }
+    assert_eq!(router.stats()?.publish_errors, 0);
+    let bytes = locked.lock()?;
+    router.sync_settings()?;
+    router.close();
+    locked.unlock(&bytes)?;
+    Ok(())
+}
+
+#[test]
+fn array_payloads_cannot_become_structs_or_reach_ui_handlers() -> Test {
+    let (_dir, r, [mut input, mut reliable, mut output, _]) =
+        fixture(&["NATIVE_EVENT", "PEER_POS"]);
+    reliable.publish(&encode("p", "REGISTER\tPET\tc", "", "", true))?;
+    reliable.publish(&encode(
+        "p",
+        "NATIVE_EVENT\t[\"c\",\"p\",null,null,null,\"ready\"]",
+        "",
+        "",
+        true,
+    ))?;
+    input.publish("[\"p\",\"\",\"ACTION\\tjump\",\"\",false]")?;
+    input.publish(&encode(
+        "p",
+        "PEER_POS\t[\"c\",\"p\",null,1,2,null]",
+        "",
+        "",
+        false,
+    ))?;
+    r.sync()?;
+    assert_eq!(r.stats()?.rejected, 3);
+    assert!(r.drain()?.is_empty());
+    assert!(read(&mut output).is_empty());
+    Ok(())
+}
+
+#[test]
+fn offline_discards_motion_queued_behind_a_stalled_consumer() -> Test {
+    let (dir, r, [mut input, mut reliable, mut out, mut control]) = fixture(&[]);
+    let mut locked = crate::MappedRegion::attach(&dir.path().join("out"))?;
+    let bytes = locked.lock()?;
+    reliable.publish(&encode("p", "REGISTER\tPET\tc", "", "", true))?;
+    r.sync_settings()?;
+    input.publish(&encode(
+        "p",
+        "PEER_POS\t{\"character\":\"c\",\"instance\":\"p\"}",
+        "",
+        "",
+        false,
+    ))?;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while r.position("p")?.is_none() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    reliable.publish(&encode("p", "UNREGISTER\t", "", "", true))?;
+    r.sync_settings()?;
+    assert_eq!(read(&mut control).len(), 1);
+    locked.unlock(&bytes)?;
+    r.sync()?;
+    assert!(out.read()?.is_empty());
+    assert!(r.position("p")?.is_none());
+    assert_eq!(r.stats()?.coalesced, 1);
+    Ok(())
+}

@@ -1,6 +1,7 @@
 """Qt subscriber and owner of the Rust session. No transport work runs here."""
 import atexit
 from collections.abc import Mapping
+import logging
 import threading
 
 from PySide6.QtCore import QObject, Qt, Signal
@@ -119,7 +120,12 @@ class MainIpc(QObject):
 
     def sync(self):
         if self.router is not None:
-            self.router.sync()
+            try:
+                # Child exit only needs the reliable ingress tail. A paused
+                # transient writer or output reader cannot delay that barrier.
+                self.router.sync_settings()
+            except RuntimeError:
+                logging.exception("Failed to synchronize IPC before child exit")
 
     def drain(self):
         return self.router.drain() if self.router is not None else []

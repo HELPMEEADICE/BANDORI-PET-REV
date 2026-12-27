@@ -5,6 +5,15 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::time::Instant;
 
+// serde also accepts positional arrays for structs. The wire contract
+// requires a JSON object, especially before dispatching payloads to Qt.
+fn envelope(raw: &str) -> Option<Envelope> {
+    if !raw.trim_start().starts_with('{') {
+        return None;
+    }
+    serde_json::from_str(raw).ok()
+}
+
 fn history(data: &str) -> bool {
     serde_json::from_str::<Value>(data).is_ok_and(|v| {
         v.as_object().is_some_and(|o| o.len() == 3)
@@ -39,7 +48,7 @@ impl Session {
         let mut seen = HashSet::new();
         let mut retained = Vec::with_capacity(batch.len());
         for raw in batch.into_iter().rev() {
-            let Ok(frame) = serde_json::from_str::<Envelope>(&raw) else {
+            let Some(frame) = envelope(&raw) else {
                 self.stats.rejected += 1;
                 continue;
             };
@@ -63,9 +72,9 @@ impl Session {
     }
 
     fn decode(&mut self, raw: &str, now: Instant) {
-        match serde_json::from_str::<Envelope>(raw) {
-            Ok(frame) => self.dispatch(frame, now),
-            Err(_) => self.stats.rejected += 1,
+        match envelope(raw) {
+            Some(frame) => self.dispatch(frame, now),
+            None => self.stats.rejected += 1,
         }
     }
 
@@ -185,6 +194,9 @@ impl Session {
     }
 
     fn pet_update(&self, sender: &str, data: &str) -> Option<PetUpdate> {
+        if !data.trim_start().starts_with('{') {
+            return None;
+        }
         let peer = self.peers.get(sender).filter(|p| p.kind == "PET")?;
         serde_json::from_str::<PetUpdate>(data)
             .ok()
@@ -230,6 +242,7 @@ impl Session {
                 return true;
             }
             if topic == "PEER_DRAG_END" {
+                self.stats.coalesced += self.outputs[0].forget(sender, Some(&id));
                 peer.ended_drag = Some(id);
             }
         }
@@ -341,7 +354,11 @@ impl Session {
         for line in resets {
             self.publish(&line, "");
         }
-        if peer.kind != "PET" || !notify {
+        if peer.kind != "PET" {
+            return;
+        }
+        self.stats.coalesced += self.outputs[0].forget(id, None);
+        if !notify {
             return;
         }
         let other = self

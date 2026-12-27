@@ -231,7 +231,12 @@ impl Storage {
         let lease = open(&sidecar(&self.path, ".lease"), true)?;
         match try_exclusive_until(&lease, deadline) {
             Ok(()) => match std::fs::remove_file(&self.path) {
-                Ok(()) => {}
+                Ok(()) => {
+                    // Last survivor of a crashed router. The exclusive owner
+                    // and lease locks prevent racing a new generation's FIFO.
+                    #[cfg(unix)]
+                    crate::wake::Wake::cleanup(&self.path);
+                }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 Err(e) => return Err(e.into()),
             },

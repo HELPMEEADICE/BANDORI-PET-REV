@@ -65,7 +65,7 @@ mod platform {
     use std::io::{self, Read, Write};
     use std::os::fd::AsRawFd;
     use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
+    use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
     use std::path::{Path, PathBuf};
 
     pub(crate) struct Wake(File, Option<PathBuf>);
@@ -77,13 +77,25 @@ mod platform {
             .write(true)
             .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
             .open(path)?;
-        if !file.metadata()?.file_type().is_fifo() {
+        let metadata = file.metadata()?;
+        // SAFETY: geteuid has no pointer arguments or preconditions.
+        if !metadata.file_type().is_fifo()
+            || metadata.mode() & 0o077 != 0
+            || metadata.uid() != unsafe { libc::geteuid() }
+        {
             return Err(io::Error::other("invalid IPC wake FIFO"));
         }
         Ok(file)
     }
 
     impl Wake {
+        pub fn cleanup(path: &Path) {
+            let fifo = sidecar(path, ".wake");
+            if std::fs::symlink_metadata(&fifo).is_ok_and(|m| m.file_type().is_fifo()) {
+                let _ = std::fs::remove_file(fifo);
+            }
+        }
+
         pub fn listen(path: &Path) -> io::Result<Self> {
             let path = sidecar(path, ".wake");
             let name = CString::new(path.as_os_str().as_bytes())?;
