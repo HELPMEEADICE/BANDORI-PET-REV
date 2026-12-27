@@ -100,6 +100,7 @@ export component IconButton inherits Rectangle {
     in property <bool> flat;
     in property <bool> enabled: true;
     in property <length> glyph-size: 16px;
+    in property <color> paper: root.flat ? transparent : root.width > 32px ? Palette.input : Palette.surface;
     callback clicked();
     width: 32px; height: self.width;
     border-radius: flat ? 6px : self.width / 2;
@@ -110,9 +111,9 @@ export component IconButton inherits Rectangle {
     animate fill { duration: 80ms; }
     RoundedFill {
         fill: root.fill; radius: root.border-radius;
-        paper: root.flat ? transparent : root.width > 32px ? Palette.input : Palette.surface;
+        paper: root.paper;
     }
-    private property <color> fg: !enabled ? (Palette.dark ? #fefefe : #5d5d5d) :
+    in property <color> fg: !enabled ? (Palette.dark ? #fefefe : #5d5d5d) :
         icon == "clip" ? (Palette.dark ? #eef2ff : #34405a) : Palette.icon;
     if root.icon != "stop": Image {
         source: ControlPaint.icon(root.icon, round(root.glyph-size / 1phx), root.fg, root.fill);

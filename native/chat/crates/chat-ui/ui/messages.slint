@@ -1,15 +1,27 @@
 import { Palette, ChatLine, Label, Avatar, RoundedFill } from "common.slint";
 import { Marker } from "landmark.slint";
 import { MessagePanel } from "panel.slint";
+import { MessageEditor } from "message-editor.slint";
 export component Bubble inherits Rectangle {
     in property <ChatLine> line;
     in property <string> thinking;
     in property <string> receiving;
+    in property <string> edit-title;
+    in property <string> cancel-label;
+    in property <string> save-label;
     in property <bool> playing;
     callback action(string,int);
     callback menu(int, int);
     callback edit(string);
     property <bool> expanded: root.line.reasoning-open;
+    // Only a change of edit mode animates. Streaming text and window resizes
+    // must still lay out immediately, even in a long conversation.
+    private property <float> edit-progress: root.line.editing ? 1 : 0;
+    animate edit-progress { duration: 210ms; easing: cubic-bezier(0.22, 0.8, 0.25, 1); }
+    pure function body-height(measured: length) -> length {
+        // Round each line before adding the two-pixel label margin.
+        return max(measured, max(1, round(measured / 17.5px)) * (1phx < 1px ? 18px : 17px) + 2px);
+    }
     height: card.height + 32px;
     Marker { name: "MessageBubble"; }
     Rectangle {
@@ -40,17 +52,20 @@ export component Bubble inherits Rectangle {
     card := Rectangle {
         Marker { name: "RoundedPanel"; }
         x: root.line.mine ? root.width - self.width - 48px : 48px; y: 26px;
-        width: min(max(80px, root.width - 108px), max(36px, ceil(measure.preferred-width/1px)*1px + 24px,
+        property <length> limit: max(80px, root.width - 108px);
+        property <length> normal-width: min(limit, max(36px, ceil(measure.preferred-width/1px)*1px + 24px,
             root.line.streaming ? ceil(status-size.preferred-width / 1px) * 1px + 28px : 0px,
-            root.line.editing ? 312px : root.line.reasoning != "" ? 110px : 0px,
+            root.line.reasoning != "" ? 110px : 0px,
             root.line.files.length > 0 ? 224px : 0px, root.line.sources.length > 0 ? 120px : 0px));
+        property <length> edit-width: min(limit, max(336px, normal-width + 46px));
+        width: normal-width + (edit-width - normal-width) * root.edit-progress;
         height: contents.preferred-height + 18px;
         panel := MessagePanel {
             playing: root.playing;
             width: parent.width; height: parent.height;
             paper: Palette.base;
             fill: root.line.mine ? (Palette.dark ? #3a1826 : #fff0f5) : (Palette.dark ? #1b1f29 : #fff);
-            edge: Palette.dark ? #39415a : #e4e7ef;
+            edge: root.line.editing ? Palette.accent.transparentize(40%) : Palette.dark ? #39415a : #e4e7ef;
             top-left: root.line.mine ? 18px : 6px; top-right: root.line.mine ? 6px : 18px;
         }
         TouchArea {
@@ -90,74 +105,22 @@ export component Bubble inherits Rectangle {
                 if file.avatar.width == 0 : Label { text: file.title; overflow: elide; x: 6px; width: parent.width - 12px; }
                 TouchArea { mouse-cursor: pointer; clicked => { root.action("preview",j); } }
             }
-            if root.line.editing: Rectangle {
-                height: 192px;
-                background: Palette.base;
-                Rectangle {
-                    x: 0px; y: 0px; width: parent.width - 34px; height: parent.height;
-                    RoundedFill { paper: Palette.base; fill: Palette.input; edge: Palette.accent; radius: 7px; }
-                    // Start with the same native layout as the message. Once
-                    // the user edits, selects or composes, Slint draws the live
-                    // caret, preedit and selection together in one coordinate space.
-                    view := Flickable {
-                        mouse-drag-pan-enabled: false;
-                        x: 7px; y: 7px; width: parent.width - 14px; height: parent.height - 14px;
-                        content-width: self.width; content-height: max(self.height, editor.preferred-height + 8px);
-                        property <bool> engaged;
-                        property <bool> resting: editor.preedit-text == "" &&
-                            (!editor.has-focus || (!self.engaged && editor.cursor-position-byte-offset == 0 && editor.anchor-position-byte-offset == 0));
-                        if view.resting: Label {
-                            x: 4px; y: 4px; width: view.width - 8px; height: view.content-height - 8px;
-                            text: editor.text; ink: Palette.dark ? #f7f7fb : #1f2328; paper: Palette.input;
-                            wrap: word-wrap; font-size: 13px; vertical-alignment: top;
-                        }
-                        if view.resting && editor.has-focus: Rectangle {
-                            x: 4px; y: 4px; width: 1phx; height: 17px;
-                            background: Palette.ink;
-                            property <bool> shown: true;
-                            opacity: self.shown ? 1 : 0;
-                            Timer { interval: 500ms; running: true; triggered => { parent.shown = !parent.shown; } }
-                        }
-                        editor := TextInput {
-                            x: 4px; y: 4px; width: view.width - 8px; height: view.content-height - 8px;
-                            wrap: word-wrap; color: view.resting ? transparent : (Palette.dark ? #f7f7fb : #1f2328);
-                            selection-background-color: Palette.accent; font-size: 13px; text: root.line.body;
-                            single-line: false; vertical-alignment: top; page-height: view.height;
-                            edited => { view.engaged = true; }
-                            cursor-position-changed(caret) => {
-                                if self.has-focus {
-                                    if caret.y + view.content-y < 0px {
-                                        view.content-y = min(0px, -caret.y);
-                                    } else if caret.y + view.content-y + 24px > view.height {
-                                        view.content-y = max(view.height - view.content-height, view.height - caret.y - 24px);
-                                    }
-                                }
-                            }
-                            key-pressed(e) => {
-                                view.engaged = true;
-                                if e.text == Key.Escape { root.action("edit-cancel",0); return accept; }
-                                if e.text == Key.Return && e.modifiers.control { root.edit(self.text); return accept; }
-                                return reject;
-                            }
-                        }
-                    }
-                    init => { editor.focus(); }
+            if root.line.editing || root.edit-progress > 0: MessageEditor {
+                active: root.line.editing; progress: root.edit-progress;
+                original: root.line.body; paper: panel.fill;
+                title: root.edit-title; cancel-label: root.cancel-label; save-label: root.save-label;
+                expanded-width: card.edit-width - 24px;
+                original-height: root.line.body == "" ? 0px : root.body-height(original-size.preferred-height);
+                original-size := Text {
+                    visible: false; font-size: 13px; text: root.line.body;
+                    width: card.normal-width - 24px; wrap: word-wrap;
                 }
-                for ok in [false,true]: Rectangle {
-                    x: parent.width - 28px; y: ok ? 34px : 0px; width: 28px; height: 28px; border-radius: 14px;
-                    property <color> tint: button.has-hover ? (Palette.dark ? #4a3038 : #ffe0e0) :
-                        ok ? Palette.accent : Palette.dark ? #35252b : #fff0f0;
-                    RoundedFill { paper: Palette.base; fill: parent.tint; }
-                    Label { text: ok ? "✓" : "×"; font-weight: 700; font-size: 17px; paper: parent.tint;
-                        ink: ok ? white : #d9534f; horizontal-alignment: center; }
-                    button := TouchArea { mouse-cursor: pointer; clicked => { if ok { root.edit(editor.text); } else { root.action("edit-cancel",0); } } }
-                }
+                cancel => { root.action("edit-cancel", 0); }
+                apply(value) => { root.edit(value); }
             }
-            if !root.line.editing && root.line.body != "": Rectangle {
+            if !root.line.editing && root.edit-progress == 0 && root.line.body != "": Rectangle {
                 Marker { name: "FluentContextLabel"; }
-                // Qt rounds each line before adding the two-pixel label margin.
-                property <length> line-height: 1phx < 1px ? 18px : 17px;
-                height: max(body.preferred-height, max(1,round(body.preferred-height / 17.5px)) * self.line-height + 2px);
+                height: root.body-height(body.preferred-height);
                 // A transparent TextInput skips selection paint on FemtoVG.
                 // Let it render both text and highlight only while selecting.
                 property <bool> selected: body.anchor-position-byte-offset != body.cursor-position-byte-offset;

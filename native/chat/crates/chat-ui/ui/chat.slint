@@ -152,6 +152,9 @@ export component ChatWindow inherits Window {
                         for line[i] in root.messages : Bubble {
                             playing: root.playing-message != "" && line.speech-key == root.playing-message;
                             line: line; thinking: root.tr("reasoning_title"); receiving: root.tr("streaming");
+                            edit-title: root.tr("message_edit_title");
+                            cancel-label: root.tr("message_edit_cancel_tooltip");
+                            save-label: root.tr("message_edit_save_tooltip");
                             action(kind,j) => { root.action(kind,i,"" + j); }
                             menu(anchor,cursor) => {
                                 root.action("message-menu", i, root.selected-text(line.body, anchor, cursor));

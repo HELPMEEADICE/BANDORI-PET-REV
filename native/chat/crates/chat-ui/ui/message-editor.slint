@@ -1,0 +1,102 @@
+import { ControlPaint, IconButton, Label, Palette } from "common.slint";
+import { Marker } from "landmark.slint";
+
+export component MessageEditor inherits Rectangle {
+    in property <string> original;
+    in property <string> title;
+    in property <string> cancel-label;
+    in property <string> save-label;
+    in property <color> paper;
+    in property <bool> active;
+    in property <float> progress;
+    in property <length> expanded-width;
+    in property <length> original-height;
+    callback cancel();
+    callback apply(string);
+
+    // Measure the field at its final width. Reveal it as the bubble grows
+    // without repeatedly rewrapping the same draft under the caret.
+    private property <length> header-space: header.height + 6px;
+    height: original-height + (header-space + view.height - original-height) * progress;
+    clip: true;
+    init => { field.focus(); }
+    changed active => {
+        // A quick reopen can reverse the animation before this instance is removed.
+        if self.active { field.text = self.original; field.focus(); }
+    }
+    Marker { name: "MessageEditor"; }
+    header := Rectangle {
+        x: 0px; y: min(0px, view.y - self.height); width: root.width; height: 30px;
+        opacity: clamp((root.progress - 0.55) / 0.45, 0, 1);
+        Image {
+            x: 1px; y: 6px; width: 14px; height: 14px;
+            source: ControlPaint.icon("edit", round(self.width / 1phx), Palette.accent, root.paper);
+        }
+        Label {
+            x: 22px; y: 0px; width: max(0px, parent.width - 56px); height: 26px;
+            text: root.title; ink: Palette.accent; paper: root.paper;
+            font-size: 12px; font-weight: 600; overflow: elide;
+        }
+        IconButton {
+            Marker { name: "MessageEditCancel"; }
+            x: parent.width - 31px; y: -1px; width: 28px; glyph-size: 12px;
+            enabled: root.active; icon: "close"; fg: Palette.muted; flat: true; border-radius: 14px;
+            accessible-role: button; accessible-label: root.cancel-label;
+            accessible-action-default => { root.cancel(); }
+            clicked => { root.cancel(); }
+        }
+        Rectangle {
+            x: 0px; y: parent.height - 1phx; width: parent.width; height: 1phx;
+            background: Palette.muted.transparentize(73%);
+        }
+    }
+    view := Flickable {
+        x: 0px; y: root.header-space * root.progress;
+        width: max(1px, root.width - 46px);
+        height: clamp(field.preferred-height + 8px, 34px, 132px);
+        mouse-drag-pan-enabled: false;
+        content-width: self.width;
+        content-height: max(self.height, field.preferred-height + 8px);
+        changed content-height => {
+            self.content-y = clamp(self.content-y, self.height - self.content-height, 0px);
+        }
+        field := TextInput {
+            x: 0px; y: (view.content-height - self.height) / 2 * root.progress;
+            width: root.expanded-width - 46px; height: self.preferred-height;
+            text: root.original; enabled: root.active; color: Palette.ink;
+            wrap: word-wrap; font-size: 13px; single-line: false;
+            selection-background-color: Palette.accent.transparentize(65%);
+            selection-foreground-color: Palette.ink;
+            vertical-alignment: top; page-height: view.height;
+            cursor-position-changed(caret) => {
+                if self.has-focus {
+                    view.content-y = clamp(
+                        clamp(view.content-y, -caret.y, view.height - caret.y - 24px),
+                        view.height - view.content-height, 0px);
+                }
+            }
+            key-pressed(e) => {
+                if self.preedit-text != "" { return reject; }
+                if e.text == Key.Escape { root.cancel(); return accept; }
+                if e.text == Key.Return && e.modifiers.control { root.apply(self.text); return accept; }
+                return reject;
+            }
+        }
+    }
+    if view.content-height > view.height: Rectangle {
+        x: view.width + 3px; width: 3px; border-radius: 1.5px;
+        height: view.height * (view.height / view.content-height);
+        y: view.y - view.content-y * (view.height / view.content-height);
+        background: Palette.muted.transparentize(48%);
+    }
+    IconButton {
+        Marker { name: "MessageEditApply"; }
+        x: root.width - self.width; y: min(root.height, view.y + view.height) - self.height;
+        width: 34px; glyph-size: 18px; primary: true;
+        enabled: root.active; paper: root.paper; icon: "check"; fg: white;
+        opacity: header.opacity;
+        accessible-role: button; accessible-label: root.save-label;
+        accessible-action-default => { root.apply(field.text); }
+        clicked => { root.apply(field.text); }
+    }
+}
