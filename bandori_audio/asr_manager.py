@@ -1,4 +1,4 @@
-"""Verified SenseVoice model download and a private pipe to chat's local ASR test mode."""
+"""Verified SenseVoice downloads and private pipes for chat's ASR device list and microphone test."""
 import hashlib
 import json
 from pathlib import Path
@@ -148,21 +148,14 @@ class ASRDownloadWorker(QThread):
             self.succeeded.emit()
 
 
-class ASRTestSession(QObject):
-    """Run chat's microphone path without a chat window or a conversation."""
-    device = Signal(str)
-    recording = Signal()
-    transcribing = Signal()
-    partial = Signal(str)
-    transcribed = Signal(str)
+class _ASRPipe(QObject):
+    """One native chat command at a time. Only publish results after a clean exit."""
     error = Signal(str)
-    cancelled = Signal()
     finished = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._process = QProcess(self)
-        self._process.readyReadStandardOutput.connect(self._read)
         self._process.errorOccurred.connect(self._process_error)
         self._process.finished.connect(self._finish)
         self._timer = QTimer(self)
@@ -173,7 +166,7 @@ class ASRTestSession(QObject):
         self._result = None
         self._failure = None
 
-    def start(self, language: str, streaming: bool, max_seconds: int):
+    def _start(self, command, timeout_ms, options=None):
         from bandori_core.native_chat import child_environment, executable
 
         if self._running:
@@ -186,15 +179,113 @@ class ASRTestSession(QObject):
             binary = executable(base)
             self._process.setWorkingDirectory(str(base))
             self._process.setProcessEnvironment(child_environment())
-            self._process.start(str(binary), [
-                "--asr-test", "--stdio", "--assets-root", str(base), "--root", str(app_data_dir()),
-            ])
-            options = {"asr_language": language, "asr_streaming": streaming, "asr_max_record_seconds": max_seconds}
-            self._process.write((json.dumps(options) + "\n").encode())
-            self._timer.start((max_seconds + 180) * 1000)
-        except (OSError, ValueError) as exc:
+            args = [command, "--stdio"]
+            if options is not None:
+                args.extend(["--assets-root", str(base), "--root", str(app_data_dir())])
+                payload = (json.dumps(options) + "\n").encode()
+            self._timer.start(timeout_ms)
+            self._process.start(str(binary), args)
+            # FailedToStart may arrive synchronously, especially on Windows.
+            if self._running:
+                if options is None:
+                    self._process.closeWriteChannel()
+                else:
+                    self._process.write(payload)
+        except (OSError, ValueError, RuntimeError, TypeError, OverflowError) as exc:
             self._failure = str(exc)
+            if self._process.state() == QProcess.ProcessState.NotRunning:
+                self._finish()
+            else:
+                self._process.kill()
+
+    def isRunning(self):
+        return self._running
+
+    def wait(self, ms):
+        if self._running:
+            self._process.waitForFinished(ms)
+        return not self._running
+
+    def _timeout(self):
+        if not self._cancelled:
+            self._failure = "SenseVKoice: timeout"
+        self._process.kill()
+
+    def _process_error(self, error):
+        if error == QProcess.ProcessError.FailedToStart:
+            self._failure = self._process.errorString()
             self._finish()
+
+    def _finish(self, code=0, status=QProcess.ExitStatus.NormalExit):
+        if not self._running:
+            return
+        self._timer.stop()
+        self._running = False
+        self._report(code, status)
+        self.finished.emit()
+
+    def _exit_error(self, code):
+        stderr = bytes(self._process.readAllStandardError()).decode("utf-8", errors="replace")
+        return stderr[-500:].strip() or f"SenseVKoice: chat exited without a result ({code})"
+
+
+class ASRDeviceQuery(_ASRPipe):
+    """Ask the native Vulkan loader for the GPU choices. No model or microphone needed."""
+    devices = Signal(list)
+
+    def start(self):
+        self._start("--asr-devices", 15_000)
+
+    def cancel(self):
+        if self._running and not self._cancelled:
+            self._cancelled = True
+            self._process.kill()
+
+    def _report(self, code, status):
+        if self._cancelled:
+            return
+        if self._failure or code or status != QProcess.ExitStatus.NormalExit:
+            self.error.emit(self._failure or self._exit_error(code))
+            return
+        try:
+            data = bytes(self._process.readAllStandardOutput()).decode("utf-8")
+            items = json.loads(data)["devices"]
+            if not isinstance(items, list):
+                raise ValueError
+            devices = []
+            seen = set()
+            for item in items:
+                key, name = item["id"], item["name"]
+                if not isinstance(key, str) or not key.startswith("vulkan:") or not key.partition(":")[2].strip():
+                    raise ValueError
+                if key in seen or not isinstance(name, str) or not name.strip():
+                    raise ValueError
+                seen.add(key)
+                devices.append((key, name))
+        except (ValueError, TypeError, KeyError, RecursionError):
+            self.error.emit("SenseVKoice: invalid device list")
+        else:
+            self.devices.emit(devices)
+
+
+class ASRTestSession(_ASRPipe):
+    """Run chat's microphone path without a chat window or a conversation."""
+    device = Signal(str)
+    recording = Signal()
+    transcribing = Signal()
+    partial = Signal(str)
+    transcribed = Signal(str)
+    cancelled = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._process.readyReadStandardOutput.connect(self._read)
+
+    def start(self, language: str, streaming: bool, max_seconds: int, device: str = "auto"):
+        self._start("--asr-test", (max_seconds + 180) * 1000, {
+            "asr_language": language, "asr_streaming": streaming,
+            "asr_max_record_seconds": max_seconds, "asr_device": device,
+        })
 
     def stop(self):
         if self._running and not self._cancelled:
@@ -206,22 +297,6 @@ class ASRTestSession(QObject):
             self._process.write(b"cancel\n")
             self._process.closeWriteChannel()
             self._timer.start(1500)
-
-    def isRunning(self):
-        return self._running
-
-    def wait(self, ms):
-        return not self._running or self._process.waitForFinished(ms)
-
-    def _timeout(self):
-        if not self._cancelled:
-            self._failure = "SenseVKoice: timeout"
-        self._process.kill()
-
-    def _process_error(self, error):
-        if error == QProcess.ProcessError.FailedToStart:
-            self._failure = self._process.errorString()
-            self._finish()
 
     def _read(self):
         process = self._process
@@ -255,19 +330,13 @@ class ASRTestSession(QObject):
                 self._failure = "SenseVKoice: invalid chat response"
                 process.kill()
 
-    def _finish(self, code=0, status=QProcess.ExitStatus.NormalExit):
-        if not self._running:
-            return
-        self._timer.stop()
+    def _report(self, code, status):
         self._read()
-        self._running = False
         if self._cancelled:
             self.cancelled.emit()
         elif self._failure:
             self.error.emit(self._failure)
         elif code or status != QProcess.ExitStatus.NormalExit or not self._result:
-            stderr = bytes(self._process.readAllStandardError()).decode("utf-8", errors="replace")
-            self.error.emit(stderr[-500:].strip() or f"SenseVKoice: chat exited without a transcript ({code})")
+            self.error.emit(self._exit_error(code))
         else:
             self.transcribed.emit(self._result)
-        self.finished.emit()

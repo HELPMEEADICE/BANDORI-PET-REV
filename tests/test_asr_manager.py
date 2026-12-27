@@ -1,5 +1,6 @@
 """Exercise model storage and the private settings pipe without a microphone or network."""
 import hashlib
+import json
 import os
 import sys
 from unittest.mock import Mock
@@ -8,6 +9,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PySide6.QtCore import QProcess
+from PySide6.QtTest import QSignalSpy
 from PySide6.QtWidgets import QApplication
 
 from bandori_audio import asr_manager as asr
@@ -105,14 +107,17 @@ def test_import_ignores_retired_endpoints_and_credentials():
     assert import_fields(old, DATA_CONFIG_KEYS[DATA_CATEGORY_ASR]) == {"asr_language": "yue", "asr_streaming": False}
 
 
-@pytest.mark.parametrize("control", ["stop", "cancel"])
-def test_private_pipes_forward_only_recognition_options_and_wait_for_exit(monkeypatch, control):
+@pytest.mark.parametrize("control,device", [
+    ("stop", "auto"), ("stop", "cpu"), ("stop", "vulkan:10de:001b:0000:01:00.0"), ("cancel", "auto"),
+])
+def test_private_pipes_forward_only_recognition_options_and_wait_for_exit(monkeypatch, control, device):
     # Exercise the actual QProcess pipe framing, including a late result during
     # cancellation. No model or desktop runtime is required by this fixture.
     script = """
 import sys, json
 assert sys.argv[1:3] == ['--asr-test','--stdio']
-assert json.loads(input()) == {'asr_language':'ja','asr_streaming':True,'asr_max_record_seconds':10}
+assert json.loads(input()) == {'asr_language':'ja','asr_streaming':True,'asr_max_record_seconds':10,
+                              'asr_device':sys.argv[-2]}
 print(json.dumps({'kind':'device','text':'CPU · FP32'}))
 print(json.dumps({'kind':'recording'}))
 print(json.dumps({'kind':'partial','text':'声'}))
@@ -123,7 +128,7 @@ print(json.dumps({'kind':'final','text':'音声'}))
 
     class TestPipe(QProcess):
         def start(self, program, args):
-            super().start(sys.executable, ["-u", "-c", script, *args, control])
+            super().start(sys.executable, ["-u", "-c", script, *args, device, control])
 
     monkeypatch.setattr(asr, "QProcess", TestPipe)
     monkeypatch.setattr(native_chat, "executable", lambda _: sys.executable)
@@ -135,7 +140,10 @@ print(json.dumps({'kind':'final','text':'音声'}))
     session.error.connect(events.append)
     session.cancelled.connect(lambda: events.append("cancelled"))
     session.finished.connect(lambda: events.append("finished"))
-    session.start("ja", True, 10)
+    if device == "auto":
+        session.start("ja", True, 10)
+    else:
+        session.start("ja", True, 10, device)
     getattr(session, control)()
     assert session.wait(10000)
     assert events == (["CPU · FP32", "声", "音声", "finished"] if control == "stop" else ["cancelled", "finished"])
@@ -151,3 +159,102 @@ def test_missing_chat_reports_one_error_and_finishes(monkeypatch):
     session.start("auto", True, 60)
     assert events == ["missing chat", "finished"]
     assert not session.isRunning()
+
+
+def device_pipe(monkeypatch, script):
+    """A stand-in for the native executable, with the real Qt process and private pipes."""
+    script = """
+import os, sys, time
+assert sys.argv[1:] == ['--asr-devices', '--stdio']
+assert 'BANDORI_PLUGIN_COMPONENT_TOKEN' not in os.environ
+assert sys.stdin.buffer.read() == b''
+""" + script
+
+    class DevicePipe(QProcess):
+        def start(self, program, args):
+            super().start(program, ["-u", "-c", script, *args])
+
+    monkeypatch.setenv("BANDORI_PLUGIN_COMPONENT_TOKEN", "private")
+    monkeypatch.setattr(asr, "QProcess", DevicePipe)
+    monkeypatch.setattr(native_chat, "executable", lambda _: sys.executable)
+    query = asr.ASRDeviceQuery()
+    events = []
+    query.devices.connect(events.append)
+    query.error.connect(events.append)
+    query.finished.connect(lambda: events.append("finished"))
+    return query, events
+
+
+@pytest.mark.parametrize("devices", [[], [
+    ("vulkan:10de:001b:", "显卡 A"), ("vulkan:10de:001b:#2", "GPU B"),
+]])
+def test_query_returns_only_the_native_device_list(monkeypatch, devices):
+    data = {"devices": [{"id": key, "name": name} for key, name in devices]}
+    payload = (json.dumps(data, ensure_ascii=False) + "\n").encode()
+    query, events = device_pipe(monkeypatch, f"sys.stdout.buffer.write({payload!r})")
+    query.start()
+    assert query.wait(5000)
+    assert not query.isRunning()
+    assert events == [devices, "finished"]
+
+
+@pytest.mark.parametrize("payload", [
+    b"\xff", b"{}", b'{"devices":{}}', b'{"devices":[null]}', b'{"devices":[]}\n{}',
+    b'{"devices":[{"id":"cpu","name":"unexpected"}]}',
+    b'{"devices":[{"id":"vulkan:0","name":"A"},{"id":"vulkan:0","name":"B"}]}',
+])
+def test_query_rejects_malformed_responses(monkeypatch, payload):
+    query, events = device_pipe(monkeypatch, f"sys.stdout.buffer.write({payload!r})")
+    query.start()
+    assert query.wait(5000)
+    assert events == ["SenseVKoice: invalid device list", "finished"]
+
+
+def test_query_checks_exit_status_before_delivering_results(monkeypatch):
+    query, events = device_pipe(monkeypatch, """print('{"devices":[]}')
+sys.exit('Vulkan loader failed')
+""")
+    query.start()
+    assert query.wait(5000)
+    assert events == ["Vulkan loader failed", "finished"]
+
+
+def test_query_failed_start_finishes_once(monkeypatch, tmp_path):
+    monkeypatch.setattr(native_chat, "executable", lambda _: tmp_path / "missing-chat")
+    query = asr.ASRDeviceQuery()
+    events = []
+    query.error.connect(events.append)
+    query.finished.connect(lambda: events.append("finished"))
+    query.start()
+    assert query.wait(5000)
+    assert len(events) == 2 and events[0] and events[1] == "finished"
+    assert not query.isRunning() and not query._timer.isActive()
+
+
+def test_query_cancel_suppresses_late_results(monkeypatch):
+    query, events = device_pipe(monkeypatch, "time.sleep(10)")
+    query.start()
+    assert query.isRunning()
+    query.cancel()
+    query.cancel()
+    assert query.wait(5000)
+    assert events == ["finished"]
+
+
+def test_unexpected_device_probe_death_reports_one_error(monkeypatch):
+    query, events = device_pipe(monkeypatch, "time.sleep(10)")
+    query.start()
+    assert query._process.waitForStarted(5000)
+    query._process.kill()
+    assert query.wait(5000)
+    assert len(events) == 2 and events[0] and events[1] == "finished"
+
+
+def test_query_timeout_stops_the_driver_probe(monkeypatch):
+    query, events = device_pipe(monkeypatch, "time.sleep(10)")
+    finished = QSignalSpy(query.finished)
+    query.start()
+    query._timer.start(10)
+    assert finished.wait(5000)
+    assert not query.isRunning()
+    assert events == ["SenseVKoice: timeout", "finished"]
