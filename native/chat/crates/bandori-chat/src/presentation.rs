@@ -286,6 +286,7 @@ impl ViewData {
         };
         ChatLine {
             mine,
+            animate_entry: false,
             author: name.into(),
             initials: initial(name),
             color,

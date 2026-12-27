@@ -36,6 +36,9 @@ const SCENES: &[(&str, &str)] = &[
 // Keep interaction probes independent of the fixed legacy comparison matrix.
 const INTERACTIONS: &[(&str, &str)] = &[
     ("messages", "ChatWindow"),
+    ("arrival-start", "ChatWindow"),
+    ("arrival-rest", "ChatWindow"),
+    ("arrival-saved", "ChatWindow"),
     ("speech-start", "ChatWindow"),
     ("speech-playing", "ChatWindow"),
     ("speech-ended", "ChatWindow"),
@@ -513,6 +516,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     button,
                 });
             }
+            // Insert a new delegate just before the first draw. Its content
+            // and layout match the row already measured by the probe.
+            if scene == "arrival-start" {
+                let model = chat.get_messages();
+                let rows = model.as_any().downcast_ref::<VecModel<ChatLine>>().unwrap();
+                let mut line = rows.row_data(1).unwrap();
+                line.animate_entry = true;
+                rows.remove(1);
+                rows.push(line);
+            }
             let pixels = win.take_snapshot().expect("renderer snapshot unavailable");
             let (w, h) = (pixels.width(), pixels.height());
             if last_size.get() != Some(slint::PhysicalSize::new(w, h)) {
@@ -562,6 +575,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return;
             };
             match kind {
+                "ChatWindow" if next.starts_with("arrival-") => {
+                    let rows = chat.get_messages();
+                    let mut line = rows.row_data(1).unwrap();
+                    line.streaming = next != "arrival-saved";
+                    rows.set_row_data(1, line);
+                }
                 "ChatWindow" if next == "speech-start" => chat.set_playing_message("2".into()),
                 "ChatWindow" if next == "speech-playing" => {}
                 "ChatWindow" if next == "speech-ended" => chat.set_playing_message("".into()),

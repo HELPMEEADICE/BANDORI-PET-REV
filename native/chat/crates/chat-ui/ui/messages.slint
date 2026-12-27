@@ -1,4 +1,4 @@
-import { Palette, ChatLine, Label, Avatar, RoundedFill } from "common.slint";
+import { Palette, ChatLine, Label, Avatar, RoundedFill, Entrance } from "common.slint";
 import { Marker } from "landmark.slint";
 import { MessagePanel } from "panel.slint";
 import { MessageEditor } from "message-editor.slint";
@@ -14,8 +14,10 @@ export component Bubble inherits Rectangle {
     callback menu(int, int);
     callback edit(string);
     property <bool> expanded: root.line.reasoning-open;
-    // Only a change of edit mode animates. Streaming text and window resizes
-    // must still lay out immediately, even in a long conversation.
+    // Only editing changes layout. Snap the background to device pixels so
+    // motion reuses its raster, leaving the text, selection and hit area fixed.
+    arrival := Entrance { play: root.line.animate-entry; span: 220ms; }
+    private property <length> rise: round(arrival.remaining * 4px / 1phx) * 1phx;
     private property <float> edit-progress: root.line.editing ? 1 : 0;
     animate edit-progress { duration: 210ms; easing: cubic-bezier(0.22, 0.8, 0.25, 1); }
     pure function body-height(measured: length) -> length {
@@ -28,7 +30,8 @@ export component Bubble inherits Rectangle {
         x: root.line.mine ? root.width - 40px : 12px; y: 6px; width: 28px; height: 28px;
         Marker { name: "PokeAvatarLabel"; }
         Avatar {
-            x: 1px; y: 1px; width: 26px;
+            x: 1px; y: 1px + root.rise; width: 26px;
+            opacity: arrival.fade;
             picture: root.line.avatar; initials: root.line.initials;
             fill: root.line.avatar.width > 0 ? transparent : root.line.color;
             paper: Palette.base;
@@ -62,6 +65,8 @@ export component Bubble inherits Rectangle {
         height: contents.preferred-height + 18px;
         panel := MessagePanel {
             playing: root.playing;
+            y: root.rise;
+            opacity: self.height > 240px ? 1 : 0.72 + 0.28 * arrival.fade;
             width: parent.width; height: parent.height;
             paper: Palette.base;
             fill: root.line.mine ? (Palette.dark ? #3a1826 : #fff0f5) : (Palette.dark ? #1b1f29 : #fff);
@@ -88,7 +93,10 @@ export component Bubble inherits Rectangle {
                     x: 19px; y: 7px; width: parent.width - 28px; height: 18px;
                     Marker { name: "ReasoningHeader"; }
                     Path { x: 1px; y: 1px; width: 16px; height: 16px; fill: Palette.dark ? #aeb8d7 : #5667a7;
-                        commands: root.expanded ? "M0 4 L16 4 L8 12 Z" : "M4 0 L12 8 L4 16 Z"; viewbox-width: 16; viewbox-height: 16; }
+                        commands: "M4 0 L12 8 L4 16 Z"; viewbox-width: 16; viewbox-height: 16;
+                        transform-rotation: root.expanded ? 90deg : 0deg;
+                        animate transform-rotation { duration: 175ms; easing: ease-out-back; }
+                    }
                     Label { x: 22px; y: 0px; height: parent.height; width: parent.width - 22px; text: root.thinking; paper: Palette.dark ? #22283a : #f1f5ff; ink: Palette.dark ? #aeb8d7 : #5667a7; font-weight: 700; font-size: 11px; }
                     TouchArea { mouse-cursor: pointer; clicked => { root.expanded = !root.expanded; } }
                 }
@@ -163,13 +171,17 @@ export component Bubble inherits Rectangle {
                 for source[j] in root.line.sources: Rectangle {
                     Marker { name: "SearchSourceBadge"; }
                     x: j * 24px; y: 4px; width: 20px; height: 20px; border-radius: 10px;
+                    property <length> lift: hover.pressed ? 1px : hover.has-hover ? -2px : 0px;
+                    animate lift { duration: 140ms; easing: ease-out-back; }
                     RoundedFill {
+                        y: round(parent.lift / 1phx) * 1phx;
                         paper: panel.fill;
                         fill: rgba(255,105,165,hover.has-hover ? (Palette.dark ? 28% : 20%) : (Palette.dark ? 14% : 10%));
                         edge: hover.has-hover ? (Palette.dark ? #ff8fbd : #d94e8b)
                             : Palette.dark ? rgba(255,135,185,48%) : rgba(220,78,140,36%);
                     }
                     Label { text: j + 1; ink: Palette.dark ? #ff8fbd : #bf3f79;
+                        y: round(parent.lift / 1phx) * 1phx;
                         paper: hover.has-hover ? transparent : Palette.dark ? #3a293a : #fff0f6;
                         font-size: 15px; font-weight: 700; horizontal-alignment: center; }
                     hover := TouchArea { mouse-cursor: pointer; clicked => { root.action("source",j); } }

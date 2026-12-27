@@ -157,7 +157,7 @@ impl Desktop {
                     content: answer.to_owned(),
                     ..Default::default()
                 };
-                self.rows.push(self.view.line(&message, false));
+                self.rows.push(self.live_line(&message, false));
                 self.messages.push(message);
                 self.ui.invoke_scroll_bottom();
             }
@@ -203,6 +203,25 @@ impl Desktop {
             self.update_files();
         }
     }
+    // Only new, visible rows opt in. History loads use ViewData::line directly.
+    pub(super) fn live_line(&self, message: &Message, streaming: bool) -> ChatLine {
+        let mut line = self.view.line(message, streaming);
+        line.animate_entry = self.visible && self.ui.get_following() && !self.ui.get_resizing();
+        line
+    }
+
+    // Started, the first batch of text and even the final save can land in
+    // one poll. Keep the same delegate (and entrance) for the whole reply.
+    fn display_reply(&self, message: &Message, streaming: bool) {
+        let line = self.live_line(message, streaming);
+        let index = self.messages.len();
+        if self.partial.is_some() && self.rows.row_count() > index {
+            self.rows.set_row_data(index, line);
+        } else {
+            self.rows.push(line);
+        }
+    }
+
     fn clear_partial(&mut self) {
         if self.partial.take().is_some() && self.rows.row_count() > self.messages.len() {
             self.rows.remove(self.messages.len());
@@ -236,7 +255,7 @@ impl Desktop {
                         content: text,
                         ..Default::default()
                     };
-                    self.rows.push(self.view.line(&m, false));
+                    self.rows.push(self.live_line(&m, false));
                     self.messages.push(m);
                 }
             }
@@ -249,28 +268,29 @@ impl Desktop {
                         "character":self.active.members[0],"group":self.active.is_group()}),
                     );
                 }
+                let mut line = self.live_line(&m, false);
                 if let Some(idx) = self
                     .messages
                     .iter()
                     .position(|r| r.id == m.id && r.role == "user")
                 {
+                    line.animate_entry = false;
                     self.messages.truncate(idx);
                     while self.rows.row_count() > idx {
                         self.rows.remove(idx);
                     }
                 }
-                self.rows.push(self.view.line(&m, false));
+                self.rows.push(line);
                 self.messages.push(m);
                 self.publish_history();
             }
             ReplyEvent::Started { character } => {
-                self.clear_partial();
                 let m = Message {
                     role: "assistant".into(),
                     character,
                     ..Default::default()
                 };
-                self.rows.push(self.view.line(&m, true));
+                self.display_reply(&m, true);
                 self.partial = Some(m);
             }
             ReplyEvent::Delta { text, reasoning } => {
@@ -303,7 +323,6 @@ impl Desktop {
                 if self.remote {
                     self.companion_reply(&m);
                 }
-                self.clear_partial();
                 if !self.remote {
                     for action in m.tool_trace["actions"]
                         .as_array()
@@ -334,7 +353,8 @@ impl Desktop {
                     ));
                     self.next_speech();
                 }
-                self.rows.push(self.view.line(&m, false));
+                self.display_reply(&m, false);
+                self.partial = None;
                 self.messages.push(m);
                 self.publish_history();
             }
@@ -374,8 +394,7 @@ impl Desktop {
         }
         if dirty {
             if let Some(m) = &self.partial {
-                self.rows
-                    .set_row_data(self.messages.len(), self.view.line(m, true))
+                self.display_reply(m, true);
             }
         }
         while let Some((_, rx)) = &self.voice {

@@ -219,10 +219,14 @@ fn exercise(mut app: Desktop, first: Conversation, dir: &Path) -> Result {
     };
     assert_eq!(app.active.id, first.id);
     assert_eq!(ui.get_messages().row_count(), 30);
+    assert!(ui.get_messages().iter().all(|line| !line.animate_entry));
+    assert!(app.live_line(&app.messages[0], true).animate_entry);
     ui.set_following(false);
+    assert!(!app.live_line(&app.messages[0], true).animate_entry);
     ui.set_scroll_position(0.);
     app.poll()?;
     assert_eq!(ui.get_messages().row_count(), 35);
+    assert!(ui.get_messages().iter().all(|line| !line.animate_entry));
     exercise_speech_border(&mut app);
     // A right click on selectable message text must reach the message menu.
     app.poll()?;

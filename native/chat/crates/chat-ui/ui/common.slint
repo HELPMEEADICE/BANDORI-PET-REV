@@ -19,10 +19,31 @@ export struct ListEntry {
 }
 export struct ChatLine {
     mine: bool, author: string, initials: string, time: string, body: string,
+    animate-entry: bool,
     reasoning: string, avatar: image, color: color, streaming: bool, editing: bool, reasoning-open: bool,
     speech-key: string,
     files: [ListEntry], sources: [string],
 }
+
+// One shot per instance. Read play only on creation: re-binding a model row
+// (e.g. streaming more text) must neither restart nor cut short its entrance.
+export component Entrance inherits Rectangle {
+    in property <bool> play: true;
+    in property <duration> span: 180ms;
+    private property <bool> started;
+    private property <float> progress;
+    out property <float> remaining: started ? 1 - progress : 0;
+    out property <float> fade: 1 - clamp(remaining, 0, 1);
+    width: 0px; height: 0px;
+    init => {
+        if root.play && !Palette.resizing {
+            root.started = true;
+            root.progress = 1;
+        }
+    }
+    animate progress { duration: root.span; easing: cubic-bezier(0.28, 1.7, 0.52, 1); }
+}
+
 export struct TextSpec {
     value: string, paper: color, ink: color, size: float, scale: float, weight: int,
     w: int, h: int, dx: float, dy: float, align: int, top: bool, elide: bool, multiline: bool,

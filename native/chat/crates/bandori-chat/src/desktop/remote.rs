@@ -186,7 +186,7 @@ impl Desktop {
                         content: text.to_owned(),
                         ..Default::default()
                     };
-                    self.rows.push(self.view.line(&m, false));
+                    self.rows.push(self.live_line(&m, false));
                     self.messages.push(m);
                     Ok(json!({"ok":true}))
                 }
