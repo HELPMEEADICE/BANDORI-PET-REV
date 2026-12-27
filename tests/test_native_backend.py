@@ -90,10 +90,10 @@ def test_headless_pet_registering_after_shutdown_exits_cooperatively(tmp_path, m
             assert router.stats()["shutdown_replies"] == 1
             assert router.drain() == [(peer_id, "REGISTER\tPET\ttest"), (peer_id, "UNREGISTER\tPET\ttest")]
             assert not router.has_pet()
-            assert any(
+            assert sum(
                 frame.sender_id == peer_id and frame.line == "UNREGISTER\tPET\ttest"
                 for frame in map(decode_ipc_envelope, inbound.read_available())
-            ), (out, err)
+            ) == 1, (out, err)
         finally:
             if process.poll() is None:
                 process.kill()
