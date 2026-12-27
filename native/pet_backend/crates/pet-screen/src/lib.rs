@@ -1,6 +1,8 @@
 //! Desktop snapshots for the native chat and Python screen consumers.
 //! The caller owns authorization, cancellation and the lifetime of each session.
 mod capture;
+mod encoding;
+pub use encoding::{Encoded, Prepared};
 mod geometry;
 mod platform;
 pub use capture::{Backend, Frame, Scope};
