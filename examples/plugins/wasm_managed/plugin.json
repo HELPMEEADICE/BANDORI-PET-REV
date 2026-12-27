@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "id": "com.bandoripet.example.wasm",
+  "name": "WASM Managed Example",
+  "version": "1.0.0",
+  "api": ">=1.0,<2.0",
+  "app": ">=3.3.0,<4.0",
+  "language": "wasm",
+  "execution": "managed",
+  "entrypoints": {"worker": "main.wasm"},
+  "permissions": {
+    "events": {"intercept": ["chat.message.before"]},
+    "commands": {"register": true}
+  },
+  "description": "Adds a chat suffix and a /wasmhello command with a persistent counter."
+}
