@@ -32,7 +32,7 @@ pub fn call(method: &str, params: Value) -> Result<Value, String> {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn bandori_alloc(len: usize) -> *mut u8 {
-    Box::into_raw(vec![0; len].into_boxed_slice()).cast()
+    Box::into_raw(vec![0u8; len].into_boxed_slice()).cast()
 }
 
 /// # Safety
