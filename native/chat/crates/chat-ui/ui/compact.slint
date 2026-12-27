@@ -1,5 +1,5 @@
 import { Marker } from "landmark.slint";
-import { Label, TextPaint } from "common.slint";
+import { Label, TextPaint, FocusRing } from "common.slint";
 
 // Manual input, passive screen reply and ephemeral reply are distinct presentations.
 export component CompactWindow inherits Window {
@@ -16,6 +16,15 @@ export component CompactWindow inherits Window {
     in property <float> alpha: 0.44;
     in property <length> text-size: 12px;
     in property <float> fade: 1;
+    // Activity (including every streaming update) can cancel an auto-hide.
+    // Only the host's hidden -> shown edge starts a fresh entrance.
+    private property <bool> hidden;
+    private property <float> reveal: 1;
+    animate reveal { duration: hidden ? 0ms : 150ms; easing: ease-out; }
+    public function set-presented(shown: bool) {
+        root.hidden = !shown;
+        root.reveal = shown ? 1 : 0;
+    }
     out property <bool> typing: input.has-focus;
     out property <length> target-height: output-height + (root.speech ? 54px : 20px) + (root.passive ? 0px : 7px + input-height);
     private property <length> font-size: speech ? max(16px, text-size) : text-size;
@@ -49,8 +58,9 @@ export component CompactWindow inherits Window {
     preferred-height: 107px; min-height: 80px;
     measure := Text { visible: false; text: root.answer; font-size: root.font-size; width: root.width - 50px; wrap: word-wrap; }
     Rectangle {
-        opacity: root.fade;
-        animate opacity { duration: 150ms; }
+        property <float> visibility-level: root.fade;
+        animate visibility-level { duration: 150ms; easing: ease-in-out; }
+        opacity: root.reveal * self.visibility-level;
         Image {
             x: 0px; y: 0px; preferred-width: 0px; preferred-height: 0px;
             width: parent.width; height: parent.height;
@@ -90,6 +100,13 @@ export component CompactWindow inherits Window {
             visible: !root.passive;
             Marker { name: "compactComposer"; active: !root.passive; }
             x: output.x; y: output.y + output.height + 7px; width: output.width; height: root.input-height;
+            // Keep the native surface and tail anchored. These small outlines
+            // do not change any of the inputs to paint-surface or composite.
+            FocusRing {
+                engaged: !root.passive && root.typing;
+                radius: root.speech ? 16px : 11px;
+                ink: root.speech ? root.accent : root.ink;
+            }
             Rectangle {
                 x: 10px; y: 5px; width: send.x - self.x - 6px; height: max(26px, parent.height - 8px);
                 Marker { name: "compactInput"; active: !root.passive; }
@@ -114,6 +131,16 @@ export component CompactWindow inherits Window {
             send := Rectangle {
                 Marker { name: "compactSendButton"; active: !root.passive; }
                 x: parent.width - self.width - 5px; y: 5px; width: max(28px, parent.height - 8px); height: self.width;
+                FocusRing { engaged: root.busy; radius: send.width / 2; ink: root.speech ? root.accent : root.ink; }
+                Rectangle {
+                    border-radius: self.width / 2;
+                    border-width: 1.5px;
+                    border-color: root.speech ? root.accent : root.ink;
+                    opacity: hit.pressed ? 0.75 : hit.has-hover ? 0.45 : 0;
+                    transform-scale: hit.pressed ? 0.89 : hit.has-hover ? 1.09 : 1;
+                    animate opacity { duration: 105ms; easing: ease-out; }
+                    animate transform-scale { duration: 160ms; easing: ease-out-back; }
+                }
                 hit := TouchArea { mouse-cursor: pointer; clicked => { root.action(root.busy ? "stop" : "send",root.draft); } }
             }
         }

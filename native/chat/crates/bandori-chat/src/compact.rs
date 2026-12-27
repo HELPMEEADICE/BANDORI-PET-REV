@@ -375,6 +375,7 @@ impl Bubble {
         }
         let ui = CompactWindow::new().map_err(|e| e.to_string())?;
         chat_ui::install_compact(&ui);
+        ui.invoke_set_presented(false);
         let send = {
             let tx = tx.clone();
             let key = character.clone();
@@ -518,6 +519,7 @@ impl Bubble {
         }
         if !self.visible() {
             self.ui.show().map_err(|e| e.to_string())?;
+            self.ui.invoke_set_presented(true);
             self.placement.dirty = true;
         }
         self.placement.apply(&self.ui);
@@ -526,6 +528,7 @@ impl Bubble {
 
     fn hide(&mut self) {
         let _ = self.ui.hide();
+        self.ui.invoke_set_presented(false);
         self.hide_at = None;
         self.pointer = false;
         self.visibility.panel_hover(false);
@@ -1378,6 +1381,16 @@ pub(crate) fn exercise_compact(parent: &ViewData, host: &mut Host) -> Result {
     assert!(!bubble.draft());
     bubble.reveal(&view)?;
     assert_eq!(bubble.ui.get_draft(), "未发送的草稿");
+    // Returning while auto-hide is fading must not start a second entrance
+    // or let the previous deadline dismiss the editor under the pointer.
+    bubble.ui.set_fade(0.);
+    bubble.hide_at = Some(Instant::now() + FADE_OUT);
+    bubble.action(&view, host, Action::Pointer(true))?;
+    assert!(bubble.hide_at.is_none());
+    assert_eq!(bubble.ui.get_fade(), 1.);
+    assert!(bubble.visible());
+    assert_eq!(bubble.ui.get_draft(), "未发送的草稿");
+    bubble.action(&view, host, Action::Pointer(false))?;
     bubble.ui.set_draft("@记忆".into());
     invoke(&mut bubble, host, &view, "send")?;
     let deadline = Instant::now() + Duration::from_secs(2);

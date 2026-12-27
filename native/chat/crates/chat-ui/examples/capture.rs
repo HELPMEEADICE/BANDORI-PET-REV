@@ -58,6 +58,11 @@ const INTERACTIONS: &[(&str, &str)] = &[
     ("sidebar-menu", "GroupChatContextMenu"),
     ("source-long", "SearchSourcePopup"),
     ("source-overflow", "SearchSourcePopup"),
+    ("mini-enter", "CompactAIWindow"),
+    ("mini-rest", "CompactAIWindow"),
+    ("mini-busy", "CompactAIWindow"),
+    ("mini-hiding", "CompactAIWindow"),
+    ("mini-restored", "CompactAIWindow"),
 ];
 
 fn entries(items: Vec<ListEntry>) -> ModelRc<ListEntry> {
@@ -456,6 +461,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         rows.set_row_data(0, row);
                     });
                 }
+                if matches!(scene, "mini-enter" | "mini-busy" | "mini-hiding") {
+                    let mini = mini.as_weak();
+                    Timer::single_shot(Duration::from_millis(105), move || {
+                        let mini = mini.unwrap();
+                        match scene {
+                            "mini-enter" => mini.invoke_set_presented(true),
+                            "mini-busy" => mini.set_busy(true),
+                            _ => mini.set_fade(0.),
+                        }
+                    });
+                }
                 if matches!(scene, "sidebar-down" | "sidebar-up") {
                     // Measure a frame inside the 180ms slide rather than a
                     // screenshot taken only after the indicator has arrived.
@@ -588,19 +604,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "ChatWindow" if matches!(next, "edit-open" | "edit-cancelled") => {}
                 "ChatWindow" => conversation(&chat, next),
                 "CompactAIWindow" => {
+                    if next == "mini-enter" {
+                        mini.invoke_set_presented(false);
+                    }
+                    if next == "mini-hiding" {
+                        mini.set_busy(false);
+                    }
+                    if next == "mini-restored" {
+                        mini.set_fade(1.);
+                    }
                     if control != kind {
                         mini.show().unwrap();
                         surface.hide().unwrap();
                     }
-                    mini.set_speech(next != "compact");
+                    mini.set_speech(matches!(next, "passive" | "ephemeral"));
                     mini.set_passive(next == "passive");
                     resize(
                         mini.window(),
                         320.,
                         match next {
-                            "compact" => 107.,
                             "passive" => 94.,
-                            _ => 141.,
+                            "ephemeral" => 141.,
+                            _ => 107.,
                         },
                     );
                 }

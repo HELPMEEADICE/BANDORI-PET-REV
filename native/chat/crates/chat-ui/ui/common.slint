@@ -51,8 +51,9 @@ export component FocusRing inherits Rectangle {
     in property <length> radius;
     in property <color> ink: Palette.accent;
     private property <float> phase: engaged ? 1 : 0;
-    animate phase { duration: 200ms; easing: ease-out; }
-    private property <length> spread: 1px + 3px * phase;
+    animate phase { duration: 210ms; easing: ease-in-out; }
+    private property <length> spread: engaged ? 4px : 1px;
+    animate spread { duration: 155ms; easing: ease-out-back; }
     if phase > 0 && phase < 1 && !Palette.resizing: Rectangle {
         x: -root.spread; y: -root.spread;
         width: parent.width + 2 * root.spread; height: parent.height + 2 * root.spread;
