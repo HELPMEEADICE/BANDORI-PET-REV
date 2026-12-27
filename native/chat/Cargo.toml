@@ -26,6 +26,7 @@ pet-db = { path = "../pet_backend/crates/pet-db" }
 pet-memory = { path = "../pet_backend/crates/pet-memory" }
 pet-scheduler = { path = "../pet_backend/crates/pet-scheduler" }
 pet-audio = { path = "../pet_backend/crates/pet-audio" }
+pet-screen = { path = "../pet_backend/crates/pet-screen" }
 fs2 = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }

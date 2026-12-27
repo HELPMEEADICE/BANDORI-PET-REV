@@ -4,65 +4,8 @@ use super::*;
 use x11rb::{
     connection::Connection,
     protocol::{xproto::*, xtest::ConnectionExt as _},
-    rust_connection::RustConnection,
 };
 
-fn connect() -> Result<(RustConnection, usize)> {
-    if std::env::var_os("WAYLAND_DISPLAY").is_some()
-        || std::env::var("XDG_SESSION_TYPE").is_ok_and(|s| s == "wayland")
-    {
-        return Err("当前 Wayland 会话不支持直接桌面操作".into());
-    }
-    let display = std::env::var("DISPLAY").map_err(|_| "未找到 X11 显示服务")?;
-    if !display.starts_with(':') && !display.starts_with("unix:") {
-        return Err("仅支持本地 X11 显示服务".into());
-    }
-    x11rb::connect(Some(&display)).map_err(|_| "无法连接 X11 显示服务".into())
-}
-pub(super) fn bounds() -> Result<Bounds> {
-    let (c, i) = connect()?;
-    let screen = &c.setup().roots[i];
-    Bounds {
-        left: 0,
-        top: 0,
-        width: screen.width_in_pixels.into(),
-        height: screen.height_in_pixels.into(),
-    }
-    .checked()
-}
-pub(super) fn capture(b: Bounds) -> Result<RgbImage> {
-    let (c, i) = connect()?;
-    let setup = c.setup();
-    let screen = &setup.roots[i];
-    let format = setup
-        .pixmap_formats
-        .iter()
-        .find(|f| f.depth == screen.root_depth)
-        .ok_or("无法读取 X11 图像格式")?;
-    if format.bits_per_pixel != 32 || setup.image_byte_order != ImageOrder::LSB_FIRST {
-        return Err("当前 X11 像素格式不支持截图".into());
-    }
-    let img = c
-        .get_image(
-            ImageFormat::Z_PIXMAP,
-            screen.root,
-            0,
-            0,
-            b.width as u16,
-            b.height as u16,
-            u32::MAX,
-        )
-        .map_err(|_| "无法请求 X11 截图")?
-        .reply()
-        .map_err(|_| "X11 拒绝读取桌面图像")?;
-    if img.data.len() != 4 * (b.width * b.height) as usize {
-        return Err("X11 截图数据不完整".into());
-    }
-    Ok(RgbImage::from_fn(b.width, b.height, |x, y| {
-        let offset = (b.width * y + x) as usize * 4;
-        image::Rgb([img.data[offset + 2], img.data[offset + 1], img.data[offset]])
-    }))
-}
 fn symbol(name: &str) -> Result<u32> {
     Ok(match name {
         "ctrl" | "control" => 0xffe3,
@@ -95,7 +38,7 @@ fn symbol(name: &str) -> Result<u32> {
     })
 }
 pub(super) fn apply(action: Action<'_>) -> Result<()> {
-    let (c, i) = connect()?;
+    let (c, i) = pet_screen::local_x11().map_err(screen_error)?;
     let setup = c.setup();
     let root = setup.roots[i].root;
     let pos = c
@@ -103,7 +46,10 @@ pub(super) fn apply(action: Action<'_>) -> Result<()> {
         .map_err(|_| "无法查询 X11 光标")?
         .reply()
         .map_err(|_| "无法查询 X11 光标")?;
-    if bounds()?.corner(pos.root_x.into(), pos.root_y.into()) {
+    if current_layout()?
+        .bounds
+        .corner(pos.root_x.into(), pos.root_y.into())
+    {
         return Err("已触发桌面操作紧急停止".into());
     }
     let input = |kind, detail, x, y| -> Result<()> {

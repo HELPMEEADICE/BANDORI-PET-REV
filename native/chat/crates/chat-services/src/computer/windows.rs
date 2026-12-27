@@ -1,96 +1,8 @@
 use super::*;
 use windows::Win32::{
     Foundation::POINT,
-    Graphics::Gdi::*,
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
-
-pub(super) fn bounds() -> Result<Bounds> {
-    // SAFETY: these read-only system metrics take no pointers.
-    unsafe {
-        Bounds {
-            left: GetSystemMetrics(SM_XVIRTUALSCREEN),
-            top: GetSystemMetrics(SM_YVIRTUALSCREEN),
-            width: GetSystemMetrics(SM_CXVIRTUALSCREEN) as u32,
-            height: GetSystemMetrics(SM_CYVIRTUALSCREEN) as u32,
-        }
-    }
-    .checked()
-}
-
-pub(super) fn capture(b: Bounds) -> Result<RgbImage> {
-    let (w, h) = (b.width as i32, b.height as i32);
-    let mut pixels = vec![0u8; w as usize * h as usize * 4];
-    // SAFETY: the bitmap is detached before reading or deleting it. GetDIBits
-    // writes h rows of exactly 4*w bytes into the owned top-down DIB buffer.
-    unsafe {
-        let screen = GetDC(None);
-        if screen.0.is_null() {
-            return Err("无法读取桌面".into());
-        }
-        let dc = CreateCompatibleDC(Some(screen));
-        let bitmap = CreateCompatibleBitmap(screen, w, h);
-        let result = (|| -> Result<()> {
-            if dc.0.is_null() || bitmap.is_invalid() {
-                return Err("无法分配桌面图像".into());
-            }
-            let old = SelectObject(dc, bitmap.into());
-            if old.is_invalid() {
-                return Err("无法选择桌面图像".into());
-            }
-            let copied = BitBlt(
-                dc,
-                0,
-                0,
-                w,
-                h,
-                Some(screen),
-                b.left,
-                b.top,
-                SRCCOPY | CAPTUREBLT,
-            );
-            SelectObject(dc, old);
-            copied.map_err(|_| "无法复制桌面图像")?;
-            let mut info = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER {
-                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: w,
-                    biHeight: -h,
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    biCompression: BI_RGB.0,
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
-            if GetDIBits(
-                dc,
-                bitmap,
-                0,
-                b.height,
-                Some(pixels.as_mut_ptr().cast()),
-                &mut info,
-                DIB_RGB_COLORS,
-            ) != h
-            {
-                return Err("无法复制完整桌面图像".into());
-            }
-            Ok(())
-        })();
-        if !bitmap.is_invalid() {
-            let _ = DeleteObject(bitmap.into());
-        }
-        if !dc.0.is_null() {
-            let _ = DeleteDC(dc);
-        }
-        ReleaseDC(None, screen);
-        result?;
-    }
-    Ok(RgbImage::from_fn(b.width, b.height, |x, y| {
-        let offset = (y * b.width + x) as usize * 4;
-        image::Rgb([pixels[offset + 2], pixels[offset + 1], pixels[offset]])
-    }))
-}
 
 fn keycode(name: &str) -> Result<VIRTUAL_KEY> {
     Ok(match name {
@@ -154,12 +66,18 @@ fn mouse(flags: MOUSE_EVENT_FLAGS, delta: i32) -> INPUT {
 }
 
 pub(super) fn apply(action: Action<'_>) -> Result<()> {
+    pet_screen::with_physical_pixels(|| apply_physical(action)).map_err(screen_error)?
+}
+
+fn apply_physical(action: Action<'_>) -> Result<()> {
     let mut position = POINT::default();
     // SAFETY: position lives for the duration of the call. Only the Escape
     // stop condition is checked, never the content of user keyboard input.
     unsafe {
         GetCursorPos(&mut position).map_err(|_| "无法确认当前光标位置")?;
-        if GetAsyncKeyState(VK_ESCAPE.0 as i32) < 0 || bounds()?.corner(position.x, position.y) {
+        if GetAsyncKeyState(VK_ESCAPE.0 as i32) < 0
+            || current_layout()?.bounds.corner(position.x, position.y)
+        {
             return Err("已触发桌面操作紧急停止".into());
         }
     }

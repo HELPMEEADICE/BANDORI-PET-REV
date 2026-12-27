@@ -2,7 +2,6 @@
 //! pixel scaling. The OS must already grant capture and Accessibility.
 use super::*;
 use core_graphics::{
-    display::CGDisplay,
     event::*,
     event_source::{CGEventSource, CGEventSourceStateID},
     geometry::CGPoint,
@@ -10,42 +9,7 @@ use core_graphics::{
 
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
-    fn CGPreflightScreenCaptureAccess() -> bool;
     fn CGPreflightPostEventAccess() -> bool;
-}
-pub(super) fn bounds() -> Result<Bounds> {
-    let rect = CGDisplay::main().bounds();
-    Bounds {
-        left: rect.origin.x as i32,
-        top: rect.origin.y as i32,
-        width: rect.size.width as u32,
-        height: rect.size.height as u32,
-    }
-    .checked()
-}
-pub(super) fn capture(_: Bounds) -> Result<RgbImage> {
-    // SAFETY: this preflight function takes no parameters and does not prompt.
-    if !unsafe { CGPreflightScreenCaptureAccess() } {
-        return Err("请先在系统设置授予屏幕录制权限".into());
-    }
-    let img = CGDisplay::main().image().ok_or("无法读取显示器图像")?;
-    let (width, height, stride) = (img.width(), img.height(), img.bytes_per_row());
-    if img.bits_per_pixel() != 32
-        || img.bits_per_component() != 8
-        || width.saturating_mul(height) > 64_000_000
-        || stride < width * 4
-    {
-        return Err("当前显示器像素格式不可用".into());
-    }
-    let data = img.data();
-    let pixels = data.bytes();
-    if pixels.len() < height.saturating_mul(stride) {
-        return Err("截屏数据不完整".into());
-    }
-    Ok(RgbImage::from_fn(width as u32, height as u32, |x, y| {
-        let offset = y as usize * stride + x as usize * 4;
-        image::Rgb([pixels[offset + 2], pixels[offset + 1], pixels[offset]])
-    }))
 }
 
 fn keycode(name: &str) -> Result<u16> {
@@ -85,7 +49,7 @@ pub(super) fn apply(action: Action<'_>) -> Result<()> {
     let pos = CGEvent::new(source.clone())
         .map_err(|_| "无法读取光标位置")?
         .location();
-    if bounds()?.corner(pos.x as i32, pos.y as i32) {
+    if current_layout()?.bounds.corner(pos.x as i32, pos.y as i32) {
         return Err("已触发桌面操作紧急停止".into());
     }
     let post = |event: CGEvent| event.post(CGEventTapLocation::HID);

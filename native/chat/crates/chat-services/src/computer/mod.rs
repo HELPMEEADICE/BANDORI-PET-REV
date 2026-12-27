@@ -1,11 +1,17 @@
 //! Local, direct-editor computer tools. The backend is never instantiated
 //! for IPC, plugin submissions, unattended rounds, retries or compact chat.
 use crate::{config::string, model::Endpoint, CancelToken, ChatService, Result};
-use base64::{engine::general_purpose::STANDARD, Engine};
-use image::{imageops::FilterType, RgbImage};
+use pet_screen::{Backend, Error as ScreenError, Frame, Layout, Snapshot};
 use reqwest::Client;
 use serde_json::{json, Value};
-use std::{io::Cursor, time::Duration};
+use std::time::Duration;
+use tokio::sync::Mutex;
+
+static CAPTURE_LOCK: Mutex<()> = Mutex::const_new(());
+#[cfg(not(test))]
+const BACKEND: pet_screen::Scope = pet_screen::Scope::Chat;
+#[cfg(test)]
+use platform::BACKEND;
 
 #[cfg(all(windows, not(test)))]
 #[path = "windows.rs"]
@@ -19,41 +25,26 @@ mod platform;
 #[cfg(all(not(any(windows, target_os = "macos", target_os = "linux")), not(test)))]
 mod platform {
     use super::*;
-    pub fn bounds() -> Result<Bounds> {
-        Err("该平台不支持桌面操作".into())
-    }
-    pub fn capture(_: Bounds) -> Result<RgbImage> {
-        Err("该平台不支持截屏".into())
-    }
     pub fn apply(_: Action<'_>) -> Result<()> {
         Err("该平台不支持桌面操作".into())
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Bounds {
-    left: i32,
-    top: i32,
-    width: u32,
-    height: u32,
+fn screen_error(err: ScreenError) -> String {
+    match err {
+        ScreenError::CaptureUnavailable => "无法读取桌面图像",
+        ScreenError::PermissionDenied => "系统拒绝截图，请检查屏幕录制权限",
+        ScreenError::InvalidDimensions => "屏幕尺寸无效或过大",
+        ScreenError::InvalidCoordinates => "坐标超出屏幕范围",
+        ScreenError::EncodingFailed => "无法编码截图",
+        ScreenError::UnsupportedPlatform => "当前会话不支持直接桌面操作",
+        ScreenError::DesktopChanged => "屏幕布局已改变，请重新截图",
+    }
+    .into()
 }
 
-impl Bounds {
-    fn checked(self) -> Result<Self> {
-        if self.width == 0
-            || self.height == 0
-            || u64::from(self.width) * u64::from(self.height) > 64_000_000
-            || self.left.checked_add_unsigned(self.width).is_none()
-            || self.top.checked_add_unsigned(self.height).is_none()
-        {
-            return Err("屏幕尺寸无效或过大".into());
-        }
-        Ok(self)
-    }
-    fn corner(self, x: i32, y: i32) -> bool {
-        (x == self.left || x == self.left + self.width as i32 - 1)
-            && (y == self.top || y == self.top + self.height as i32 - 1)
-    }
+fn current_layout() -> Result<Layout> {
+    BACKEND.current().map_err(screen_error)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,33 +173,18 @@ pub fn specs(cfg: &Value) -> Vec<Value> {
     specs
 }
 
-#[derive(Debug, PartialEq, Eq)]
-struct Screen {
-    desktop: Bounds,
-    width: u32,
-    height: u32,
-}
-
-impl Screen {
-    fn map(&self, x: i32, y: i32) -> Result<(i32, i32)> {
-        fn axis(v: i32, image: u32, desktop: u32, origin: i32) -> Result<i32> {
-            if v < 0 || v as u32 >= image {
-                return Err("坐标超出截图范围".into());
-            }
-            Ok(origin
-                + (v as f64 * (desktop - 1) as f64 / image.saturating_sub(1).max(1) as f64).round()
-                    as i32)
-        }
-        Ok((
-            axis(x, self.width, self.desktop.width, self.desktop.left)?,
-            axis(y, self.height, self.desktop.height, self.desktop.top)?,
-        ))
-    }
+// Desktop coordinates are allowed only before the first screenshot request.
+// After a failed refresh never reinterpret model pixels as desktop coordinates.
+enum Coordinates {
+    Desktop,
+    Screenshot(Snapshot),
+    Expired,
 }
 
 pub(crate) struct Session {
     permissions: Value,
-    screen: Option<Screen>,
+    coordinates: Coordinates,
+    has_observations: bool,
     observation: Option<(String, String)>,
 }
 fn permissions(cfg: &Value) -> Value {
@@ -238,7 +214,8 @@ impl Session {
     pub fn new(cfg: &Value) -> Self {
         Self {
             permissions: permissions(cfg),
-            screen: None,
+            coordinates: Coordinates::Desktop,
+            has_observations: false,
             observation: None,
         }
     }
@@ -254,32 +231,60 @@ impl Session {
     }
 
     // On chat completions the body retains observations across tool rounds,
-    // even after append_observation has consumed the pending image.
+    // even after the pending image was consumed or its coordinates expired.
     pub fn verify_observations(&self, svc: &ChatService, cancel: &CancelToken) -> Result<()> {
-        if self.screen.is_some() {
+        if self.has_observations {
             self.verify(svc, "computer_screenshot", cancel)?;
         }
         Ok(())
     }
 
-    fn position(&self, args: &Value) -> Result<(i32, i32)> {
+    fn expire(&mut self) {
+        self.coordinates = Coordinates::Expired;
+        self.observation = None;
+    }
+
+    fn position(&mut self, args: &Value) -> Result<(i32, i32)> {
         let x = integer(args, "x")?;
         let y = integer(args, "y")?;
-        let current = platform::bounds()?.checked()?;
-        if let Some(screen) = &self.screen {
-            if screen.desktop != current {
-                return Err("屏幕尺寸已改变，请重新截图".into());
+        match &self.coordinates {
+            Coordinates::Desktop => current_layout()?.point(x, y).map_err(screen_error),
+            Coordinates::Expired => Err("请重新截图后再操作".into()),
+            Coordinates::Screenshot(snapshot) => {
+                let result = BACKEND
+                    .current()
+                    .and_then(|layout| snapshot.map(x, y, &layout));
+                if result.is_err_and(|err| err != ScreenError::InvalidCoordinates) {
+                    self.expire();
+                }
+                result.map_err(screen_error)
             }
-            return screen.map(x, y);
         }
-        if x < current.left
-            || y < current.top
-            || x >= current.left + current.width as i32
-            || y >= current.top + current.height as i32
-        {
-            return Err("坐标超出桌面范围".into());
-        }
-        Ok((x, y))
+    }
+
+    async fn screenshot(
+        &self,
+        svc: &ChatService,
+        cancel: &CancelToken,
+    ) -> Result<(Snapshot, String)> {
+        let frame = {
+            let _guard = tokio::select! {
+                _ = cancel.cancelled() => return Err("已取消电脑操作".into()),
+                guard = CAPTURE_LOCK.lock() => guard,
+            };
+            // Permissions may have changed while another session was capturing.
+            let cfg = self.verify(svc, "computer_screenshot", cancel)?;
+            let limit = cfg["computer_use_max_screenshot_width"]
+                .as_u64()
+                .unwrap_or(1280)
+                .min(u64::from(u32::MAX)) as u32;
+            Frame::capture(&BACKEND, limit).map_err(screen_error)?
+        };
+        self.verify(svc, "computer_screenshot", cancel)?;
+        let encoded = frame.encode().map_err(screen_error)?;
+        let url = encoded.data_url();
+        self.verify(svc, "computer_screenshot", cancel)?;
+        Ok((encoded.snapshot, url))
     }
 
     pub async fn run(
@@ -290,6 +295,9 @@ impl Session {
         args: &Value,
         cancel: &CancelToken,
     ) -> Result<String> {
+        if name == "computer_screenshot" {
+            self.expire();
+        }
         let cfg = self.verify(svc, name, cancel)?;
         let content = match name {
             "computer_screenshot" => "已截图".to_string(),
@@ -375,26 +383,18 @@ impl Session {
             }
             _ => return Err("不支持该电脑工具".into()),
         };
-        if name != "computer_screenshot"
-            && (cfg["computer_use_send_screenshots"] == false
-                || !allowed(&cfg, "computer_screenshot"))
-        {
-            return Ok(content);
+        if name != "computer_screenshot" {
+            if cfg["computer_use_send_screenshots"] == false
+                || !allowed(&cfg, "computer_screenshot")
+            {
+                return Ok(content);
+            }
+            self.expire();
         }
-        self.verify(svc, "computer_screenshot", cancel)?;
-        let desktop = platform::bounds()?.checked()?;
-        let image = platform::capture(desktop)?;
-        let max = cfg["computer_use_max_screenshot_width"]
-            .as_u64()
-            .unwrap_or(1280)
-            .clamp(640, 1920) as u32;
-        let (url, width, height) = encode(image, max)?;
-        self.verify(svc, "computer_screenshot", cancel)?;
-        self.screen = Some(Screen {
-            desktop,
-            width,
-            height,
-        });
+        let (snapshot, url) = self.screenshot(svc, cancel).await?;
+        self.has_observations = true;
+        let desktop = snapshot.desktop();
+        let (width, height) = snapshot.output();
         let hint = format!(
             "截图尺寸 {width}×{height}，桌面尺寸 {}×{}。鼠标工具应使用截图上的像素坐标。",
             desktop.width, desktop.height
@@ -407,8 +407,10 @@ impl Session {
                 {"type":"image_url","image_url":{"url":url}}
             ]}])).await?;
             self.verify(svc, "computer_screenshot", cancel)?;
+            self.coordinates = Coordinates::Screenshot(snapshot);
             return Ok(format!("{content}。{hint}\n快速视觉模型观察：{summary}"));
         }
+        self.coordinates = Coordinates::Screenshot(snapshot);
         self.observation = Some((hint.clone(), url));
         Ok(format!("{content}。{hint}"))
     }
@@ -441,51 +443,47 @@ fn integer(args: &Value, name: &str) -> Result<i32> {
         .ok_or_else(|| format!("缺少有效的整数参数 {name}"))
 }
 
-fn encode(image: RgbImage, max: u32) -> Result<(String, u32, u32)> {
-    let (w, h) = image.dimensions();
-    if w == 0 || h == 0 {
-        return Err("无法读取屏幕图像".into());
-    }
-    let image = if w.max(h) > max {
-        let ratio = f64::from(max) / f64::from(w.max(h));
-        image::imageops::resize(
-            &image,
-            (f64::from(w) * ratio).max(1.) as u32,
-            (f64::from(h) * ratio).max(1.) as u32,
-            FilterType::Triangle,
-        )
-    } else {
-        image
-    };
-    let mut bytes = Cursor::new(Vec::new());
-    image
-        .write_to(&mut bytes, image::ImageFormat::Png)
-        .map_err(|_| "无法编码截图")?;
-    Ok((
-        format!(
-            "data:image/png;base64,{}",
-            STANDARD.encode(bytes.into_inner())
-        ),
-        image.width(),
-        image.height(),
-    ))
-}
-
 #[cfg(test)]
 mod platform {
     use super::*;
-    thread_local! {pub static ACTIONS:std::cell::RefCell<Vec<String>>=const{std::cell::RefCell::new(Vec::new())};}
-    pub fn bounds() -> Result<Bounds> {
-        Ok(Bounds {
-            left: -640,
-            top: 0,
-            width: 1280,
-            height: 720,
-        })
+    use image::RgbImage;
+    use pet_screen::Bounds;
+    use std::cell::{Cell, RefCell};
+
+    thread_local! {
+        pub static ACTIONS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+        pub static LEFT: Cell<i32> = const { Cell::new(-640) };
+        pub static FAIL: Cell<bool> = const { Cell::new(false) };
+        pub static DURING_GRAB: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
     }
-    pub fn capture(b: Bounds) -> Result<RgbImage> {
-        Ok(RgbImage::new(b.width, b.height))
+
+    pub struct Mock;
+    pub const BACKEND: Mock = Mock;
+    impl Backend for Mock {
+        fn layout(&self) -> pet_screen::Result<Option<Layout>> {
+            Ok(Some(Layout {
+                bounds: Bounds {
+                    left: LEFT.get(),
+                    top: 0,
+                    width: 1280,
+                    height: 720,
+                },
+                monitors: vec![],
+            }))
+        }
+
+        fn grab(&self, layout: Option<&Layout>) -> pet_screen::Result<RgbImage> {
+            if let Some(callback) = DURING_GRAB.take() {
+                callback();
+            }
+            if FAIL.get() {
+                return Err(ScreenError::PermissionDenied);
+            }
+            let b = layout.unwrap().bounds;
+            Ok(RgbImage::new(b.width, b.height))
+        }
     }
+
     pub fn apply(action: Action<'_>) -> Result<()> {
         ACTIONS.with(|out| out.borrow_mut().push(format!("{action:?}")));
         Ok(())
@@ -496,6 +494,7 @@ mod platform {
 mod tests {
     use super::*;
     use crate::model::{client, runtime};
+    use pet_screen::Bounds;
 
     #[test]
     fn computer_tool_permissions_are_opt_in_and_independent() {
@@ -530,16 +529,16 @@ mod tests {
             width: 3200,
             height: 1800,
         };
-        let screen = Screen {
-            desktop,
-            width: 1280,
-            height: 720,
+        let layout = Layout {
+            bounds: desktop,
+            monitors: vec![],
         };
-        assert_eq!(screen.map(0, 0).unwrap(), (-1600, -900));
-        assert_eq!(screen.map(1279, 719).unwrap(), (1599, 899));
+        let screen = Snapshot::new(Some(layout.clone()), (3200, 1800), 1280).unwrap();
+        assert_eq!(screen.map(0, 0, &layout).unwrap(), (-1600, -900));
+        assert_eq!(screen.map(1279, 719, &layout).unwrap(), (1599, 899));
         assert!(desktop.corner(1599, 899));
-        assert!(screen.map(-1, 120).is_err());
-        assert!(screen.map(20, 720).is_err());
+        assert!(screen.map(-1, 120, &layout).is_err());
+        assert!(screen.map(20, 720, &layout).is_err());
         assert!(Bounds {
             width: u32::MAX,
             ..desktop
@@ -579,6 +578,99 @@ mod tests {
         assert!(session.observation.is_none());
         std::fs::write(&path, revoked.to_string()).unwrap();
         assert!(session.verify_observations(&svc, &token).is_err());
+    }
+
+    #[test]
+    fn invalidated_or_failed_refresh_never_reinterprets_pixels_as_desktop_points() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.json");
+        let cfg = json!({"computer_use_enabled":true,"computer_use_max_screenshot_width":640});
+        std::fs::write(&path, cfg.to_string()).unwrap();
+        let svc = ChatService::open(&path, &tmp.path().join("data.db"), tmp.path()).unwrap();
+        let token = CancelToken::new();
+        let mut session = Session::new(&cfg);
+        let mut other = Session::new(&cfg);
+        let point = json!({"x":0,"y":0});
+        runtime().unwrap().block_on(async {
+            let client = client().unwrap();
+            session
+                .run(&svc, &client, "computer_screenshot", &json!({}), &token)
+                .await
+                .unwrap();
+            assert_eq!(session.position(&point).unwrap(), (-640, 0));
+            assert_eq!(other.position(&point).unwrap(), (0, 0));
+            platform::LEFT.set(-320);
+            assert!(session.position(&point).is_err());
+            platform::LEFT.set(-640);
+            assert!(session.position(&point).is_err());
+            assert!(session.observation.is_none());
+
+            session
+                .run(&svc, &client, "computer_screenshot", &json!({}), &token)
+                .await
+                .unwrap();
+            assert_eq!(session.position(&point).unwrap(), (-640, 0));
+            let mut body = json!({"messages":[]});
+            session.append_observation(&mut body, false);
+            assert!(body["messages"][0]["content"][1]["image_url"]["url"]
+                .as_str()
+                .unwrap()
+                .starts_with("data:image/png;base64,"));
+            platform::FAIL.set(true);
+            let err = session
+                .run(&svc, &client, "computer_screenshot", &json!({}), &token)
+                .await
+                .unwrap_err();
+            assert_eq!(err, screen_error(ScreenError::PermissionDenied));
+            assert!(session.observation.is_none());
+            assert!(session.position(&point).is_err());
+            assert_eq!(other.position(&point).unwrap(), (0, 0));
+            std::fs::write(&path, "{}").unwrap();
+            assert!(session.verify_observations(&svc, &token).is_err());
+        });
+    }
+
+    #[test]
+    fn capture_rechecks_consent_after_lock_wait_and_before_releasing_pixels() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.json");
+        let cfg = json!({"computer_use_enabled":true});
+        std::fs::write(&path, cfg.to_string()).unwrap();
+        let svc = ChatService::open(&path, &tmp.path().join("data.db"), tmp.path()).unwrap();
+        let token = CancelToken::new();
+        let args = json!({});
+        let mut session = Session::new(&cfg);
+        runtime().unwrap().block_on(async {
+            let client = client().unwrap();
+            let held = CAPTURE_LOCK.lock().await;
+            platform::DURING_GRAB.set(Some(Box::new(|| panic!("unauthorized capture"))));
+            let request = session.run(&svc, &client, "computer_screenshot", &args, &token);
+            let revoke = async {
+                std::fs::write(&path, "{}").unwrap();
+                drop(held);
+            };
+            let (result, ()) = tokio::join!(biased; request,revoke);
+            assert!(result.is_err());
+            assert!(session.observation.is_none());
+
+            std::fs::write(&path, cfg.to_string()).unwrap();
+            let held = CAPTURE_LOCK.lock().await;
+            let cancelled = CancelToken::new();
+            let request = session.run(&svc, &client, "computer_screenshot", &args, &cancelled);
+            let (result, ()) = tokio::join!(biased; request,async {cancelled.cancel()});
+            assert!(result.is_err());
+            assert!(session.observation.is_none());
+            drop(held);
+
+            platform::DURING_GRAB.set(Some(Box::new(move || std::fs::write(path, "{}").unwrap())));
+            let result = session
+                .run(&svc, &client, "computer_screenshot", &args, &token)
+                .await;
+            assert!(result.is_err());
+            assert!(platform::DURING_GRAB.take().is_none());
+            assert!(session.observation.is_none());
+            assert!(session.position(&json!({"x":0,"y":0})).is_err());
+        });
     }
 
     #[test]
