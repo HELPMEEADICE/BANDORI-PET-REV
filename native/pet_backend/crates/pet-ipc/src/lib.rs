@@ -8,6 +8,7 @@ pub mod level;
 mod protocol;
 mod region;
 mod storage;
+mod wake;
 
 use std::path::Path;
 
@@ -49,6 +50,7 @@ pub enum Error {
 /// A mapped ring and independent reader cursor. close() is idempotent.
 pub struct Queue {
     storage: Storage,
+    wake: Option<wake::Wake>,
     count: u32,
     size: u32,
     cursor: u64,
@@ -71,6 +73,7 @@ impl Queue {
         )?;
         Ok(Self {
             storage,
+            wake: None,
             count,
             size,
             cursor: 0,
@@ -88,6 +91,7 @@ impl Queue {
         drop(_lock);
         Ok(Self {
             storage,
+            wake: wake::Wake::connect(path),
             count: h.count,
             size: h.size,
             cursor: if tail {
@@ -126,6 +130,7 @@ impl Queue {
     /// Unmap before closing handles; the last participant removes the data
     /// file when the owner is gone. Repeated closes succeed.
     pub fn close(&mut self) -> Result<()> {
+        self.wake.take();
         self.storage.close()
     }
 
@@ -133,6 +138,7 @@ impl Queue {
     /// OS-level owner and lease locks to be released during process teardown.
     /// Never wait indefinitely or remove a file still mapped by another peer.
     pub fn close_after_disconnect(&mut self) -> Result<()> {
+        self.wake.take();
         self.storage.close_after_disconnect()
     }
 
@@ -165,6 +171,10 @@ impl Queue {
         map[at + 8..at + 12].copy_from_slice(&(line.len() as u32).to_le_bytes());
         std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
         map[20..28].copy_from_slice(&next.to_le_bytes());
+        drop(_lock);
+        if let Some(wake) = &self.wake {
+            wake.signal();
+        }
         Ok(())
     }
 
