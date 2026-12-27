@@ -47,6 +47,7 @@ class _Download(QObject):
 
 
 class _TestSession(_Download):
+    device = Signal(str)
     recording = Signal()
     transcribing = Signal()
     partial = Signal(str)
@@ -64,8 +65,10 @@ class ASRSettingsTest(unittest.TestCase):
 
     def setUp(self):
         self.ready = Mock(return_value=False)
+        self.last_device = Mock(return_value="")
         backend = patch.multiple(
-            asr_manager, model_ready=self.ready, ASRDownloadWorker=_Download, ASRTestSession=_TestSession,
+            asr_manager, model_ready=self.ready, last_device=self.last_device,
+            ASRDownloadWorker=_Download, ASRTestSession=_TestSession,
         )
         backend.start()
         self.addCleanup(backend.stop)
@@ -181,6 +184,26 @@ class ASRSettingsTest(unittest.TestCase):
         self.assertTrue(h._asr_test_button.isEnabled())
         self.assertTrue(h._asr_download_button.isEnabled())
         self.assertTrue(h._asr_test_cancel.isHidden())
+
+    def test_device_reflects_chat_and_the_current_test(self):
+        h = self.h
+        self.assertTrue(h._asr_device.text())
+        self.ready.return_value = True
+        self.last_device.return_value = "CPU · FP32"
+        h.page.show()
+        self.assertEqual(h._asr_device.text(), "CPU · FP32")
+        previous_label = h._asr_device_label.text()
+        h._asr_test_button.click()
+        device = "Vulkan · NVIDIA GeForce RTX 4060 · FP32"
+        h._asr_test_session.device.emit(device)
+        self.assertNotEqual(h._asr_device_label.text(), previous_label)
+        self.assertEqual(h._asr_device.text(), device)
+        h._asr_test_session.finished.emit()
+        self.assertEqual(h._asr_device_label.text(), previous_label)
+        self.assertEqual(h._asr_device.text(), device)
+        h.page.hide()
+        h.page.show()
+        self.assertEqual(h._asr_device.text(), "CPU · FP32")
 
     def test_close_retry_after_cancelled_download_is_deleted(self):
         h = self.h

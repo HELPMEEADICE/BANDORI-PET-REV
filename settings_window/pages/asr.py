@@ -92,6 +92,14 @@ class ASRPageMixin:
         self._asr_download_button.clicked.connect(self._toggle_asr_download)
         row.addWidget(self._asr_download_button)
         content.addLayout(row)
+        device = QHBoxLayout()
+        device.setSpacing(12)
+        self._asr_device_label = BodyLabel(model)
+        self._asr_device = _caption("", model)
+        self._asr_device.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        device.addWidget(self._asr_device_label)
+        device.addWidget(self._asr_device, 1)
+        content.addLayout(device)
         self._asr_progress = ProgressBar(model)
         self._asr_progress.hide()
         content.addWidget(self._asr_progress)
@@ -167,7 +175,9 @@ class ASRPageMixin:
         self._connect_theme_changed(self._style_asr_result)
         self._load_asr_config()
         self._refresh_asr_model()
+        self._refresh_asr_device()
         page.shown.connect(self._refresh_asr_model)
+        page.shown.connect(self._refresh_asr_device)
         page.hidden.connect(self._cancel_asr_test)
         return page
 
@@ -250,6 +260,18 @@ class ASRPageMixin:
         self._asr_test_button.setEnabled(ready)
         self._asr_test_button.setToolTip("" if ready else status)
 
+    def _refresh_asr_device(self):
+        if self._asr_test_session is None:
+            self._show_asr_device(asr_manager.last_device())
+
+    def _show_asr_device(self, name):
+        self._asr_device_name = name
+        recent = name and self._asr_test_session is None
+        self._asr_device_label.setText(_tr(
+            "SettingsWindow.asr_device_last" if recent else "SettingsWindow.asr_device",
+        ))
+        self._asr_device.setText(name or _tr("SettingsWindow.asr_device_auto"))
+
     def _toggle_asr_download(self):
         if self._asr_download_worker is not None:
             self._asr_download_button.setEnabled(False)
@@ -296,6 +318,7 @@ class ASRPageMixin:
         self._asr_test_cancel.setEnabled(True)
         self._asr_test_cancel.show()
         session = self._asr_test_session = asr_manager.ASRTestSession(self)
+        session.device.connect(self._show_asr_device)
         session.recording.connect(self._asr_test_recording)
         session.transcribing.connect(self._asr_test_transcribing)
         session.partial.connect(self._asr_test_text)
@@ -337,6 +360,7 @@ class ASRPageMixin:
     def _asr_test_finished(self):
         self._asr_test_session.deleteLater()
         self._asr_test_session = None
+        self._show_asr_device(self._asr_device_name)
         self._asr_test_status.hide()
         self._asr_test_result.setPlaceholderText(_tr("SettingsWindow.asr_test_placeholder"))
         self._asr_test_button.setText(_tr("SettingsWindow.asr_test_button_start"))
