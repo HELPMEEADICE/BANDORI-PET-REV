@@ -4,19 +4,39 @@ from bandori_audio import asr_manager
 from bandori_core.process_utils import clamp_int
 from settings_window.constants import (
     BodyLabel, CardWidget, FluentContextTextEdit, FluentIcon, InfoBar, InfoBarPosition,
-    PrimaryPushButton, ProgressBar, PushButton, QGridLayout, QHBoxLayout, QSizePolicy,
+    PrimaryPushButton, ProgressBar, PushButton, QHBoxLayout, QSizePolicy,
     Qt, QTextCursor, QUrl, QVBoxLayout, QWidget, Signal, SpinBox, StrongBodyLabel,
     SwitchButton, TitleLabel, _fluent_scrollbar_qss, _require_config_saved, _tr, _wrap_label,
     isDarkTheme,
 )
-from settings_window.widgets import OpaqueDropDownComboBox
+from settings_window.setting_cards import SettingsComboBox, _label_control, setting_hint
 from PySide6.QtCore import QSignalBlocker
-from qfluentwidgets import CaptionLabel, HyperlinkLabel
+from qfluentwidgets import HyperlinkLabel
 
 
 class _ASRPage(QWidget):
     shown = Signal()
     hidden = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self._adaptive_rows = []
+
+    def adaptive_row(self):
+        row = QHBoxLayout()
+        self._adaptive_rows.append(row)
+        return row
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        # Keep the desktop form compact, but give translated fields a full
+        # line in narrow panes without recreating controls or losing focus.
+        direction = QHBoxLayout.Direction.TopToBottom if self.width() < 580 else QHBoxLayout.Direction.LeftToRight
+        if not self._adaptive_rows or self._adaptive_rows[0].direction() == direction:
+            return
+        for row in self._adaptive_rows:
+            row.setDirection(direction)
+        self.updateGeometry()
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -30,37 +50,30 @@ class _ASRPage(QWidget):
 
 def _card(page, layout):
     card = CardWidget(page)
-    card.setBorderRadius(12)
+    card.setBorderRadius(9)
     content = QVBoxLayout(card)
-    content.setContentsMargins(16, 12, 16, 12)
-    content.setSpacing(10)
+    content.setContentsMargins(16, 10, 16, 10)
+    content.setSpacing(9)
     layout.addWidget(card)
     return card, content
 
 
-def _caption(text, parent):
-    label = _wrap_label(CaptionLabel(text, parent))
-    label.setTextColor("#535d70", "#bdc4d1")
-    label.setTextFormat(Qt.TextFormat.PlainText)
-    return label
-
-
-def _switch_row(card, layout, title, hint=None):
+def _switch_row(card, layout, title, hint=""):
     row = QHBoxLayout()
     labels = QVBoxLayout()
     labels.setSpacing(3)
     labels.addWidget(_wrap_label((BodyLabel if hint else StrongBodyLabel)(title, card)))
     if hint:
-        labels.addWidget(_caption(hint, card))
+        labels.addWidget(setting_hint(hint, card))
     switch = SwitchButton(card)
-    switch.setAccessibleName(title)
+    _label_control(switch, title, hint)
     row.addLayout(labels, 1)
     row.addWidget(switch)
     layout.addLayout(row)
     return switch
 
 
-class _DeviceCombo(OpaqueDropDownComboBox):
+class _DeviceCombo(SettingsComboBox):
     """A preferred device can be temporarily disconnected or still being queried."""
 
     availabilityChanged = Signal()
@@ -82,15 +95,16 @@ class _DeviceCombo(OpaqueDropDownComboBox):
         self.refresh_button = PushButton(FluentIcon.SYNC, _tr("SettingsWindow.asr_device_refresh"), parent)
         self.refresh_button.setAccessibleName(f"{self.refresh_button.text()} {_tr(key)}")
         self.refresh_button.clicked.connect(self.refresh)
-        self.notice = _caption("", parent)
+        self.notice = setting_hint("", parent)
         self.notice.hide()
 
-    def add_to(self, layout):
-        row = QHBoxLayout()
-        row.setSpacing(12)
+    def add_to(self, page, layout):
+        row = page.adaptive_row()
         row.addWidget(BodyLabel(self.accessibleName(), self.parentWidget()))
-        row.addWidget(self, 1)
-        row.addWidget(self.refresh_button)
+        controls = QHBoxLayout()
+        controls.addWidget(self, 1)
+        controls.addWidget(self.refresh_button)
+        row.addLayout(controls, 1)
         layout.addLayout(row)
         layout.addWidget(self.notice)
 
@@ -155,7 +169,18 @@ class _DeviceCombo(OpaqueDropDownComboBox):
         selected = self.currentData()
         self.missing = selected not in self._builtins and selected not in (self._devices or {})
         self.setToolTip(selected if self.missing else self.currentText())
+        self._fit_text()
         self.availabilityChanged.emit()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit_text()
+
+    def _fit_text(self):
+        # Shorten only the displayed value. The full name stays in the menu.
+        name = self.currentText()
+        self.setText(self.fontMetrics().elidedText(name, Qt.TextElideMode.ElideRight, self.width() - 48))
+        self.setAccessibleDescription(name)
 
 
 class ASRPageMixin:
@@ -168,7 +193,9 @@ class ASRPageMixin:
         layout.setSpacing(10)
 
         header = QHBoxLayout()
-        header.addWidget(_wrap_label(TitleLabel(_tr("SettingsWindow.asr_title"), page)), 1)
+        title = TitleLabel(_tr("SettingsWindow.asr_title"), page)
+        title.setWordWrap(True)
+        header.addWidget(title, 1)
         save = PushButton(FluentIcon.SAVE, _tr("SettingsWindow.llm_save"), page)
         save.clicked.connect(lambda: self._save_asr_config())
         header.addWidget(save)
@@ -176,34 +203,37 @@ class ASRPageMixin:
 
         model, content = _card(page, layout)
         content.setSpacing(8)
-        row = QHBoxLayout()
+        row = page.adaptive_row()
         details = QVBoxLayout()
         details.setSpacing(4)
         details.addWidget(StrongBodyLabel("SenseVoice Small  ·  FP32", model))
-        self._asr_model_status = _caption("", model)
+        self._asr_model_status = setting_hint("", model)
         details.addWidget(self._asr_model_status)
-        details.addWidget(_caption(_tr("SettingsWindow.asr_subtitle"), model))
+        details.addWidget(setting_hint(_tr("SettingsWindow.asr_subtitle"), model))
         row.addLayout(details, 1)
-        row.addWidget(HyperlinkLabel(
+        actions = QHBoxLayout()
+        actions.addStretch()
+        actions.addWidget(HyperlinkLabel(
             QUrl("https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE"),
             _tr("SettingsWindow.asr_model_license"), model,
         ))
         self._asr_download_button = PrimaryPushButton(FluentIcon.DOWNLOAD, "", model)
         self._asr_download_button.clicked.connect(self._toggle_asr_download)
-        row.addWidget(self._asr_download_button)
+        actions.addWidget(self._asr_download_button)
+        row.addLayout(actions)
         content.addLayout(row)
         self._asr_device_combo = _DeviceCombo(
             model, "SettingsWindow.asr_device",
             {"auto": _tr("SettingsWindow.asr_device_auto"), "cpu": "CPU"},
             asr_manager.ASRDeviceQuery,
         )
-        self._asr_device_combo.add_to(content)
+        self._asr_device_combo.add_to(page, content)
         self._asr_refresh_button = self._asr_device_combo.refresh_button
         self._asr_device_notice = self._asr_device_combo.notice
         device = QHBoxLayout()
         device.setSpacing(12)
         self._asr_device_label = BodyLabel(model)
-        self._asr_device = _caption("", model)
+        self._asr_device = setting_hint("", model)
         self._asr_device.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         device.addWidget(self._asr_device_label)
         device.addWidget(self._asr_device, 1)
@@ -211,7 +241,7 @@ class ASRPageMixin:
         self._asr_progress = ProgressBar(model)
         self._asr_progress.hide()
         content.addWidget(self._asr_progress)
-        self._asr_model_error = _caption("", model)
+        self._asr_model_error = setting_hint("", model)
         self._asr_model_error.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self._asr_model_error.setTextColor("#b42318", "#ffaaa4")
         self._asr_model_error.hide()
@@ -224,36 +254,37 @@ class ASRPageMixin:
             {"default": _tr("SettingsWindow.asr_microphone_default")},
             asr_manager.ASRMicrophoneQuery,
         )
-        self._asr_microphone_combo.add_to(content)
+        self._asr_microphone_combo.add_to(page, content)
         self._asr_microphone_refresh_button = self._asr_microphone_combo.refresh_button
-        self._asr_language = OpaqueDropDownComboBox(settings)
+        self._asr_language = SettingsComboBox(settings)
         for code, key in (
             ("auto", "auto"), ("zh", "chinese"), ("en", "english"),
             ("ja", "japanese"), ("ko", "korean"), ("yue", "cantonese"),
         ):
             self._asr_language.addItem(_tr(f"SettingsWindow.asr_language_{key}"), userData=code)
         self._asr_language.setMaxVisibleItems(6)
-        self._asr_insert_mode = OpaqueDropDownComboBox(settings)
+        self._asr_insert_mode = SettingsComboBox(settings)
         for mode in ("append", "replace"):
             self._asr_insert_mode.addItem(_tr(f"SettingsWindow.asr_insert_{mode}"), userData=mode)
         self._asr_insert_mode.setMaxVisibleItems(2)
         self._asr_max_record_seconds = SpinBox(settings)
         self._asr_max_record_seconds.setRange(3, 300)
-        fields = QGridLayout()
-        fields.setHorizontalSpacing(12)
-        fields.setVerticalSpacing(5)
+        fields = page.adaptive_row()
+        fields.setSpacing(12)
         for column, (field, key) in enumerate((
             (self._asr_language, "language"),
             (self._asr_insert_mode, "insert_mode"),
             (self._asr_max_record_seconds, "max_record_seconds"),
         )):
             title = _tr(f"SettingsWindow.asr_{key}")
-            field.setAccessibleName(title)
+            _label_control(field, title, "")
             field.setFixedHeight(34)
             field.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-            fields.addWidget(_wrap_label(BodyLabel(title, settings)), 0, column)
-            fields.addWidget(field, 1, column)
-            fields.setColumnStretch(column, (3, 5, 3)[column])
+            pair = QVBoxLayout()
+            pair.setSpacing(5)
+            pair.addWidget(_wrap_label(BodyLabel(title, settings)))
+            pair.addWidget(field)
+            fields.addLayout(pair, (3, 5, 3)[column])
         content.addLayout(fields)
         self._asr_streaming = _switch_row(
             settings, content, _tr("SettingsWindow.asr_streaming"), _tr("SettingsWindow.asr_streaming_hint"),
@@ -263,26 +294,30 @@ class ASRPageMixin:
         )
 
         test, content = _card(page, layout)
-        row = QHBoxLayout()
-        row.addWidget(_wrap_label(StrongBodyLabel(_tr("SettingsWindow.asr_test_title"), test)), 1)
-        self._asr_test_status = _caption("", test)
-        self._asr_test_status.hide()
-        row.addWidget(self._asr_test_status)
+        row = page.adaptive_row()
+        test_header = QVBoxLayout()
+        test_header.setSpacing(3)
+        test_header.addWidget(_wrap_label(StrongBodyLabel(_tr("SettingsWindow.asr_test_title"), test)))
+        self._asr_test_status = setting_hint("", test)
+        test_header.addWidget(self._asr_test_status)
+        row.addLayout(test_header, 1)
+        actions = QHBoxLayout()
+        actions.addStretch()
         self._asr_test_cancel = PushButton(_tr("ChatWindow.asr_cancel"), test)
         self._asr_test_cancel.clicked.connect(self._cancel_asr_test)
         self._asr_test_cancel.hide()
-        row.addWidget(self._asr_test_cancel)
+        actions.addWidget(self._asr_test_cancel)
         self._asr_test_button = PushButton(
             FluentIcon.MICROPHONE, _tr("SettingsWindow.asr_test_button_start"), test,
         )
         self._asr_test_button.clicked.connect(self._toggle_asr_test)
-        row.addWidget(self._asr_test_button)
+        actions.addWidget(self._asr_test_button)
+        row.addLayout(actions)
         content.addLayout(row)
         self._asr_test_result = FluentContextTextEdit(test)
         self._asr_test_result.setAccessibleName(_tr("SettingsWindow.asr_test_title"))
         self._asr_test_result.setReadOnly(True)
-        self._asr_test_result.setPlaceholderText(_tr("SettingsWindow.asr_test_placeholder"))
-        self._asr_test_result.setFixedHeight(72)
+        self._asr_test_result.setFixedHeight(68)
         content.addWidget(self._asr_test_result)
         layout.addStretch()
 
@@ -382,7 +417,12 @@ class ASRPageMixin:
         missing = [combo.currentText() for combo in (self._asr_device_combo, self._asr_microphone_combo)
                    if combo.missing]
         self._asr_test_button.setEnabled(ready and not missing)
-        self._asr_test_button.setToolTip("\n".join(missing) if ready else status)
+        reason = "\n".join(missing) if ready else f"SenseVoice Small  ·  {status}"
+        self._asr_test_button.setToolTip(reason)
+        # QTextEdit's placeholder clips long translations. Keep the guidance
+        # and unavailable-device messages in the wrapping status line.
+        self._asr_test_status.setText(reason or _tr("SettingsWindow.asr_test_placeholder"))
+        self._asr_test_button.setAccessibleDescription(self._asr_test_status.text())
 
     @property
     def _asr_device_query(self):
@@ -443,9 +483,7 @@ class ASRPageMixin:
             return
         self._asr_download_button.setEnabled(False)
         self._asr_test_result.clear()
-        self._asr_test_result.setPlaceholderText("")
         self._asr_test_status.setText(_tr("ChatWindow.asr_preparing"))
-        self._asr_test_status.show()
         self._asr_test_button.setEnabled(False)
         self._asr_test_cancel.setEnabled(True)
         self._asr_test_cancel.show()
@@ -495,8 +533,6 @@ class ASRPageMixin:
         self._asr_test_session.deleteLater()
         self._asr_test_session = None
         self._show_asr_device(self._asr_device_name)
-        self._asr_test_status.hide()
-        self._asr_test_result.setPlaceholderText(_tr("SettingsWindow.asr_test_placeholder"))
         self._asr_test_button.setText(_tr("SettingsWindow.asr_test_button_start"))
         self._asr_test_cancel.hide()
         self._refresh_asr_model()

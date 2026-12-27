@@ -4,10 +4,12 @@ from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QCoreApplication, QEvent, QObject, Signal
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, Qt, Signal
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QWidget
 
 from bandori_audio import asr_manager
+from bandori_core.i18n_manager import tr
 from settings_window.pages.asr import ASRPageMixin
 from settings_window.settings_window import SettingsWindow
 
@@ -111,6 +113,37 @@ class ASRSettingsTest(unittest.TestCase):
         with patch("settings_window.pages.asr.InfoBar.success"):
             self.assertTrue(h._save_asr_config())
         self.assertEqual(h.updates, [h._current_asr_config()])
+
+    def test_keyboard_settings_and_long_device_names_keep_the_draft_intact(self):
+        h = self.h
+        self.ready.return_value = True
+        # Like the scroll pane, the harness supplies the page's available width.
+        h.page.setParent(h)
+        h.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+        h.show()
+        h.page.resize(648, 900)
+        h.page.show()
+        name = "USB Audio Interface " * 12
+        h._asr_microphone_combo.update_devices([("mic:usb", name)])
+        for combo in (h._asr_language, h._asr_insert_mode, h._asr_device_combo, h._asr_microphone_combo):
+            QTest.keyClick(combo, Qt.Key.Key_Down)
+            self.assertEqual(combo.currentIndex(), 1)
+        QTest.keyClick(h._asr_auto_send.indicator, Qt.Key.Key_Space)
+        self.assertTrue(h._asr_auto_send.isChecked())
+        self.assertEqual(h._asr_auto_send.indicator.accessibleDescription(),
+                         tr("SettingsWindow.asr_auto_send_hint"))
+        draft = h._current_asr_config()
+        h.page.resize(396, 1100)
+        self.app.processEvents()
+        self.assertLess(h._asr_language.y(), h._asr_insert_mode.y())
+        self.assertEqual(h._asr_microphone_combo.toolTip(), name.strip())
+        self.assertEqual(h._asr_microphone_combo.currentData(), "mic:usb")
+        self.assertNotEqual(h._asr_microphone_combo.text(), name.strip())
+        h.page.resize(648, 900)
+        self.app.processEvents()
+        self.assertLess(h._asr_language.x(), h._asr_insert_mode.x())
+        self.assertEqual(h._current_asr_config(), draft)
+        h._cfg.save.assert_not_called()
 
     def test_progress_cancel_retry_and_download_without_changing_preferences(self):
         h = self.h
@@ -302,6 +335,7 @@ class ASRSettingsTest(unittest.TestCase):
         h._asr_device_query.finished.emit()
         self.assertFalse(h._asr_test_button.isEnabled())
         self.assertEqual(h._asr_test_button.toolTip(), combo.currentText())
+        self.assertEqual(h._asr_test_status.text(), combo.currentText())
         self.assertTrue(h._save_asr_config(show_info=False))
         h._cfg.set.assert_any_call("asr_microphone", "mic:usb")
         h._asr_microphone_refresh_button.click()
@@ -309,6 +343,7 @@ class ASRSettingsTest(unittest.TestCase):
         h._asr_microphone_query.finished.emit()
         self.assertEqual(combo.currentText(), "Headset")
         self.assertTrue(h._asr_test_button.isEnabled())
+        self.assertEqual(h._asr_test_status.text(), tr("SettingsWindow.asr_test_placeholder"))
         h._asr_microphone_refresh_button.click()
         h._asr_microphone_query.error.emit("enumeration failed")
         h._asr_microphone_query.finished.emit()
