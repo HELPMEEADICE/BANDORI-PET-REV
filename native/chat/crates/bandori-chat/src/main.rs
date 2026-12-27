@@ -45,6 +45,11 @@ fn uses_wayland() -> bool {
 
 fn run() -> Result {
     let mut args = Args::parse(std::env::args().skip(1))?;
+    if args.extra == ["--asr-devices"] && args.stdio {
+        // Inventory needs neither weights nor a microphone, window or database.
+        println!("{}", chat_services::asr_devices()?);
+        return Ok(());
+    }
     if args.extra == ["--asr-test"] && args.stdio {
         // Settings uses a dedicated, one-shot pair of anonymous pipes. Never
         // open a conversation, the single-instance lock or the chat database.

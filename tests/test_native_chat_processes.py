@@ -33,6 +33,17 @@ pytestmark = pytest.mark.skipif(not EXE, reason="Set BANDORI_CHAT_TEST_EXE to ru
 TIMEOUT = 10
 
 
+def test_asr_device_inventory_works_without_config_or_weights(tmp_path):
+    cli = [str(Path(EXE).resolve()), "--asr-devices", "--stdio", "--root", str(tmp_path)]
+    result = subprocess.run(cli, cwd=tmp_path, stdin=subprocess.DEVNULL, capture_output=True,
+                            check=True, timeout=TIMEOUT)
+    devices = json.loads(result.stdout)["devices"]
+    assert isinstance(devices, list)
+    assert all(item["id"].startswith("vulkan:") and item["name"] for item in devices)
+    assert len({item["id"] for item in devices}) == len(devices)
+    assert not list(tmp_path.iterdir())
+
+
 def test_asr_test_mode_needs_no_chat_or_network_and_creates_no_history(tmp_path):
     # A missing model must fail before microphone access, without touching
     # the normal chat process, credentials, database, or conversation.

@@ -110,6 +110,7 @@ DATA_CONFIG_KEYS = {
     ),
     DATA_CATEGORY_ASR: (
         "asr_enabled",
+        "asr_device",
         "asr_language",
         "asr_streaming",
         "asr_auto_send",

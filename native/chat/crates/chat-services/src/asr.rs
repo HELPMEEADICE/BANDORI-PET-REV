@@ -1,5 +1,7 @@
 //! Embedded SenseVKoice. A single lazy worker per chat process owns the
 //! recognizer. Capture keeps draining PortAudio while the worker runs inference.
+pub(crate) mod devices;
+
 use crate::{voice::portaudio, CancelToken, ChatService, Result, VoiceEvent};
 use sensevkoice::{Language, Recognizer, RecognizerConfig, StreamEvent};
 use serde_json::Value;
@@ -22,6 +24,7 @@ struct Options {
     assets: PathBuf,
     model: PathBuf,
     language: Language,
+    selection: String,
     streaming: bool,
     seconds: f64,
 }
@@ -40,6 +43,11 @@ impl Options {
             assets: assets.into(),
             model: root.join(MODEL_DIR),
             language,
+            selection: cfg["asr_device"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("auto")
+                .into(),
             streaming: cfg["asr_streaming"].as_bool().unwrap_or(true),
             seconds: cfg["asr_max_record_seconds"]
                 .as_f64()
@@ -137,10 +145,11 @@ fn work(rx: Receiver<Request>) {
                 .open(opts.model.join("microphone.lock"))
                 .map_err(|e| format!("无法锁定语音输入：{e}"))?;
             lock.try_lock().map_err(|_| "正在使用麦克风")?;
-            if !cache
-                .as_ref()
-                .is_some_and(|e| e.model == opts.model && e.language == opts.language)
-            {
+            if !cache.as_ref().is_some_and(|e| {
+                e.model == opts.model
+                    && e.language == opts.language
+                    && e.selection == opts.selection
+            }) {
                 // Free the old model before allocating another ~1 GB.
                 cache = None;
                 cache = Some(load(&opts)?);
@@ -169,6 +178,7 @@ fn work(rx: Receiver<Request>) {
 struct Engine {
     model: PathBuf,
     language: Language,
+    selection: String,
     recognizer: Recognizer,
     device: DeviceStatus,
 }
@@ -213,24 +223,43 @@ fn load(opts: &Options) -> Result<Engine> {
             return Err("请先在设置的「语音识别」页下载 SenseVoice Small 模型".into());
         }
     }
+    let gpu = devices::resolve(&opts.selection)?;
+    let device = match &gpu {
+        Some(gpu) => sensevkoice::Device::Vulkan(gpu.index),
+        None if opts.selection == "cpu" => sensevkoice::Device::Cpu,
+        None => sensevkoice::Device::Auto,
+    };
     let recognizer = Recognizer::new(
         RecognizerConfig::builder()
             .model_dir(&opts.model)
             .language(opts.language)
-            .cpu_fallback(true),
+            .device(device)
+            .cpu_fallback(opts.selection == "auto"),
     )
-    .map_err(|e| format!("SenseVKoice 模型加载失败，请在设置中校验模型：{e:#}"))?;
+    .map_err(|e| match &gpu {
+        Some(gpu) => format!(
+            "无法在 {} 上加载模型，请检查显卡驱动或更换推理设备：{e:#}",
+            gpu.name
+        ),
+        None => format!("SenseVKoice 模型加载失败，请在设置中校验模型：{e:#}"),
+    })?;
     // Only a real prediction identifies the selected adapter and exercises
     // automatic fallback. Warm up with 25 ms of silence before opening input.
     let probe = recognizer
         .transcribe_pcm(&[0.; 400], RATE as u32)
         .map_err(|e| format!("SenseVKoice：{e:#}"))?;
+    let active = match gpu {
+        Some(gpu) if probe.backend == "vulkan" && gpu.model == probe.device => Some(gpu.name),
+        Some(_) => return Err("显卡列表已变更，请刷新推理设备后重试".into()),
+        None => (probe.backend == "vulkan").then_some(probe.device),
+    };
     Ok(Engine {
         model: opts.model.clone(),
         language: opts.language,
+        selection: opts.selection.clone(),
         recognizer,
         device: DeviceStatus {
-            gpu: (probe.backend == "vulkan").then_some(probe.device),
+            gpu: active,
             path: opts.model.join("last-device.txt"),
         },
     })
@@ -364,6 +393,7 @@ mod tests {
         ] {
             let opts = Options::new(root, root, &json!({"asr_language": name}));
             assert_eq!(opts.language, expected);
+            assert_eq!(opts.selection, "auto");
             assert!(opts.streaming);
             assert_eq!(opts.seconds, 60.);
         }
@@ -406,6 +436,22 @@ mod tests {
         assert!(matches!(events.recv_timeout(Duration::from_secs(2)),
             Ok(VoiceEvent::Error(e)) if e.contains("SenseVoice Small")));
         assert!(events.recv().is_err());
+    }
+
+    #[test]
+    #[ignore = "requires downloaded SenseVoice weights"]
+    fn explicit_devices_run_on_the_requested_backend() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+        let opts = Options::new(&root, &root, &json!({"asr_device":"cpu"}));
+        assert!(load(&opts).unwrap().device.gpu.is_none());
+        let inventory = devices::asr_devices().unwrap();
+        for gpu in inventory["devices"].as_array().unwrap() {
+            let opts = Options::new(&root, &root, &json!({"asr_device":gpu["id"]}));
+            assert_eq!(
+                load(&opts).unwrap().device.gpu.as_deref(),
+                gpu["name"].as_str()
+            );
+        }
     }
 
     #[test]
