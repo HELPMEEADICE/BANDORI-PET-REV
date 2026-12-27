@@ -4,14 +4,16 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from PySide6.QtCharts import QBarSet, QChart, QChartView, QDateTimeAxis, QLineSeries
-from PySide6.QtCore import Qt, QPointF, QRectF, QTimer, QDateTime
+from PySide6.QtCore import QDateTime, QLocale, QMargins, QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QPainter, QPen, QCursor, QFont, QBrush
-from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QFrame, QToolTip
+from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QSizePolicy, QToolTip, QVBoxLayout, QWidget
 from datetime import datetime
 
-from settings_window.constants import *
-from settings_window.widgets import *
-from settings_window.workers import *
+from qfluentwidgets import IconWidget
+
+from settings_window.constants import FluentIcon, PushButton, _tr, current_language, isDarkTheme, user_key_from_config
+from settings_window.setting_cards import SettingsGroup, SettingsNameComboBox, page_layout, setting_hint
+from settings_window.widgets import PageRefreshTimer, connect_theme_changed_weak
 
 
 _AFFECTION_COLOR = QColor("#e4004f")
@@ -19,19 +21,11 @@ _TRUST_COLOR = QColor("#10b981")
 _FAMILIARITY_COLOR = QColor("#f59e0b")
 _MSG_TREND_COLOR = QColor("#3b82f6")
 _USAGE_BAR_COLOR = QColor("#8b5cf6")
-_CHART_COLORS = [
-    "#e4004f", "#8b5cf6", "#10b981", "#f59e0b", "#3b82f6",
-    "#ef4444", "#06b6d4", "#ec4899", "#22c55e", "#f97316",
-]
-_EMPTY_HINT_COLOR = QColor("#a7b0bf")
-
 _HEATMAP_LIGHT = ["#ebedf0", "#9be9a8", "#40c463", "#30a14e", "#216e39"]
 _HEATMAP_DARK = ["#2d2d2d", "#0d4429", "#1a7a3a", "#30a14e", "#39d353"]
-_HEATMAP_CELL = 12
 _HEATMAP_GAP = 2
 _HEATMAP_ROWS = 7
 _HEATMAP_COLS = 24
-_HEATMAP_DAY_LABELS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 
 
 def _format_duration(seconds: int) -> str:
@@ -87,22 +81,11 @@ def _make_datetime_axis(values: list[str]) -> QDateTimeAxis:
     return axis_x
 
 
-def _make_empty_chart(title: str, hint: str) -> QChart:
-    from PySide6.QtCharts import QBarCategoryAxis, QChart, QValueAxis
+def _make_empty_chart(hint: str) -> QChart:
+    from PySide6.QtCharts import QChart
 
     chart = QChart()
-    chart.setTitle(title)
-    axis_x = QBarCategoryAxis()
-    axis_x.append([hint])
-    axis_x.setLabelsColor(_EMPTY_HINT_COLOR)
-    chart.addAxis(axis_x, Qt.AlignmentFlag.AlignBottom)
-    axis_y = QValueAxis()
-    axis_y.setRange(0, 10)
-    axis_y.setLabelsVisible(False)
-    axis_y.setGridLineColor(Qt.GlobalColor.transparent)
-    axis_y.setLineVisible(False)
-    chart.addAxis(axis_y, Qt.AlignmentFlag.AlignLeft)
-    chart.legend().setVisible(False)
+    chart.setProperty("emptyHint", hint)
     return chart
 
 
@@ -110,6 +93,10 @@ def _replace_chart(view: QChartView, chart: QChart):
     # QChartView releases ownership of the old chart without deleting it.
     previous = view.chart()
     view.setChart(chart)
+    hint = chart.property("emptyHint")
+    view.empty_label.setText(hint or "")
+    view.empty_label.setVisible(bool(hint))
+    view.setVisible(not hint)
     if previous is not None and previous is not chart:
         previous.deleteLater()
 
@@ -131,7 +118,7 @@ def _connect_line_tooltip(series: QLineSeries, labels: list[str], suffix: str = 
     series.hovered.connect(_on_hovered)
 
 
-def _connect_bar_tooltip(bar_set: QBarSet, labels: list[str], suffix: str = ""):
+def _connect_bar_tooltip(bar_set: QBarSet, labels: list[str], *, minutes=False):
     name = bar_set.label()
     def _on_hovered(state: bool, index: int):
         if not state:
@@ -142,7 +129,8 @@ def _connect_bar_tooltip(bar_set: QBarSet, labels: list[str], suffix: str = ""):
         else:
             label = ""
         val = int(bar_set.at(index))
-        text = f"{label}\n{name}: {val}{suffix}" if label else f"{name}: {val}{suffix}"
+        display = _tr("StatisticsPage.duration_minutes", m=val) if minutes else f"{name}  {val}"
+        text = f"{label}\n{display}" if label else display
         QToolTip.showText(QCursor.pos(), text)
     bar_set.hovered.connect(_on_hovered)
 
@@ -165,7 +153,10 @@ class _HeatmapWidget(QWidget):
         self._hover_row = -1
         self._hover_col = -1
         self._label_font = QFont()
-        self._label_font.setPointSize(8)
+        self._label_font.setPixelSize(12)
+        locale = QLocale(current_language())
+        self._days = [locale.standaloneDayName(d, QLocale.FormatType.ShortFormat) for d in range(1, 8)]
+        self._label_width = max(36, max(self.fontMetrics().horizontalAdvance(d) for d in self._days) + 6)
         self._empty_hint = ""
         self.setMouseTracking(True)
         self._update_theme()
@@ -174,6 +165,7 @@ class _HeatmapWidget(QWidget):
 
     def set_data(self, grid: list[list[int]], empty_hint: str = ""):
         self._data = grid
+        self._hover_row = self._hover_col = -1
         self._empty_hint = empty_hint
         all_vals = [v for row in grid for v in row if v > 0]
         if all_vals:
@@ -193,50 +185,34 @@ class _HeatmapWidget(QWidget):
         self._colors = list(_HEATMAP_DARK if isDarkTheme() else _HEATMAP_LIGHT)
 
     def minimumSizeHint(self):
-        label_w = 36
-        label_h = 16
-        w = label_w + _HEATMAP_COLS * (_HEATMAP_CELL + _HEATMAP_GAP) - _HEATMAP_GAP + 8
-        h = label_h + _HEATMAP_ROWS * (_HEATMAP_CELL + _HEATMAP_GAP) - _HEATMAP_GAP + 8
-        from PySide6.QtCore import QSize
-        return QSize(w, h)
+        return QSize(260, 134)
 
     def sizeHint(self):
-        return self.minimumSizeHint()
+        return QSize(470, 140)
 
     def _cell_rect(self, row: int, col: int) -> QRectF:
-        label_w = 36
-        label_h = 16
-        x = label_w + col * (_HEATMAP_CELL + _HEATMAP_GAP)
-        y = label_h + row * (_HEATMAP_CELL + _HEATMAP_GAP)
-        return QRectF(x, y, _HEATMAP_CELL, _HEATMAP_CELL)
+        step_x = (self.width() - self._label_width) / _HEATMAP_COLS
+        step_y = (self.height() - 22) / _HEATMAP_ROWS
+        return QRectF(self._label_width + col * step_x, 22 + row * step_y,
+                      step_x - _HEATMAP_GAP, step_y - _HEATMAP_GAP)
 
     def _cell_at(self, pos) -> tuple[int, int]:
-        label_w = 36
-        label_h = 16
-        fx = pos.x() - label_w
-        fy = pos.y() - label_h
-        if fx < 0 or fy < 0:
-            return -1, -1
-        step = _HEATMAP_CELL + _HEATMAP_GAP
-        col = int(fx / step)
-        row = int(fy / step)
-        if col >= _HEATMAP_COLS or row >= _HEATMAP_ROWS:
-            return -1, -1
-        cell_x = fx - col * step
-        cell_y = fy - row * step
-        if cell_x > _HEATMAP_CELL or cell_y > _HEATMAP_CELL:
-            return -1, -1
-        return row, col
+        cell = self._cell_rect(0, 0)
+        col = int((pos.x() - cell.x()) // (cell.width() + _HEATMAP_GAP))
+        row = int((pos.y() - cell.y()) // (cell.height() + _HEATMAP_GAP))
+        if 0 <= row < _HEATMAP_ROWS and 0 <= col < _HEATMAP_COLS and self._cell_rect(row, col).contains(pos):
+            return row, col
+        return -1, -1
 
     def mouseMoveEvent(self, event):
-        row, col = self._cell_at(event.position().toPoint())
+        row, col = self._cell_at(event.position())
         if row != self._hover_row or col != self._hover_col:
             self._hover_row = row
             self._hover_col = col
             self.update()
         if 0 <= row < _HEATMAP_ROWS and 0 <= col < _HEATMAP_COLS and self._data:
             val = self._data[row][col]
-            day = _HEATMAP_DAY_LABELS[row] if row < len(_HEATMAP_DAY_LABELS) else ""
+            day = self._days[row]
             hour_str = f"{col:02d}:00-{col:02d}:59"
             msg_text = _tr("SettingsWindow.statistics_heatmap_msgs", default="{count} 条消息", count=val)
             text = f"{day} {hour_str}\n{msg_text}"
@@ -262,35 +238,22 @@ class _HeatmapWidget(QWidget):
 
         has_data = any(v > 0 for row in self._data for v in row) if self._data else False
 
-        label_w = 36
-        label_h = 16
-
-        for r in range(_HEATMAP_ROWS):
-            cell_y = label_h + r * (_HEATMAP_CELL + _HEATMAP_GAP)
-            label = _HEATMAP_DAY_LABELS[r] if r < len(_HEATMAP_DAY_LABELS) else ""
-            painter.drawText(QRectF(0, cell_y - 2, label_w - 4, _HEATMAP_CELL + 4),
+        for r, label in enumerate(self._days):
+            cell = self._cell_rect(r, 0)
+            painter.drawText(QRectF(0, cell.y() - 2, self._label_width - 6, cell.height() + 4),
                              Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, label)
-
-        painter.setPen(text_color)
-        for c in range(_HEATMAP_COLS):
-            if c % 3 == 0:
-                cell_x = label_w + c * (_HEATMAP_CELL + _HEATMAP_GAP)
-                painter.drawText(QRectF(cell_x, 0, _HEATMAP_CELL * 2, label_h),
-                                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignBottom, str(c))
-
+        for c in range(0, _HEATMAP_COLS, 3):
+            cell = self._cell_rect(0, c)
+            painter.drawText(QRectF(cell.x(), 0, cell.width() * 2, 19),
+                             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignBottom, f"{c:02d}")
         if not has_data:
-            grid_x = label_w
-            grid_y = label_h
-            grid_w = _HEATMAP_COLS * (_HEATMAP_CELL + _HEATMAP_GAP) - _HEATMAP_GAP
-            grid_h = _HEATMAP_ROWS * (_HEATMAP_CELL + _HEATMAP_GAP) - _HEATMAP_GAP
-            empty_color = QColor(self._colors[0])
+            area = self._cell_rect(0, 0).united(self._cell_rect(_HEATMAP_ROWS - 1, _HEATMAP_COLS - 1))
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QBrush(empty_color))
-            painter.drawRoundedRect(QRectF(grid_x, grid_y, grid_w, grid_h), 3, 3)
-            hint = self._empty_hint or _tr("SettingsWindow.statistics_no_heatmap", default="此时间段暂无对话数据")
-            painter.setPen(QColor("#a7b0bf" if dark else "#687385"))
-            painter.drawText(QRectF(grid_x, grid_y, grid_w, grid_h),
-                             Qt.AlignmentFlag.AlignCenter, hint)
+            painter.setBrush(QBrush(QColor(self._colors[0])))
+            painter.drawRoundedRect(area, 4, 4)
+            painter.setPen(text_color)
+            hint = self._empty_hint or _tr("SettingsWindow.statistics_no_heatmap")
+            painter.drawText(area, Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, hint)
             painter.end()
             return
 
@@ -315,164 +278,147 @@ class _HeatmapWidget(QWidget):
 
 
 class _StatCard(QFrame):
-    def __init__(self, title: str, value: str, color: str, parent=None):
+    def __init__(self, title, icon, color, parent):
         super().__init__(parent)
         self.setObjectName("statCard")
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.setFixedHeight(100)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 12, 16, 12)
-        layout.setSpacing(4)
-        self._value_label = StrongBodyLabel(value, self)
-        self._value_label.setStyleSheet(f"color: {color}; font-size: 26px; font-weight: 800;")
-        self._title_label = BodyLabel(title, self)
-        self._title_label.setObjectName("statCardTitle")
-        layout.addWidget(self._value_label)
-        layout.addWidget(self._title_label)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self._accent = QColor(color)
+        self._symbol = icon
+        column = QVBoxLayout(self)
+        column.setContentsMargins(14, 10, 14, 10)
+        column.setSpacing(4)
+        header = QHBoxLayout()
+        self._icon = IconWidget(self)
+        self._icon.setFixedSize(17, 17)
+        header.addWidget(self._icon)
+        header.addWidget(setting_hint(title, self), 1)
+        column.addLayout(header)
+        self._value_label = QLabel("—", self)
+        self._value_label.setTextFormat(Qt.TextFormat.PlainText)
+        self._value_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self._value_label.setFixedHeight(30)
+        column.addWidget(self._value_label)
+        self.setAccessibleName(title)
         self._apply_theme()
         connect_theme_changed_weak(self, "_apply_theme")
 
     def set_value(self, value: str):
         self._value_label.setText(value)
+        self.setAccessibleDescription(value)
+        self._fit_value()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit_value()
+
+    def _fit_value(self):
+        label = self._value_label
+        for size in (22, 19, 16, 14, 12):
+            font = label.font()
+            font.setPixelSize(size)
+            font.setWeight(QFont.Weight.DemiBold)
+            label.setFont(font)
+            if label.fontMetrics().horizontalAdvance(label.text()) <= label.width():
+                break
+        label.setToolTip(label.text())
 
     def _apply_theme(self):
         dark = isDarkTheme()
-        bg = "#252525" if dark else "#ffffff"
-        border = "#3b3b3b" if dark else "#e4d9df"
-        muted = "#a7b0bf" if dark else "#687385"
+        self._icon.setIcon(self._symbol.icon(color=self._accent.lighter(135) if dark else self._accent.darker(120)))
         self.setStyleSheet(f"""
             QFrame#statCard {{
-                background: {bg};
-                border: 1px solid {border};
-                border-radius: 10px;
+                background: {'rgba(255,255,255,11)' if dark else 'rgba(0,0,0,6)'};
+                border: 1px solid {'rgba(255,255,255,22)' if dark else 'rgba(0,0,0,27)'};
+                border-radius: 9px;
             }}
-            BodyLabel#statCardTitle {{
-                color: {muted};
-                font-size: 13px;
-            }}
+            QFrame#statCard > QLabel {{ color: {'#f3f3f3' if dark else '#1b1b1b'}; }}
         """)
 
 
 class StatisticsPageMixin:
-
     def _build_statistics_page(self):
-        from PySide6.QtCharts import QChartView
-
         page = self._make_theme_widget(QWidget())
         page.setObjectName("statisticsPage")
-        page.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(16)
-
-        title = TitleLabel(_tr("SettingsWindow.statistics_title", default="数据统计"), page)
-        layout.addWidget(title)
-        subtitle = _wrap_label(SubtitleLabel(_tr(
-            "SettingsWindow.statistics_subtitle",
-            default="查看好感度趋势、对话统计与使用时长",
-        ), page))
-        layout.addWidget(subtitle)
-
-        cards_grid = QGridLayout()
-        cards_grid.setContentsMargins(0, 0, 0, 0)
-        cards_grid.setSpacing(10)
+        refresh = PushButton(FluentIcon.SYNC, _tr("SettingsWindow.memory_refresh"), page)
+        refresh.setFixedHeight(36)
+        refresh.clicked.connect(self._refresh_statistics)
+        layout = page_layout(
+            page, _tr("SettingsWindow.statistics_title"), _tr("SettingsWindow.statistics_subtitle"),
+            accent="#8b5cf6", name="Statistics", header_action=refresh,
+        )
+        page.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        cards = QGridLayout()
+        cards.setSpacing(8)
         self._stat_cards = {}
-        _card_defs = [
-            ("messages", _tr("SettingsWindow.statistics_total_messages", default="总消息数"), _TRUST_COLOR.name()),
-            ("usage_today", _tr("SettingsWindow.statistics_usage_today", default="今日使用"), _FAMILIARITY_COLOR.name()),
-            ("usage_week", _tr("SettingsWindow.statistics_usage_week", default="本周使用"), "#3b82f6"),
-            ("usage_total", _tr("SettingsWindow.statistics_usage_total", default="累计使用"), "#8b5cf6"),
-        ]
-        for idx, (key, title_text, color) in enumerate(_card_defs):
-            card = _StatCard(title_text, "--", color, page)
-            cards_grid.addWidget(card, idx // 2, idx % 2)
+        for index, (key, title, icon, color) in enumerate((
+            ("messages", "total_messages", FluentIcon.CHAT, _TRUST_COLOR),
+            ("usage_today", "usage_today", FluentIcon.STOP_WATCH, _FAMILIARITY_COLOR),
+            ("usage_week", "usage_week", FluentIcon.CALENDAR, _MSG_TREND_COLOR),
+            ("usage_total", "usage_total", FluentIcon.HISTORY, _USAGE_BAR_COLOR),
+        )):
+            card = _StatCard(_tr("SettingsWindow.statistics_" + title), icon, color, page)
+            cards.addWidget(card, index // 2, index % 2)
             self._stat_cards[key] = card
-        cards_grid.setColumnStretch(0, 1)
-        cards_grid.setColumnStretch(1, 1)
-        layout.addLayout(cards_grid)
+        cards.setColumnStretch(0, 1)
+        cards.setColumnStretch(1, 1)
+        layout.addLayout(cards)
 
-        controls_row = QHBoxLayout()
-        controls_row.setContentsMargins(0, 0, 0, 0)
-        controls_row.setSpacing(10)
-        controls_row.addWidget(BodyLabel(_tr("SettingsWindow.statistics_select_character", default="选择角色"), page))
-        self._stats_char_combo = OpaqueDropDownComboBox(page)
-        self._stats_char_combo.setFixedHeight(36)
-        self._stats_char_combo.setMinimumWidth(160)
-        controls_row.addWidget(self._stats_char_combo)
-        controls_row.addSpacing(16)
-        controls_row.addWidget(BodyLabel(_tr("SettingsWindow.statistics_time_range", default="时间范围"), page))
-        self._stats_range_combo = OpaqueDropDownComboBox(page)
-        self._stats_range_combo.setFixedHeight(36)
-        self._stats_range_combo.setMinimumWidth(120)
-        self._stats_range_combo.addItem(_tr("SettingsWindow.statistics_time_range_7d", default="近 7 天"), userData=7)
-        self._stats_range_combo.addItem(_tr("SettingsWindow.statistics_time_range_30d", default="近 30 天"), userData=30)
-        self._stats_range_combo.addItem(_tr("SettingsWindow.statistics_time_range_all", default="全部"), userData=0)
+        controls = QHBoxLayout()
+        controls.setSpacing(12)
+        self._stats_char_combo = SettingsNameComboBox(page)
+        self._stats_range_combo = SettingsNameComboBox(page)
+        for key, combo in (("select_character", self._stats_char_combo), ("time_range", self._stats_range_combo)):
+            title = _tr("SettingsWindow.statistics_" + key)
+            combo.setAccessibleName(title)
+            field = QVBoxLayout()
+            field.setSpacing(5)
+            field.addWidget(setting_hint(title, page))
+            field.addWidget(combo)
+            controls.addLayout(field, 1)
+        for period, days in (("7d", 7), ("30d", 30), ("all", 0)):
+            self._stats_range_combo.add_choice(_tr("SettingsWindow.statistics_time_range_" + period), days)
         self._stats_range_combo.currentIndexChanged.connect(self._refresh_statistics)
-        controls_row.addWidget(self._stats_range_combo)
-        controls_row.addStretch()
-        layout.addLayout(controls_row)
+        layout.addLayout(controls)
 
-        self._affection_chart_view = QChartView(page)
-        self._affection_chart_view.setRenderHint(QPainter.RenderHint.Antialiasing)
-        self._affection_chart_view.setMinimumHeight(280)
-        self._affection_chart_view.setMaximumHeight(320)
-        layout.addWidget(self._affection_chart_view)
-
-        self._char_messages_chart_view = QChartView(page)
-        self._char_messages_chart_view.setRenderHint(QPainter.RenderHint.Antialiasing)
-        self._char_messages_chart_view.setMinimumHeight(250)
-        self._char_messages_chart_view.setMaximumHeight(300)
-        layout.addWidget(self._char_messages_chart_view)
-
-        heatmap_title = StrongBodyLabel(
-            _tr("SettingsWindow.statistics_heatmap_title", default="对话热力图"), page)
-        heatmap_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(heatmap_title)
-        heatmap_wrap = QHBoxLayout()
-        heatmap_wrap.addStretch()
-        self._heatmap_widget = _HeatmapWidget(page)
-        self._heatmap_widget.setMinimumHeight(120)
-        self._heatmap_widget.setMaximumHeight(180)
-        heatmap_wrap.addWidget(self._heatmap_widget)
-        heatmap_wrap.addStretch()
-        layout.addLayout(heatmap_wrap)
-
-        self._daily_msg_chart_view = QChartView(page)
-        self._daily_msg_chart_view.setRenderHint(QPainter.RenderHint.Antialiasing)
-        self._daily_msg_chart_view.setMinimumHeight(220)
-        self._daily_msg_chart_view.setMaximumHeight(280)
-        layout.addWidget(self._daily_msg_chart_view)
-
-        self._daily_usage_chart_view = QChartView(page)
-        self._daily_usage_chart_view.setRenderHint(QPainter.RenderHint.Antialiasing)
-        self._daily_usage_chart_view.setMinimumHeight(200)
-        self._daily_usage_chart_view.setMaximumHeight(260)
-        layout.addWidget(self._daily_usage_chart_view)
-
-        layout.addStretch()
+        self._affection_chart_view = self._stats_chart(
+            layout, "affection_trend", FluentIcon.HEART, 257, collapsible=False,
+        )
+        self._char_messages_chart_view = self._stats_chart(
+            layout, "chat_per_character", FluentIcon.PIE_SINGLE, 252,
+        )
+        heatmap = self._stats_heatmap = SettingsGroup(
+            layout, _tr("SettingsWindow.statistics_heatmap_title"), FluentIcon.DATE_TIME, collapsible=True,
+        )
+        self._heatmap_widget = _HeatmapWidget(heatmap.body)
+        self._heatmap_widget.setAccessibleName(heatmap.accessibleName())
+        heatmap.body_layout.addWidget(self._heatmap_widget)
+        self._daily_msg_chart_view = self._stats_chart(layout, "daily_messages", FluentIcon.MESSAGE, 220)
+        self._daily_usage_chart_view = self._stats_chart(layout, "daily_usage", FluentIcon.STOP_WATCH, 220)
 
         self._stats_db = None
         self._stats_refresh_timer = PageRefreshTimer(page, 60_000, self._refresh_statistics)
-
-        self._style_statistics_page(page)
         self._refresh_chart_themes()
-        self._connect_theme_changed(lambda: self._style_statistics_page(page))
         self._connect_theme_changed(self._refresh_chart_themes)
-
         self._populate_character_combo()
         return page
 
-    def _style_statistics_page(self, page: QWidget):
-        dark = isDarkTheme()
-        page_bg = _BG_DARK if dark else _BG_LIGHT
-        page.setStyleSheet(f"""
-            QWidget#statisticsPage {{
-                background: {page_bg};
-            }}
-            SubtitleLabel {{
-                color: {'#a7b0bf' if dark else '#687385'};
-            }}
-        """)
+    @staticmethod
+    def _stats_chart(layout, key, icon, height, collapsible=True):
+        from PySide6.QtCharts import QChartView
+
+        group = SettingsGroup(layout, _tr("SettingsWindow.statistics_" + key), icon, collapsible=collapsible)
+        view = QChartView(group.body)
+        view.group = group
+        view.setAccessibleName(group.accessibleName())
+        view.setRenderHint(QPainter.RenderHint.Antialiasing)
+        view.setFixedHeight(height)
+        view.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        view.empty_label = setting_hint("", group.body)
+        view.empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        view.empty_label.hide()
+        group.body_layout.addWidget(view)
+        group.body_layout.addWidget(view.empty_label)
+        return view
 
     def _populate_character_combo(self):
         self._stats_char_combo.blockSignals(True)
@@ -480,7 +426,7 @@ class StatisticsPageMixin:
         chars = self._model_manager.characters if hasattr(self, "_model_manager") else []
         for char_key in chars:
             name = self._model_manager.get_display_name(char_key) if hasattr(self, "_model_manager") else char_key
-            self._stats_char_combo.addItem(name, userData=char_key)
+            self._stats_char_combo.add_choice(name, char_key)
         if self._current_char and self._current_char in chars:
             idx = self._stats_char_combo.findData(self._current_char)
             if idx >= 0:
@@ -521,16 +467,15 @@ class StatisticsPageMixin:
 
         no_char_hint = _tr("SettingsWindow.statistics_select_char_hint", default="请在下方选择角色")
         no_data_hint = _tr("SettingsWindow.statistics_no_affection_data", default="暂无好感度变化记录")
-        trend_title = _tr("SettingsWindow.statistics_affection_trend", default="好感度趋势")
 
         if not character:
-            chart = _make_empty_chart(trend_title, no_char_hint)
+            chart = _make_empty_chart(no_char_hint)
             self._apply_chart_theme(chart)
             _replace_chart(self._affection_chart_view, chart)
             return
         events = db.get_mood_events_for_chart(character, days, user_key)
         if not events:
-            chart = _make_empty_chart(trend_title, no_data_hint)
+            chart = _make_empty_chart(no_data_hint)
             self._apply_chart_theme(chart)
             _replace_chart(self._affection_chart_view, chart)
             return
@@ -554,11 +499,11 @@ class StatisticsPageMixin:
             max_val = max(max_val, ev["affection"], ev["trust"], ev["familiarity"])
 
         chart = QChart()
-        chart.setTitle(trend_title)
         chart.addSeries(affection_series)
         chart.addSeries(trust_series)
         chart.addSeries(familiarity_series)
         chart.setAnimationOptions(QChart.AnimationOptions.SeriesAnimations)
+        chart.setAnimationDuration(175)
 
         axis_x = _make_datetime_axis([ev["day"] for ev in events])
         chart.addAxis(axis_x, Qt.AlignmentFlag.AlignBottom)
@@ -578,6 +523,9 @@ class StatisticsPageMixin:
         trust_series.attachAxis(axis_y)
         familiarity_series.attachAxis(axis_y)
 
+        if len(events) == 1:
+            for line in (affection_series, trust_series, familiarity_series):
+                line.setPointsVisible(True)
         affection_series.setPen(QPen(_AFFECTION_COLOR, 2))
         trust_series.setPen(QPen(_TRUST_COLOR, 2))
         familiarity_series.setPen(QPen(_FAMILIARITY_COLOR, 2))
@@ -594,21 +542,26 @@ class StatisticsPageMixin:
     def _refresh_heatmap(self, db, user_key: str = ""):
         grid = db.get_hourly_heatmap(7, user_key)
         self._heatmap_widget.set_data(grid)
+        self._stats_heatmap.setSummary(_tr("SettingsWindow.statistics_time_range_7d") + "  ·  " +
+                                       _tr("SettingsWindow.statistics_heatmap_msgs", count=sum(map(sum, grid))))
 
     def _refresh_char_messages_chart(self, db, days: int, user_key: str = ""):
-        from PySide6.QtCharts import QBarCategoryAxis, QBarSeries, QBarSet, QChart, QValueAxis
+        from PySide6.QtCharts import QBarCategoryAxis, QBarSet, QChart, QHorizontalBarSeries, QValueAxis
 
-        chart_title = _tr("SettingsWindow.statistics_chat_per_character", default="各角色对话量")
+        self._char_messages_chart_view.group.setSummary(
+            self._stats_range_combo.currentText() + "  ·  " + _tr("SettingsWindow.statistics_top")
+        )
         no_data_hint = _tr("SettingsWindow.statistics_no_messages", default="暂无对话记录")
 
         per_char = db.get_messages_per_character_range(days, user_key)
         if not per_char:
-            chart = _make_empty_chart(chart_title, no_data_hint)
+            chart = _make_empty_chart(no_data_hint)
             self._apply_chart_theme(chart)
             _replace_chart(self._char_messages_chart_view, chart)
             return
 
-        top = per_char[:10]
+        # QHorizontalBarSeries lists the first item at the bottom.
+        top = per_char[:10][::-1]
         names = [item["character"] for item in top]
         counts = [item["count"] for item in top]
         display_names = []
@@ -619,31 +572,43 @@ class StatisticsPageMixin:
             else:
                 full_name = c
             full_names.append(full_name)
-            display_names.append(_truncate_name(full_name))
+            short = _truncate_name(full_name)
+            label = short
+            number = 1
+            while label in display_names:
+                number += 1
+                label = f"{short} ({number})"
+            display_names.append(label)
 
         bar_set = QBarSet(_tr("SettingsWindow.statistics_messages", default="消息数"))
         for c in counts:
             bar_set.append(c)
-        bar_set.setColor(QColor(_CHART_COLORS[0]))
+        bar_set.setColor(_MSG_TREND_COLOR)
+        bar_set.setBorderColor(Qt.GlobalColor.transparent)
 
-        series = QBarSeries()
+        series = QHorizontalBarSeries()
         series.append(bar_set)
 
         chart = QChart()
-        chart.setTitle(chart_title)
         chart.addSeries(series)
         chart.setAnimationOptions(QChart.AnimationOptions.SeriesAnimations)
+        chart.setAnimationDuration(175)
 
-        axis_x = QBarCategoryAxis()
-        axis_x.append(display_names)
-        chart.addAxis(axis_x, Qt.AlignmentFlag.AlignBottom)
-        series.attachAxis(axis_x)
+        # Horizontal bars leave room for all ten labels, even on narrow panes.
+        categories = QBarCategoryAxis()
+        categories.append(display_names)
+        categories.setTruncateLabels(False)
+        categories.setGridLineVisible(False)
+        chart.addAxis(categories, Qt.AlignmentFlag.AlignLeft)
+        series.attachAxis(categories)
 
-        axis_y = QValueAxis()
-        axis_y.setLabelFormat("%d")
-        chart.addAxis(axis_y, Qt.AlignmentFlag.AlignLeft)
-        series.attachAxis(axis_y)
+        amounts = QValueAxis()
+        amounts.setLabelFormat("%d")
+        amounts.setRange(0, max(4, max(counts)))
+        chart.addAxis(amounts, Qt.AlignmentFlag.AlignBottom)
+        series.attachAxis(amounts)
 
+        chart.legend().setVisible(False)
         _connect_bar_tooltip(bar_set, full_names)
 
         self._apply_chart_theme(chart)
@@ -652,13 +617,16 @@ class StatisticsPageMixin:
     def _refresh_daily_msg_chart(self, db, days: int, user_key: str = ""):
         from PySide6.QtCharts import QChart, QLineSeries, QValueAxis
 
-        chart_title = _tr("SettingsWindow.statistics_daily_messages", default="每日消息趋势")
         no_data_hint = _tr("SettingsWindow.statistics_no_messages", default="暂无对话记录")
 
         actual_days = days if days > 0 else 30
         daily = db.get_daily_message_counts(actual_days, user_key)
+        self._daily_msg_chart_view.group.setSummary(
+            _tr("SettingsWindow.statistics_days", count=actual_days) + "  ·  " +
+            _tr("SettingsWindow.statistics_heatmap_msgs", count=sum(item["count"] for item in daily))
+        )
         if not daily:
-            chart = _make_empty_chart(chart_title, no_data_hint)
+            chart = _make_empty_chart(no_data_hint)
             self._apply_chart_theme(chart)
             _replace_chart(self._daily_msg_chart_view, chart)
             return
@@ -674,9 +642,9 @@ class StatisticsPageMixin:
             max_val = max(max_val, d["count"])
 
         chart = QChart()
-        chart.setTitle(chart_title)
         chart.addSeries(series)
         chart.setAnimationOptions(QChart.AnimationOptions.SeriesAnimations)
+        chart.setAnimationDuration(175)
 
         axis_x = _make_datetime_axis([d["day"] for d in daily])
         chart.addAxis(axis_x, Qt.AlignmentFlag.AlignBottom)
@@ -688,6 +656,7 @@ class StatisticsPageMixin:
         chart.addAxis(axis_y, Qt.AlignmentFlag.AlignLeft)
         series.attachAxis(axis_y)
 
+        series.setPointsVisible(len(daily) == 1)
         series.setPen(QPen(_MSG_TREND_COLOR, 2))
         _connect_line_tooltip(series, point_labels)
 
@@ -696,20 +665,23 @@ class StatisticsPageMixin:
         _replace_chart(self._daily_msg_chart_view, chart)
 
     def _refresh_daily_usage_chart(self, db, days: int):
-        from PySide6.QtCharts import QBarCategoryAxis, QBarSeries, QBarSet, QChart, QValueAxis
+        from PySide6.QtCharts import QCategoryAxis, QBarSeries, QBarSet, QChart, QValueAxis
 
-        chart_title = _tr("SettingsWindow.statistics_daily_usage", default="每日使用时长")
         no_data_hint = _tr("SettingsWindow.statistics_no_usage", default="暂无使用记录")
 
         actual_days = days if days > 0 else 14
         daily = db.get_usage_daily(actual_days)
+        self._daily_usage_chart_view.group.setSummary(
+            _tr("SettingsWindow.statistics_days", count=actual_days) + "  ·  " +
+            _format_duration(sum(item["seconds"] for item in daily))
+        )
         if not daily:
-            chart = _make_empty_chart(chart_title, no_data_hint)
+            chart = _make_empty_chart(no_data_hint)
             self._apply_chart_theme(chart)
             _replace_chart(self._daily_usage_chart_view, chart)
             return
 
-        bar_set = QBarSet(_tr("StatisticsPage.duration_minutes", default="分钟"))
+        bar_set = QBarSet(_tr("SettingsWindow.statistics_daily_usage"))
         max_val = 0
         date_labels = []
         for d in daily:
@@ -718,24 +690,25 @@ class StatisticsPageMixin:
             max_val = max(max_val, minutes)
             date_labels.append(d["day"][5:] if len(d["day"]) > 5 else d["day"])
         bar_set.setColor(_USAGE_BAR_COLOR)
+        bar_set.setBorderColor(Qt.GlobalColor.transparent)
 
         series = QBarSeries()
         series.append(bar_set)
 
         chart = QChart()
-        chart.setTitle(chart_title)
         chart.addSeries(series)
         chart.setAnimationOptions(QChart.AnimationOptions.SeriesAnimations)
+        chart.setAnimationDuration(175)
 
-        axis_x = QBarCategoryAxis()
-        axis_labels = []
-        visible = max(1, len(daily) // 10)
-        for i, d in enumerate(daily):
-            if i % visible == 0 or i == len(daily) - 1:
-                axis_labels.append(d["day"][5:] if len(d["day"]) > 5 else d["day"])
-            else:
-                axis_labels.append("")
-        axis_x.append(axis_labels)
+        # Repeating blank categories drops bars in QBarCategoryAxis. Keep
+        # every integer x position and label a handful of dates.
+        axis_x = QCategoryAxis()
+        axis_x.setStartValue(-0.5)
+        axis_x.setRange(-0.5, len(date_labels) - 0.5)
+        axis_x.setLabelsPosition(QCategoryAxis.AxisLabelsPosition.AxisLabelsPositionOnValue)
+        for i in sorted({round((len(date_labels) - 1) * j / 5) for j in range(6)}):
+            axis_x.append(date_labels[i], i)
+        axis_x.setLabelsAngle(-35)
         chart.addAxis(axis_x, Qt.AlignmentFlag.AlignBottom)
         series.attachAxis(axis_x)
 
@@ -745,7 +718,7 @@ class StatisticsPageMixin:
         chart.addAxis(axis_y, Qt.AlignmentFlag.AlignLeft)
         series.attachAxis(axis_y)
 
-        _connect_bar_tooltip(bar_set, date_labels, suffix=_tr("StatisticsPage.duration_minutes_short", default="分钟"))
+        _connect_bar_tooltip(bar_set, date_labels, minutes=True)
 
         chart.legend().setVisible(False)
         self._apply_chart_theme(chart)
@@ -755,34 +728,23 @@ class StatisticsPageMixin:
         from PySide6.QtCharts import QValueAxis
 
         dark = isDarkTheme()
-        if dark:
-            chart_bg = QColor("#1e1e1e")
-            chart_border = QColor("#3a3a3a")
-            chart.setBackgroundBrush(chart_bg)
-            chart.setTitleBrush(QColor("#f0f0f0"))
-            axis_brush = QColor("#c0c0c0")
-        else:
-            chart_bg = QColor("#ffffff")
-            chart_border = QColor("#dcdfe6")
-            chart.setBackgroundBrush(chart_bg)
-            chart.setTitleBrush(QColor("#1f2328"))
-            axis_brush = QColor("#555555")
-        chart.setBackgroundPen(QPen(chart_border, 1))
+        ink = QColor("#d0d4da" if dark else "#49515f")
+        chart.setBackgroundVisible(False)
+        chart.setMargins(QMargins(0, 0, 0, 0))
+        chart.legend().setLabelColor(ink)
         for axis in chart.axes():
-            axis.setLabelsColor(axis_brush)
+            axis.setLabelsColor(ink)
+            axis.setGridLineColor(QColor("#424242" if dark else "#e1e3e6"))
+            axis.setLineVisible(False)
             if isinstance(axis, QValueAxis):
-                axis.setLinePenColor(axis_brush)
-                axis.setGridLineColor(QColor("#3a3a3a" if dark else "#e0e0e0"))
+                axis.setMinorGridLineVisible(False)
 
-    def _apply_chart_view_theme(self, view: QChartView):
-        dark = isDarkTheme()
-        bg = "#1e1e1e" if dark else "#ffffff"
-        border = "#3a3a3a" if dark else "#dcdfe6"
+    @staticmethod
+    def _apply_chart_view_theme(view: QChartView):
         view.setFrameShape(QFrame.Shape.NoFrame)
-        view.setBackgroundBrush(QBrush(QColor(bg)))
-        view.viewport().setAutoFillBackground(True)
-        view.viewport().setStyleSheet(f"background: {bg};")
-        view.setStyleSheet(f"QChartView {{ background: {bg}; border: 1px solid {border}; }}")
+        view.setBackgroundBrush(QBrush(Qt.GlobalColor.transparent))
+        view.viewport().setAutoFillBackground(False)
+        view.setStyleSheet("background: transparent; border: none;")
 
     def _refresh_chart_themes(self):
         for view in (

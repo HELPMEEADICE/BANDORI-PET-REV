@@ -1,15 +1,13 @@
-import html
 import re
 import threading
 
 from PySide6.QtCore import QDate, QModelIndex, QRect, QSize, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QTextDocument
+from PySide6.QtGui import QColor, QFont, QKeySequence, QPainter, QShortcut, QTextCharFormat, QTextDocument
 from PySide6.QtWidgets import (
     QFrame,
-    QGridLayout,
     QHBoxLayout,
     QListView,
-    QPushButton,
+    QSizePolicy,
     QStyledItemDelegate,
     QStyleOptionViewItem,
     QVBoxLayout,
@@ -19,8 +17,11 @@ from qfluentwidgets import DatePicker, ListView, ProgressRing
 from qfluentwidgets.components.date_time.picker_base import PickerColumnFormatter
 
 from bandori_core.i18n_manager import date_picker_months
-from settings_window.constants import *
-from settings_window.widgets import *
+from settings_window.constants import (
+    DatabaseManager, FluentIcon, LineEdit, PrimaryPushButton, PushButton, StrongBodyLabel,
+    _tr, display_user_name, isDarkTheme,
+)
+from settings_window.setting_cards import AdaptiveRow, SettingsGroup, SettingsNameComboBox, _label_control, page_layout, setting_hint
 from bandori_services.network_worker import delete_thread_when_stopped
 
 
@@ -175,108 +176,62 @@ class ChatHistoryDelegate(QStyledItemDelegate):
                 "highlight_fg": "#111827",
             }
 
-    def paint(self, painter: QPainter, option: QStyleOptionViewItem, index: QModelIndex):
-        painter.save()
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    def _parts(self, record, width):
+        # Use the same layout for measurement and painting, including long URLs
+        # and multi-line messages. Plain text also keeps user markup literal.
+        for text, size, bold, key in (
+            (self._build_header_text(record), 14, True, "text"),
+            (self._build_meta_text(record), 13, False, "muted"),
+            (str(record.get("content") or ""), 14, False, "text"),
+        ):
+            doc = QTextDocument()
+            font = QFont()
+            font.setPixelSize(size)
+            font.setBold(bold)
+            doc.setDefaultFont(font)
+            doc.setDocumentMargin(0)
+            doc.setTextWidth(max(1, width))
+            doc.setPlainText(text)
+            yield doc, key
 
+    def paint(self, painter: QPainter, option: QStyleOptionViewItem, index: QModelIndex):
         record = index.data(Qt.ItemDataRole.UserRole)
         if not record:
-            painter.restore()
             return
-
-        rect = option.rect.adjusted(
-            0, 0, 0, -self._CARD_MARGIN_BOTTOM
-        )
-
-        # 绘制卡片背景
-        card_bg = QColor(self._colors["card_bg"])
-        border_color = QColor(self._colors["border"])
-        painter.setPen(border_color)
-        painter.setBrush(card_bg)
+        rect = option.rect.adjusted(0, 0, -1, -self._CARD_MARGIN_BOTTOM)
+        painter.save()
+        painter.setClipRect(rect, Qt.ClipOperation.IntersectClip)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QColor(self._colors["border"]))
+        painter.setBrush(QColor(self._colors["card_bg"]))
         painter.drawRoundedRect(rect, self._CARD_RADIUS, self._CARD_RADIUS)
-
-        # 计算内容区域
-        content_rect = rect.adjusted(
-            self._CARD_PADDING_H, self._CARD_PADDING_V,
-            -self._CARD_PADDING_H, -self._CARD_PADDING_V
-        )
-
-        y_offset = content_rect.top()
-        available_width = content_rect.width()
-
-        # 绘制 header
-        header_text = self._build_header_text(record)
-        header_font = QFont()
-        header_font.setBold(True)
-        header_font.setPointSize(10)
-        header_rect = QRect(content_rect.left(), int(y_offset), available_width, 1000)
-        header_height = self._draw_text(
-            painter, header_rect, header_text, header_font,
-            QColor(self._colors["text"]), Qt.TextFlag.TextWordWrap
-        )
-        y_offset += header_height + self._CARD_SPACING
-
-        # 绘制 meta
-        meta_text = self._build_meta_text(record)
-        meta_font = QFont()
-        meta_font.setPointSize(9)
-        meta_rect = QRect(content_rect.left(), int(y_offset), available_width, 1000)
-        meta_height = self._draw_text(
-            painter, meta_rect, meta_text, meta_font,
-            QColor(self._colors["muted"]), Qt.TextFlag.TextWordWrap
-        )
-        y_offset += meta_height + self._CARD_SPACING
-
-        # 绘制 content（带关键词高亮）
-        content_text = str(record.get("content") or "")
-        content_font = QFont()
-        content_font.setPointSize(10)
-        content_rect_y = QRect(content_rect.left(), int(y_offset), available_width, 1000)
-        self._draw_content_with_highlight(
-            painter, content_rect_y, content_text, content_font,
-            QColor(self._colors["text"])
-        )
-
+        painter.translate(rect.left() + self._CARD_PADDING_H, rect.top() + self._CARD_PADDING_V)
+        for part, (doc, key) in enumerate(self._parts(record, rect.width() - 2 * self._CARD_PADDING_H)):
+            if part == 2 and self._keyword:
+                self._highlight_keyword(doc)
+            context = doc.documentLayout().PaintContext()
+            context.palette.setColor(context.palette.ColorRole.Text, QColor(self._colors[key]))
+            doc.documentLayout().draw(painter, context)
+            painter.translate(0, doc.size().height() + self._CARD_SPACING)
         painter.restore()
 
     def sizeHint(self, option: QStyleOptionViewItem, index: QModelIndex) -> QSize:
         record = index.data(Qt.ItemDataRole.UserRole)
         if not record:
-            return QSize(0, 0)
+            return QSize()
+        width = option.rect.width() - 1 - 2 * self._CARD_PADDING_H
+        height = sum(doc.size().height() for doc, _ in self._parts(record, width))
+        height += 2 * (self._CARD_PADDING_V + self._CARD_SPACING) + self._CARD_MARGIN_BOTTOM
+        return QSize(option.rect.width(), max(80, round(height)))
 
-        available_width = option.rect.width() - 2 * self._CARD_PADDING_H
-
-        # 计算 header 高度
-        header_text = self._build_header_text(record)
-        header_font = QFont()
-        header_font.setBold(True)
-        header_font.setPointSize(10)
-        header_height = self._calculate_text_height(header_text, header_font, available_width)
-
-        # 计算 meta 高度
-        meta_text = self._build_meta_text(record)
-        meta_font = QFont()
-        meta_font.setPointSize(9)
-        meta_height = self._calculate_text_height(meta_text, meta_font, available_width)
-
-        # 计算 content 高度
-        content_text = str(record.get("content") or "")
-        content_font = QFont()
-        content_font.setPointSize(10)
-        content_height = self._calculate_text_height(content_text, content_font, available_width)
-
-        total_height = (
-            self._CARD_PADDING_V
-            + header_height
-            + self._CARD_SPACING
-            + meta_height
-            + self._CARD_SPACING
-            + content_height
-            + self._CARD_PADDING_V
-            + self._CARD_MARGIN_BOTTOM
-        )
-
-        return QSize(option.rect.width(), max(80, total_height))
+    def _highlight_keyword(self, doc):
+        style = QTextCharFormat()
+        style.setBackground(QColor(self._colors["highlight_bg"]))
+        style.setForeground(QColor(self._colors["highlight_fg"]))
+        cursor = doc.find(self._keyword)
+        while not cursor.isNull():
+            cursor.mergeCharFormat(style)
+            cursor = doc.find(self._keyword, cursor)
 
     def _build_header_text(self, record: dict) -> str:
         source = _tr(
@@ -286,6 +241,8 @@ class ChatHistoryDelegate(QStyledItemDelegate):
         )
         character = record.get("_display_character", "")
         speaker = record.get("_display_speaker", "")
+        if character == speaker and speaker:
+            return f"{speaker} · {source}"
         return _tr(
             "SettingsWindow.chat_history_record_header",
             default="{speaker} · {source} · {character}",
@@ -301,70 +258,6 @@ class ChatHistoryDelegate(QStyledItemDelegate):
             time=time, user=user,
         )
 
-    def _draw_text(self, painter: QPainter, rect: QRect, text: str,
-                   font: QFont, color: QColor, flags: Qt.TextFlag = 0) -> int:
-        painter.setFont(font)
-        painter.setPen(color)
-        text_rect = painter.boundingRect(
-            rect, flags | Qt.TextFlag.TextWordWrap, text
-        )
-        painter.drawText(rect, flags | Qt.TextFlag.TextWordWrap, text)
-        return text_rect.height()
-
-    def _calculate_text_height(self, text: str, font: QFont, width: int) -> int:
-        doc = QTextDocument()
-        doc.setDefaultFont(font)
-        doc.setTextWidth(width)
-        doc.setPlainText(text)
-        return int(doc.size().height())
-
-    def _draw_content_with_highlight(self, painter: QPainter, rect: QRect,
-                                     content: str, font: QFont, color: QColor):
-        if not self._keyword:
-            self._draw_text(painter, rect, content, font, color)
-            return
-
-        keyword = self._keyword.strip()
-        if not keyword:
-            self._draw_text(painter, rect, content, font, color)
-            return
-
-        painter.setFont(font)
-        painter.setPen(color)
-
-        # 使用 QTextDocument 来渲染带高亮的文本
-        doc = QTextDocument()
-        doc.setDefaultFont(font)
-        doc.setTextWidth(rect.width())
-
-        # 构建带高亮的 HTML
-        highlighted = self._highlight_keyword(content, keyword)
-        doc.setHtml(highlighted)
-
-        painter.save()
-        painter.translate(rect.topLeft())
-        doc.drawContents(painter)
-        painter.restore()
-
-    @staticmethod
-    def _highlight_keyword(content: str, keyword: str) -> str:
-        content = str(content or "")
-        keyword = str(keyword or "").strip()
-        if not keyword:
-            return html.escape(content).replace("\n", "<br>")
-        parts = []
-        cursor = 0
-        for match in re.finditer(re.escape(keyword), content, flags=re.IGNORECASE):
-            parts.append(html.escape(content[cursor:match.start()]))
-            parts.append(
-                '<span style="background-color:#facc15;color:#111827;">'
-                + html.escape(match.group(0))
-                + "</span>"
-            )
-            cursor = match.end()
-        parts.append(html.escape(content[cursor:]))
-        return "".join(parts).replace("\n", "<br>")
-
 
 class ChatHistoryListView(ListView):
     """继承 qfluentwidgets.ListView，使用 Fluent 风格滚动条"""
@@ -373,21 +266,23 @@ class ChatHistoryListView(ListView):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._load_more_widget: QPushButton | None = None
         self._has_more = False
 
         self.setVerticalScrollMode(QListView.ScrollMode.ScrollPerPixel)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setSelectionMode(QListView.SelectionMode.NoSelection)
         self.setFrameShape(QFrame.Shape.NoFrame)
-        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setResizeMode(QListView.ResizeMode.Adjust)
 
         # 连接滚动信号
         self.verticalScrollBar().valueChanged.connect(self._on_scroll_changed)
 
     def set_has_more(self, has_more: bool):
         self._has_more = has_more
-        self._update_load_more_visibility()
+
+    def sizeHint(self):
+        return QSize(320, 236)
 
     def _on_scroll_changed(self, value: int):
         if not self._has_more:
@@ -396,9 +291,15 @@ class ChatHistoryListView(ListView):
         if scrollbar.maximum() - value < 100:
             self.load_more_requested.emit()
 
-    def _update_load_more_visibility(self):
-        # 在 QListView 中，加载更多通过滚动触发
-        pass
+
+def _filter_field(container, parent, key, control):
+    title = _tr("SettingsWindow.chat_history_" + key)
+    control.setAccessibleName(title)
+    column = QVBoxLayout()
+    column.setSpacing(5)
+    column.addWidget(setting_hint(title, parent))
+    column.addWidget(control)
+    container.addLayout(column, 1)
 
 
 class ChatHistoryPageMixin:
@@ -407,172 +308,95 @@ class ChatHistoryPageMixin:
     def _build_chat_history_page(self):
         page = self._make_theme_widget(QWidget())
         page.setObjectName("chatHistoryPage")
-        page.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(14)
-
-        layout.addWidget(TitleLabel(
-            _tr("SettingsWindow.chat_history_title", default="聊天记录"),
-            page,
-        ))
-        layout.addWidget(_wrap_label(SubtitleLabel(
-            _tr(
-                "SettingsWindow.chat_history_subtitle",
-                default="按日期、角色、用户身份和发言方筛选聊天，也可以搜索消息关键词。",
-            ),
-            page,
-        )))
-
-        filter_panel = QFrame(page)
-        filter_panel.setObjectName("chatHistoryFilterPanel")
-        filter_panel.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        filters = QGridLayout(filter_panel)
-        filters.setContentsMargins(14, 14, 14, 14)
-        filters.setHorizontalSpacing(10)
-        filters.setVerticalSpacing(10)
-
-        self._history_keyword_edit = LineEdit(filter_panel)
-        self._history_keyword_edit.setClearButtonEnabled(True)
-        self._history_keyword_edit.setPlaceholderText(_tr(
-            "SettingsWindow.chat_history_keyword_placeholder",
-            default="搜索聊天内容中的关键词",
-        ))
-        self._history_keyword_edit.setFixedHeight(36)
-        self._history_keyword_edit.setMinimumWidth(0)
-        filters.addWidget(self._history_keyword_edit, 0, 0, 1, 3)
-
+        reset = self._history_reset_button = PushButton(
+            FluentIcon.RETURN, _tr("SettingsWindow.chat_history_reset"), page,
+        )
+        reset.setFixedHeight(36)
+        reset.clicked.connect(self._reset_chat_history_filters)
+        layout = page_layout(
+            page, _tr("SettingsWindow.chat_history_title"), _tr("SettingsWindow.chat_history_subtitle"),
+            accent="#0ea5e9", name="History", header_action=reset,
+        )
+        # The result list owns the spare viewport space, independent of the
+        # number of records. Only scroll the form when the filters need it.
+        page.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        layout.setAlignment(Qt.AlignmentFlag(0))
+        filters = SettingsGroup(layout, _tr("SettingsWindow.chat_history_filters"), FluentIcon.HISTORY)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        keyword = self._history_keyword_edit = LineEdit(filters.body)
+        keyword.setClearButtonEnabled(True)
+        keyword.setFixedHeight(36)
+        keyword.setPlaceholderText(_tr("SettingsWindow.chat_history_keyword_placeholder"))
+        keyword.setToolTip(keyword.placeholderText())
+        _label_control(keyword, keyword.placeholderText(), "")
+        find = QShortcut(QKeySequence.StandardKey.Find, page)
+        find.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        find.activated.connect(keyword.setFocus)
+        find.activated.connect(keyword.selectAll)
+        row.addWidget(keyword, 1)
         self._history_search_button = PrimaryPushButton(
-            FluentIcon.SEARCH,
-            _tr("SettingsWindow.chat_history_search", default="搜索"),
-            filter_panel,
+            FluentIcon.SEARCH, _tr("SettingsWindow.chat_history_search"), filters.body,
         )
         self._history_search_button.setFixedHeight(36)
         self._history_search_button.clicked.connect(self._refresh_chat_history)
-        filters.addWidget(self._history_search_button, 0, 3)
+        row.addWidget(self._history_search_button)
+        filters.body_layout.addLayout(row)
 
-        self._history_reset_button = PushButton(
-            _tr("SettingsWindow.chat_history_reset", default="重置"),
-            filter_panel,
-        )
-        self._history_reset_button.setFixedHeight(36)
-        self._history_reset_button.clicked.connect(self._reset_chat_history_filters)
-        filters.addWidget(self._history_reset_button, 0, 4)
-
-        filters.addWidget(BodyLabel(
-            _tr("SettingsWindow.chat_history_date_range", default="日期"),
-            filter_panel,
-        ), 1, 0)
-        self._history_range_combo = OpaqueDropDownComboBox(filter_panel)
-        self._history_range_combo.setFixedHeight(36)
-        self._history_range_combo.addItem(
-            _tr("SettingsWindow.chat_history_date_all", default="全部日期"),
-            userData="all",
-        )
-        self._history_range_combo.addItem(
-            _tr("SettingsWindow.chat_history_date_today", default="今天"),
-            userData="today",
-        )
-        self._history_range_combo.addItem(
-            _tr("SettingsWindow.chat_history_date_7d", default="近 7 天"),
-            userData="7d",
-        )
-        self._history_range_combo.addItem(
-            _tr("SettingsWindow.chat_history_date_30d", default="近 30 天"),
-            userData="30d",
-        )
-        self._history_range_combo.addItem(
-            _tr("SettingsWindow.chat_history_date_custom", default="自定义"),
-            userData="custom",
-        )
-        filters.addWidget(self._history_range_combo, 1, 1)
-
-        self._history_start_date = self._make_history_date_edit(filter_panel)
-        self._history_end_date = self._make_history_date_edit(filter_panel)
-        filters.addWidget(self._history_start_date, 1, 2)
-        filters.addWidget(self._history_end_date, 1, 3)
-
-        filters.addWidget(BodyLabel(
-            _tr("SettingsWindow.chat_history_character", default="角色"),
-            filter_panel,
-        ), 2, 0)
+        row = QHBoxLayout()
+        row.setSpacing(12)
+        self._history_range_combo = SettingsNameComboBox(filters.body)
+        for key in ("all", "today", "7d", "30d", "custom"):
+            self._history_range_combo.add_choice(_tr("SettingsWindow.chat_history_date_" + key), key)
+        _filter_field(row, filters.body, "date_range", self._history_range_combo)
         self._history_character_combo = self._make_history_combo(
-            filter_panel,
-            _tr("SettingsWindow.chat_history_all_characters", default="全部角色"),
+            filters.body, _tr("SettingsWindow.chat_history_all_characters"),
         )
-        filters.addWidget(self._history_character_combo, 2, 1)
+        _filter_field(row, filters.body, "character", self._history_character_combo)
+        filters.body_layout.addLayout(row)
 
-        filters.addWidget(BodyLabel(
-            _tr("SettingsWindow.chat_history_user_identity", default="用户身份"),
-            filter_panel,
-        ), 2, 2)
-        self._history_user_combo = self._make_history_combo(
-            filter_panel,
-            _tr("SettingsWindow.chat_history_all_users", default="全部用户身份"),
-        )
-        filters.addWidget(self._history_user_combo, 2, 3, 1, 2)
+        dates = self._history_dates = AdaptiveRow(filters.body, 388, spacing=12)
+        self._history_start_date = self._make_history_date_edit(dates)
+        self._history_end_date = self._make_history_date_edit(dates)
+        _filter_field(dates.row, dates, "start_date", self._history_start_date)
+        _filter_field(dates.row, dates, "end_date", self._history_end_date)
+        dates.hide()
+        filters.body_layout.addWidget(dates)
 
-        filters.addWidget(BodyLabel(
-            _tr("SettingsWindow.chat_history_more_filters", default="更多筛选"),
-            filter_panel,
-        ), 3, 0)
-        self._history_role_combo = self._make_history_combo(
-            filter_panel,
-            _tr("SettingsWindow.chat_history_all_roles", default="全部发言方"),
+        more = self._history_more_group = SettingsGroup(
+            layout, _tr("SettingsWindow.chat_history_more_filters"), FluentIcon.FILTER, collapsible=True,
         )
-        self._history_role_combo.addItem(
-            _tr("SettingsWindow.chat_history_role_user", default="用户"),
-            userData="user",
-        )
-        self._history_role_combo.addItem(
-            _tr("SettingsWindow.chat_history_role_assistant", default="角色"),
-            userData="assistant",
-        )
-        self._history_role_combo.addItem(
-            _tr("SettingsWindow.chat_history_role_system", default="系统"),
-            userData="system",
-        )
-        filters.addWidget(self._history_role_combo, 3, 1)
-
-        filters.addWidget(BodyLabel(
-            _tr("SettingsWindow.chat_history_chat_type", default="聊天类型"),
-            filter_panel,
-        ), 3, 2)
-        self._history_source_combo = self._make_history_combo(
-            filter_panel,
-            _tr("SettingsWindow.chat_history_all_sources", default="全部聊天类型"),
-        )
-        self._history_source_combo.addItem(
-            _tr("SettingsWindow.chat_history_private", default="私聊"),
-            userData="private",
-        )
-        self._history_source_combo.addItem(
-            _tr("SettingsWindow.chat_history_group", default="群聊"),
-            userData="group",
-        )
-        filters.addWidget(self._history_source_combo, 3, 3, 1, 2)
-        filters.setColumnStretch(1, 1)
-        filters.setColumnStretch(3, 1)
-        filters.setColumnStretch(4, 1)
-        layout.addWidget(filter_panel)
+        self._history_user_combo = self._make_history_combo(more.body, _tr("SettingsWindow.chat_history_all_users"))
+        more.add_field(_tr("SettingsWindow.chat_history_user_identity"), self._history_user_combo)
+        row = QHBoxLayout()
+        row.setSpacing(12)
+        self._history_role_combo = self._make_history_combo(more.body, _tr("SettingsWindow.chat_history_all_roles"))
+        for key in ("user", "assistant", "system"):
+            self._history_role_combo.add_choice(_tr("SettingsWindow.chat_history_role_" + key), key)
+        _filter_field(row, more.body, "role", self._history_role_combo)
+        self._history_source_combo = self._make_history_combo(more.body, _tr("SettingsWindow.chat_history_all_sources"))
+        for key in ("private", "group"):
+            self._history_source_combo.add_choice(_tr("SettingsWindow.chat_history_" + key), key)
+        _filter_field(row, more.body, "chat_type", self._history_source_combo)
+        more.body_layout.addLayout(row)
+        self._update_history_filter_summary()
 
         summary_row = QHBoxLayout()
-        summary_row.setContentsMargins(2, 0, 2, 0)
-        self._history_summary_label = StrongBodyLabel("", page)
-        summary_row.addWidget(self._history_summary_label)
-        summary_row.addStretch()
-        self._history_refresh_button = PushButton(
-            FluentIcon.SYNC,
-            _tr("SettingsWindow.memory_refresh", default="刷新"),
-            page,
-        )
+        self._history_summary_label = StrongBodyLabel(page)
+        self._history_summary_label.setTextFormat(Qt.TextFormat.PlainText)
+        self._history_summary_label.setWordWrap(True)
+        summary_row.addWidget(self._history_summary_label, 1)
+        self._history_refresh_button = PushButton(FluentIcon.SYNC, _tr("SettingsWindow.memory_refresh"), page)
+        self._history_refresh_button.setFixedHeight(36)
         self._history_refresh_button.clicked.connect(self._refresh_chat_history)
         summary_row.addWidget(self._history_refresh_button)
         layout.addLayout(summary_row)
 
-        # 创建 QListView 替代 QScrollArea
         self._history_list_view = ChatHistoryListView(page)
         self._history_list_view.setObjectName("chatHistoryList")
+        self._history_list_view.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
+        self._history_list_view.setMinimumHeight(236)
+        self._history_list_view.setAccessibleName(_tr("SettingsWindow.chat_history_title"))
 
         # 创建数据模型和代理
         self._history_data_model = ChatHistoryModel()
@@ -599,7 +423,8 @@ class ChatHistoryPageMixin:
 
             def set_items(self, items: list[dict]):
                 self.beginResetModel()
-                self._items = items
+                # The pagination model separately owns and appends to its list.
+                self._items = list(items)
                 self.endResetModel()
 
             def append_items(self, items: list[dict]):
@@ -660,10 +485,8 @@ class ChatHistoryPageMixin:
 
     @staticmethod
     def _make_history_combo(parent, all_text: str):
-        combo = OpaqueDropDownComboBox(parent)
-        combo.setFixedHeight(36)
-        combo.setMinimumWidth(110)
-        combo.addItem(all_text, userData="")
+        combo = SettingsNameComboBox(parent)
+        combo.add_choice(all_text, "")
         return combo
 
     @staticmethod
@@ -723,7 +546,7 @@ class ChatHistoryPageMixin:
                 continue
             known.add(character)
             display = self._model_manager.get_display_name(character) or character
-            self._history_character_combo.addItem(display, userData=character)
+            self._history_character_combo.add_choice(display, character)
         index = self._history_character_combo.findData(selected_character)
         self._history_character_combo.setCurrentIndex(max(0, index))
         self._history_character_combo.blockSignals(False)
@@ -736,19 +559,28 @@ class ChatHistoryPageMixin:
             userData="",
         )
         for user_key in options["user_keys"]:
-            self._history_user_combo.addItem(
-                user_labels.get(user_key) or display_user_name(user_key) or user_key,
-                userData=user_key,
+            self._history_user_combo.add_choice(
+                user_labels.get(user_key) or display_user_name(user_key) or user_key, user_key,
             )
         index = self._history_user_combo.findData(selected_user)
         self._history_user_combo.setCurrentIndex(max(0, index))
         self._history_user_combo.blockSignals(False)
+        self._update_history_filter_summary()
+
+    def _update_history_filter_summary(self):
+        combos = (self._history_user_combo, self._history_role_combo, self._history_source_combo)
+        selected = [combo.currentText() for combo in combos if combo.currentData()]
+        if self._history_user_combo.currentData():
+            metrics = self._history_more_group.summary.fontMetrics()
+            selected[0] = metrics.elidedText(selected[0], Qt.TextElideMode.ElideRight, 220)
+        self._history_more_group.setSummary(
+            "  ·  ".join(selected) if selected else _tr("SettingsWindow.chat_history_filter_hint")
+        )
 
     def _on_history_range_changed(self, *_args):
         mode = self._history_range_combo.currentData() or "all"
         custom = mode == "custom"
-        self._history_start_date.setEnabled(custom)
-        self._history_end_date.setEnabled(custom)
+        self._history_dates.setVisible(custom)
         if mode != "all":
             today = QDate.currentDate()
             if mode == "today":
@@ -911,6 +743,7 @@ class ChatHistoryPageMixin:
 
     def _show_history_loading(self):
         self._hide_history_loading()
+        self._history_summary_label.clear()
         ring = ProgressRing(self._history_list_view)
         ring.setFixedSize(36, 36)
         ring.setStrokeWidth(4)
@@ -949,10 +782,13 @@ class ChatHistoryPageMixin:
     def _refresh_chat_history(self, *_args):
         if not hasattr(self, "_history_list_view"):
             return
+        self._history_search_timer.stop()
+        self._update_history_filter_summary()
         self._history_search_generation += 1
         gen = self._history_search_generation
         params = self._build_chat_history_query_params(offset=0, skip_count=True)
         self._history_loading_more = False
+        self._history_list_view.set_has_more(False)
         self._history_data_model.clear()
         self._history_qmodel.clear()
         self._show_history_loading()
@@ -1046,34 +882,17 @@ class ChatHistoryPageMixin:
         self._update_summary_label()
 
     def _style_chat_history_page(self, page: QWidget):
-        dark = isDarkTheme()
-        page_bg = _BG_DARK if dark else _BG_LIGHT
-        panel_bg = "#252525" if dark else "#f8fafc"
-        list_bg = page_bg
-
-        # 更新代理主题
-        self._history_delegate.update_theme(dark)
-
-        page.setStyleSheet(f"""
-            QWidget#chatHistoryPage {{
-                background: {page_bg};
-            }}
-            QFrame#chatHistoryFilterPanel {{
-                background: {panel_bg};
-                border: 1px solid {self._history_delegate._colors['border']};
-                border-radius: 10px;
-            }}
-            QListView#chatHistoryList {{
-                background: {list_bg};
+        self._history_delegate.update_theme(isDarkTheme())
+        self._history_list_view.setStyleSheet("""
+            QListView#chatHistoryList {
+                background: transparent;
                 border: none;
                 outline: none;
-            }}
-            QListView#chatHistoryList::item {{
+            }
+            QListView#chatHistoryList::item {
                 background: transparent;
                 border: none;
-                padding: 0px;
-            }}
-            QWidget#chatHistoryLoadingContainer {{
-                background: transparent;
-            }}
+                padding: 0;
+            }
         """)
+        self._history_list_view.viewport().update()
