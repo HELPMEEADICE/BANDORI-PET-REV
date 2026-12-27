@@ -50,6 +50,8 @@ config.json.*
 /bandori_core/_pet_process*.so
 /bandori_core/_pet_update*.pyd
 /bandori_core/_pet_update*.so
+/bandori_core/_pet_screen*.pyd
+/bandori_core/_pet_screen*.so
 /.cache/
 /revue_starlight_models/
 /revue_starlight_characters/*/portrait.png

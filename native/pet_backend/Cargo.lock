@@ -1856,6 +1856,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pet-screen-python"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "pet-screen",
+ "pyo3",
+ "pyo3-build-config",
+]
+
+[[package]]
 name = "pet-update"
 version = "0.1.0"
 dependencies = [
