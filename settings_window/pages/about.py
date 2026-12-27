@@ -11,6 +11,28 @@ from settings_window.setting_cards import AdaptiveRow, SettingsGroup, page_layou
 from settings_window.workers import UpdateApplyWorker, UpdateCheckWorker
 
 
+class _UpdateButton(PrimaryPushButton):
+    """Keep the action legible when a localized release name is unusually long."""
+
+    _caption = ""
+
+    def setVersion(self, version=""):
+        self._caption = _tr("SettingsWindow.update_apply_version", version=version) if version else ""
+        self._fit_caption()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit_caption()
+
+    def _fit_caption(self):
+        # The status line above always shows the full version.
+        compact = self.fontMetrics().horizontalAdvance(self._caption) + 52 > self.width()
+        text = _tr("SettingsWindow.update_apply") if compact or not self._caption else self._caption
+        if text != self.text():
+            self.setText(text)
+        self.setToolTip(self._caption if compact else "")
+
+
 class AboutPageMixin:
     def _build_about_page(self):
         page = self._make_theme_widget(QWidget())
@@ -43,7 +65,8 @@ class AboutPageMixin:
         actions = AdaptiveRow(updates.body, 464)
         self._check_update_btn = PushButton(FluentIcon.SYNC, _tr("SettingsWindow.update_check"), actions)
         self._check_update_btn.clicked.connect(self._check_for_app_updates)
-        self._apply_update_btn = PrimaryPushButton(FluentIcon.ACCEPT, _tr("SettingsWindow.update_apply"), actions)
+        self._apply_update_btn = _UpdateButton(FluentIcon.ACCEPT, _tr("SettingsWindow.update_apply"), actions)
+        self._apply_update_btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self._apply_update_btn.setEnabled(False)
         self._apply_update_btn.clicked.connect(self._apply_pending_app_update)
         for button in (self._check_update_btn, self._apply_update_btn):
@@ -105,7 +128,7 @@ class AboutPageMixin:
         self._pending_update_info = None
         self._check_update_btn.setEnabled(False)
         self._apply_update_btn.setEnabled(False)
-        self._apply_update_btn.setText(_tr("SettingsWindow.update_apply"))
+        self._apply_update_btn.setVersion()
         self._update_status_label.setText(_tr("SettingsWindow.update_checking"))
         self._update_detail_label.setText("")
 
@@ -126,16 +149,14 @@ class AboutPageMixin:
             )
             if info.can_update:
                 self._apply_update_btn.setEnabled(True)
-                self._apply_update_btn.setText(
-                    _tr("SettingsWindow.update_apply_version", version=latest)
-                )
+                self._apply_update_btn.setVersion(latest)
             else:
                 self._apply_update_btn.setEnabled(False)
-                self._apply_update_btn.setText(_tr("SettingsWindow.update_apply"))
+                self._apply_update_btn.setVersion()
         else:
             self._update_status_label.setText(_tr("SettingsWindow.update_none"))
             self._apply_update_btn.setEnabled(False)
-            self._apply_update_btn.setText(_tr("SettingsWindow.update_apply"))
+            self._apply_update_btn.setVersion()
 
         self._update_detail_label.setText(self._format_update_detail(info))
 

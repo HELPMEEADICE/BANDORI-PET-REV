@@ -106,12 +106,17 @@ def test_about_preserves_update_state_and_project_destinations(window, monkeypat
         QTest.qWait(40)  # Let the scroll area apply the stacked button rows.
         assert window._page_scroll.horizontalScrollBar().maximum() == 0
         assert window._apply_update_btn.isEnabled() and window._pending_update_info is info
-        assert info.latest_version in window._apply_update_btn.text()
+        assert info.latest_version in window._update_status_label.text()
+        assert info.latest_version in (window._apply_update_btn.text() + window._apply_update_btn.toolTip())
         assert info.asset_name in window._update_detail_label.text()
         assert window._about_links.isVisible() == (width == 410)
         for label in details.body.findChildren(QLabel):
             if label.isVisible() and label.wordWrap():
                 assert label.height() >= label.heightForWidth(label.width()) - 1
+    info.latest_version = "5.0.0-preview-with-unusually-long-release-and-build-identifiers"
+    window._on_app_update_checked(info)
+    assert window._apply_update_btn.text() == tr("SettingsWindow.update_apply")
+    assert info.latest_version in window._apply_update_btn.toolTip()
     for button in window._about_page.findChildren(about.PushButton):
         if button.toolTip().startswith("https://"):
             button.click()
