@@ -131,6 +131,50 @@ def test_reveal_respects_disabled_motion_and_uses_neutral_input_focus(window, mo
         assert max(ink.getRgb()[:3]) - min(ink.getRgb()[:3]) < 15
 
 
+@pytest.mark.parametrize("key", ["llm", "compact_window", "quality"])
+def test_reveal_never_paints_a_partially_updated_layout(window, monkeypatch, key):
+    window._on_nav_selected(key)
+    page = window._pages[key]
+    group = next(g for g in page.findChildren(SettingsGroup) if g.toggle)
+    scroll = window._page_scroll
+    QApplication.processEvents()
+    scroll.ensureWidgetVisible(group.toggle, 10, 120)
+    QApplication.processEvents()
+    monkeypatch.setattr("settings_window.motion.can_animate", lambda widget: True)
+    panel = group._panel
+    animation = panel.animation
+    frames = []
+
+    def geometry():
+        revealed = 0 if panel.isHidden() else panel.height()
+        return (group.y(), group.toggle.height(), group.height() - revealed, page.height() - revealed)
+
+    class PaintProbe(QObject):
+        def eventFilter(self, watched, event):
+            # Sampling after the event loop settles misses the intermediate
+            # paints that squeeze the header and move the surrounding cards.
+            if event.type() == QEvent.Type.Paint:
+                frames.append(geometry())
+            return False
+
+    initial = geometry()
+    probe = PaintProbe()
+    page.installEventFilter(probe)
+    try:
+        for expanded in (True, False):
+            frames.clear()
+            group.setExpanded(expanded)
+            animation.pause()
+            for step in (1, 2, 3, 4):
+                fraction = step / 4 if expanded else 1 - step / 4
+                animation.setCurrentTime(round(animation.duration() * fraction))
+                QTest.qWait(5)
+            assert len(frames) >= 3
+            assert set(frames) == {initial}
+    finally:
+        page.removeEventFilter(probe)
+
+
 def test_compact_preview_presets_and_reset_survive_save_until_apply(window, tmp_path):
     window._on_nav_selected("compact_window")
     assert len(window._compact_bg_color_btns) == 9
