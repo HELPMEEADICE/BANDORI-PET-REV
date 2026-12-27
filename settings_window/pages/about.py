@@ -5,7 +5,7 @@ from PySide6.QtWidgets import QApplication, QLabel, QMessageBox, QSizePolicy, QW
 from settings_window.constants import (
     APP_VERSION, PROJECT_LICENSE_URL, PROJECT_QQ_GROUP_URL, PROJECT_REPO_URL,
     FluentIcon, InfoBar, InfoBarPosition, PrimaryPushButton, PushButton,
-    _app_icon_path, _tr, detect_update_channel,
+    _app_icon_path, _tr, detect_update_channel, isDarkTheme,
 )
 from settings_window.setting_cards import AdaptiveRow, SettingsGroup, page_layout, setting_hint
 from settings_window.workers import UpdateApplyWorker, UpdateCheckWorker
@@ -74,14 +74,20 @@ class AboutPageMixin:
         )
         for key in ("license", "disclaimer", "tech"):
             details.body_layout.addWidget(setting_hint(_tr("SettingsWindow.about_" + key), details.body))
-        link_label = QLabel(details.body)
-        link_label.setWordWrap(True)
+        link_label = self._about_links = setting_hint("", details.body)
         link_label.setTextFormat(Qt.TextFormat.RichText)
-        link_label.setText(_tr("SettingsWindow.about_links", repo=PROJECT_REPO_URL, license=PROJECT_LICENSE_URL))
         link_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
         link_label.setOpenExternalLinks(True)
         details.body_layout.addWidget(link_label)
+        self._style_about_links()
+        self._connect_theme_changed(self._style_about_links)
         return page
+
+    def _style_about_links(self):
+        # Qt's rich text links otherwise use the system palette, even in forced dark mode.
+        color = "#8ac6ff" if isDarkTheme() else "#005aa6"
+        content = _tr("SettingsWindow.about_links", repo=PROJECT_REPO_URL, license=PROJECT_LICENSE_URL)
+        self._about_links.setText(f"<style>a {{ color: {color}; }}</style>{content}")
 
     def _update_channel_label(self, channel: str) -> str:
         return _tr(

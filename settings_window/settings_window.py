@@ -3,7 +3,10 @@ from bandori_models.collections_data import (
     REVUE_PACKS, is_revue, revue_theme_enabled,
 )
 from settings_window.collection_reveal import CollectionReveal
-from settings_window.setting_cards import swatch_ink
+from qfluentwidgets import IconWidget
+from settings_window.setting_cards import (
+    SettingsGroup, SettingsNameComboBox, _label_control, page_layout, setting_hint, swatch_ink,
+)
 from settings_window.motion import can_animate, fade_in, stagger_in
 from bandori_ui.collection_icon import collection_icon
 
@@ -836,10 +839,10 @@ class SettingsWindow(
         header_layout.setContentsMargins(0, 0, 0, 0)
         header_layout.setSpacing(8)
         title = TitleLabel(_tr("SettingsWindow.wizard_title", default="首次启动向导"), header)
-        subtitle = _wrap_label(SubtitleLabel(_tr(
+        subtitle = setting_hint(_tr(
             "SettingsWindow.wizard_subtitle",
             default="按顺序完成模型包、角色服装和可选 AI/TTS 配置，之后就可以启动桌宠。",
-        ), header))
+        ), header)
         header_layout.addWidget(title)
         header_layout.addWidget(subtitle)
 
@@ -887,6 +890,7 @@ class SettingsWindow(
         scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._reserve_overlay_scrollbar(scroll)
+        self._wizard_scroll = scroll
         scroll.setWidget(self._wizard_stack)
         main_layout.addWidget(scroll, 1)
 
@@ -926,53 +930,30 @@ class SettingsWindow(
 
     def _build_wizard_model_page(self):
         page = self._make_theme_widget(QWidget())
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(12)
-
-        title = TitleLabel(_tr("SettingsWindow.wizard_models_title", default="检测模型包"), page)
-        layout.addWidget(title)
-        subtitle = _wrap_label(SubtitleLabel(_tr(
-            "SettingsWindow.wizard_models_subtitle",
-            default="自动检测 models 文件夹中的角色包，缺失时可一键下载全部模型包。",
-        ), page))
-        layout.addWidget(subtitle)
-
-        guide = CardWidget(page)
-        guide_layout = QVBoxLayout(guide)
-        guide_layout.setContentsMargins(16, 14, 16, 14)
-        guide_layout.setSpacing(10)
-        guide_layout.addWidget(StrongBodyLabel(_tr("SettingsWindow.wizard_models_place_title", default="正确放置方式"), guide))
-        guide_text = _wrap_label(BodyLabel(_tr(
-            "SettingsWindow.wizard_models_place_content",
-            default="下载模型包后请先解压，然后把解压出的角色 .zst 压缩包或角色文件夹直接放进项目目录的 models 文件夹，或使用下方的自动下载功能。",
-        ), guide))
-        guide_layout.addWidget(guide_text)
-        self._wizard_model_detect_label = _wrap_label(BodyLabel("", guide))
-        self._wizard_model_missing_label = _wrap_label(BodyLabel("", guide))
-        guide_layout.addWidget(self._wizard_model_detect_label)
-        guide_layout.addWidget(self._wizard_model_missing_label)
-        layout.addWidget(guide)
-
-        self._wizard_model_status_card = CardWidget(page)
-        status_layout = QVBoxLayout(self._wizard_model_status_card)
-        status_layout.setContentsMargins(16, 14, 16, 14)
-        status_layout.setSpacing(8)
-        self._wizard_model_status_title = StrongBodyLabel("", self._wizard_model_status_card)
-        self._wizard_model_status_label = _wrap_label(BodyLabel("", self._wizard_model_status_card))
-        self._wizard_model_nested_label = _wrap_label(BodyLabel("", self._wizard_model_status_card))
-        status_layout.addWidget(self._wizard_model_status_title)
+        layout = page_layout(
+            page, _tr("SettingsWindow.wizard_models_title"), _tr("SettingsWindow.wizard_models_subtitle"),
+            name="SetupModels", accent="#397fd8",
+        )
+        status = self._wizard_model_status_card = SettingsGroup(
+            layout, _tr("SettingsWindow.wizard_step_models"), FluentIcon.CLOUD_DOWNLOAD,
+        )
+        self._wizard_model_status_title = status.caption
+        status_layout = status.body_layout
+        self._wizard_model_status_label = setting_hint("", status.body)
+        self._wizard_model_status_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self._wizard_model_detect_label = status.summary
+        self._wizard_model_missing_label = _wrap_label(BodyLabel("", status.body))
+        self._wizard_model_missing_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        status_layout.addWidget(self._wizard_model_missing_label)
         status_layout.addWidget(self._wizard_model_status_label)
-        status_layout.addWidget(self._wizard_model_nested_label)
         self._wizard_model_progress = ProgressBar(self._wizard_model_status_card)
         self._wizard_model_progress.setRange(0, 100)
         self._wizard_model_progress.setValue(0)
         self._wizard_model_progress.hide()
-        self._wizard_model_download_label = _wrap_label(BodyLabel("", self._wizard_model_status_card))
+        self._wizard_model_download_label = setting_hint("", status.body)
         self._wizard_model_download_label.hide()
         status_layout.addWidget(self._wizard_model_progress)
         status_layout.addWidget(self._wizard_model_download_label)
-        layout.addWidget(self._wizard_model_status_card)
 
         btn_row = QHBoxLayout()
         btn_row.setSpacing(8)
@@ -984,48 +965,52 @@ class SettingsWindow(
         self._wizard_download_missing_btn.setFixedHeight(36)
         self._wizard_download_missing_btn.clicked.connect(self._start_download_model_packages)
         btn_row.addWidget(self._wizard_download_missing_btn)
-        open_models_btn = PushButton(_tr("SettingsWindow.wizard_models_open_folder", default="打开 models 文件夹"), page)
+        open_models_btn = PushButton(FluentIcon.FOLDER, _tr("SettingsWindow.wizard_models_open_folder"), page)
         open_models_btn.setFixedHeight(36)
         open_models_btn.clicked.connect(self._open_models_dir)
         btn_row.addWidget(open_models_btn)
-        self._wizard_open_nested_btn = PushButton(_tr("SettingsWindow.wizard_models_open_nested", default="打开错误嵌套目录"), page)
-        self._wizard_open_nested_btn.setFixedHeight(36)
-        self._wizard_open_nested_btn.clicked.connect(self._open_nested_models_dir)
-        btn_row.addWidget(self._wizard_open_nested_btn)
+        recheck_btn = PushButton(FluentIcon.SYNC, _tr("SettingsWindow.wizard_models_recheck"), page)
+        recheck_btn.setFixedHeight(36)
+        recheck_btn.clicked.connect(self._recheck_model_resources)
+        btn_row.addWidget(recheck_btn)
         btn_row.addStretch()
-        layout.addLayout(btn_row)
+        status_layout.addLayout(btn_row)
 
+        # Keep misplaced-package warnings and recovery actions in the main flow.
+        self._wizard_model_nested_label = setting_hint("", status.body)
+        status_layout.addWidget(self._wizard_model_nested_label)
         fix_row = QHBoxLayout()
-        fix_row.setSpacing(8)
         self._wizard_fix_nested_btn = PrimaryPushButton(
-            FluentIcon.ACCEPT,
-            _tr("SettingsWindow.wizard_models_fix_nested", default="一键整理到正确位置"),
-            page,
+            FluentIcon.ACCEPT, _tr("SettingsWindow.wizard_models_fix_nested"), status.body,
         )
         self._wizard_fix_nested_btn.setFixedHeight(36)
         self._wizard_fix_nested_btn.clicked.connect(self._fix_nested_models_dir)
         fix_row.addWidget(self._wizard_fix_nested_btn)
-        recheck_btn = PushButton(FluentIcon.SYNC, _tr("SettingsWindow.wizard_models_recheck", default="重新检测"), page)
-        recheck_btn.setFixedHeight(36)
-        recheck_btn.clicked.connect(self._recheck_model_resources)
-        fix_row.addWidget(recheck_btn)
+        self._wizard_open_nested_btn = PushButton(
+            FluentIcon.FOLDER, _tr("SettingsWindow.wizard_models_open_nested"), status.body,
+        )
+        self._wizard_open_nested_btn.setFixedHeight(36)
+        self._wizard_open_nested_btn.clicked.connect(self._open_nested_models_dir)
+        fix_row.addWidget(self._wizard_open_nested_btn)
         fix_row.addStretch()
-        layout.addLayout(fix_row)
-        layout.addStretch()
+        status_layout.addLayout(fix_row)
+
+        guide = SettingsGroup(
+            layout, _tr("SettingsWindow.wizard_models_place_title"), FluentIcon.FOLDER, collapsible=True,
+        )
+        guide.setAccent("#bb7a10")
+        guide.body_layout.addWidget(setting_hint(_tr("SettingsWindow.wizard_models_place_content"), guide.body))
+        guide.body_layout.addWidget(setting_hint(_tr("SettingsWindow.wizard_models_correct_path"), guide.body))
+        self._wizard_nested_clear = setting_hint(_tr("SettingsWindow.wizard_models_nested_clear"), guide.body)
+        guide.body_layout.addWidget(self._wizard_nested_clear)
         return page
 
     def _build_wizard_ai_page(self):
         page = self._make_theme_widget(QWidget())
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(16)
-        title = TitleLabel(_tr("SettingsWindow.wizard_ai_title", default="可选配置 AI / TTS"), page)
-        layout.addWidget(title)
-        subtitle = _wrap_label(SubtitleLabel(_tr(
-            "SettingsWindow.wizard_ai_subtitle",
-            default="这些配置可以先跳过，以后也能在设置页里继续调整。",
-        ), page))
-        layout.addWidget(subtitle)
+        layout = page_layout(
+            page, _tr("SettingsWindow.wizard_ai_title"), _tr("SettingsWindow.wizard_ai_subtitle"),
+            name="SetupAI", accent="#9271da",
+        )
         layout.addWidget(self._llm_page)
         layout.addWidget(self._tts_page)
         layout.addWidget(self._asr_page)
@@ -1045,6 +1030,7 @@ class SettingsWindow(
 
     def _wizard_go_to_step(self, step: int):
         self._wizard_step = max(0, min(2, int(step)))
+        self._wizard_scroll.verticalScrollBar().setValue(0)
         for page in (self._wizard_model_page, self._char_page, self._costume_page, self._wizard_ai_page):
             page.hide()
         if self._wizard_step == 0:
@@ -1109,9 +1095,10 @@ class SettingsWindow(
 
     def _update_wizard_style(self):
         dark = isDarkTheme()
-        active_bg = BANDORI_PRIMARY_DARK if dark else BANDORI_PRIMARY
-        inactive_bg = "#2a2a2a" if dark else "#eef0f4"
-        active_text = "#ffffff"
+        active_bg = "#36393d" if dark else "#ffffff"
+        inactive_bg = "#272727" if dark else "#eef0f4"
+        active_text = "#ffffff" if dark else "#161b22"
+        indicator = "#87baff" if dark else "#2465ac"
         inactive_text = "#d9dce4" if dark else "#4f5968"
         for idx, label in enumerate(self._wizard_step_labels):
             active = idx == self._wizard_step
@@ -1119,8 +1106,9 @@ class SettingsWindow(
                 BodyLabel {{
                     background: {active_bg if active else inactive_bg};
                     color: {active_text if active else inactive_text};
-                    border-radius: 8px;
-                    font-weight: 700;
+                    border-bottom: 2px solid {indicator if active else 'transparent'};
+                    border-radius: 6px;
+                    font-weight: {600 if active else 400};
                 }}
             """)
 
@@ -1216,7 +1204,7 @@ class SettingsWindow(
         installed_keys = self._installed_model_package_keys()
         missing_keys = [key for key in expected_keys if key not in installed_keys]
         if hasattr(self, "_wizard_model_detect_label"):
-            self._wizard_model_detect_label.setText(_tr(
+            self._wizard_model_status_card.setSummary(_tr(
                 "SettingsWindow.wizard_models_detect_detail",
                 default="已检测到 {installed}/{total} 个角色模型包。",
                 count=len(installed_keys),
@@ -1251,16 +1239,15 @@ class SettingsWindow(
                 default="请把解压后的角色 .zst 压缩包或角色文件夹放到：{path}",
                 path=str(MODELS_DIR.resolve()),
             ))
+        self._wizard_model_status_card.setAccessibleName(self._wizard_model_status_title.text())
+        self._wizard_model_status_card.setAccent("#198963" if count else "#397fd8")
+        self._wizard_model_nested_label.setVisible(bool(nested_entries))
+        self._wizard_nested_clear.setVisible(not nested_entries)
         if nested_entries:
             self._wizard_model_nested_label.setText(_tr(
                 "SettingsWindow.wizard_models_nested_detected",
                 default="检测到 {count} 个文件/文件夹位于 models/models，可能是多套了一层 models 文件夹。",
                 count=len(nested_entries),
-            ))
-        else:
-            self._wizard_model_nested_label.setText(_tr(
-                "SettingsWindow.wizard_models_nested_clear",
-                default="没有检测到 models/models 嵌套目录。",
             ))
         self._wizard_open_nested_btn.setVisible(bool(nested_entries))
         self._wizard_fix_nested_btn.setVisible(bool(nested_entries))
@@ -3468,79 +3455,65 @@ class SettingsWindow(
         panel.setFixedWidth(260)
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(16, 16, 16, 16)
-        layout.setSpacing(12)
+        layout.setSpacing(10)
 
-        settings_title = StrongBodyLabel(_tr("SettingsWindow.side_settings"), panel)
-        layout.addWidget(settings_title)
+        heading = QHBoxLayout()
+        icon = IconWidget(FluentIcon.SETTING.icon(color=QColor("#5994da")), panel)
+        icon.setFixedSize(18, 18)
+        heading.addWidget(icon)
+        heading.addWidget(StrongBodyLabel(_tr("SettingsWindow.side_settings"), panel), 1)
+        layout.addLayout(heading)
 
-        game_topmost_label = BodyLabel(_tr("SettingsWindow.side_game_topmost"), panel)
-        self._game_topmost_switch = SwitchButton(panel)
-        self._game_topmost_switch.setChecked(self._game_topmost)
-        game_topmost_row = QHBoxLayout()
-        game_topmost_row.setContentsMargins(0, 0, 0, 0)
-        game_topmost_row.setSpacing(8)
-        game_topmost_row.addWidget(game_topmost_label)
-        game_topmost_row.addStretch()
-        game_topmost_row.addWidget(self._game_topmost_switch)
-        layout.addLayout(game_topmost_row)
+        def quick_switch(column, key, checked, hint=""):
+            owner = column.parentWidget()
+            title = _tr("SettingsWindow.side_" + key)
+            label = BodyLabel(title, owner)
+            label.setWordWrap(True)
+            switch = SwitchButton(owner)
+            _label_control(switch, title, hint)
+            switch.setChecked(checked)
+            if hint:
+                label.setToolTip(hint)
+                switch.setToolTip(hint)
+            row = QHBoxLayout()
+            row.setSpacing(8)
+            row.addWidget(label, 1)
+            row.addWidget(switch)
+            column.addLayout(row)
+            return switch
 
-        obs_capture_label = BodyLabel(_tr("SettingsWindow.side_obs_window_capture"), panel)
-        obs_capture_hint = _tr("SettingsWindow.side_obs_window_capture_tip")
-        obs_capture_label.setToolTip(obs_capture_hint)
-        self._obs_window_capture_compatible_switch = SwitchButton(panel)
-        self._obs_window_capture_compatible_switch.setChecked(self._obs_window_capture_compatible)
-        self._obs_window_capture_compatible_switch.setToolTip(obs_capture_hint)
-        obs_capture_row = QHBoxLayout()
-        obs_capture_row.setContentsMargins(0, 0, 0, 0)
-        obs_capture_row.setSpacing(8)
-        obs_capture_row.addWidget(obs_capture_label)
-        obs_capture_row.addStretch()
-        obs_capture_row.addWidget(self._obs_window_capture_compatible_switch)
-        layout.addLayout(obs_capture_row)
-
-        chat_window_label = BodyLabel(_tr("SettingsWindow.side_chat_window_normal"), panel)
-        chat_window_hint = _tr("SettingsWindow.side_chat_window_normal_tip")
-        chat_window_label.setToolTip(chat_window_hint)
-        self._chat_window_normal_window_switch = SwitchButton(panel)
-        self._chat_window_normal_window_switch.setChecked(self._chat_window_normal_window)
-        self._chat_window_normal_window_switch.setToolTip(chat_window_hint)
-        chat_window_row = QHBoxLayout()
-        chat_window_row.setContentsMargins(0, 0, 0, 0)
-        chat_window_row.setSpacing(8)
-        chat_window_row.addWidget(chat_window_label)
-        chat_window_row.addStretch()
-        chat_window_row.addWidget(self._chat_window_normal_window_switch)
-        layout.addLayout(chat_window_row)
-
-        hide_live2d_label = BodyLabel(_tr("SettingsWindow.side_hide_live2d_model"), panel)
-        self._hide_live2d_model_switch = SwitchButton(panel)
-        self._hide_live2d_model_switch.setChecked(self._hide_live2d_model)
-        hide_live2d_row = QHBoxLayout()
-        hide_live2d_row.setContentsMargins(0, 0, 0, 0)
-        hide_live2d_row.setSpacing(8)
-        hide_live2d_row.addWidget(hide_live2d_label)
-        hide_live2d_row.addStretch()
-        hide_live2d_row.addWidget(self._hide_live2d_model_switch)
-        layout.addLayout(hide_live2d_row)
-
-        auto_start_label = BodyLabel(_tr("SettingsWindow.side_auto_start"), panel)
-        self._auto_start_switch = SwitchButton(panel)
-        self._auto_start_switch.setChecked(self._auto_start_enabled)
+        self._chat_window_normal_window_switch = quick_switch(
+            layout, "chat_window_normal", self._chat_window_normal_window,
+            _tr("SettingsWindow.side_chat_window_normal_tip"),
+        )
+        self._hide_live2d_model_switch = quick_switch(layout, "hide_live2d_model", self._hide_live2d_model)
+        self._auto_start_switch = quick_switch(
+            layout, "auto_start", self._auto_start_enabled,
+            "" if self._auto_start_supported else _tr("SettingsWindow.auto_start_unsupported"),
+        )
         self._auto_start_switch.setEnabled(self._auto_start_supported)
-        if not self._auto_start_supported:
-            self._auto_start_switch.setToolTip(_tr("SettingsWindow.auto_start_unsupported"))
-            auto_start_label.setToolTip(_tr("SettingsWindow.auto_start_unsupported"))
-        auto_start_row = QHBoxLayout()
-        auto_start_row.setContentsMargins(0, 0, 0, 0)
-        auto_start_row.setSpacing(8)
-        auto_start_row.addWidget(auto_start_label)
-        auto_start_row.addStretch()
-        auto_start_row.addWidget(self._auto_start_switch)
-        layout.addLayout(auto_start_row)
+
+        panel.setProperty("sectionAccent", "#9271da")
+        compat = SettingsGroup(
+            layout, _tr("SettingsWindow.side_compatibility"), FluentIcon.GAME, collapsible=True,
+            expanded=self._game_topmost or self._obs_window_capture_compatible,
+        )
+        compat.caption.pixelFontSize = 14
+        compat.toggle.layout().setContentsMargins(10, 9, 10, 9)
+        compat.toggle.layout().setSpacing(8)
+        compat.body_layout.setContentsMargins(10, 10, 10, 10)
+        self._game_topmost_switch = quick_switch(compat.body_layout, "game_topmost", self._game_topmost)
+        self._obs_window_capture_compatible_switch = quick_switch(
+            compat.body_layout, "obs_window_capture", self._obs_window_capture_compatible,
+            _tr("SettingsWindow.side_obs_window_capture_tip"),
+        )
 
         lang_label = BodyLabel(_tr("SettingsWindow.language"), panel)
-        self._lang_combo = OpaqueDropDownComboBox(panel)
-        self._lang_combo.setMinimumWidth(120)
+        lang_label.setWordWrap(True)
+        self._lang_combo = SettingsNameComboBox(panel)
+        self._lang_combo.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self._lang_combo.setFixedSize(140, 34)
+        self._lang_combo.setAccessibleName(lang_label.text())
         langs = available_languages()
         current = current_language()
         for lang in langs:
@@ -3552,8 +3525,7 @@ class SettingsWindow(
         lang_row = QHBoxLayout()
         lang_row.setContentsMargins(0, 0, 0, 0)
         lang_row.setSpacing(8)
-        lang_row.addWidget(lang_label)
-        lang_row.addStretch()
+        lang_row.addWidget(lang_label, 1)
         lang_row.addWidget(self._lang_combo)
         layout.addLayout(lang_row)
 

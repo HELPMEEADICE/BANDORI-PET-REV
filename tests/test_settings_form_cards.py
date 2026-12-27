@@ -67,6 +67,78 @@ def test_nested_group_keeps_header_switch_independent_from_disclosure(window, mo
     assert group.body.isVisible() and switch.isChecked()
 
 
+def test_quick_settings_keep_hidden_compatibility_choices_when_applying(window, monkeypatch):
+    monkeypatch.setattr("settings_window.motion.can_animate", lambda widget: False)
+    panel = window._model_list_scroll.parentWidget()
+    group = panel.findChild(SettingsGroup)
+    assert not group.toggle.isChecked()
+    assert window._lang_combo.geometry().right() <= panel.width() - 8
+    assert window._lang_combo.currentData() == "zh_CN"
+    assert not window._auto_start_switch.isEnabled()
+    QTest.keyClick(group.toggle, Qt.Key.Key_Space)
+    for switch in (window._game_topmost_switch, window._obs_window_capture_compatible_switch):
+        assert switch.isVisible() and switch.indicator.accessibleName()
+        switch.setChecked(True)
+    group.setExpanded(False)
+    assert not window._game_topmost_switch.isVisible()
+    window._apply_btn.click()
+    assert window._cfg.get("game_topmost") and window._cfg.get("obs_window_capture_compatible")
+
+
+def test_about_preserves_update_state_and_project_destinations(window, monkeypatch):
+    from settings_window.pages import about
+
+    monkeypatch.setattr("settings_window.motion.can_animate", lambda widget: False)
+    opened = []
+    monkeypatch.setattr(about.QDesktopServices, "openUrl", lambda url: opened.append(url.toString()))
+    window._on_nav_selected("about")
+    info = SimpleNamespace(
+        latest_version="5.0.0-preview", channel="portable", asset_name="portable.zip", asset_size=2048,
+        can_update=True, update_available=True, summary="Notes", detail="",
+    )
+    window._on_app_update_checked(info)
+    details = next(g for g in window._about_page.findChildren(SettingsGroup) if g.toggle)
+    for width in (410, 662):
+        window._page_scroll.setFixedWidth(width)
+        details.setExpanded(width == 410)
+        QApplication.processEvents()
+        assert window._page_scroll.horizontalScrollBar().maximum() == 0
+        assert window._apply_update_btn.isEnabled() and window._pending_update_info is info
+        assert info.latest_version in window._apply_update_btn.text()
+        assert info.asset_name in window._update_detail_label.text()
+        assert window._about_links.isVisible() == (width == 410)
+    for button in window._about_page.findChildren(about.PushButton):
+        if button.toolTip().startswith("https://"):
+            button.click()
+    assert opened == [about.PROJECT_REPO_URL, about.PROJECT_LICENSE_URL, about.PROJECT_QQ_GROUP_URL]
+
+
+def test_setup_exposes_missing_packages_recovery_and_progress_outside_manual_guide(window, monkeypatch):
+    monkeypatch.setattr(window, "_available_model_count", lambda: 0)
+    monkeypatch.setattr(window, "_expected_model_package_keys", lambda: ["one", "two"])
+    monkeypatch.setattr(window, "_installed_model_package_keys", lambda: [])
+    nested = []
+    monkeypatch.setattr(window, "_nested_models_entries", lambda: nested)
+    page = window._build_wizard_model_page()
+    page.setParent(window)
+    page.resize(1000, 500)
+    page.show()
+    window._update_wizard_model_status()
+    guide = next(g for g in page.findChildren(SettingsGroup) if g.toggle)
+    assert guide.body.isHidden()
+    assert window._wizard_download_missing_btn.isEnabled()
+    assert window._wizard_fix_nested_btn.isHidden()
+    assert "2" in window._wizard_model_missing_label.text()
+    nested.append("one")
+    window._model_download_running = True
+    window._update_wizard_model_status()
+    assert not window._wizard_download_missing_btn.isEnabled()
+    for widget in (window._wizard_model_nested_label, window._wizard_open_nested_btn, window._wizard_fix_nested_btn):
+        assert widget.isVisible()
+    assert guide.body.isHidden()
+    window._model_download_running = False
+
+
 def test_navigation_keyboard_and_wrapping(window):
     bar = window._page_scroll.verticalScrollBar()
     for key in ("llm", "compact_window", "quality"):
@@ -166,6 +238,7 @@ def test_reveal_respects_disabled_motion_and_uses_neutral_input_focus(window, mo
     ("asr", 0), ("asr", 1),
     ("chat_integration", 0), ("chat_integration", 1), ("chat_integration", 2), ("companion", 0),
     ("download_management", 1), ("plugins", 0), ("plugins", 1),
+    ("relationship_guide", 1), ("about", 0), ("reminders", 0), ("mcp_computer", 0),
 ])
 def test_reveal_never_paints_a_partially_updated_layout(window, monkeypatch, key, index):
     if key == "asr":
@@ -186,7 +259,7 @@ def test_reveal_never_paints_a_partially_updated_layout(window, monkeypatch, key
             plugin_admin=lambda *args, **kwargs: [{"id": "my.plugin", "language": "lua"}],
             contributions=lambda *args: [],
         )
-    if key in {"asr", "companion", "download_management", "plugins"}:
+    if key in {"asr", "companion", "download_management", "plugins", "relationship_guide", "about"}:
         # Keep the collapsed form taller than the viewport so each pixel
         # revealed also moves the bottom of the scroll area content.
         window._page_scroll.setFixedHeight(320 if key in {"download_management", "plugins"} else 400)
