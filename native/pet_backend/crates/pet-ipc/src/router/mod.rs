@@ -33,6 +33,7 @@ struct Peer {
     position: Option<String>,
     ready: bool,
     ended_drag: Option<String>,
+    presentation: Option<String>,
     interaction: Option<Vec<serde_json::Value>>,
     announced: bool,
 }
@@ -138,7 +139,13 @@ impl Session {
                 return;
             } else {
                 eprintln!("pet-ipc: business event mailbox overflow");
-                self.pending.pop_front();
+                if let Some((id, _)) = self.pending.pop_front() {
+                    // If a state transition was evicted, let the next
+                    // presentation heartbeat repair the UI's view.
+                    if let Some(peer) = self.peers.get_mut(&id) {
+                        peer.presentation = None;
+                    }
+                }
             }
         }
         self.stats.events += 1;
@@ -352,7 +359,14 @@ impl Router {
     }
 
     pub fn subscribe(&self, topics: Vec<String>) -> Result<()> {
-        self.with(|s| s.subscriptions = topics.into_iter().collect())
+        self.with(|s| {
+            s.subscriptions = topics.into_iter().collect();
+            if !s.subscriptions.contains("NATIVE_EVENT") {
+                for peer in s.peers.values_mut() {
+                    peer.presentation = None;
+                }
+            }
+        })
     }
 
     /// One outstanding notification at a time, even when the UI is paused.

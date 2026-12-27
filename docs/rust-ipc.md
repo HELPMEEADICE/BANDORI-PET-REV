@@ -57,7 +57,7 @@ Chat / Compact / Pet / 提醒音频工作线程
 | `PEER_OFFLINE` | 注销、超时、进程结束 → 控制。仍有同角色时携带离线实例，最后一个离线时按角色清理 | 仅最后一个实例的 UI 清理 |
 | `ACTION`、`EMOTION`、`PREVIEW_MOTION` | Chat 或兼容命令 → 普通 → 对应 Pet | 无转发 |
 | `NATIVE_CONTROL` | 控制，按角色及可选实例执行。保留旧 `music_scale` 的普通分类 | 可主动发指令 |
-| `NATIVE_EVENT` | 已登记 PET → 校验角色及实例。双击检查 owner 和服装后原生生成 `POKE_USER`。其他事件如 ready、placement、presentation、右键由 UI 处理 | QProcess 校验、持久化、菜单和业务监听 |
+| `NATIVE_EVENT` | 已登记 PET → 校验角色及实例。双击检查 owner 和服装后原生生成 `POKE_USER`。受管实例的 presentation 心跳仅在变化、ready 或订阅恢复时交给 UI。其余如 placement、右键等按事件交付 | QProcess 校验、持久化、菜单和业务监听 |
 | `POKE_USER` | 控制。Chat 已在本地显示的 `llm_tool/to_user` 排除来源。兼容发送及双击走相同广播 | 仅开启气泡时订阅 |
 | `AI_EVENT`、`CHAT_EVENT`、`REMINDER_EVENT` | 普通、控制、控制。入站由 Rust 原生广播。主程序产生的事件直接发布 | 按配置订阅展示、冷却、朗读及插件业务 |
 | `CHAT_INTERACTION` | CHAT 可靠上报四元组。Rust 去重并缓存忙碌状态，会话切换派生 `CONVERSATION_LEFT` | 屏幕感知条件和旧会话取消 |
@@ -196,6 +196,7 @@ python -m pytest tests -q -rs
 - `tools/build_ipc.py` 探测生成路径中的扩展并实测收发。打包后用 `tools/smoke_frozen_ipc.py` 验证包内扩展和真实事件助手，缺文件时不借用源码目录。
 - `pet-ipc/tests/router_process.rs` 用独立 Rust 进程检查多实例过滤、并发命令顺序、异常结束、超时、重连和锁回收。`tests/test_native_router.py` 使用保持 GIL 的系统睡眠和真实锁，验证订阅暂停、退出、重启及向导命令。
 - 可用桌面时将 `BANDORI_CHAT_TEST_EXE`、`BANDORI_RUST_RADIAL_EXE` 指向 Chat 和菜单可执行文件。将 `BANDORI_CHAT_AUDIO_PET_EXE`、Windows 的 `BANDORI_CHAT_GPU_PET_EXE` 指向编译好的 Pet。前者需要本地输出设备。用 `python tools/smoke_main_router.py` 做隔离的真实主程序启动与切换测试，用 `python tools/smoke_reminder_lip.py` 做本地提醒音频复位测试。
+- 运行 `python tools/smoke_main_router.py --steady-seconds 300` 可让 Pixel 和 Live2D 同时驻留五分钟。每 10 秒记录真实进程的线程、句柄、驻留内存及会话计数，并检查两实例仍有效。结束后继续测试切换、异常退出、重启和回收。
 
 ### Windows x86_64 测量
 

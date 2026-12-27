@@ -364,3 +364,45 @@ fn a_full_mailbox_preserves_the_current_pose_and_wizard_completion() -> Test {
     assert_eq!(r.stats()?.event_overflow, 0);
     Ok(())
 }
+
+#[test]
+fn presentation_heartbeats_only_wake_ui_on_change_or_resync() -> Test {
+    let (_dir, r, [_, mut reliable, _, _]) = fixture(&["NATIVE_EVENT"]);
+    r.own_pet("p".into(), "c".into(), "casual".into())?;
+    let heartbeat = "REGISTER\tPET\tc".to_owned();
+    let ready = "NATIVE_EVENT\t{\"character\":\"c\",\"event\":\"ready\"}".to_owned();
+    let state = |visible: bool, pressed: bool| {
+        format!(
+            "NATIVE_EVENT\t{}",
+            json!({
+                "character":"c", "instance":"p", "costume":"casual", "event":"presentation",
+                "data":{"visible":visible, "pressed":pressed}
+            })
+        )
+    };
+    let show = state(true, false);
+    let pressed = state(true, true);
+    let hidden = state(false, false);
+    let mut deliver = |lines: &[&String]| -> Test {
+        for line in lines {
+            reliable.publish(&encode("p", line, "", "", true))?;
+        }
+        r.sync_settings()?;
+        Ok(())
+    };
+    deliver(&[&heartbeat, &show])?;
+    assert_eq!(r.drain()?, [("p".into(), show.clone())]);
+    deliver(&[&heartbeat, &show, &heartbeat, &show])?;
+    assert!(r.drain()?.is_empty());
+    deliver(&[&pressed, &pressed, &show, &hidden, &hidden, &ready, &hidden])?;
+    assert_eq!(
+        r.drain()?.into_iter().map(|x| x.1).collect::<Vec<_>>(),
+        [pressed, show, hidden.clone(), ready, hidden.clone()]
+    );
+    r.subscribe(vec![])?;
+    deliver(&[&hidden])?;
+    r.subscribe(vec!["NATIVE_EVENT".into()])?;
+    deliver(&[&hidden])?;
+    assert_eq!(r.drain()?, [("p".into(), hidden)]);
+    Ok(())
+}

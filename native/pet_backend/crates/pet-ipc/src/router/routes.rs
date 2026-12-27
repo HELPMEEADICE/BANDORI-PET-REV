@@ -125,6 +125,24 @@ impl Session {
                 let Some(update) = self.pet_update(sender, data) else {
                     return false;
                 };
+                // The pet repeats presentation on every heartbeat for loss
+                // recovery. Only wake the GUI on changes. Compare the entire
+                // wire object, including costume and any future state fields.
+                if self.owned.contains_key(sender) && self.subscriptions.contains(topic) {
+                    if let Some(peer) = self.peers.get_mut(sender) {
+                        match update.event.as_deref() {
+                            Some("ready") => peer.presentation = None,
+                            Some("presentation") => {
+                                if peer.presentation.as_deref() == Some(data) {
+                                    self.stats.coalesced += 1;
+                                    return true;
+                                }
+                                data.clone_into(peer.presentation.get_or_insert_default());
+                            }
+                            _ => {}
+                        }
+                    }
+                }
                 if update.event.as_deref() == Some("double_click") {
                     // This action used to require both the owned QProcess and
                     // its current costume before publishing a second envelope.

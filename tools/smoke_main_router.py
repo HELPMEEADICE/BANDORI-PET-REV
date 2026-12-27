@@ -1,12 +1,14 @@
 """Run on an interactive desktop after building the release binaries and extensions.
 
     python tools/smoke_main_router.py
+    python tools/smoke_main_router.py --steady-seconds 300
 
 Two separate interpreters run the real main.main(), including tray, Qt loop,
 process ownership, IPC and shutdown. Only the test driver polls assertions.
 The source build stores user data beside main.py, so never import the working
 tree's application in this process. Stage a fresh disposable copy instead.
 """
+import argparse
 import json
 import os
 from pathlib import Path
@@ -73,7 +75,7 @@ def stage(folder):
     return env
 
 
-def scenario(controller, ui, ipc, owner, restart):
+def scenario(controller, ui, ipc, owner, restart, steady_seconds):
     from bandori_core.ipc_bus import send_ipc_message
     from bandori_core.settings_bus import publish_settings
 
@@ -126,6 +128,26 @@ def scenario(controller, ui, ipc, owner, restart):
     assert all(s["fps"] == 47 for s in statuses.values())
     assert send_ipc_message("LIP\tanon\t0\t0")
 
+    if steady_seconds:
+        import psutil
+
+        ids = peers("PET")
+        processes = [psutil.Process()] + [psutil.Process(int(p.rsplit("-", 1)[1])) for p in sorted(ids)]
+        initial = ipc.router.stats()
+        started = time.monotonic()
+        elapsed = 0
+        while elapsed < steady_seconds:
+            elapsed = min(steady_seconds, elapsed + 10)
+            yield f"two pets at {elapsed}s", lambda: time.monotonic() - started >= elapsed
+            assert ids == peers("PET") and all(ipc.position(p) for p in ids)
+            assert all(p.is_running() for p in processes)
+            current = ipc.router.stats()
+            delta = {k: current[k] - initial[k] for k in ("received", "events", "forwarded", "coalesced")}
+            resources = [{"pid": p.pid, "threads": p.num_threads(), "rss": p.memory_info().rss,
+                          "handles": p.num_handles() if os.name == "nt" else p.num_fds()} for p in processes]
+            print("monitor", elapsed, json.dumps(dict(delta=delta, processes=resources)))
+            assert not current["dropped_transient"]
+
     assert publish_settings(dict(models=[LIVE], character="anon", costume=LIVE["costume"]))
     yield "switch to Live2D", lambda: live not in peers("PET") and ready(LIVE)
     victim = ui.screen_instance("anon")
@@ -153,7 +175,7 @@ def scenario(controller, ui, ipc, owner, restart):
     yield "settings process", lambda: peers("SETTINGS")
 
 
-def exercise(restart):
+def exercise(restart, steady_seconds):
     folder = Path.cwd().resolve()
     if folder == ROOT or (folder / ".smoke").read_text("ascii") != os.environ["BANDORI_PET_IPC_SERVER_NAME"]:
         raise RuntimeError("Refusing to run outside the disposable installation")
@@ -180,7 +202,7 @@ def exercise(restart):
         owner = app.findChild(main.OwnedProcesses)
         ui = app.findChild(NativePetServices)
         ipc = app.findChild(main.MainIpc)
-        steps = scenario(controller, ui, ipc, owner, restart)
+        steps = scenario(controller, ui, ipc, owner, restart, steady_seconds)
         timer = main.QTimer(app)
         check = None
         deadline = 0
@@ -233,11 +255,18 @@ def exercise(restart):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] == "--case":
-        exercise(sys.argv[2] == "restart")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--steady-seconds", type=int, default=0, help="Observe a pair of active pets before switching")
+    parser.add_argument("--case", choices=("startup", "restart"), help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    if args.steady_seconds < 0:
+        parser.error("steady time must be nonnegative")
+    if args.case:
+        exercise(args.case == "restart", args.steady_seconds)
     else:
         with tempfile.TemporaryDirectory(prefix="bandori-smoke-") as tmp:
             environment = stage(Path(tmp))
             for case in ("startup", "restart"):
                 subprocess.run([sys.executable, "-I", "-u", "-X", "utf8", str(Path(__file__).resolve()),
-                                "--case", case], cwd=tmp, env=environment, timeout=120, check=True)
+                                "--case", case, "--steady-seconds", str(args.steady_seconds)],
+                               cwd=tmp, env=environment, timeout=120 + args.steady_seconds, check=True)
