@@ -8,7 +8,7 @@ pub(super) enum Dialog {
     ChooseAvatar(Conversation, bool),
     Rename(Conversation),
     Background,
-    Message(usize),
+    Message(usize, String),
     Remove(i64, bool),
     Delete(Conversation, bool),
     Source(String, String),
@@ -236,7 +236,7 @@ impl Desktop {
         self.save(json!({"pinned_chat_keys":list}))
     }
     fn choice(&mut self, i: usize, remove: bool) -> Result {
-        if matches!(self.dialog, Dialog::Message(_) | Dialog::Sidebar(_))
+        if matches!(self.dialog, Dialog::Message(..) | Dialog::Sidebar(_))
             && !self
                 .ui
                 .get_choices()
@@ -318,8 +318,11 @@ impl Desktop {
                 }
                 self.picker(names, selected);
             }
-            Dialog::Message(index) => {
+            Dialog::Message(index, selection) => {
                 if i == 0 {
+                    if !selection.is_empty() {
+                        return copy(&selection);
+                    }
                     // An in-progress reply already has a visible row but no
                     // persisted message yet. Copy its currently displayed text.
                     if let Some(row) = self.rows.row_data(index) {
@@ -697,7 +700,7 @@ impl Desktop {
                 }
                 rows[4].enabled = editable && self.messages[..=i].iter().any(|m| m.role == "user");
                 self.open(
-                    Dialog::Message(i),
+                    Dialog::Message(i, text.to_owned()),
                     "message-menu",
                     "message_edit",
                     rows,

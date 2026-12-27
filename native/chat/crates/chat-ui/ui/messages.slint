@@ -7,6 +7,7 @@ export component Bubble inherits Rectangle {
     in property <string> receiving;
     in property <bool> playing;
     callback action(string,int);
+    callback menu(int, int);
     callback edit(string);
     property <bool> expanded: root.line.reasoning-open;
     height: card.height + 32px;
@@ -54,7 +55,7 @@ export component Bubble inherits Rectangle {
         }
         TouchArea {
             enabled: !root.line.editing && !root.line.streaming;
-            pointer-event(e) => { if e.button == PointerEventButton.right && e.kind == PointerEventKind.down { root.action("message-menu",0); } }
+            pointer-event(e) => { if e.button == PointerEventButton.right && e.kind == PointerEventKind.down { root.menu(0, 0); } }
         }
         contents := VerticalLayout {
             x: 12px; y: 9px; width: parent.width - 24px; height: self.preferred-height; spacing: 4px;
@@ -99,6 +100,7 @@ export component Bubble inherits Rectangle {
                     // the user edits, selects or composes, Slint draws the live
                     // caret, preedit and selection together in one coordinate space.
                     view := Flickable {
+                        mouse-drag-pan-enabled: false;
                         x: 7px; y: 7px; width: parent.width - 14px; height: parent.height - 14px;
                         content-width: self.width; content-height: max(self.height, editor.preferred-height + 8px);
                         property <bool> engaged;
@@ -156,20 +158,32 @@ export component Bubble inherits Rectangle {
                 // Qt rounds each line before adding the two-pixel label margin.
                 property <length> line-height: 1phx < 1px ? 18px : 17px;
                 height: max(body.preferred-height, max(1,round(body.preferred-height / 17.5px)) * self.line-height + 2px);
-                // Keep one text renderer for the entire lifetime of a read-only
-                // message. The transparent input provides hit testing and copy.
-                Label {
+                // A transparent TextInput skips selection paint on FemtoVG.
+                // Let it render both text and highlight only while selecting.
+                property <bool> selected: body.anchor-position-byte-offset != body.cursor-position-byte-offset;
+                property <color> ink: Palette.dark ? #f7f7fb : #1f2328;
+                if !self.selected: Label {
                     x: 0; y: 0; width: parent.width; height: parent.height;
                     text: body.text; font-size: 13px; wrap: word-wrap; vertical-alignment: top;
-                    paper: panel.fill; ink: Palette.dark ? #f7f7fb : #1f2328;
+                    paper: panel.fill; ink: parent.ink;
+                }
+                // Capture the byte offsets before the context menu takes focus.
+                TouchArea {
+                    enabled: !root.line.streaming;
+                    pointer-event(e) => {
+                        if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
+                            root.menu(body.anchor-position-byte-offset, body.cursor-position-byte-offset);
+                        }
+                    }
                 }
                 body := TextInput {
+                    x: 0px; y: 0px; width: parent.width; height: parent.height;
                     text: root.line.body;
                     read-only: true; single-line: false; wrap: word-wrap;
                     font-size: 13px; vertical-alignment: top;
-                    color: transparent; text-cursor-width: 0px;
-                    selection-foreground-color: transparent;
-                    selection-background-color: Palette.dark ? #8b94f566 : #6264a74d;
+                    color: parent.selected ? parent.ink : transparent; text-cursor-width: 0px;
+                    selection-foreground-color: parent.ink;
+                    selection-background-color: Palette.accent.transparentize(65%);
                 }
             }
             if root.line.streaming && !root.line.editing: Label {

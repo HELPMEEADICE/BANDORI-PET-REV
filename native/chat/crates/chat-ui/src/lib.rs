@@ -62,6 +62,10 @@ fn install_text(paint: TextPaint<'_>) {
 }
 
 pub fn install_chat(window: &ChatWindow) {
+    window.on_selected_text(|body, anchor, cursor| {
+        let range = anchor.min(cursor) as usize..anchor.max(cursor) as usize;
+        body.as_str().get(range).unwrap_or_default().into()
+    });
     install_text(window.global::<TextPaint>());
     control_paint::install(window.global::<ControlPaint>());
     icon_paint::install(window.global::<ControlPaint>());

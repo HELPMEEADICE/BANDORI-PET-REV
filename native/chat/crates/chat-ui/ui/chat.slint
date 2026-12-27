@@ -64,6 +64,7 @@ export component ChatWindow inherits Window {
     out property <length> page-height: view.height;
     out property <bool> typing: input.has-focus;
     pure callback tr(string) -> string;
+    pure callback selected-text(string, int, int) -> string;
     callback action(string,int,string);
     public function focus-editor() { input.focus(); }
     public function place-cursor(offset: int) { input.focus(); input.set-selection-offsets(offset,offset); }
@@ -137,6 +138,8 @@ export component ChatWindow inherits Window {
                 x: 0px; y: 58px; width: root.content; height: root.chat-height - 102px - root.compose-height;
                 Marker { name: "MessageArea"; }
                 view := Flickable {
+                    // Dragging over a message selects text. Keep wheel and touch scrolling.
+                    mouse-drag-pan-enabled: false;
                     content-width: self.width;
                     content-height: max(self.height, lines.preferred-height);
                     changed height => { if root.following { root.scroll-bottom(); } }
@@ -150,6 +153,9 @@ export component ChatWindow inherits Window {
                             playing: root.playing-message != "" && line.speech-key == root.playing-message;
                             line: line; thinking: root.tr("reasoning_title"); receiving: root.tr("streaming");
                             action(kind,j) => { root.action(kind,i,"" + j); }
+                            menu(anchor,cursor) => {
+                                root.action("message-menu", i, root.selected-text(line.body, anchor, cursor));
+                            }
                             edit(value) => { root.action("edit-commit",i,value); }
                         }
                     }
@@ -262,6 +268,7 @@ export component ChatWindow inherits Window {
                             one-line := Text { visible: false; font-size: 13px; text: "M"; }
                             property <bool> overflowing: measure.preferred-height + 18px > 86px;
                             draft-view := Flickable {
+                                mouse-drag-pan-enabled: false;
                                 x: 4px; y: 9px; width: parent.width - 8px - (entry.overflowing ? 17px : 0px);
                                 height: parent.height - 14px;
                                 content-width: self.width;

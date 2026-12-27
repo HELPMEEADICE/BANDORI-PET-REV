@@ -262,10 +262,11 @@ fn exercise(mut app: Desktop, first: Conversation, dir: &Path) -> Result {
     ui.window()
         .dispatch_event(slint::platform::WindowEvent::PointerReleased { position, button });
     app.poll()?;
-    assert!(matches!(app.dialog, Dialog::Message(0)));
+    assert!(matches!(&app.dialog, Dialog::Message(0, text) if text.is_empty()));
     assert_eq!(ui.get_popup_kind(), "message-menu");
     assert!(app.popup.is_some());
     action(&mut app, "dismiss", 0, "")?;
+    exercise_partial_selection(&mut app)?;
     exercise_source_popup(&mut app)?;
     ui.set_draft("@记".into());
     action(&mut app, "draft", 0, "@记")?;
@@ -334,6 +335,54 @@ fn exercise(mut app: Desktop, first: Conversation, dir: &Path) -> Result {
     );
     crate::compact::exercise_compact(&app.view, &mut app.host)?;
     exercise_editor_lifetime(&mut app)?;
+    Ok(())
+}
+
+fn exercise_partial_selection(app: &mut Desktop) -> Result {
+    use slint::platform::{PointerEventButton::*, WindowEvent::*};
+    let ui = app.ui.clone_strong();
+    let rows = ui.get_messages();
+    let original = rows.row_data(0).unwrap();
+    let mut message = original.clone();
+    message.body = "第一行文字\n第二行文字".into();
+    rows.set_row_data(0, message);
+    let win = ui.window();
+    let before = win.take_snapshot().unwrap();
+    let scroll = ui.get_scroll_position();
+    // Drag backwards across a line break in a scrollable history. The
+    // highlight must be visible and the menu must retain only the selection.
+    let start = slint::LogicalPosition::new(359., 133.);
+    let end = slint::LogicalPosition::new(333., 115.);
+    win.dispatch_event(PointerPressed {
+        position: start,
+        button: Left,
+    });
+    win.dispatch_event(PointerMoved { position: end });
+    win.dispatch_event(PointerReleased {
+        position: end,
+        button: Left,
+    });
+    assert_eq!(ui.get_scroll_position(), scroll);
+    let after = win.take_snapshot().unwrap();
+    let px = |n: f32| (n * win.scale_factor()).round() as usize;
+    let selected = px(112.) * before.width() as usize + px(344.);
+    assert_ne!(before.as_slice()[selected], after.as_slice()[selected]);
+    for event in [
+        PointerPressed {
+            position: end,
+            button: Right,
+        },
+        PointerReleased {
+            position: end,
+            button: Right,
+        },
+    ] {
+        win.dispatch_event(event);
+    }
+    app.poll()?;
+    assert!(matches!(&app.dialog, Dialog::Message(0, text) if text == "行文字\n第二行文"));
+    app.dismiss();
+    rows.set_row_data(0, original);
     Ok(())
 }
 
