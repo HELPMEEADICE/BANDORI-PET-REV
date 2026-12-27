@@ -1,13 +1,15 @@
 # BandoriPet plugin system
 
-BandoriPet 3.1.4 exposes plugin API 1.0. Plugins are installed from a directory, a
+BandoriPet exposes plugin API 1.0. Plugins are installed from a directory, a
 `.bdplugin` ZIP, or a public HTTP/HTTPS URL. There is no market and updates are never
 installed silently.
 
 ## Execution modes
 
-- `managed`: Python and Lua. Every plugin has a dedicated `plugin_worker` process and
-  reaches the application through permission-checked JSON-RPC capabilities. Managed
+- `managed` supports Python, Lua and [WebAssembly](#webassembly-plugins). Each
+  plugin runs in a dedicated process and reaches the application through
+  permission-checked JSON RPCs. Python and Lua use `plugin_worker`.
+  WebAssembly uses the Rust executable `bandori-wasm-worker`. Managed
   Python blocks common direct imports and operations, but this is defense in depth,
   not an adversarial Python sandbox.
 - `native`: Python only. An entrypoint runs in its Python host and receives the
@@ -39,9 +41,11 @@ The package root must contain `plugin.json`:
 }
 ```
 
-Managed packages have exactly one `worker` entrypoint. Native Python packages instead
+Managed packages have exactly one `worker` entrypoint. Its extension must match
+the language (`.py`, `.lua` or `.wasm`). Native Python packages
 use one or more of `main`, `pet`, `chat`, `settings`, and `radial`. Vendored Python
-source belongs in `vendor/`; managed packages reject bytecode and native extensions.
+source belongs in `vendor/`. Managed packages reject Python or Lua bytecode
+and native extensions.
 
 Package limits are 256 MiB compressed, 1 GiB expanded, 20,000 files, and 256 MiB per
 file. Archive paths are normalized and checked for traversal, symlinks, reserved names,
@@ -49,7 +53,7 @@ Unicode/case collisions, and size expansion before extraction.
 
 ## Lifecycle and SDK
 
-Python:
+### Python and Lua
 
 ```python
 def activate(ctx):
@@ -62,7 +66,8 @@ def deactivate(reason):
 Lua returns a table with `activate(ctx)` and optional `deactivate(reason)`. Lua calls
 Python-backed API methods with dot syntax, for example `ctx.storage.set("key", value)`.
 
-`ctx` exposes:
+Python and Lua plugins use the following `ctx` methods. WebAssembly plugins
+use the same capabilities through [`bandori.call`](#calling-the-host).
 
 - `events.on(name, callback, priority=0)`, `off(id)`, `emit(name, payload)`
 - `services.call(name, payload)`, `call_next(name, payload)`,
@@ -75,6 +80,8 @@ Python-backed API methods with dot syntax, for example `ctx.storage.set("key", v
 - `filesystem.read_text/write_text/list`
 - `temporary.read/release` for authorized large-response references
 - `log.debug/info/warning/error`
+
+### Events, services and commands
 
 Before-events run serially by descending priority, then plugin ID and subscription ID.
 A handler may return `{"action":"continue","patch":{...}}`,
@@ -108,6 +115,168 @@ Commands declare `name` and/or `triggers`; the chat window invokes their handler
 `text`, `arguments`, `character`, and `group`. Registered services are priority ordered
 and can replace a lower-priority core/provider implementation. A wrapper calls
 `ctx.services.call_next` to delegate to the next implementation in that priority chain.
+
+## WebAssembly plugins
+
+Use a core wasm32 binary and set these fields in `plugin.json`.
+
+```json
+{
+  "language": "wasm",
+  "execution": "managed",
+  "entrypoints": {"worker": "main.wasm"}
+}
+```
+
+Keep the required identity and compatibility fields shown in the
+[package manifest](#package-manifest). The Rust worker uses `wasmi` to
+validate and execute the module. It provides
+no WASI, JavaScript, Python, environment access or direct operating system
+imports. A guest can request services, files and network access through the
+same supervisor that checks grants for other managed plugins.
+
+### Build and install the Rust example
+
+Start in the repository root. Packaged applications include the host worker.
+For a source checkout, build the host once and repeat after changing it.
+
+```sh
+cargo build --release --manifest-path native/pet_backend/Cargo.toml -p bandori-wasm-worker --locked
+```
+
+Only plugin authors need the wasm32 target. The [example crate](../examples/plugins/wasm_managed)
+is a standalone `cdylib`. Its [ABI adapter](../examples/plugins/wasm_managed/src/abi.rs)
+handles memory ownership and JSON. Its [plugin code](../examples/plugins/wasm_managed/src/lib.rs)
+subscribes to `chat.message.before` and registers `/wasmhello`.
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo build --manifest-path examples/plugins/wasm_managed/Cargo.toml --target wasm32-unknown-unknown --release --locked
+```
+
+Create a package directory containing just the [manifest](../examples/plugins/wasm_managed/plugin.json)
+and the compiled binary renamed to `main.wasm`. These commands assume the
+default Cargo target directory.
+
+**PowerShell**
+
+```powershell
+$guest = "examples/plugins/wasm_managed"
+New-Item -ItemType Directory -Force "$guest/target/package" | Out-Null
+Copy-Item "$guest/plugin.json" "$guest/target/package/plugin.json"
+Copy-Item "$guest/target/wasm32-unknown-unknown/release/wasm_managed.wasm" "$guest/target/package/main.wasm"
+```
+
+**macOS and Linux**
+
+```sh
+guest=examples/plugins/wasm_managed
+mkdir -p "$guest/target/package"
+cp "$guest/plugin.json" "$guest/target/package/plugin.json"
+cp "$guest/target/wasm32-unknown-unknown/release/wasm_managed.wasm" "$guest/target/package/main.wasm"
+```
+
+In **Settings → Plugin management → Install a plugin**, select
+`examples/plugins/wasm_managed/target/package`. Review the permissions and
+enable the plugin. An outgoing message gets the suffix ` [WASM plugin]`.
+Enter `/wasmhello` twice to see `Hello from WASM #1` and `Hello from WASM #2`
+on a fresh install. The counter persists across restarts. For distribution,
+zip the two files at the archive root and use the `.bdplugin` extension.
+Exclude build products and the surrounding source tree.
+
+### ABI for plugin API 1.0
+
+Export these names from the module. All pointers are byte offsets in guest
+linear memory. JSON is UTF-8 without a trailing NUL. Lengths count bytes.
+
+| Export | Type | Contract |
+| --- | --- | --- |
+| `memory` | wasm32 linear memory | Contains the input and output buffers. |
+| `bandori_alloc` | `(i32) -> i32` | Allocate the requested number of bytes and return a writable pointer. |
+| `bandori_handle` | `(i32, i32) -> i64` | Read the input pointer and length. Return a separate output buffer packed as `(u64(ptr) << 32) \| u64(len)`. |
+| `bandori_free` | `(i32, i32) -> ()` | Release the given pointer and its original allocation length. |
+
+For each call the worker allocates and writes the input, invokes the handler,
+copies the JSON result, then frees the output and input in that order.
+The two allocations must stay live and disjoint until freed. The same module
+instance receives all messages until shutdown or a fatal error.
+
+| Input to `bandori_handle` | Expected JSON result |
+| --- | --- |
+| `{"type":"activate","plugin_id":"com.bandoripet.example.wasm"}` | Register callbacks and return `null` once ready. |
+| `{"type":"callback","callback_id":"chat","payload":{"text":"Hi"}}` | Return a direct callback result, e.g. `{"action":"continue","patch":{"text":"Hi!"}}`. Notifications ignore the result. |
+| `{"type":"deactivate","reason":"disabled"}` | Finish cleanup and return `null`. |
+
+### Calling the host
+
+The only optional import is `bandori.call` with signature
+`(request_ptr: i32, request_len: i32, output_ptr: i32, capacity: i32) -> i32`.
+The guest owns both buffers for this synchronous call. Pass one request
+object, then read exactly the returned number of bytes from the output.
+The Rust example sends this request during activation.
+
+```json
+{
+  "method": "events.subscribe",
+  "params": {"event": "chat.message.before", "subscription_id": "chat", "priority": 10}
+}
+```
+
+Success returns a `result` field, for example `{"result":{"ok":true}}`.
+An RPC failure returns an error object such as
+`{"error":{"code":"permission_denied","message":"...","data":null}}`.
+The `data` field is optional. Handle errors before using the result. For
+example, a successful `storage.get` with `null` means a missing or null value,
+while `storage_corrupt` means the read failed. The worker handles authentication,
+message framing and plugin identity.
+
+Supply an object for `params`, including `{}` for calls without arguments.
+Choose unique, plugin-local `subscription_id` and `registration_id` strings
+of 1–128 UTF-8 bytes. The worker scopes IDs to the plugin and returns the
+original string in `callback_id`. Use the same ID when unregistering.
+
+| Method | Fields in `params` |
+| --- | --- |
+| `events.subscribe` / `events.unsubscribe` | `subscription_id`, plus `event` and optional `priority` when subscribing |
+| `events.emit` | `event`, `payload` |
+| `services.call` / `services.call_next` | `service`, `payload` |
+| `services.register` / `services.unregister` | `name`, plus `registration_id` and optional `permission` and `priority` when registering |
+| `commands.register` / `tools.register` | `registration_id`, `spec` |
+| `commands.unregister` / `tools.unregister` | `registration_id` |
+| `ui.register` / `ui.update` / `ui.remove` | `spec` with an `id` for registration, `component_id` and `patch` for updates, `component_id` for removal |
+| `storage.get` / `storage.set` / `storage.delete` / `storage.keys` | `key` for single-key operations, also `value` for writes. Use `{}` for keys. |
+| `network.request` | `url` and optional `method`, `headers`, `body` or `body_base64` |
+| `filesystem.read_text` / `filesystem.write_text` / `filesystem.list` | `path`, optional `encoding` for text, `text` for writes |
+| `temporary.read` / `temporary.release` | `reference` and optional `offset` and `size` for reads |
+| `log.write` | `level`, `message` |
+
+### Limits and diagnostics
+
+- Installation and startup both validate the module, imports, memory and export
+  signatures. A WebAssembly `start` section is prohibited. Validation runs no
+  guest code. To check an unpacked plugin locally, run
+  `native/pet_backend/target/release/bandori-wasm-worker --validate PATH_TO_PACKAGE main.wasm`
+  (append `.exe` to the program name on Windows).
+- The module file limit is 16 MiB. Each worker allows one linear memory of
+  up to 64 MiB and one table of up to 65,536 elements. Each invocation gets
+  20 million wasmi fuel units and up to 64 host calls including logging.
+- Each ABI buffer and each complete RPC frame has a 2 MiB limit. Leave room
+  for the RPC envelope. The example reserves 2 MiB for host replies. A short
+  output buffer traps after the host operation may already have taken effect.
+- Callbacks run serially. A synchronous call back into a worker waiting on the
+  host fails with `plugin_busy`. Use `services.call_next` in service wrappers.
+  During replacement or permission changes, the outgoing worker retains
+  logging, private storage and cleanup operations only.
+- Invalid pointers, malformed JSON, traps and exhausted fuel stop the worker.
+  Check the installation report for `INVALID_WASM` and the plugin data
+  directory's `logs/<plugin-id>.log` for runtime errors. Rebuild a missing
+  worker in source checkouts. Frozen installations need the executable beside
+  the launcher.
+
+To run the host tests, use `cargo test --manifest-path native/pet_backend/Cargo.toml -p bandori-wasm-worker --locked`.
+After building both the worker and example, run
+`python -m pytest tests/test_wasm_plugins.py -q` to exercise installation,
+callbacks, permission errors and rollback with the real supervisor.
 
 ## Declarative UI
 
@@ -187,6 +356,10 @@ scanner version, package SHA-256, severity, rule, file, line, evidence, inferred
 permissions, and remediation. Managed high-risk boundary bypasses block activation;
 authors must remove them or explicitly publish a native Python plugin.
 
+For WebAssembly, the scanner checks the binary and ABI. It cannot infer the
+capabilities a compiled module will request at runtime. Review the declared
+permissions even when the scan lists no findings.
+
 Signed packages contain:
 
 - `META-INF/files.json`: canonical JSON with `algorithm: sha256`, publisher, and a map
@@ -207,8 +380,9 @@ requests deletion.
 
 ## Examples
 
-See `examples/plugins/python_managed`, `examples/plugins/lua_managed`, and
+For Rust, follow [Build and install the Rust example](#build-and-install-the-rust-example).
+For Python and Lua, see `examples/plugins/python_managed`, `examples/plugins/lua_managed`, and
 `examples/plugins/python_native`. Install those directories from Settings → Plugin
-management. The managed examples add settings and radial UI, alter outbound chat,
+management. The Python and Lua managed examples add settings and radial UI, alter outbound chat,
 register a command, trigger a pet action, and persist state. The native example replaces
 an internal pet-window method and therefore intentionally demonstrates full trust.

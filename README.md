@@ -47,6 +47,7 @@ QQ群：1033517952
 - 👥 **多角色同时显示** — 不止一个！你想放几个就放几个（只要你 GPU 撑得住）。
 - 🤖 **MCP + Computer Use 支持** — 通过 MCP 协议集成文件系统操作、浏览器控制等 AI Agent 扩展能力，让角色拥有"手"和"眼睛"。
 - 🌐 **多 LLM 后端 & 搜索增强** — 支持多组 API 配置切换，多后端同时在线，内置 Bing/Google 等多搜索引擎增强检索。
+- 🧩 **插件扩展** — 在「设置 → 插件管理」中安装 Python、Lua 或 WebAssembly 插件。WASM 插件由独立的 Rust 进程运行，支持聊天事件、命令、工具与私有存储。参见[插件开发文档](docs/PLUGIN_SYSTEM.md#webassembly-plugins)和 [Rust 示例](examples/plugins/wasm_managed)。
 
 ---
 
@@ -70,7 +71,7 @@ Linux 源码构建聊天程序需要 `pkg-config` 和 Fontconfig 开发文件；
 ```bash
 git clone --single-branch --branch main --recurse-submodules https://github.com/HELPMEEADICE/BANDORI-PET-REV.git
 cd BANDORI-PET-REV
-cargo build --release --manifest-path native/pet_backend/Cargo.toml -p bandori-pet-native -p pet-assets --locked
+cargo build --release --manifest-path native/pet_backend/Cargo.toml -p bandori-pet-native -p pet-assets -p bandori-wasm-worker --locked
 cargo build --release --manifest-path native/chat/Cargo.toml -p bandori-chat --locked
 cargo build --release --manifest-path native/chat/Cargo.toml -p bandori-radial --locked
 ```
@@ -360,6 +361,7 @@ Linux 桌面伴侣需按 [Wayland 指南](docs/WAYLAND_NATIVE.md)
 - Python 3.10–3.14：编译检查所有 Git 跟踪的 `.py` 文件，包含测试和安装脚本。
 - Ruff：检查语法、非法控制流和未定义名称等基础问题，规则见 `ruff.toml`。
 - LuaJIT：检查 Lua 插件示例语法。
+- WebAssembly：编译 Rust 示例，在 Windows 和 Linux 上测试安装、权限、回调、升级和回滚。
 - 校验所有 Git 跟踪的 JSON 资源、插件清单及 Bash、PowerShell、JavaScript
   脚本语法，并用
   [actionlint](https://github.com/rhysd/actionlint) 校验工作流。
@@ -428,6 +430,7 @@ Release 标签必须高于旧版 `APP_VERSION`；不要只替换同一版本 Rel
 | **Slint** | Rust 聊天窗口、迷你气泡和右键环形菜单的 UI 框架 |
 | **Neocari / wgpu / winit** | Live2D 模型运行时与原生宠物窗口渲染 |
 | **lupa** | LuaJIT 插件运行时 |
+| **wasmi** | Rust 工作进程中的 WebAssembly 解释器 |
 | **PyQt-Fluent-Widgets** | Win11 风格 Fluent Design 组件库 |
 | **PyOpenGL** | Python OpenGL 绑定 |
 | **cx_Freeze** | 打包独立应用 |
