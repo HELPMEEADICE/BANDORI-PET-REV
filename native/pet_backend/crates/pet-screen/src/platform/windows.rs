@@ -340,4 +340,44 @@ mod tests {
         }
         assert_eq!(counts(), before);
     }
+
+    #[test]
+    #[ignore = "manual release benchmark on private bitmaps"]
+    fn benchmark_memory_dc() {
+        use std::time::Instant;
+
+        let screen = ScreenDc::acquire().unwrap();
+        for (w, h) in [
+            (1920, 1080),
+            (2560, 1440),
+            (3840, 2160),
+            (1080, 1920),
+            (4480, 1440),
+        ] {
+            let bounds = Bounds::pixels(w, h).unwrap();
+            let source = Surface::new(screen.0, w as i32, h as i32).unwrap();
+            // SAFETY: initialize the complete private bitmap. No BitBlt source
+            // in this test is a desktop DC.
+            unsafe {
+                assert!(PatBlt(source.dc, 0, 0, w as i32, h as i32, WHITENESS).as_bool());
+            }
+            for _ in 0..3 {
+                let rgb = read_pixels(source.dc, bounds, SRCCOPY).unwrap();
+                assert_eq!(rgb[(w - 1, h - 1)].0, [255; 3]);
+            }
+            let mut samples = [0_u128; 30];
+            for us in &mut samples {
+                let start = Instant::now();
+                let rgb = read_pixels(source.dc, bounds, SRCCOPY).unwrap();
+                *us = start.elapsed().as_micros();
+                assert_eq!(rgb.dimensions(), (w, h));
+            }
+            samples.sort_unstable();
+            println!(
+                "{w}x{h} GDI memory DC us median={} p95={}",
+                (samples[14] + samples[15]) as f64 / 2.0,
+                samples[28]
+            );
+        }
+    }
 }

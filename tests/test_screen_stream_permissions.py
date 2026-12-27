@@ -2,6 +2,7 @@
 
 import io
 import json
+import urllib.error
 import urllib.request
 from types import SimpleNamespace
 
@@ -36,7 +37,7 @@ def _reply(protocol, tool):
 def stream(request, monkeypatch):
     protocol = request.param
     cls = llm.LLMStreamWorker if protocol == "chat" else llm.ResponsesStreamWorker
-    config = {"computer_use_enabled": True, "computer_use_allow_screenshot": True}
+    config = {"computer_use_enabled": True, "computer_use_allow_screenshot": True, "computer_use_allow_mouse": True}
     worker = cls("https://model.invalid/v1", "key", "model", [], tool_config=config)
     state = SimpleNamespace(
         worker=worker, config=config, bodies=[], grabs=[], errors=[], before=None, after=None,
@@ -84,6 +85,40 @@ def test_workers_keep_separate_screen_sessions_and_private_traces(stream):
     assert "private" not in json.dumps(first.tool_trace)
     for entry in first.tool_trace:
         assert not entry.get("arguments") and not entry.get("result")
+
+
+def test_mouse_cannot_use_a_capture_from_the_same_tool_batch(stream, monkeypatch):
+    cfg = stream.worker._tool_config
+    shot = computer_tools.run_computer_tool("computer_screenshot", {}, dict(cfg))
+    assert shot["extra_messages"]
+    calls = []
+
+    def resolve(x, y, snapshot):
+        calls.append(snapshot.output)
+        return x, y
+
+    monkeypatch.setattr(computer_tools, "resolve_point", resolve)
+    monkeypatch.setattr(computer_tools, "_mouse_move", lambda x, y: calls.append((x, y)))
+    point = {"x": 100, "y": 200}
+    result = computer_tools.run_computer_tool("computer_move", point, dict(cfg))
+    assert not calls and not result["extra_messages"]
+    cfg["_computer_session"].verify_observations(cfg)
+    computer_tools.run_computer_tool("computer_move", point, dict(cfg))
+    assert calls == [(640, 360), (100, 200)]
+
+
+def test_provider_echo_of_an_observation_is_not_shown_as_an_error(stream, monkeypatch):
+    send = urllib.request.urlopen
+
+    def reject_image(request, timeout):
+        if IMAGE.encode() in request.data:
+            raise urllib.error.HTTPError(request.full_url, 400, "rejected", {}, io.BytesIO(request.data))
+        return send(request, timeout)
+
+    monkeypatch.setattr(urllib.request, "urlopen", reject_image)
+    stream.worker.run()
+    assert stream.errors and "400" in stream.errors[0]
+    assert IMAGE not in str(stream.errors)
 
 
 @pytest.mark.parametrize("revoke_after", [1, 2], ids=["pending", "already-sent"])
