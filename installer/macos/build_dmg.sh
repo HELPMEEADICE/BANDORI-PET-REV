@@ -180,6 +180,7 @@ if [ "$bad" -ne 0 ]; then
   exit 1
 fi
 test -x "$APP/Contents/MacOS/bandori-pet-native"
+test -x "$APP/Contents/MacOS/bandori-wasm-worker"
 test -x "$APP/Contents/MacOS/chat_process"
 test -x "$APP/Contents/MacOS/bandori-radial"
 test -s "$APP/Contents/MacOS/libpet_assets.dylib"

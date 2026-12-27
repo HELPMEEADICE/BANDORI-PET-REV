@@ -48,6 +48,7 @@ class AppUpdateTests(unittest.TestCase):
         self.assertIn("settings_process", app_update._PROCESS_NAMES)
         self.assertIn("chat_process", app_update._PROCESS_NAMES)
         self.assertIn("bandori-pet-native", app_update._PROCESS_NAMES)
+        self.assertIn("bandori-wasm-worker", app_update._PROCESS_NAMES)
 
     def test_windows_portable_update_does_not_fall_back_to_msi(self):
         assets = [
@@ -513,6 +514,10 @@ class AppUpdateTests(unittest.TestCase):
         self.assertIn('readlink -f "/proc/$pid/exe"', script)
         self.assertRegex(script, r"for process_name in .*\bbandori-radial\b")
         self.assertRegex(script, r"for executable in .*\bbandori-radial\b")
+        self.assertRegex(script, r"for process_name in .*\bbandori-wasm-worker\b")
+        self.assertRegex(script, r"for executable in .*\bbandori-wasm-worker\b")
+        self.assertIn('pgrep -x "${process_name:0:15}"', script)
+        self.assertIn('[[ "${executable##*/}" == "$process_name" ]]', script)
         self.assertIn('"$target"/*) kill "$pid"', script)
         popen.assert_called_once()
 

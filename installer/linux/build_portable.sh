@@ -59,6 +59,7 @@ echo "Building BandoriPet $VERSION for Linux $REQUESTED_ARCH"
 required_executables=(
     BandoriPet
     bandori-pet-native
+    bandori-wasm-worker
     pet_process
     bandori-radial
     settings_process

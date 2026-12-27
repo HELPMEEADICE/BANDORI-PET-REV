@@ -80,6 +80,7 @@ def test_windows_zip_unpacks_at_executable_root_and_preserves_resources(
     with zipfile.ZipFile(output / f"BandoriPet-{version}-{suffix}.zip") as archive:
         assert archive.read("BandoriPet.exe") == (build / "BandoriPet.exe").read_bytes()
         assert archive.read("bandori-radial.exe") == (build / "bandori-radial.exe").read_bytes()
+        assert archive.read("bandori-wasm-worker.exe") == (build / "bandori-wasm-worker.exe").read_bytes()
         assert "radial_menu_process.exe" not in archive.namelist()
         assert archive.read("lib/library.zip") == b"frozen python"
         screen = "lib/bandori_core/_pet_screen.pyd"
@@ -259,7 +260,7 @@ def test_database_extension_header_validation_for_all_release_targets(tmp_path, 
 
 @pytest.mark.parametrize("target", ["linux", "macos"])
 @pytest.mark.parametrize("arch", ["x86_64", "aarch64"])
-def test_unix_packaging_requires_matching_radial_binary(tmp_path, target, arch):
+def test_unix_packaging_requires_matching_native_binaries(tmp_path, target, arch):
     build = frozen_windows_tree(tmp_path)
     header = binary_header(target, arch)
     (build / "pet_assets.dll").rename(build / release.ASSET_LIBRARIES[target])
@@ -283,6 +284,8 @@ def test_unix_packaging_requires_matching_radial_binary(tmp_path, target, arch):
     with pytest.raises(ValueError, match="screen extension architecture"):
         release.validate_build(build, target, arch)
     screen.write_bytes(header)
-    (build / "bandori-radial").write_bytes(binary_header(target, other))
-    with pytest.raises(ValueError, match="architecture.*bandori-radial"):
-        release.validate_build(build, target, arch)
+    for name in ("bandori-radial", "bandori-wasm-worker"):
+        (build / name).write_bytes(binary_header(target, other))
+        with pytest.raises(ValueError, match=f"architecture.*{name}"):
+            release.validate_build(build, target, arch)
+        (build / name).write_bytes(header)

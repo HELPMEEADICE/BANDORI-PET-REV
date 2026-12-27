@@ -19,7 +19,8 @@ TARGETS = ("windows", "linux", "macos")
 ARCHES = ("x86_64", "aarch64")
 EXECUTABLES = (
     "BandoriPet", "pet_process", "bandori-radial", "settings_process",
-    "chat_process", "plugin_worker", "bandori-ai-event", "bandori-codex-runner", "bandori-pet-native",
+    "chat_process", "plugin_worker", "bandori-wasm-worker", "bandori-ai-event",
+    "bandori-codex-runner", "bandori-pet-native",
 )
 RESOURCES = (
     ".bandoripet-managed-files", "audio_reference", "band.json", "band_logo",
@@ -178,9 +179,9 @@ def validate_build(directory, target, arch):
                     raise ValueError(f"Wrong ELF architecture: {path}")
                 if not os.access(path, os.X_OK):
                     raise ValueError(f"Missing executable permission: {path}")
-            elif target == "macos" and name == "bandori-radial":
+            elif target == "macos" and name in ("bandori-radial", "bandori-wasm-worker"):
                 # cx_Freeze launchers may still be universal at this stage.
-                # Cargo builds the menu for a single explicit target.
+                # Cargo builds these programs for a single explicit target.
                 expected = 0x01000007 if arch == "x86_64" else 0x0100000C
                 if header[:8] != struct.pack("<II", 0xFEEDFACF, expected):
                     raise ValueError(f"Wrong Mach-O architecture: {path}")

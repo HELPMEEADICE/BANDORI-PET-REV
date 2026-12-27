@@ -75,7 +75,10 @@ class BuildExeWithEmptyModels(build_exe):
             elif obsolete.exists():
                 obsolete.unlink()
         manifest = BASE_DIR / "native" / "pet_backend" / "Cargo.toml"
-        rust_args = ["cargo", "build", "--release", "--locked", "--manifest-path", str(manifest), "-p", "bandori-pet-native", "-p", "pet-assets"]
+        rust_args = [
+            "cargo", "build", "--release", "--locked", "--manifest-path", str(manifest),
+            "-p", "bandori-pet-native", "-p", "pet-assets", "-p", "bandori-wasm-worker",
+        ]
         native_output = BASE_DIR / (os.environ.get("CARGO_TARGET_DIR") or manifest.parent / "target")
         rust_target = None
         if sys.platform == "darwin":
@@ -142,11 +145,11 @@ class BuildExeWithEmptyModels(build_exe):
             "assert _pet_screen.BACKEND == 'rust-pet-screen'; "
             "assert _pet_screen.output_size(3840, 2160, 1280) == (1280, 720)"
         )], cwd=build_dir, check=True)
-        # This executable also supplies --music-service; bundle it beside the
-        # launcher on every platform (no separate audio-service payload).
-        native_name = "bandori-pet-native" + (".exe" if sys.platform == "win32" else "")
-        native_binary = native_output / "release" / native_name
-        shutil.copy2(native_binary, build_dir / native_name)
+        # Both workers live beside the launcher. The pet executable also
+        # supplies --music-service on every platform.
+        for program in ("bandori-pet-native", "bandori-wasm-worker"):
+            native_name = program + _exec_suffix
+            shutil.copy2(native_output / "release" / native_name, build_dir / native_name)
         shutil.copy2(chat_binary, build_dir / f"chat_process{_exec_suffix}")
         shutil.copy2(radial_binary, build_dir / f"bandori-radial{_exec_suffix}")
         if sys.platform.startswith("linux"):
@@ -347,10 +350,7 @@ class BuildMacWithResourceLinks(bdist_mac):
 
     def run(self):
         super().run()
-        native_source = Path(self.resources_dir) / "bandori-pet-native"
-        if native_source.is_file():
-            self.execute(shutil.move, (str(native_source), str(Path(self.bin_dir) / "bandori-pet-native")), msg="placing Neocari in Contents/MacOS")
-        for name in ("chat_process", "bandori-radial"):
+        for name in ("bandori-pet-native", "bandori-wasm-worker", "chat_process", "bandori-radial"):
             source = Path(self.resources_dir) / name
             if source.is_file():
                 self.execute(shutil.move, (str(source), str(Path(self.bin_dir) / name)), msg=f"placing {name} in Contents/MacOS")

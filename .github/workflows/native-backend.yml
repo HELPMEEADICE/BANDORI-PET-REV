@@ -183,8 +183,8 @@ jobs:
         run: cargo fmt --manifest-path native/pet_backend/Cargo.toml --all -- --check
       - name: Check and lint all targets
         run: cargo clippy --manifest-path native/pet_backend/Cargo.toml --workspace --all-targets --locked -- -D warnings
-      - name: Build standalone pet
-        run: cargo build --manifest-path native/pet_backend/Cargo.toml -p bandori-pet-native -p pet-assets --locked
+      - name: Build standalone pet and WASM plugin worker
+        run: cargo build --manifest-path native/pet_backend/Cargo.toml -p bandori-pet-native -p pet-assets -p bandori-wasm-worker --locked
       - name: Test native components
         run: cargo test --manifest-path native/pet_backend/Cargo.toml --workspace --all-targets --locked
       - name: Test X11 window integration

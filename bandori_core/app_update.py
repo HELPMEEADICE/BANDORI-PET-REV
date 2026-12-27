@@ -30,6 +30,7 @@ _PROCESS_NAMES = (
     "settings_process",
     "chat_process",
     "plugin_worker",
+    "bandori-wasm-worker",
     "bandori-ai-event",
     "bandori-codex-runner",
     "bandori-pet-native",
@@ -1139,7 +1140,10 @@ def _launch_linux_zip_updater(archive_path: Path) -> None:
     process_names = " ".join(shlex.quote(Path(name).stem) for name in _PROCESS_NAMES)
     executable_names = " ".join(
         shlex.quote(name)
-        for name in ("BandoriPet", "pet_process", "bandori-radial", "settings_process", "chat_process")
+        for name in (
+            "BandoriPet", "pet_process", "bandori-radial", "settings_process",
+            "chat_process", "bandori-wasm-worker",
+        )
     )
     script = f"""#!/usr/bin/env bash
 set -Eeuo pipefail
@@ -1263,14 +1267,16 @@ if [[ -f "$new_manifest" && -f "$old_manifest" ]]; then
 fi
 
 sleep 2
+# Linux process names truncate at 15 bytes. Check the full filename and install path too.
 for process_name in {process_names}; do
     while IFS= read -r pid; do
         [[ -n "$pid" ]] || continue
         executable="$(readlink -f "/proc/$pid/exe" 2>/dev/null || true)"
+        [[ "${{executable##*/}}" == "$process_name" ]] || continue
         case "$executable" in
             "$target"/*) kill "$pid" >/dev/null 2>&1 || true ;;
         esac
-    done < <(pgrep -x "$process_name" 2>/dev/null || true)
+    done < <(pgrep -x "${{process_name:0:15}}" 2>/dev/null || true)
 done
 processes_stopped=1
 sleep 1
