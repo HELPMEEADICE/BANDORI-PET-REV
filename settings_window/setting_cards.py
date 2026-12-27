@@ -38,6 +38,23 @@ def setting_hint(text: str, parent: QWidget) -> BodyLabel:
     return label
 
 
+class AdaptiveRow(QWidget):
+    """Stack tools or fields when their shared row gets too narrow."""
+
+    def __init__(self, parent, breakpoint, spacing=8):
+        super().__init__(parent)
+        self._breakpoint = breakpoint
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.row = QHBoxLayout(self)
+        self.row.setContentsMargins(0, 0, 0, 0)
+        self.row.setSpacing(spacing)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        direction = QHBoxLayout.Direction
+        self.row.setDirection(direction.TopToBottom if self.width() < self._breakpoint else direction.LeftToRight)
+
+
 def page_layout(page, title, subtitle, *, accent, name="SettingsPage", header_action=None):
     page.setProperty("sectionAccent", accent)
     # Let the scroll area use heightForWidth throughout the reveal. A static
@@ -271,7 +288,7 @@ class SettingsGroup(QWidget):
         row.addWidget(self._symbol)
         labels = QVBoxLayout()
         labels.setSpacing(2)
-        caption = StrongBodyLabel(header)
+        caption = self.caption = StrongBodyLabel(header)
         caption.setTextFormat(Qt.TextFormat.PlainText)
         caption.setText(title)
         caption.setWordWrap(True)
@@ -301,6 +318,10 @@ class SettingsGroup(QWidget):
     def _update_icon(self):
         color = self._accent.lighter(135) if isDarkTheme() else self._accent.darker(115)
         self._symbol.setIcon(self._icon.icon(color=color))
+
+    def setAccent(self, color):
+        self._accent = QColor(color)
+        self._update_icon()
 
     def setSummary(self, text):
         self.summary.setText(text)

@@ -1,202 +1,87 @@
-from settings_window.constants import *
-from settings_window.widgets import *
-from settings_window.workers import *
+from PySide6.QtCore import QTimer, Qt, QUrl
+from PySide6.QtGui import QDesktopServices, QIcon
+from PySide6.QtWidgets import QApplication, QLabel, QMessageBox, QSizePolicy, QWidget
+
+from settings_window.constants import (
+    APP_VERSION, PROJECT_LICENSE_URL, PROJECT_QQ_GROUP_URL, PROJECT_REPO_URL,
+    FluentIcon, InfoBar, InfoBarPosition, PrimaryPushButton, PushButton,
+    _app_icon_path, _tr, detect_update_channel,
+)
+from settings_window.setting_cards import AdaptiveRow, SettingsGroup, page_layout, setting_hint
+from settings_window.workers import UpdateApplyWorker, UpdateCheckWorker
 
 
 class AboutPageMixin:
     def _build_about_page(self):
         page = self._make_theme_widget(QWidget())
         page.setObjectName("aboutPage")
-        page.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(16)
-
-        hero = QWidget(page)
-        hero.setObjectName("aboutHero")
-        hero.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        hero_layout = QHBoxLayout(hero)
-        hero_layout.setContentsMargins(24, 22, 24, 22)
-        hero_layout.setSpacing(18)
-
-        icon_path = _app_icon_path()
-        if icon_path:
-            icon_label = QLabel(hero)
-            icon_label.setObjectName("aboutHeroIcon")
-            icon_label.setFixedSize(84, 84)
-            icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            icon_label.setPixmap(QIcon(icon_path).pixmap(72, 72))
-            hero_layout.addWidget(icon_label, 0, Qt.AlignmentFlag.AlignTop)
-
-        hero_text = QVBoxLayout()
-        hero_text.setContentsMargins(0, 0, 0, 0)
-        hero_text.setSpacing(8)
-        title = TitleLabel(_tr("SettingsWindow.about_title"), hero)
-        subtitle = SubtitleLabel(_tr("SettingsWindow.about_subtitle"), hero)
-        subtitle.setWordWrap(True)
-        desc = BodyLabel(_tr("SettingsWindow.about_desc"), hero)
-        desc.setWordWrap(True)
-        version = BodyLabel(_tr("SettingsWindow.about_version", version=APP_VERSION), hero)
-        version.setObjectName("aboutVersion")
-        hero_text.addWidget(title)
-        hero_text.addWidget(subtitle)
-        hero_text.addWidget(desc)
-        hero_text.addWidget(version)
-        hero_layout.addLayout(hero_text, 1)
-        layout.addWidget(hero)
-
-        info_card = QWidget(page)
-        info_card.setObjectName("aboutInfoCard")
-        info_card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        info_layout = QVBoxLayout(info_card)
-        info_layout.setContentsMargins(18, 16, 18, 16)
-        info_layout.setSpacing(10)
-
-        license_label = BodyLabel(_tr("SettingsWindow.about_license"), info_card)
-        license_label.setWordWrap(True)
-        info_layout.addWidget(license_label)
-
-        disclaimer = BodyLabel(_tr("SettingsWindow.about_disclaimer"), info_card)
-        disclaimer.setWordWrap(True)
-        info_layout.addWidget(disclaimer)
-        layout.addWidget(info_card)
-
-        link_label = QLabel(
-            _tr(
-                "SettingsWindow.about_links",
-                repo=PROJECT_REPO_URL,
-                license=PROJECT_LICENSE_URL,
-            ),
-            info_card,
+        logo = QLabel(page)
+        logo.setPixmap(QIcon(_app_icon_path()).pixmap(48, 48))
+        logo.setVisible(not logo.pixmap().isNull())
+        layout = page_layout(
+            page, _tr("SettingsWindow.about_title"), _tr("SettingsWindow.about_subtitle"),
+            accent="#647b9f", name="About", header_action=logo,
         )
-        link_label.setWordWrap(True)
-        link_label.setTextFormat(Qt.TextFormat.RichText)
-        link_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
-        link_label.setOpenExternalLinks(True)
-        self._style_about_link(link_label)
-        self._connect_theme_changed(lambda: self._style_about_link(link_label))
-        info_layout.addWidget(link_label)
-
-        btn_row = QHBoxLayout()
-        btn_row.setContentsMargins(0, 2, 0, 0)
-        btn_row.setSpacing(10)
-        repo_btn = TransparentPushButton(FluentIcon.GITHUB, _tr("SettingsWindow.about_open_repo"), info_card)
-        repo_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(PROJECT_REPO_URL)))
-        license_btn = TransparentPushButton(FluentIcon.HELP, _tr("SettingsWindow.about_open_license"), info_card)
-        license_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(PROJECT_LICENSE_URL)))
-        btn_row.addWidget(repo_btn)
-        btn_row.addWidget(license_btn)
-        btn_row.addStretch()
-        info_layout.addLayout(btn_row)
-
-        qq_group = "1033517952"
-        qq_row = QHBoxLayout()
-        qq_row.setContentsMargins(0, 2, 0, 0)
-        qq_row.setSpacing(10)
-        qq_label = BodyLabel(_tr("SettingsWindow.about_qq_group", qq_group=qq_group), info_card)
-        qq_label.setWordWrap(True)
-        qq_btn = TransparentPushButton(FluentIcon.PEOPLE, _tr("SettingsWindow.about_open_qq_group"), info_card)
-        qq_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(PROJECT_QQ_GROUP_URL)))
-        qq_row.addWidget(qq_label)
-        qq_row.addWidget(qq_btn)
-        qq_row.addStretch()
-        info_layout.addLayout(qq_row)
-
-        update_card = QWidget(page)
-        update_card.setObjectName("aboutUpdateCard")
-        update_card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        update_layout = QVBoxLayout(update_card)
-        update_layout.setContentsMargins(18, 16, 18, 16)
-        update_layout.setSpacing(10)
-
-        update_title = StrongBodyLabel(_tr("SettingsWindow.update_title"), update_card)
-        update_layout.addWidget(update_title)
-
-        self._update_status_label = BodyLabel(
-            _tr(
-                "SettingsWindow.update_idle",
-                channel=self._update_channel_label(detect_update_channel()),
-            ),
-            update_card,
+        page.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        updates = SettingsGroup(
+            layout, _tr("SettingsWindow.update_title"), FluentIcon.CLOUD_DOWNLOAD,
+            summary=_tr("SettingsWindow.about_version", version=APP_VERSION),
         )
-        self._update_status_label.setWordWrap(True)
-        update_layout.addWidget(self._update_status_label)
-
-        self._update_detail_label = BodyLabel(_tr("SettingsWindow.update_hint"), update_card)
+        self._update_status_label = setting_hint(
+            _tr("SettingsWindow.update_idle", channel=self._update_channel_label(detect_update_channel())),
+            updates.body,
+        )
+        self._update_status_label.pixelFontSize = 14
+        self._update_detail_label = setting_hint(_tr("SettingsWindow.update_hint"), updates.body)
         self._update_detail_label.setObjectName("aboutUpdateDetail")
-        self._update_detail_label.setWordWrap(True)
-        update_layout.addWidget(self._update_detail_label)
-
-        update_btn_row = QHBoxLayout()
-        update_btn_row.setContentsMargins(0, 2, 0, 0)
-        update_btn_row.setSpacing(10)
-        self._check_update_btn = PushButton(FluentIcon.SYNC, _tr("SettingsWindow.update_check"), update_card)
+        self._update_detail_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        updates.body_layout.addWidget(self._update_status_label)
+        updates.body_layout.addWidget(self._update_detail_label)
+        actions = AdaptiveRow(updates.body, 464)
+        self._check_update_btn = PushButton(FluentIcon.SYNC, _tr("SettingsWindow.update_check"), actions)
         self._check_update_btn.clicked.connect(self._check_for_app_updates)
-        self._apply_update_btn = PrimaryPushButton(FluentIcon.ACCEPT, _tr("SettingsWindow.update_apply"), update_card)
+        self._apply_update_btn = PrimaryPushButton(FluentIcon.ACCEPT, _tr("SettingsWindow.update_apply"), actions)
         self._apply_update_btn.setEnabled(False)
         self._apply_update_btn.clicked.connect(self._apply_pending_app_update)
-        update_btn_row.addWidget(self._check_update_btn)
-        update_btn_row.addWidget(self._apply_update_btn)
-        update_btn_row.addStretch()
-        update_layout.addLayout(update_btn_row)
-        layout.addWidget(update_card)
+        for button in (self._check_update_btn, self._apply_update_btn):
+            button.setFixedHeight(36)
+            actions.row.addWidget(button, 1)
+        updates.body_layout.addWidget(actions)
 
-        tech = BodyLabel(_tr("SettingsWindow.about_tech"), page)
-        tech.setObjectName("aboutTech")
-        tech.setWordWrap(True)
-        layout.addWidget(tech)
+        project = SettingsGroup(layout, _tr("SettingsWindow.about_project"), FluentIcon.GITHUB)
+        project.body_layout.addWidget(setting_hint(_tr("SettingsWindow.about_desc"), project.body))
+        community = setting_hint(_tr("SettingsWindow.about_qq_group", qq_group="1033517952"), project.body)
+        community.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard,
+        )
+        project.body_layout.addWidget(community)
+        links = AdaptiveRow(project.body, 542)
+        for icon, key, url in (
+            (FluentIcon.GITHUB, "repo", PROJECT_REPO_URL),
+            (FluentIcon.CERTIFICATE, "license", PROJECT_LICENSE_URL),
+            (FluentIcon.PEOPLE, "qq_group", PROJECT_QQ_GROUP_URL),
+        ):
+            button = PushButton(icon, _tr("SettingsWindow.about_open_" + key), links)
+            button.setFixedHeight(36)
+            button.setToolTip(url)
+            button.clicked.connect(lambda checked=False, link=url: QDesktopServices.openUrl(QUrl(link)))
+            links.row.addWidget(button)
+        project.body_layout.addWidget(links)
 
-        self._style_about_page(page)
-        self._connect_theme_changed(lambda: self._style_about_page(page))
-        layout.addStretch()
+        details = SettingsGroup(
+            layout, _tr("SettingsWindow.about_details"), FluentIcon.INFO,
+            collapsible=True, summary="GPLv3  ·  Live2D Cubism  ·  PySide6",
+        )
+        for key in ("license", "disclaimer", "tech"):
+            details.body_layout.addWidget(setting_hint(_tr("SettingsWindow.about_" + key), details.body))
+        link_label = QLabel(details.body)
+        link_label.setWordWrap(True)
+        link_label.setTextFormat(Qt.TextFormat.RichText)
+        link_label.setText(_tr("SettingsWindow.about_links", repo=PROJECT_REPO_URL, license=PROJECT_LICENSE_URL))
+        link_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
+        link_label.setOpenExternalLinks(True)
+        details.body_layout.addWidget(link_label)
         return page
-
-    @staticmethod
-    def _style_about_page(page: QWidget):
-        dark = isDarkTheme()
-        hero_bg = "#2b1730" if dark else "#fff0f6"
-        hero_border = "#5f2a43" if dark else "#ffd1e2"
-        card_bg = "#242424" if dark else "#ffffff"
-        card_border = "#3a3a3a" if dark else "#ead8df"
-        icon_bg = "#3d1d31" if dark else "#ffffff"
-        text = "#f8f4f7" if dark else "#231f24"
-        muted = "#cbb8c4" if dark else "#6f5b68"
-        page.setStyleSheet(f"""
-            QWidget#aboutHero {{
-                background: {hero_bg};
-                border: 1px solid {hero_border};
-                border-radius: 18px;
-            }}
-            QLabel#aboutHeroIcon {{
-                background: {icon_bg};
-                border: 1px solid {hero_border};
-                border-radius: 20px;
-            }}
-            QWidget#aboutInfoCard {{
-                background: {card_bg};
-                border: 1px solid {card_border};
-                border-radius: 14px;
-            }}
-            QWidget#aboutUpdateCard {{
-                background: {card_bg};
-                border: 1px solid {card_border};
-                border-radius: 14px;
-            }}
-            QWidget#aboutHero TitleLabel {{ color: {text}; }}
-            QWidget#aboutHero SubtitleLabel {{ color: {text}; font-weight: 700; }}
-            QWidget#aboutHero BodyLabel {{ color: {muted}; font-size: 13px; line-height: 1.5; }}
-            BodyLabel#aboutVersion {{ color: {text}; font-weight: 700; }}
-            QWidget#aboutInfoCard BodyLabel {{ color: {text}; font-size: 13px; }}
-            QWidget#aboutUpdateCard BodyLabel {{ color: {text}; font-size: 13px; }}
-            QWidget#aboutUpdateCard BodyLabel#aboutUpdateDetail {{ color: {muted}; }}
-            BodyLabel#aboutTech {{ color: {muted}; font-size: 13px; padding: 2px 4px; }}
-        """)
-
-    @staticmethod
-    def _style_about_link(label: QLabel):
-        color = BANDORI_PRIMARY_DARK if isDarkTheme() else BANDORI_PRIMARY
-        text = "#dcdcdc" if isDarkTheme() else "#303030"
-        label.setStyleSheet(f"QLabel {{ color: {text}; font-size: 13px; }} QLabel a {{ color: {color}; }}")
 
     def _update_channel_label(self, channel: str) -> str:
         return _tr(
