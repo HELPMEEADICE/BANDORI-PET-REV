@@ -46,6 +46,10 @@ const INTERACTIONS: &[(&str, &str)] = &[
     ("sidebar-arrived", "ChatWindow"),
     ("sidebar-up", "ChatWindow"),
     ("sidebar-returned", "ChatWindow"),
+    ("edit-opening", "ChatWindow"),
+    ("edit-open", "ChatWindow"),
+    ("edit-cancelled", "ChatWindow"),
+    ("edit-long", "ChatWindow"),
     ("streaming", "ChatWindow"),
     ("message-menu", "MessageContextMenu"),
     ("sidebar-menu", "GroupChatContextMenu"),
@@ -78,7 +82,7 @@ fn conversation(chat: &ChatWindow, name: &str) {
     let group = name == "group";
     let collapsed = matches!(
         name,
-        "collapsed" | "reasoning" | "reasoning-toggle" | "edit"
+        "collapsed" | "reasoning" | "reasoning-toggle" | "edit" | "edit-long"
     );
     let reasoning = matches!(name, "reasoning" | "reasoning-toggle" | "edit");
     chat.set_collapsed(collapsed);
@@ -177,6 +181,11 @@ fn conversation(chat: &ChatWindow, name: &str) {
         lines[1].body = "".into();
         lines[1].streaming = true;
     }
+    let narrow = name == "edit-long";
+    if narrow {
+        lines[1].body = REPLY.repeat(8).into();
+        lines[1].editing = true;
+    }
     if reasoning {
         lines[1].reasoning = "时间和地点已经确定。".into();
         lines[1].sources = ModelRc::new(VecModel::from(vec!["1".into()]));
@@ -189,12 +198,50 @@ fn conversation(chat: &ChatWindow, name: &str) {
     let weak = chat.as_weak();
     Timer::single_shot(Duration::from_millis(90), move || {
         let chat = weak.unwrap();
-        if collapsed {
+        if narrow {
+            resize(chat.window(), 360., 520.);
+        } else if collapsed {
             resize(chat.window(), 420., 620.);
         } else {
             resize(chat.window(), 880., 680.);
         }
     });
+}
+
+// Exercise the actual input and icon hit targets without touching the clipboard
+// or starting a chat service. Both scenes begin with the caret at the start.
+fn check_editor_button(chat: &ChatWindow, bounds: [i32; 4], index: usize, apply: bool) {
+    use slint::platform::{PointerEventButton::Left, WindowEvent::*};
+    let rows = chat.get_messages();
+    let mut line = rows.row_data(index).unwrap();
+    let action = Rc::new(RefCell::new(None));
+    let result = action.clone();
+    chat.on_action(move |kind, i, text| *result.borrow_mut() = Some((kind, i, text)));
+    let win = chat.window();
+    win.dispatch_event(KeyPressed { text: "A".into() });
+    win.dispatch_event(KeyReleased { text: "A".into() });
+    let [x, y, right, bottom] = bounds;
+    let mid = |a, b| (a + b) as f32 / (2. * win.scale_factor());
+    let position = slint::LogicalPosition::new(mid(x, right), mid(y, bottom));
+    win.dispatch_event(PointerPressed {
+        position,
+        button: Left,
+    });
+    win.dispatch_event(PointerReleased {
+        position,
+        button: Left,
+    });
+    let (kind, i, text) = action.take().expect("message edit button did not respond");
+    assert_eq!(i as usize, index);
+    if apply {
+        assert_eq!(kind, "edit-commit");
+        assert_eq!(text, format!("A{}", line.body));
+        line.body = text;
+    } else {
+        assert_eq!(kind, "edit-cancel");
+    }
+    line.editing = false;
+    rows.set_row_data(index, line);
 }
 
 fn popup(surface: &PopupSurface, name: &str) {
@@ -385,7 +432,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             attempts.set(attempts.get() + 1);
             assert!(attempts.get() <= 12, "Unstable client area for {scene}");
             let observed = Some(win.size());
-            if last_size.replace(observed) != observed {
+            // The first 155 ms probe after a mode change can still see an
+            // editor that's closing, even if the subsequent snapshot won't.
+            let settling = matches!(scene, "edit-open" | "edit-cancelled") && attempts.get() == 1;
+            if last_size.replace(observed) != observed || settling {
                 stage.set(step * 2);
                 return;
             }
@@ -394,6 +444,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 // the next draw even when its size is already stable. Flush
                 // that layout before asking the live controls for rectangles.
                 let _ = win.take_snapshot().expect("layout snapshot unavailable");
+                if scene == "edit-opening" {
+                    // Use the same in-place row update as the desktop context menu.
+                    let rows = chat.get_messages();
+                    Timer::single_shot(Duration::from_millis(105), move || {
+                        let mut row = rows.row_data(0).unwrap();
+                        row.editing = true;
+                        rows.set_row_data(0, row);
+                    });
+                }
                 if matches!(scene, "sidebar-down" | "sidebar-up") {
                     // Measure a frame inside the 180ms slide rather than a
                     // screenshot taken only after the indicator has arrived.
@@ -490,6 +549,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             )
             .unwrap();
             println!("{scene}: {w} x {h}");
+            match scene {
+                "edit-open" => {
+                    check_editor_button(&chat, controls["MessageEditCancel"][0], 0, false)
+                }
+                "edit-cancelled" => assert!(!controls.contains_key("MessageEditor")),
+                "edit-long" => check_editor_button(&chat, controls["MessageEditApply"][0], 1, true),
+                _ => {}
+            }
             let Some(&(next, kind)) = scenes.get(step + 1) else {
                 slint::quit_event_loop().unwrap();
                 return;
@@ -499,6 +566,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "ChatWindow" if next == "speech-playing" => {}
                 "ChatWindow" if next == "speech-ended" => chat.set_playing_message("".into()),
                 "ChatWindow" if next.starts_with("sidebar-") => {}
+                "ChatWindow" if matches!(next, "edit-open" | "edit-cancelled") => {}
                 "ChatWindow" => conversation(&chat, next),
                 "CompactAIWindow" => {
                     if control != kind {
