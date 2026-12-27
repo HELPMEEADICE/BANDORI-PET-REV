@@ -180,8 +180,11 @@ class _ASRPipe(QObject):
             self._process.setWorkingDirectory(str(base))
             self._process.setProcessEnvironment(child_environment())
             args = [command, "--stdio"]
+            # Both microphone commands resolve the packaged PortAudio library.
+            if options is not None or command == "--asr-microphones":
+                args.extend(["--assets-root", str(base)])
             if options is not None:
-                args.extend(["--assets-root", str(base), "--root", str(app_data_dir())])
+                args.extend(["--root", str(app_data_dir())])
                 payload = (json.dumps(options) + "\n").encode()
             self._timer.start(timeout_ms)
             self._process.start(str(binary), args)
@@ -232,9 +235,11 @@ class _ASRPipe(QObject):
 class ASRDeviceQuery(_ASRPipe):
     """Ask the native Vulkan loader for the GPU choices. No model or microphone needed."""
     devices = Signal(list)
+    _command = "--asr-devices"
+    _prefix = "vulkan:"
 
     def start(self):
-        self._start("--asr-devices", 15_000)
+        self._start(self._command, 15_000)
 
     def cancel(self):
         if self._running and not self._cancelled:
@@ -256,7 +261,7 @@ class ASRDeviceQuery(_ASRPipe):
             seen = set()
             for item in items:
                 key, name = item["id"], item["name"]
-                if not isinstance(key, str) or not key.startswith("vulkan:") or not key.partition(":")[2].strip():
+                if not isinstance(key, str) or not key.startswith(self._prefix) or not key.partition(":")[2].strip():
                     raise ValueError
                 if key in seen or not isinstance(name, str) or not name.strip():
                     raise ValueError
@@ -266,6 +271,12 @@ class ASRDeviceQuery(_ASRPipe):
             self.error.emit("SenseVKoice: invalid device list")
         else:
             self.devices.emit(devices)
+
+
+class ASRMicrophoneQuery(ASRDeviceQuery):
+    """Enumerate PortAudio input devices without starting a recording."""
+    _command = "--asr-microphones"
+    _prefix = "mic:"
 
 
 class ASRTestSession(_ASRPipe):
@@ -281,10 +292,11 @@ class ASRTestSession(_ASRPipe):
         super().__init__(parent)
         self._process.readyReadStandardOutput.connect(self._read)
 
-    def start(self, language: str, streaming: bool, max_seconds: int, device: str = "auto"):
+    def start(self, language: str, streaming: bool, max_seconds: int, device: str = "auto",
+              microphone: str = "default"):
         self._start("--asr-test", (max_seconds + 180) * 1000, {
             "asr_language": language, "asr_streaming": streaming,
-            "asr_max_record_seconds": max_seconds, "asr_device": device,
+            "asr_max_record_seconds": max_seconds, "asr_device": device, "asr_microphone": microphone,
         })
 
     def stop(self):

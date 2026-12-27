@@ -107,17 +107,18 @@ def test_import_ignores_retired_endpoints_and_credentials():
     assert import_fields(old, DATA_CONFIG_KEYS[DATA_CATEGORY_ASR]) == {"asr_language": "yue", "asr_streaming": False}
 
 
-@pytest.mark.parametrize("control,device", [
-    ("stop", "auto"), ("stop", "cpu"), ("stop", "vulkan:10de:001b:0000:01:00.0"), ("cancel", "auto"),
+@pytest.mark.parametrize("control,device,microphone", [
+    ("stop", "auto", "default"), ("stop", "cpu", "default"), ("cancel", "auto", "default"),
+    ("stop", "vulkan:10de:001b:0000:01:00.0", "mic:usb-01"), ("stop", "auto", "mic:headset"),
 ])
-def test_private_pipes_forward_only_recognition_options_and_wait_for_exit(monkeypatch, control, device):
+def test_private_pipes_forward_only_recognition_options_and_wait_for_exit(monkeypatch, control, device, microphone):
     # Exercise the actual QProcess pipe framing, including a late result during
     # cancellation. No model or desktop runtime is required by this fixture.
     script = """
 import sys, json
 assert sys.argv[1:3] == ['--asr-test','--stdio']
 assert json.loads(input()) == {'asr_language':'ja','asr_streaming':True,'asr_max_record_seconds':10,
-                              'asr_device':sys.argv[-2]}
+                              'asr_device':sys.argv[-3], 'asr_microphone':sys.argv[-2]}
 print(json.dumps({'kind':'device','text':'CPU · FP32'}))
 print(json.dumps({'kind':'recording'}))
 print(json.dumps({'kind':'partial','text':'声'}))
@@ -128,7 +129,8 @@ print(json.dumps({'kind':'final','text':'音声'}))
 
     class TestPipe(QProcess):
         def start(self, program, args):
-            super().start(sys.executable, ["-u", "-c", script, *args, device, control])
+            assert args[2:4] == ["--assets-root", str(asr.app_base_dir())]
+            super().start(sys.executable, ["-u", "-c", script, *args, device, microphone, control])
 
     monkeypatch.setattr(asr, "QProcess", TestPipe)
     monkeypatch.setattr(native_chat, "executable", lambda _: sys.executable)
@@ -140,7 +142,9 @@ print(json.dumps({'kind':'final','text':'音声'}))
     session.error.connect(events.append)
     session.cancelled.connect(lambda: events.append("cancelled"))
     session.finished.connect(lambda: events.append("finished"))
-    if device == "auto":
+    if microphone != "default":
+        session.start("ja", True, 10, device, microphone)
+    elif device == "auto":
         session.start("ja", True, 10)
     else:
         session.start("ja", True, 10, device)
@@ -161,11 +165,14 @@ def test_missing_chat_reports_one_error_and_finishes(monkeypatch):
     assert not session.isRunning()
 
 
-def device_pipe(monkeypatch, script):
+def device_pipe(monkeypatch, script, query_type=asr.ASRDeviceQuery):
     """A stand-in for the native executable, with the real Qt process and private pipes."""
-    script = """
+    expected_args = ["--asr-devices", "--stdio"]
+    if query_type is asr.ASRMicrophoneQuery:
+        expected_args = ["--asr-microphones", "--stdio", "--assets-root", str(asr.app_base_dir())]
+    script = f"""
 import os, sys, time
-assert sys.argv[1:] == ['--asr-devices', '--stdio']
+assert sys.argv[1:] == {expected_args!r}
 assert 'BANDORI_PLUGIN_COMPONENT_TOKEN' not in os.environ
 assert sys.stdin.buffer.read() == b''
 """ + script
@@ -177,7 +184,7 @@ assert sys.stdin.buffer.read() == b''
     monkeypatch.setenv("BANDORI_PLUGIN_COMPONENT_TOKEN", "private")
     monkeypatch.setattr(asr, "QProcess", DevicePipe)
     monkeypatch.setattr(native_chat, "executable", lambda _: sys.executable)
-    query = asr.ASRDeviceQuery()
+    query = query_type()
     events = []
     query.devices.connect(events.append)
     query.error.connect(events.append)
@@ -185,13 +192,19 @@ assert sys.stdin.buffer.read() == b''
     return query, events
 
 
-@pytest.mark.parametrize("devices", [[], [
-    ("vulkan:10de:001b:", "显卡 A"), ("vulkan:10de:001b:#2", "GPU B"),
-]])
-def test_query_returns_only_the_native_device_list(monkeypatch, devices):
+@pytest.mark.parametrize("query_type,devices", [
+    (asr.ASRDeviceQuery, []),
+    (asr.ASRDeviceQuery, [("vulkan:10de:001b:", "显卡 A"), ("vulkan:10de:001b:#2", "GPU B")]),
+    (asr.ASRMicrophoneQuery, []),
+    (asr.ASRMicrophoneQuery, [("mic:usb-01", "USB 麦克风"), ("mic:headset", "Headset")]),
+])
+def test_query_returns_only_the_native_device_list(monkeypatch, tmp_path, query_type, devices):
+    assets = tmp_path / "应用 assets"
+    assets.mkdir()
+    monkeypatch.setattr(asr, "app_base_dir", lambda: assets)
     data = {"devices": [{"id": key, "name": name} for key, name in devices]}
     payload = (json.dumps(data, ensure_ascii=False) + "\n").encode()
-    query, events = device_pipe(monkeypatch, f"sys.stdout.buffer.write({payload!r})")
+    query, events = device_pipe(monkeypatch, f"sys.stdout.buffer.write({payload!r})", query_type)
     query.start()
     assert query.wait(5000)
     assert not query.isRunning()
@@ -205,6 +218,15 @@ def test_query_returns_only_the_native_device_list(monkeypatch, devices):
 ])
 def test_query_rejects_malformed_responses(monkeypatch, payload):
     query, events = device_pipe(monkeypatch, f"sys.stdout.buffer.write({payload!r})")
+    query.start()
+    assert query.wait(5000)
+    assert events == ["SenseVKoice: invalid device list", "finished"]
+
+
+@pytest.mark.parametrize("key", ["mic:", "default", "vulkan:gpu"])
+def test_microphone_inventory_rejects_invalid_ids(monkeypatch, key):
+    payload = json.dumps({"devices": [{"id": key, "name": "Microphone"}]})
+    query, events = device_pipe(monkeypatch, f"print({payload!r})", asr.ASRMicrophoneQuery)
     query.start()
     assert query.wait(5000)
     assert events == ["SenseVKoice: invalid device list", "finished"]
