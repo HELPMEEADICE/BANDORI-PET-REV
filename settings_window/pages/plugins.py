@@ -1,16 +1,85 @@
+import html
 import json
-from pathlib import Path
+import re
+from functools import partial
 
-from PySide6.QtCore import QUrl
+from PySide6.QtCore import QEvent, QObject, QSignalBlocker, Qt, QUrl
 from PySide6.QtGui import QColor, QDesktopServices
-from PySide6.QtWidgets import QColorDialog, QFileDialog, QInputDialog, QMessageBox
+from PySide6.QtWidgets import (
+    QColorDialog, QFileDialog, QGridLayout, QHBoxLayout, QInputDialog, QMessageBox,
+    QSizePolicy, QVBoxLayout, QWidget,
+)
 
-from settings_window.constants import *
 from plugin_system.paths import plugin_paths
+from settings_window.constants import (
+    BodyLabel, CardWidget, FluentIcon, LineEdit, PushButton, SpinBox, StrongBodyLabel,
+    SwitchButton, _tr, isValid,
+)
+from settings_window.setting_cards import (
+    SettingsGroup, SettingsNameComboBox, _label_control, page_layout, setting_hint,
+)
 
 
 def _pretty_json(value) -> str:
     return json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True)
+
+
+def _plugin_button(parent, icon, label, callback):
+    button = PushButton(icon, _tr(f"SettingsWindow.plugins_{label}"), parent)
+    button.setFixedHeight(36)
+    button.clicked.connect(lambda: callback())
+    return button
+
+
+def _wrapped(text):
+    # QLabel's word wrap alone clips names without spaces, such as module IDs.
+    return re.sub(r"(\S{12})(?=\S)", r"\1" + "\u200b", text)
+
+
+def _plugin_label(parent, text, *, strong=False):
+    label = (StrongBodyLabel if strong else BodyLabel)(parent)
+    label.setTextFormat(Qt.TextFormat.PlainText)
+    label.setWordWrap(True)
+    label.setText(_wrapped(text) if len(text) > 16 else text)
+    if label.text() != text:
+        label.setAccessibleName(text)
+    return label
+
+
+class _PluginHeading(QObject):
+    """Keep the switch accessible even when a plugin supplies a very long name."""
+
+    def __init__(self, card, title):
+        label = card.findChild(StrongBodyLabel)
+        super().__init__(label)
+        label.setAccessibleName(title)
+        label.setWordWrap(False)
+        label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        label.installEventFilter(self)
+
+    def eventFilter(self, label, event):
+        if event.type() in (QEvent.Type.Show, QEvent.Type.Resize, QEvent.Type.FontChange):
+            title = label.accessibleName()
+            text = label.fontMetrics().elidedText(title, Qt.TextElideMode.ElideRight, label.width())
+            label.setText(text)
+            label.setToolTip(f"<qt>{html.escape(title)}</qt>" if text != title else "")
+        return False
+
+
+def _runtime(language, execution):
+    mode = _tr(f"SettingsWindow.plugins_{execution}", default=execution)
+    return " ".join(filter(None, (language.capitalize(), mode)))
+
+
+def _scan_summary(report):
+    if not report:
+        return _tr("SettingsWindow.plugins_no_report")
+    risk = str(report.get("risk") or "info")
+    signature = str(report.get("signature", {}).get("status") or "unsigned")
+    return "  ·  ".join((
+        _tr(f"SettingsWindow.plugins_risk_{risk}", default=risk),
+        _tr(f"SettingsWindow.plugins_signature_{signature}", default=signature),
+    ))
 
 
 class PluginManagementPageMixin:
@@ -19,94 +88,77 @@ class PluginManagementPageMixin:
     def _build_plugins_page(self):
         page = self._make_theme_widget(QWidget())
         page.setObjectName("pluginsPage")
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(14)
+        refresh = _plugin_button(page, FluentIcon.SYNC, "refresh", self._refresh_plugins_page)
+        layout = page_layout(
+            page, _tr("SettingsWindow.plugins_title"), _tr("SettingsWindow.plugins_subtitle"),
+            accent="#7c3aed", name="Plugins", header_action=refresh,
+        )
+        page.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        install = SettingsGroup(
+            layout, _tr("SettingsWindow.plugins_install"), FluentIcon.ADD_TO,
+            summary=_tr("SettingsWindow.plugins_install_hint"),
+        )
+        sources = QHBoxLayout()
+        sources.setSpacing(8)
+        for icon, key, action in (
+            (FluentIcon.ZIP_FOLDER, "file", self._plugin_install_file),
+            (FluentIcon.FOLDER, "folder", self._plugin_install_folder),
+            (FluentIcon.LINK, "url", self._plugin_install_url),
+        ):
+            button = _plugin_button(install.body, icon, "source_" + key, action)
+            name = _tr("SettingsWindow.plugins_install_" + key)
+            button.setToolTip(name)
+            button.setAccessibleName(name)
+            sources.addWidget(button, 1)
+        install.body_layout.addLayout(sources)
 
-        layout.addWidget(TitleLabel(
-            _tr("SettingsWindow.plugins_title", default="插件管理"), page
-        ))
-        subtitle = SubtitleLabel(_tr(
-            "SettingsWindow.plugins_subtitle",
-            default="安装 Python/Lua 受控插件或 Python 原生插件；更新始终需要手动确认。",
-        ), page)
-        subtitle.setWordWrap(True)
-        layout.addWidget(subtitle)
+        security = SettingsGroup(
+            layout, _tr("SettingsWindow.plugins_security_title"), FluentIcon.CERTIFICATE,
+            collapsible=True, summary=_tr("SettingsWindow.plugins_security_summary"),
+        )
+        security.toggle.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        security.body_layout.addWidget(_plugin_label(security.body, _tr("SettingsWindow.plugins_security_text")))
+        security.body_layout.addWidget(setting_hint(_tr("SettingsWindow.plugins_native_warning"), security.body))
 
-        warning = CardWidget(page)
-        warning_layout = QVBoxLayout(warning)
-        warning_layout.setContentsMargins(14, 12, 14, 12)
-        warning_layout.addWidget(StrongBodyLabel(
-            _tr("SettingsWindow.plugins_security_title", default="安全说明"), warning
-        ))
-        warning_text = BodyLabel(_tr(
-            "SettingsWindow.plugins_security_text",
-            default=(
-                "受控 Python 插件具有权限代理和独立进程，但不是恶意代码安全沙箱；"
-                "原生 Python 插件拥有完整宿主权限，等同运行第三方程序。"
-            ),
-        ), warning)
-        warning_text.setWordWrap(True)
-        warning_layout.addWidget(warning_text)
-        layout.addWidget(warning)
-
-        toolbar = QHBoxLayout()
-        toolbar.setSpacing(8)
-        install_file = PushButton(_tr("SettingsWindow.plugins_install_file", default="安装 .bdplugin"), page)
-        install_file.clicked.connect(self._plugin_install_file)
-        toolbar.addWidget(install_file)
-        install_folder = PushButton(_tr("SettingsWindow.plugins_install_folder", default="安装本地目录"), page)
-        install_folder.clicked.connect(self._plugin_install_folder)
-        toolbar.addWidget(install_folder)
-        install_url = PushButton(_tr("SettingsWindow.plugins_install_url", default="从 URL 安装"), page)
-        install_url.clicked.connect(self._plugin_install_url)
-        toolbar.addWidget(install_url)
-        toolbar.addStretch()
-        refresh = PushButton(_tr("SettingsWindow.plugins_refresh", default="刷新"), page)
-        refresh.clicked.connect(self._refresh_plugins_page)
-        toolbar.addWidget(refresh)
-        layout.addLayout(toolbar)
-
-        self._plugins_status = BodyLabel("", page)
-        self._plugins_status.setWordWrap(True)
+        self._plugins_status = _plugin_label(page, _tr("SettingsWindow.plugins_installed"), strong=True)
+        self._plugins_status.pixelFontSize = 16
         layout.addWidget(self._plugins_status)
-
+        self._plugins_hint = setting_hint("", page)
+        self._plugins_hint.hide()
+        layout.addWidget(self._plugins_hint)
+        self._plugin_cards = {}
         self._plugins_list = QWidget(page)
+        self._plugins_list.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self._plugins_list_layout = QVBoxLayout(self._plugins_list)
         self._plugins_list_layout.setContentsMargins(0, 0, 0, 0)
         self._plugins_list_layout.setSpacing(10)
         layout.addWidget(self._plugins_list)
 
         self._plugin_declared_ui = QWidget(page)
+        self._plugin_declared_ui.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self._plugin_declared_ui_layout = QVBoxLayout(self._plugin_declared_ui)
-        self._plugin_declared_ui_layout.setContentsMargins(0, 8, 0, 0)
+        self._plugin_declared_ui_layout.setContentsMargins(0, 0, 0, 0)
         self._plugin_declared_ui_layout.setSpacing(10)
         layout.addWidget(self._plugin_declared_ui)
-        layout.addStretch()
-
-        QTimer.singleShot(0, self._refresh_plugins_page)
+        self._plugin_declared_ui.hide()
+        # Navigation already requests the list on every visit, including the first.
         return page
 
     def _plugin_bridge_or_error(self):
         bridge = getattr(self, "_plugin_bridge", None)
         if bridge is None or not bridge.connect():
-            self._plugins_status.setText(_tr(
-                "SettingsWindow.plugins_supervisor_unavailable",
-                default="插件监督器不可用；请确认主程序正在运行。",
-            ))
+            self._plugins_hint.setText(_tr("SettingsWindow.plugins_supervisor_unavailable"))
+            self._plugins_hint.show()
             return None
         return bridge
 
     @staticmethod
-    def _clear_layout(layout):
+    def _clear_plugin_widgets(layout):
         while layout.count():
-            item = layout.takeAt(0)
-            widget = item.widget()
+            widget = layout.takeAt(0).widget()
             if widget is not None:
+                widget.hide()
                 widget.deleteLater()
-            child = item.layout()
-            if child is not None:
-                PluginManagementPageMixin._clear_layout(child)
 
     def _plugin_admin(self, method: str, params=None):
         bridge = self._plugin_bridge_or_error()
@@ -128,81 +180,77 @@ class PluginManagementPageMixin:
         plugins = self._plugin_admin("list")
         if plugins is None:
             return
-        self._clear_layout(self._plugins_list_layout)
-        self._plugins_status.setText(_tr(
-            "SettingsWindow.plugins_count", default="已安装 {count} 个插件", count=len(plugins)
-        ))
-        if not plugins:
-            empty = BodyLabel(_tr(
-                "SettingsWindow.plugins_empty", default="尚未安装插件。"
-            ), self._plugins_list)
-            self._plugins_list_layout.addWidget(empty)
+        expanded = {key for key, card in self._plugin_cards.items() if card.toggle.isChecked()}
+        self._clear_plugin_widgets(self._plugins_list_layout)
+        self._plugin_cards.clear()
+        self._plugins_status.setText(_tr("SettingsWindow.plugins_count", count=len(plugins)))
+        self._plugins_hint.setText(_tr("SettingsWindow.plugins_manage_hint" if plugins else "SettingsWindow.plugins_empty"))
+        self._plugins_hint.show()
+        self._plugins_list.setVisible(bool(plugins))
         for item in plugins:
-            self._plugins_list_layout.addWidget(self._build_plugin_card(item))
+            plugin_id = str(item.get("id") or "")
+            self._plugin_cards[plugin_id] = self._build_plugin_card(item, expanded=plugin_id in expanded)
         self._refresh_plugin_declared_ui()
 
-    def _build_plugin_card(self, item: dict):
-        card = CardWidget(self._plugins_list)
-        layout = QVBoxLayout(card)
-        layout.setContentsMargins(15, 13, 15, 13)
-        layout.setSpacing(8)
+    def _build_plugin_card(self, item: dict, *, expanded=False):
         active = item.get("active", {}) if isinstance(item.get("active"), dict) else {}
         manifest = active.get("manifest", {}) if isinstance(active.get("manifest"), dict) else {}
         scan = active.get("scan", {}) if isinstance(active.get("scan"), dict) else {}
-        plugin_id = str(item.get("id", "") or "")
-        name = str(manifest.get("name", plugin_id) or plugin_id)
-        version = str(item.get("active_version", "") or "")
-        execution = str(item.get("execution", "managed") or "managed")
-        language = str(item.get("language", "") or "")
-        risk = str(scan.get("risk", "info") or "info")
+        plugin_id = str(item.get("id") or "")
+        name = str(manifest.get("name") or plugin_id)
+        version = str(item.get("active_version") or "")
+        execution = str(item.get("execution") or "managed")
+        language = str(item.get("language") or "")
+        summary = [version, _runtime(language, execution), _scan_summary(scan)]
+        if item.get("pending_restart"):
+            summary.insert(0, _tr("SettingsWindow.plugins_restart_required"))
 
-        title_row = QHBoxLayout()
-        title_row.addWidget(StrongBodyLabel(f"{name}  {version}", card), 1)
-        state_text = _tr("SettingsWindow.plugins_enabled", default="已启用") if item.get("enabled") else _tr("SettingsWindow.plugins_disabled", default="已停用")
-        title_row.addWidget(BodyLabel(state_text, card))
-        layout.addLayout(title_row)
-        detail = BodyLabel(
-            f"{plugin_id} · {language}/{execution} · risk={risk}"
-            + f" · signature={scan.get('signature', {}).get('status', 'unsigned')}"
-            + (" · " + _tr("SettingsWindow.plugins_restart_required", default="需要重启") if item.get("pending_restart") else ""),
-            card,
+        toggle = SwitchButton(self._plugins_list)
+        toggle.setChecked(bool(item.get("enabled")))
+        _label_control(toggle, name, plugin_id)
+        toggle.checkedChanged.connect(lambda enabled: self._plugin_set_enabled(plugin_id, enabled, toggle))
+        card = SettingsGroup(
+            self._plugins_list_layout, name, FluentIcon.DEVELOPER_TOOLS,
+            collapsible=True, expanded=expanded, header_action=toggle,
+            summary="  ·  ".join(filter(None, summary)),
         )
-        detail.setWordWrap(True)
-        layout.addWidget(detail)
+        # QAbstractButton normally fixes its size from the unwrapped title.
+        # Let the nested layout use the summary's actual height at this width.
+        card.toggle.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        _PluginHeading(card, name)
+        info = LineEdit(card.body)
+        info.setReadOnly(True)
+        info.setText(plugin_id)
+        info.setCursorPosition(0)
+        info.setToolTip(plugin_id)
+        _label_control(info, "ID", plugin_id)
+        card.body_layout.addWidget(info)
 
-        buttons = QHBoxLayout()
-        toggle = PushButton(
-            _tr("SettingsWindow.plugins_disable", default="停用") if item.get("enabled")
-            else _tr("SettingsWindow.plugins_enable", default="启用"),
-            card,
-        )
-        toggle.clicked.connect(lambda _checked=False, pid=plugin_id, enabled=not bool(item.get("enabled")): self._plugin_set_enabled(pid, enabled))
-        buttons.addWidget(toggle)
-        report = PushButton(_tr("SettingsWindow.plugins_report", default="扫描报告"), card)
-        report.clicked.connect(lambda _checked=False, value=scan: self._show_plugin_report(value))
-        buttons.addWidget(report)
-        permissions = PushButton(_tr("SettingsWindow.plugins_permissions", default="权限"), card)
-        permissions.clicked.connect(lambda _checked=False, value=item: self._edit_plugin_permissions(value))
-        buttons.addWidget(permissions)
-        update = PushButton(_tr("SettingsWindow.plugins_check_update", default="检查更新"), card)
-        update.setEnabled(bool(manifest.get("update_url")))
-        update.clicked.connect(lambda _checked=False, pid=plugin_id: self._plugin_check_update(pid))
-        buttons.addWidget(update)
-        rollback = PushButton(_tr("SettingsWindow.plugins_rollback", default="回滚"), card)
-        rollback.setEnabled(bool(item.get("previous_version")))
-        rollback.clicked.connect(lambda _checked=False, pid=plugin_id: self._plugin_rollback(pid))
-        buttons.addWidget(rollback)
-        open_data = PushButton(_tr("SettingsWindow.plugins_open_data", default="数据目录"), card)
-        open_data.clicked.connect(lambda _checked=False, pid=plugin_id: self._open_plugin_data(pid))
-        buttons.addWidget(open_data)
-        open_log = PushButton(_tr("SettingsWindow.plugins_open_log", default="日志"), card)
-        open_log.clicked.connect(lambda _checked=False, pid=plugin_id: self._open_plugin_log(pid))
-        buttons.addWidget(open_log)
-        remove = PushButton(_tr("SettingsWindow.plugins_uninstall", default="卸载"), card)
-        remove.clicked.connect(lambda _checked=False, pid=plugin_id: self._plugin_uninstall(pid))
-        buttons.addWidget(remove)
-        buttons.addStretch()
-        layout.addLayout(buttons)
+        grid = QGridLayout()
+        grid.setSpacing(8)
+        for index, (icon, key, callback, value) in enumerate((
+            (FluentIcon.DOCUMENT, "report", self._show_plugin_report, scan),
+            (FluentIcon.FINGERPRINT, "permissions", self._edit_plugin_permissions, item),
+            (FluentIcon.UPDATE, "check_update", self._plugin_check_update, plugin_id),
+            (FluentIcon.HISTORY, "rollback", self._plugin_rollback, plugin_id),
+            (FluentIcon.FOLDER, "open_data", self._open_plugin_data, plugin_id),
+            (FluentIcon.SCROLL, "open_log", self._open_plugin_log, plugin_id),
+        )):
+            button = _plugin_button(card.body, icon, key, partial(callback, value))
+            if key == "check_update" and not manifest.get("update_url"):
+                button.setEnabled(False)
+                button.setToolTip(_tr("SettingsWindow.plugins_no_update"))
+            if key == "rollback":
+                previous = item.get("previous_version")
+                button.setEnabled(bool(previous))
+                button.setToolTip(str(previous) if previous else _tr("SettingsWindow.plugins_no_previous"))
+            grid.addWidget(button, index // 2, index % 2)
+        grid.setColumnStretch(0, 1)
+        grid.setColumnStretch(1, 1)
+        card.body_layout.addLayout(grid)
+        card.divider()
+        remove = _plugin_button(card.body, FluentIcon.DELETE, "uninstall", partial(self._plugin_uninstall, plugin_id))
+        card.body_layout.addWidget(remove, 0, Qt.AlignmentFlag.AlignRight)
         return card
 
     def _plugin_install_file(self):
@@ -256,8 +304,6 @@ class PluginManagementPageMixin:
             return
         signature = report.get("signature", {})
         warning = []
-        if signature.get("status") == "unsigned":
-            warning.append(_tr("SettingsWindow.plugins_unsigned", default="此插件未签名。"))
         if manifest.get("execution") == "native":
             warning.append(_tr(
                 "SettingsWindow.plugins_native_warning",
@@ -266,31 +312,21 @@ class PluginManagementPageMixin:
         text = "\n".join([
             f"{manifest.get('name', manifest.get('id', ''))} {manifest.get('version', '')}",
             f"ID: {manifest.get('id', '')}",
-            f"Language/execution: {manifest.get('language', '')}/{manifest.get('execution', '')}",
-            f"Risk: {report.get('risk', 'info')}",
+            _runtime(manifest.get("language", ""), manifest.get("execution", "")),
+            _scan_summary(report),
             *warning,
             "",
             _tr("SettingsWindow.plugins_permissions", default="权限") + ":\n" + _pretty_json(manifest.get("permissions", {})),
         ])
-        answer = QMessageBox.question(
-            self,
-            _tr("SettingsWindow.plugins_confirm", default="确认安装插件"),
-            text,
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if answer != QMessageBox.StandardButton.Yes:
+        if not self._confirm_plugin("confirm", text):
             self._plugin_admin("cancel", {"token": preview.get("token", "")})
             return
         trust = False
         if str(signature.get("status", "")).startswith("valid") and not signature.get("trusted"):
-            trust = QMessageBox.question(
-                self,
-                _tr("SettingsWindow.plugins_trust_publisher", default="信任发布者"),
+            trust = self._confirm_plugin(
+                "trust_publisher",
                 f"{signature.get('publisher', '')}\n{signature.get('fingerprint', '')}",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
-            ) == QMessageBox.StandardButton.Yes
+            )
         installed = self._plugin_admin("commit", {
             "token": preview.get("token", ""),
             "enable": True,
@@ -299,19 +335,40 @@ class PluginManagementPageMixin:
         if installed is not None:
             self._refresh_plugins_page()
 
-    def _plugin_set_enabled(self, plugin_id: str, enabled: bool):
-        if self._plugin_admin("set_enabled", {"plugin_id": plugin_id, "enabled": enabled}) is not None:
+    def _confirm_plugin(self, title, text):
+        # Plugin names and permissions must stay literal, including angle brackets.
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle(_tr(f"SettingsWindow.plugins_{title}"))
+        dialog.setTextFormat(Qt.TextFormat.PlainText)
+        dialog.setText(text)
+        dialog.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        dialog.setDefaultButton(QMessageBox.StandardButton.No)
+        return dialog.exec() == QMessageBox.StandardButton.Yes
+
+    def _plugin_set_enabled(self, plugin_id: str, enabled: bool, toggle=None):
+        if toggle is not None:
+            toggle.setEnabled(False)
+        saved = self._plugin_admin("set_enabled", {"plugin_id": plugin_id, "enabled": enabled})
+        if toggle is not None and isValid(toggle):
+            if saved is None:
+                with QSignalBlocker(toggle):
+                    toggle.setChecked(not enabled)
+            toggle.setEnabled(True)
+        if saved is not None:
             self._refresh_plugins_page()
 
     def _show_plugin_report(self, report: dict):
         findings = report.get("findings", []) if isinstance(report, dict) else []
-        lines = [
-            f"Scanner: {report.get('scanner_version', '')}",
-            f"SHA-256: {report.get('package_sha256', '')}",
-            f"Risk: {report.get('risk', 'info')}",
-            f"Signature: {report.get('signature', {}).get('status', 'unsigned')}",
-            "",
-        ]
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle(_tr("SettingsWindow.plugins_report"))
+        dialog.setTextFormat(Qt.TextFormat.PlainText)
+        dialog.setText(_scan_summary(report))
+        lines = []
+        if report:
+            lines.extend([
+                _tr("SettingsWindow.plugins_scanner") + "  " + str(report.get("scanner_version", "")),
+                f"SHA-256: {report.get('package_sha256', '')}",
+            ])
         for finding in findings:
             lines.append(
                 f"[{finding.get('severity', 'info').upper()}] {finding.get('rule', '')} "
@@ -319,11 +376,9 @@ class PluginManagementPageMixin:
                 f"{finding.get('message', '')}\n{finding.get('evidence', '')}\n"
                 f"{finding.get('recommendation', '')}"
             )
-        QMessageBox.information(
-            self,
-            _tr("SettingsWindow.plugins_report", default="扫描报告"),
-            "\n\n".join(lines) if lines else _tr("SettingsWindow.plugins_no_report", default="没有扫描报告。"),
-        )
+        if lines:
+            dialog.setDetailedText("\n\n".join(lines))
+        dialog.exec()
 
     def _edit_plugin_permissions(self, item: dict):
         plugin_id = str(item.get("id", "") or "")
@@ -385,7 +440,7 @@ class PluginManagementPageMixin:
             })
 
     def _plugin_rollback(self, plugin_id: str):
-        if QMessageBox.question(self, _tr("SettingsWindow.plugins_rollback", default="回滚"), plugin_id) == QMessageBox.StandardButton.Yes:
+        if self._confirm_plugin("rollback", plugin_id):
             if self._plugin_admin("rollback", {"plugin_id": plugin_id}) is not None:
                 self._refresh_plugins_page()
 
@@ -422,72 +477,69 @@ class PluginManagementPageMixin:
     def _refresh_plugin_declared_ui(self):
         if not hasattr(self, "_plugin_declared_ui_layout"):
             return
-        self._clear_layout(self._plugin_declared_ui_layout)
         bridge = self._plugin_bridge_or_error()
-        contributions = bridge.contributions("ui", "settings_page") if bridge is not None else []
+        try:
+            contributions = bridge.contributions("ui", "settings_page") if bridge is not None else []
+        except Exception as exc:
+            self._plugins_hint.setText(_tr("SettingsWindow.plugins_error") + "  ·  " + str(exc))
+            self._plugins_hint.show()
+            return
+        self._clear_plugin_widgets(self._plugin_declared_ui_layout)
         native_loader = getattr(self, "_native_plugin_loader", None)
         native_widgets = (
             native_loader.create_widgets("settings_page", self._plugin_declared_ui)
             if native_loader is not None else []
         )
         if not contributions and not native_widgets:
+            self._plugin_declared_ui.hide()
             return
-        self._plugin_declared_ui_layout.addWidget(TitleLabel(
-            _tr("SettingsWindow.plugins_extension_settings", default="插件提供的设置"),
-            self._plugin_declared_ui,
-        ))
+        heading = _plugin_label(
+            self._plugin_declared_ui, _tr("SettingsWindow.plugins_extension_settings"), strong=True,
+        )
+        heading.pixelFontSize = 16
+        self._plugin_declared_ui_layout.addWidget(heading)
         for contribution in contributions:
             spec = contribution.get("spec", {})
-            if not isinstance(spec, dict) or int(spec.get("schema_version", 1) or 1) != 1:
+            if not isinstance(spec, dict) or str(spec.get("schema_version") or 1) != "1":
                 continue
-            card = CardWidget(self._plugin_declared_ui)
-            layout = QVBoxLayout(card)
-            layout.setContentsMargins(14, 12, 14, 12)
-            layout.setSpacing(8)
-            layout.addWidget(StrongBodyLabel(str(spec.get("title", spec.get("label", contribution.get("id", ""))) or ""), card))
-            if spec.get("description"):
-                description = BodyLabel(str(spec.get("description")), card)
-                description.setWordWrap(True)
-                layout.addWidget(description)
+            title = str(spec.get("title") or spec.get("label") or contribution.get("id") or "")
+            card = SettingsGroup(
+                self._plugin_declared_ui_layout, title, FluentIcon.SETTING,
+                summary=_wrapped(str(spec.get("description") or "")),
+            )
+            _PluginHeading(card, title)
             children = spec.get("children", [])
             if not isinstance(children, list):
-                children = []
+                continue
             for control in children:
                 if isinstance(control, dict):
-                    self._render_plugin_control(layout, card, contribution, control)
-            self._plugin_declared_ui_layout.addWidget(card)
+                    self._render_plugin_control(card.body_layout, card.body, contribution, control)
         for widget in native_widgets:
             self._plugin_declared_ui_layout.addWidget(widget)
+        self._plugin_declared_ui.setVisible(self._plugin_declared_ui_layout.count() > 1)
 
     def _render_plugin_control(self, layout, parent, contribution: dict, control: dict):
         kind = str(control.get("type", "text") or "text").lower()
         control_id = str(control.get("id", "") or "")
         label = str(control.get("label", control_id) or control_id)
-        row = QHBoxLayout()
         if kind == "group":
             group = CardWidget(parent)
             group_layout = QVBoxLayout(group)
             group_layout.setContentsMargins(12, 10, 12, 10)
-            group_layout.setSpacing(7)
+            group_layout.setSpacing(8)
             if label:
-                group_layout.addWidget(StrongBodyLabel(label, group))
+                group_layout.addWidget(_plugin_label(group, label, strong=True))
             if control.get("description"):
-                description = BodyLabel(str(control.get("description")), group)
-                description.setWordWrap(True)
-                group_layout.addWidget(description)
+                group_layout.addWidget(setting_hint(_wrapped(str(control.get("description"))), group))
             children = control.get("children", [])
             if isinstance(children, list):
                 for child in children:
                     if isinstance(child, dict):
-                        self._render_plugin_control(
-                            group_layout, group, contribution, child
-                        )
+                        self._render_plugin_control(group_layout, group, contribution, child)
             layout.addWidget(group)
             return
         if kind == "text":
-            text = BodyLabel(str(control.get("text", label) or ""), parent)
-            text.setWordWrap(True)
-            layout.addWidget(text)
+            layout.addWidget(_plugin_label(parent, str(control.get("text", label) or "")))
             return
 
         def changed(value):
@@ -501,14 +553,19 @@ class PluginManagementPageMixin:
                 })
 
         if kind == "button":
-            widget = PushButton(label, parent)
-            widget.clicked.connect(lambda _checked=False: changed(control.get("value", True)))
-            row.addWidget(widget)
-            row.addStretch()
-            layout.addLayout(row)
+            widget = PushButton(parent)
+            text = widget.fontMetrics().elidedText(label, Qt.TextElideMode.ElideRight, 235)
+            widget.setText(text.replace("&", "&&"))
+            widget.setAccessibleName(label)
+            if text != label:
+                widget.setToolTip(label)
+            widget.clicked.connect(lambda: changed(control.get("value", True)))
+            layout.addWidget(widget, 0, Qt.AlignmentFlag.AlignLeft)
             return
 
-        row.addWidget(BodyLabel(label, parent), 1)
+        row = QVBoxLayout() if kind in ("select", "input") else QHBoxLayout()
+        row.setSpacing(6)
+        row.addWidget(_plugin_label(parent, label), 1)
         if kind == "switch":
             widget = SwitchButton(parent)
             widget.setChecked(bool(control.get("value", False)))
@@ -519,13 +576,13 @@ class PluginManagementPageMixin:
             widget.setValue(int(control.get("value", 0) or 0))
             widget.valueChanged.connect(changed)
         elif kind == "select":
-            widget = ComboBox(parent)
+            widget = SettingsNameComboBox(parent)
             options = control.get("options", []) if isinstance(control.get("options"), list) else []
             for option in options:
                 if isinstance(option, dict):
-                    widget.addItem(str(option.get("label", option.get("value", ""))), userData=option.get("value"))
+                    widget.add_choice(str(option.get("label", option.get("value", ""))), option.get("value"))
                 else:
-                    widget.addItem(str(option), userData=option)
+                    widget.add_choice(str(option), option)
             current = control.get("value")
             for index in range(widget.count()):
                 if widget.itemData(index) == current:
@@ -555,5 +612,6 @@ class PluginManagementPageMixin:
             widget = LineEdit(parent)
             widget.setText(str(control.get("value", "") or ""))
             widget.editingFinished.connect(lambda: changed(widget.text()))
+        _label_control(widget, label, str(control.get("description") or ""))
         row.addWidget(widget)
         layout.addLayout(row)
