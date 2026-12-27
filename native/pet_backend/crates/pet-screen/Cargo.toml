@@ -11,7 +11,7 @@ thiserror.workspace = true
 image.workspace = true
 base64 = "0.22"
 fast_image_resize = "6.2"
-png = "0.18"
+png = { version = "0.18", features = ["zlib-rs"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = ["Win32_UI_Shell_Common"] }

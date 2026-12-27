@@ -52,7 +52,10 @@ impl Prepared {
         let mut encoder = png::Encoder::new(&mut png, w, h);
         encoder.set_color(png::ColorType::Rgb);
         encoder.set_depth(png::BitDepth::Eight);
-        encoder.set_compression(png::Compression::Fast);
+        // Horizontal differences compress repeated UI patterns without the
+        // cost of trying every row filter or the payload growth of Fast.
+        encoder.set_filter(png::Filter::Sub);
+        encoder.set_deflate_compression(png::DeflateCompression::Level(4));
         let mut writer = encoder.write_header().map_err(|_| Error::EncodingFailed)?;
         writer
             .write_image_data(&self.rgb)
