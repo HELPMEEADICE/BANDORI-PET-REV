@@ -1665,8 +1665,10 @@ name = "pet-audio-python"
 version = "0.1.0"
 dependencies = [
  "pet-audio",
+ "pet-ipc",
  "pyo3",
  "pyo3-build-config",
+ "serde_json",
 ]
 
 [[package]]
@@ -1744,11 +1746,13 @@ name = "pet-ipc"
 version = "0.1.0"
 dependencies = [
  "fs2",
+ "libc",
  "memmap2",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

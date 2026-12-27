@@ -13,6 +13,8 @@ doctest = false
 
 [dependencies]
 pet-audio = { path = "../pet-audio" }
+pet-ipc.workspace = true
+serde_json.workspace = true
 pyo3 = { version = "0.29", features = ["abi3-py310", "generate-import-lib"] }
 
 [build-dependencies]
