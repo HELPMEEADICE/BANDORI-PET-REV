@@ -132,7 +132,7 @@ def test_reveal_respects_disabled_motion_and_uses_neutral_input_focus(window, mo
         assert max(ink.getRgb()[:3]) - min(ink.getRgb()[:3]) < 15
 
 
-@pytest.mark.parametrize("key", ["llm", "compact_window", "quality"])
+@pytest.mark.parametrize("key", ["llm", "compact_window", "quality", "pov", "character_persona"])
 def test_reveal_never_paints_a_partially_updated_layout(window, monkeypatch, key):
     window._on_nav_selected(key)
     page = window._pages[key]

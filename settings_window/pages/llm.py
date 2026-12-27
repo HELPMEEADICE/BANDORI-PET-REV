@@ -515,10 +515,7 @@ class LLMPageMixin:
                     background: {"#414141" if dark else "#ebebeb"};
                 }}
             """)
-        self._user_name.setStyleSheet(style)
-        self._pov_custom_prompt.setStyleSheet(style)
-        self._style_avatar_buttons()
-        self._update_user_avatar_preview()
+        self._style_pov_inputs(style)
 
     def _load_llm_config(self):
         if self._cfg and self._llm_config_widgets_ready():

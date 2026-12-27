@@ -1,5 +1,8 @@
 from pathlib import Path
 
+from PySide6.QtCore import QSignalBlocker
+from PySide6.QtGui import QKeySequence
+
 from bandori_core.character_persona_manager import (
     CHARACTER_PERSONA_ACTIVE_KEY,
     CHARACTER_PERSONA_PRESETS_KEY,
@@ -10,9 +13,15 @@ from bandori_core.character_persona_manager import (
     persona_title_from_prompt,
 )
 from bandori_llm.llm_manager import default_character_persona_prompt
-from settings_window.constants import *
-from settings_window.widgets import *
-from settings_window.workers import *
+from bandori_models.collections_data import is_revue
+from settings_window.constants import (
+    BodyLabel, QFileDialog, FluentContextTextEdit, FluentIcon, InfoBar, InfoBarPosition,
+    PrimaryPushButton, PushButton, QGridLayout, QHBoxLayout, QMessageBox, Qt,
+    QWidget, _fluent_scrollbar_qss, _require_config_saved, _tr, isDarkTheme,
+)
+from settings_window.setting_cards import SettingsGroup, SettingsNameComboBox, page_layout, setting_hint
+from settings_window.widgets import FluentContextLineEdit
+from qfluentwidgets import TransparentToolButton
 
 
 class CharacterPersonaPageMixin:
@@ -20,150 +29,133 @@ class CharacterPersonaPageMixin:
     def _build_character_persona_page(self):
         page = self._make_theme_widget(QWidget())
         page.setObjectName("characterPersonaPage")
-        page.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(10)
-
-        title = TitleLabel(_tr("SettingsWindow.character_persona_title", default="角色人格"), page)
-        layout.addWidget(title)
-        subtitle = _wrap_label(SubtitleLabel(_tr(
-            "SettingsWindow.character_persona_subtitle",
-            default="为每个角色管理自定义人格提示词，并可随时切换。自定义预设会替换默认预设；默认预设可在 characters 目录下查看。",
-        ), page))
-        layout.addWidget(subtitle)
-
-        character_label = BodyLabel(_tr("SettingsWindow.character_persona_character", default="角色"), page)
-        layout.addWidget(character_label)
-        self._character_persona_character = OpaqueDropDownComboBox(page)
-        self._character_persona_character.setFixedHeight(36)
-        for char_key in self._model_manager.characters:
-            self._character_persona_character.addItem(
-                self._model_manager.get_display_name(char_key),
-                userData=char_key,
-            )
-        self._character_persona_character.currentIndexChanged.connect(self._on_character_persona_character_changed)
-        layout.addWidget(self._character_persona_character)
-
-        preset_label = BodyLabel(_tr("SettingsWindow.character_persona_preset", default="当前人格预设"), page)
-        layout.addWidget(preset_label)
-        preset_row = QHBoxLayout()
-        preset_row.setSpacing(8)
-        self._character_persona_preset = OpaqueDropDownComboBox(page)
-        self._character_persona_preset.setFixedHeight(36)
-        self._character_persona_preset.currentIndexChanged.connect(self._on_character_persona_preset_selected)
-        preset_row.addWidget(self._character_persona_preset, 1)
-        import_btn = PushButton(FluentIcon.FOLDER, _tr("SettingsWindow.character_persona_import", default="导入文档"), page)
-        import_btn.setFixedHeight(36)
-        import_btn.clicked.connect(self._import_character_persona_documents)
-        preset_row.addWidget(import_btn)
-        layout.addLayout(preset_row)
-
-        name_label = BodyLabel(_tr("SettingsWindow.character_persona_name", default="预设名称"), page)
-        layout.addWidget(name_label)
-        self._character_persona_title = FluentContextLineEdit(page)
-        self._character_persona_title.setObjectName("characterPersonaTitleInput")
-        self._character_persona_title.setFixedHeight(36)
-        self._character_persona_title.setPlaceholderText(_tr(
-            "SettingsWindow.character_persona_name_placeholder",
-            default="请输入预设名称",
-        ))
-        layout.addWidget(self._character_persona_title)
-
-        prompt_label = BodyLabel(_tr("SettingsWindow.character_persona_prompt", default="人格提示词"), page)
-        layout.addWidget(prompt_label)
-        self._character_persona_prompt = FluentContextTextEdit(page)
-        self._character_persona_prompt.setMinimumHeight(220)
-        self._character_persona_prompt.setPlaceholderText(_tr(
-            "SettingsWindow.character_persona_prompt_placeholder",
-            default="在这里输入该角色的人格、经历、说话风格和行为准则。",
-        ))
-        layout.addWidget(self._character_persona_prompt, 1)
-
-        self._character_persona_default_label = BodyLabel(
-            _tr("SettingsWindow.character_persona_default_preview", default="默认人格预览（只读）"),
-            page,
+        layout = page_layout(
+            page, _tr("SettingsWindow.character_persona_title"), _tr("SettingsWindow.character_persona_subtitle"),
+            accent="#d946ef", name="CharacterPersona",
         )
-        layout.addWidget(self._character_persona_default_label)
-        self._character_persona_default_preview = FluentContextTextEdit(page)
-        self._character_persona_default_preview.setReadOnly(True)
-        self._character_persona_default_preview.setMinimumHeight(140)
-        layout.addWidget(self._character_persona_default_preview)
+        self._build_persona_selector(layout)
+        self._build_persona_editor(layout)
+        preview = self._character_persona_preview_group = SettingsGroup(
+            layout, _tr("SettingsWindow.character_persona_default_preview"), FluentIcon.VIEW, collapsible=True,
+        )
+        reader = self._character_persona_default_preview = FluentContextTextEdit(preview.body)
+        reader.setAccessibleName(preview.accessibleName())
+        reader.setReadOnly(True)
+        reader.setTabChangesFocus(True)
+        reader.setFixedHeight(188)
+        reader.setPlaceholderText(_tr("SettingsWindow.character_persona_no_preview"))
+        preview.body_layout.addWidget(reader)
 
-        hint_panel = QWidget(page)
-        hint_panel.setObjectName("characterPersonaHintPanel")
-        hint_panel.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        hint_layout = QVBoxLayout(hint_panel)
-        hint_layout.setContentsMargins(14, 12, 14, 12)
-        hint_layout.setSpacing(0)
-        hint = _wrap_label(BodyLabel(_tr(
-            "SettingsWindow.character_persona_hint",
-            default="选择“使用默认人格”会恢复读取 characters 目录。删除当前启用预设时也会自动回退默认。",
-        ), hint_panel))
-        hint.setObjectName("characterPersonaHintText")
-        hint_layout.addWidget(hint)
-        layout.addWidget(hint_panel)
-
-        btn_row = QHBoxLayout()
-        btn_row.setSpacing(8)
-        save_new_btn = PushButton(FluentIcon.ADD, _tr("SettingsWindow.character_persona_save_new", default="另存为新预设"), page)
-        save_new_btn.setFixedHeight(36)
-        save_new_btn.clicked.connect(self._save_character_persona_as_new)
-        btn_row.addWidget(save_new_btn)
-        update_btn = PrimaryPushButton(FluentIcon.SAVE, _tr("SettingsWindow.character_persona_update", default="保存并启用"), page)
-        update_btn.setFixedHeight(36)
-        update_btn.clicked.connect(self._save_character_persona_current)
-        btn_row.addWidget(update_btn)
-        delete_btn = PushButton(FluentIcon.DELETE, _tr("SettingsWindow.character_persona_delete", default="删除预设"), page)
-        delete_btn.setFixedHeight(36)
-        delete_btn.clicked.connect(self._delete_character_persona_current)
-        btn_row.addWidget(delete_btn)
-        btn_row.addStretch()
-        layout.addLayout(btn_row)
-
-        self._style_character_persona_page(page)
-        self._connect_theme_changed(lambda: self._style_character_persona_page(page))
+        self._style_character_persona_inputs()
+        self._connect_theme_changed(self._style_character_persona_inputs)
         self._reload_character_persona_page()
         return page
 
-    def _style_character_persona_page(self, page: QWidget):
+    def _build_persona_selector(self, layout):
+        group = SettingsGroup(
+            layout, _tr("SettingsWindow.character_persona_selection"), FluentIcon.PEOPLE,
+            summary=_tr("SettingsWindow.character_persona_hint"),
+        )
+        row = QGridLayout()
+        row.setHorizontalSpacing(8)
+        row.setVerticalSpacing(5)
+        character = self._character_persona_character = SettingsNameComboBox(group.body)
+        preset = self._character_persona_preset = SettingsNameComboBox(group.body)
+        for col, (combo, key) in enumerate(((character, "character"), (preset, "preset"))):
+            name = _tr(f"SettingsWindow.character_persona_{key}")
+            combo.setAccessibleName(name)
+            label = BodyLabel(name, group.body)
+            label.setWordWrap(True)
+            row.addWidget(label, 0, col)
+            row.addWidget(combo, 1, col)
+            row.setColumnStretch(col, 2 if col == 0 else 3)
+        for char_key in self._model_manager.characters:
+            character.add_choice(self._model_manager.get_display_name(char_key), char_key)
+        character.currentIndexChanged.connect(self._on_character_persona_character_changed)
+        preset.setAccessibleDescription(group.summary.text())
+        preset.currentIndexChanged.connect(self._on_character_persona_preset_selected)
+        delete = self._character_persona_delete = TransparentToolButton(FluentIcon.DELETE, group.body)
+        delete.setFixedSize(36, 36)
+        delete.setAccessibleName(_tr("SettingsWindow.character_persona_delete"))
+        delete.setToolTip(delete.accessibleName())
+        delete.clicked.connect(self._delete_character_persona_current)
+        row.addWidget(delete, 1, 2)
+        group.body_layout.addLayout(row)
+
+    def _build_persona_editor(self, layout):
+        editor = self._character_persona_editor = SettingsGroup(
+            layout, _tr("SettingsWindow.character_persona_editor"), FluentIcon.EDIT,
+        )
+        title = self._character_persona_title = FluentContextLineEdit(editor.body)
+        title.setObjectName("characterPersonaTitleInput")
+        title.setFixedHeight(36)
+        title.setPlaceholderText(_tr("SettingsWindow.character_persona_name_placeholder"))
+        editor.add_field(_tr("SettingsWindow.character_persona_name"), title)
+
+        heading = QHBoxLayout()
+        label = BodyLabel(_tr("SettingsWindow.character_persona_prompt"), editor.body)
+        label.setWordWrap(True)
+        heading.addWidget(label, 1)
+        load = self._character_persona_import = PushButton(
+            FluentIcon.FOLDER, _tr("SettingsWindow.character_persona_import"), editor.body,
+        )
+        load.setFixedHeight(36)
+        load.setToolTip(_tr("SettingsWindow.character_persona_import_hint"))
+        load.setAccessibleDescription(load.toolTip())
+        load.clicked.connect(self._import_character_persona_documents)
+        heading.addWidget(load)
+        editor.body_layout.addLayout(heading)
+
+        prompt = self._character_persona_prompt = FluentContextTextEdit(editor.body)
+        prompt.setFixedHeight(220)
+        prompt.setTabChangesFocus(True)
+        prompt.setAcceptRichText(False)
+        prompt.setPlaceholderText(_tr("SettingsWindow.character_persona_prompt_placeholder"))
+        prompt.setAccessibleName(label.text())
+        editor.body_layout.addWidget(prompt)
+
+        self._character_persona_status = setting_hint("", editor.body)
+        editor.body_layout.addWidget(self._character_persona_status)
+        actions = QHBoxLayout()
+        actions.setSpacing(8)
+        save_new = self._character_persona_save_new = PushButton(
+            FluentIcon.SAVE_AS, _tr("SettingsWindow.character_persona_save_new"), editor.body,
+        )
+        save_new.setFixedHeight(36)
+        save_new.clicked.connect(self._save_character_persona_as_new)
+        actions.addWidget(save_new, 1)
+        save = self._character_persona_save = PrimaryPushButton(
+            FluentIcon.SAVE, _tr("SettingsWindow.character_persona_update"), editor.body,
+        )
+        save.setFixedHeight(36)
+        save.setShortcut(QKeySequence.StandardKey.Save)
+        save.setToolTip(save.shortcut().toString(QKeySequence.SequenceFormat.NativeText))
+        save.clicked.connect(self._save_character_persona_current)
+        actions.addWidget(save, 1)
+        editor.body_layout.addLayout(actions)
+
+        title.textChanged.connect(self._refresh_persona_status)
+        prompt.textChanged.connect(self._refresh_persona_status)
+
+    def _style_character_persona_inputs(self):
         dark = isDarkTheme()
-        page_bg = _BG_DARK if dark else _BG_LIGHT
-        panel_bg = "#252525" if dark else "#ffffff"
-        panel_border = "#3b3b3b" if dark else "#e4d9df"
-        text = "#d5dae5" if dark else "#4b5565"
-        page.setStyleSheet(f"""
-            QWidget#characterPersonaPage {{
-                background: {page_bg};
+        style = f"""
+            QLineEdit, QTextEdit {{
+                background: {"#282828" if dark else "#ffffff"};
+                color: {"#e8e8e8" if dark else "#171717"};
+                border: 1px solid {"#505050" if dark else "#d0d0d0"};
+                border-radius: 6px;
+                padding: 6px 10px;
+                font-size: 14px;
             }}
-            QWidget#characterPersonaHintPanel {{
-                background: {panel_bg};
-                border: 1px solid {panel_border};
-                border-radius: 8px;
-            }}
-            BodyLabel#characterPersonaHintText {{
-                color: {text};
-                font-size: 13px;
-            }}
-            QTextEdit {{
-                border: 1px solid {panel_border};
-                border-radius: 8px;
-                padding: 8px;
-                background: {panel_bg};
-                color: {text};
-            }}
-            QLineEdit#characterPersonaTitleInput {{
-                border: 1px solid {panel_border};
-                border-radius: 8px;
-                padding: 0 10px;
-                background: {panel_bg};
-                color: {text};
-            }}
-            QLineEdit#characterPersonaTitleInput:focus {{
-                border: 1px solid {BANDORI_PRIMARY};
+            QLineEdit:focus, QTextEdit:focus {{
+                border-color: {"#c2c6cb" if dark else "#54595f"};
             }}
             {_fluent_scrollbar_qss(dark=dark)}
-        """)
+        """
+        self._character_persona_title.setStyleSheet(style)
+        self._character_persona_prompt.setStyleSheet(style)
+        self._character_persona_default_preview.setStyleSheet(style)
 
     def _character_persona_character_key(self) -> str:
         if not hasattr(self, "_character_persona_character"):
@@ -188,11 +180,15 @@ class CharacterPersonaPageMixin:
     def _save_character_persona_data(self, presets: dict[str, list[dict]], active: dict[str, str]):
         if not self._cfg:
             return False
+        previous_presets = self._cfg.get(CHARACTER_PERSONA_PRESETS_KEY, {})
+        previous_active = self._cfg.get(CHARACTER_PERSONA_ACTIVE_KEY, {})
         self._cfg.set(CHARACTER_PERSONA_PRESETS_KEY, presets)
         self._cfg.set(CHARACTER_PERSONA_ACTIVE_KEY, active)
         try:
             _require_config_saved(self._cfg)
         except Exception as exc:
+            self._cfg.set(CHARACTER_PERSONA_PRESETS_KEY, previous_presets)
+            self._cfg.set(CHARACTER_PERSONA_ACTIVE_KEY, previous_active)
             InfoBar.error(
                 _tr("SettingsWindow.character_persona_failed_title", default="保存失败"),
                 str(exc),
@@ -207,51 +203,83 @@ class CharacterPersonaPageMixin:
         if not hasattr(self, "_character_persona_character"):
             return
         current = (self._current_char or self._cfg.get("character", "")) if self._cfg else self._current_char
-        if current:
-            for i in range(self._character_persona_character.count()):
-                if self._character_persona_character.itemData(i) == current:
-                    self._character_persona_character.setCurrentIndex(i)
-                    break
+        combo = self._character_persona_character
+        index = combo.findData(current)
+        if index >= 0:
+            with QSignalBlocker(combo):
+                combo.setCurrentIndex(index)
         self._reload_character_persona_for_current_character()
 
     def _reload_character_persona_for_current_character(self):
         character = self._character_persona_character_key()
         presets = self._character_persona_presets().get(character, [])
         active_id = self._character_persona_active().get(character, "")
+        combo = self._character_persona_preset
+        with QSignalBlocker(combo):
+            combo.clear()
+            combo.add_choice(_tr("SettingsWindow.character_persona_use_default"), "")
+            for preset in presets:
+                combo.add_choice(preset["title"], preset["id"])
+            combo.setCurrentIndex(max(0, combo.findData(active_id)))
 
-        self._character_persona_preset.blockSignals(True)
-        self._character_persona_preset.clear()
-        self._character_persona_preset.addItem(
-            _tr("SettingsWindow.character_persona_use_default", default="使用默认人格"),
-            userData="",
+        self._character_persona_default_preview.setPlainText(default_character_persona_prompt(character, self._cfg))
+        self._character_persona_preview_group.setSummary(_tr(
+            "SettingsWindow.character_persona_default_source",
+            folder="revue_starlight_characters" if is_revue(character) else "characters",
+        ))
+        self._load_character_persona_editor()
+
+    def _load_character_persona_editor(self):
+        character = self._character_persona_character_key()
+        preset_id = self._character_persona_preset_id()
+        presets = self._character_persona_presets().get(character, [])
+        preset = next((p for p in presets if p["id"] == preset_id), {})
+        # Saving a long prompt should not reset the caret, scroll position or undo history.
+        same_preset = (
+            getattr(self, "_persona_loaded_character", None) == character
+            and self._persona_loaded_preset == preset_id
         )
-        selected_index = 0
-        for preset in presets:
-            self._character_persona_preset.addItem(preset["title"], userData=preset["id"])
-            if preset["id"] == active_id:
-                selected_index = self._character_persona_preset.count() - 1
-        self._character_persona_preset.setCurrentIndex(selected_index)
-        self._character_persona_preset.blockSignals(False)
+        self._persona_loaded_character = character
+        self._persona_loaded_preset = preset_id
+        with QSignalBlocker(self._character_persona_title), QSignalBlocker(self._character_persona_prompt):
+            title, prompt = self._persona_draft()
+            if not same_preset or title != preset.get("title", ""):
+                self._character_persona_title.setText(preset.get("title", ""))
+                self._character_persona_title.setCursorPosition(0)
+            if not same_preset or prompt != preset.get("prompt", ""):
+                self._character_persona_prompt.setPlainText(preset.get("prompt", ""))
+        self._persona_baseline = self._persona_draft()
+        self._character_persona_delete.setEnabled(bool(preset_id))
+        self._character_persona_save_new.setVisible(bool(preset_id))
+        self._character_persona_editor.setSummary(_tr(
+            "SettingsWindow.character_persona_edit_hint" if preset_id else "SettingsWindow.character_persona_create_hint"
+        ))
+        self._refresh_persona_status()
 
-        self._character_persona_default_preview.setPlainText(
-            default_character_persona_prompt(character, self._cfg)
-        )
-        selected_preset_id = active_id if selected_index > 0 else ""
-        self._set_character_persona_default_preview_visible(not selected_preset_id)
-        self._load_character_persona_editor(character, selected_preset_id)
+    def _persona_draft(self):
+        return self._character_persona_title.text(), self._character_persona_prompt.toPlainText()
 
-    def _load_character_persona_editor(self, character: str, preset_id: str):
-        self._character_persona_title.clear()
-        self._character_persona_prompt.clear()
-        if not preset_id:
-            return
-        for preset in self._character_persona_presets().get(character, []):
-            if preset["id"] == preset_id:
-                self._character_persona_title.setText(preset["title"])
-                self._character_persona_prompt.setPlainText(preset["prompt"])
-                return
+    def _refresh_persona_status(self):
+        draft = self._persona_draft()
+        key = "SettingsWindow.character_persona_count"
+        if draft != self._persona_baseline:
+            key = "SettingsWindow.character_persona_unsaved_count"
+        self._character_persona_status.setText(_tr(key, count=len(draft[1])))
+
+    def _confirm_persona_discard(self):
+        if self._persona_draft() == self._persona_baseline:
+            return True
+        return QMessageBox.question(
+            self, _tr("SettingsWindow.character_persona_discard_title"), _tr("SettingsWindow.character_persona_discard"),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
+        ) == QMessageBox.StandardButton.Yes
 
     def _on_character_persona_character_changed(self, _index: int):
+        if not self._confirm_persona_discard():
+            combo = self._character_persona_character
+            with QSignalBlocker(combo):
+                combo.setCurrentIndex(combo.findData(self._persona_loaded_character))
+            return
         self._reload_character_persona_for_current_character()
 
     def _on_character_persona_preset_selected(self, _index: int):
@@ -262,16 +290,14 @@ class CharacterPersonaPageMixin:
             active[character] = preset_id
         else:
             active.pop(character, None)
-        if not self._save_character_persona_data(self._character_persona_presets(), active):
+        if not self._confirm_persona_discard() or not self._save_character_persona_data(
+            self._character_persona_presets(), active
+        ):
+            combo = self._character_persona_preset
+            with QSignalBlocker(combo):
+                combo.setCurrentIndex(combo.findData(self._persona_loaded_preset))
             return
-        self._set_character_persona_default_preview_visible(not preset_id)
-        self._load_character_persona_editor(character, preset_id)
-
-    def _set_character_persona_default_preview_visible(self, visible: bool):
-        if hasattr(self, "_character_persona_default_label"):
-            self._character_persona_default_label.setVisible(visible)
-        if hasattr(self, "_character_persona_default_preview"):
-            self._character_persona_default_preview.setVisible(visible)
+        self._load_character_persona_editor()
 
     def _current_character_persona_payload(self) -> tuple[str, str, str]:
         character = self._character_persona_character_key()
@@ -343,6 +369,11 @@ class CharacterPersonaPageMixin:
         preset_id = self._character_persona_preset_id()
         if not character or not preset_id:
             return
+        if QMessageBox.warning(
+            self, _tr("SettingsWindow.character_persona_delete"), _tr("SettingsWindow.character_persona_confirm_delete"),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
+        ) != QMessageBox.StandardButton.Yes:
+            return
         presets = self._character_persona_presets()
         active = self._character_persona_active()
         presets[character] = [preset for preset in presets.get(character, []) if preset["id"] != preset_id]
@@ -389,10 +420,15 @@ class CharacterPersonaPageMixin:
                 parent=self,
             )
             return
+        if not self._confirm_persona_discard():
+            return
         merged = "\n\n".join(f"# {Path(path).name}\n\n{content}" for path, content in texts)
-        default_title = Path(texts[0][0]).stem if len(texts) == 1 else Path(texts[0][0]).stem + " 等"
+        default_title = Path(texts[0][0]).stem
+        if len(texts) > 1:
+            default_title = _tr("SettingsWindow.character_persona_import_name", name=default_title, count=len(texts) - 1)
         self._character_persona_title.setText(default_title)
         self._character_persona_prompt.setPlainText(merged)
+        self._character_persona_prompt.setFocus()
         if failed:
             InfoBar.warning(
                 _tr("SettingsWindow.character_persona_import_partial_title", default="部分导入"),

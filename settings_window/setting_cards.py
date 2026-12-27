@@ -83,6 +83,35 @@ class SettingsComboBox(OpaqueDropDownComboBox):
         event.accept()
 
 
+class SettingsNameComboBox(SettingsComboBox):
+    """Keep profile, character and preset names readable when the pane shrinks."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.setFixedHeight(36)
+
+    def add_choice(self, name, key):
+        # The Fluent popup resolves clicks by label. Keep names that coincide
+        # (including after truncation) separately selectable by their IDs.
+        base = self.fontMetrics().elidedText(name.strip(), Qt.TextElideMode.ElideRight, 360)
+        label = base
+        number = 1
+        while self.findText(label) >= 0:
+            number += 1
+            label = f"{base} ({number})"
+        self.addItem(label, userData=key)
+
+    def setText(self, text):
+        short = self.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, max(0, self.width() - 48))
+        self.setToolTip(text if short != text else "")
+        super().setText(short.replace("&", "&&"))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.setText(self.currentText())
+
+
 class _Rule(QWidget):
     def __init__(self, parent):
         super().__init__(parent)
