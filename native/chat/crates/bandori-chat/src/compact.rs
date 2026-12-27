@@ -359,7 +359,6 @@ struct Bubble {
     drafts: Drafts,
     turn: Option<Turn>,
     voice: Option<(CancelToken, Receiver<VoiceEvent>)>,
-    lip_active: bool,
     reported: Option<(bool, bool, bool, bool)>,
 }
 
@@ -437,7 +436,6 @@ impl Bubble {
             drafts: Drafts::default(),
             turn: None,
             voice: None,
-            lip_active: false,
             reported: None,
         };
         bubble.theme(view);
@@ -739,12 +737,6 @@ impl Bubble {
             turn.speech = None;
         }
     }
-    fn reset_lips(&mut self, host: &mut Host) {
-        if self.lip_active {
-            let _ = host.send(&format!("LIP\t{}\t0.000\t0.000", self.character));
-            self.lip_active = false;
-        }
-    }
 
     fn submit(&mut self, view: &ViewData, host: &mut Host, draft: String) -> Result {
         let text = draft.trim();
@@ -811,7 +803,6 @@ impl Bubble {
             }
         };
         self.stop();
-        self.reset_lips(host);
         self.speech_until = None;
         self.clear_at = None;
         self.external_until = None;
@@ -875,7 +866,9 @@ impl Bubble {
                             && stream_speech(&view.cfg)
                             && !text.trim().is_empty()
                         {
-                            let (input, job) = view.svc.speak_stream(&self.character);
+                            let (input, job) = view
+                                .svc
+                                .speak_with_lips(&self.character, host.lip_sink(&self.character));
                             self.voice = Some(job);
                             turn.speech = Some(input);
                         }
@@ -905,7 +898,11 @@ impl Bubble {
                     if let Some(input) = turn.speech.take() {
                         input.finish(&message.content);
                     } else if flag(&view.cfg, "tts_enabled") && !message.content.trim().is_empty() {
-                        self.voice = Some(view.svc.speak(&self.character, &message.content));
+                        let (input, job) = view
+                            .svc
+                            .speak_with_lips(&self.character, host.lip_sink(&self.character));
+                        input.finish(&message.content);
+                        self.voice = Some(job);
                     }
                 }
                 terminal => {
@@ -938,12 +935,8 @@ impl Bubble {
 
     fn tick(&mut self, view: &ViewData, host: &mut Host) {
         self.drain_turn(view, host);
-        let mut pose = None;
-        // When a native drag stalls the event loop, resume at the latest pose.
         while let Some((_, rx)) = &self.voice {
             match rx.try_recv() {
-                // The pet consumes the viseme's mouth opening, not the RMS meter.
-                Ok(VoiceEvent::Mouth { open, form, .. }) => pose = Some((open, form)),
                 Ok(VoiceEvent::Done | VoiceEvent::Cancelled | VoiceEvent::Error(_))
                 | Err(TryRecvError::Disconnected) => {
                     self.voice = None;
@@ -955,16 +948,11 @@ impl Bubble {
                 Ok(
                     VoiceEvent::Playing
                     | VoiceEvent::PlaybackIdle
+                    | VoiceEvent::Mouth { .. }
                     | VoiceEvent::Recording
                     | VoiceEvent::Transcribed(_),
                 ) => {}
             }
-        }
-        if self.voice.is_none() {
-            self.reset_lips(host);
-        } else if let Some((level, form)) = pose {
-            let _ = host.send(&format!("LIP\t{}\t{level:.3}\t{form:.3}", self.character));
-            self.lip_active = true;
         }
         let now = Instant::now();
         if self.external_until.is_some_and(|t| now >= t) {
@@ -1230,9 +1218,7 @@ impl CompactHost {
                 data,
             } => {
                 if command == "close" {
-                    if let Some(mut old) = self.roles.remove(&character) {
-                        old.reset_lips(&mut self.host);
-                    }
+                    self.roles.remove(&character);
                     return Ok(());
                 }
                 if command == "open" {
@@ -1250,9 +1236,7 @@ impl CompactHost {
                             self.generation,
                             &self.tx,
                         )?;
-                        if let Some(mut old) = self.roles.insert(character.clone(), bubble) {
-                            old.reset_lips(&mut self.host);
-                        }
+                        self.roles.insert(character.clone(), bubble);
                     }
                 }
                 if let Some(b) = self.roles.get_mut(&character) {
@@ -1273,9 +1257,6 @@ impl CompactHost {
     pub fn tick(&mut self) {
         let events = self.host.poll();
         if events.contains(&Event::Shutdown) {
-            for bubble in self.roles.values_mut() {
-                bubble.reset_lips(&mut self.host);
-            }
             self.roles.clear();
             let _ = slint::quit_event_loop();
             return;

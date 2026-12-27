@@ -37,6 +37,8 @@ pub enum VoiceEvent {
     Error(String),
 }
 
+type MouthSink = Box<dyn FnMut(f32, f32) + Send>;
+
 /// Both enqueue and the sampling timer run on the same worker thread. Report
 /// transitions only, including silent samples and gaps between network packets.
 fn playback_notifier(tx: &Sender<VoiceEvent>) -> impl Fn(bool) + '_ {
@@ -257,7 +259,7 @@ async fn ensure_local_asr(root: &Path, url: &reqwest::Url) -> Result<()> {
 
 impl ChatService {
     pub fn record_and_transcribe(&self) -> (CancelToken, Receiver<VoiceEvent>) {
-        self.voice(None)
+        self.voice(None, None)
     }
     pub fn speak(&self, character: &str, text: &str) -> (CancelToken, Receiver<VoiceEvent>) {
         let (input, job) = self.speak_stream(character);
@@ -268,22 +270,52 @@ impl ChatService {
         &self,
         character: &str,
     ) -> (SpeechInput, (CancelToken, Receiver<VoiceEvent>)) {
-        let (input, source) = realtime::input();
-        (input, self.voice(Some((character.into(), source))))
+        self.start_speech(character, None)
     }
-    fn voice(&self, speech: Option<(String, Source)>) -> (CancelToken, Receiver<VoiceEvent>) {
+
+    /// Send poses directly from the playback worker. This runs after tick()
+    /// releases its audio lock and never on the PortAudio render callback.
+    pub fn speak_with_lips(
+        &self,
+        character: &str,
+        sink: impl FnMut(f32, f32) + Send + 'static,
+    ) -> (SpeechInput, (CancelToken, Receiver<VoiceEvent>)) {
+        self.start_speech(character, Some(Box::new(sink)))
+    }
+
+    fn start_speech(
+        &self,
+        character: &str,
+        sink: Option<MouthSink>,
+    ) -> (SpeechInput, (CancelToken, Receiver<VoiceEvent>)) {
+        let (input, source) = realtime::input();
+        (input, self.voice(Some((character.into(), source)), sink))
+    }
+    fn voice(
+        &self,
+        speech: Option<(String, Source)>,
+        mut sink: Option<MouthSink>,
+    ) -> (CancelToken, Receiver<VoiceEvent>) {
         let (tx, rx) = mpsc::channel();
         let token = CancelToken::new();
         let cancel = token.clone();
         let svc = self.clone();
         std::thread::spawn(move || {
             let playback = speech.is_some();
+            let mut pose = |level, open, form| {
+                if let Some(sink) = sink.as_mut() {
+                    sink(open, form);
+                } else {
+                    // Standalone consumers of the service API have no host.
+                    let _ = tx.send(VoiceEvent::Mouth { level, open, form });
+                }
+            };
             let result = runtime().and_then(|rt| {
                 rt.block_on(async {
                     let cfg = svc.settings()?;
                     let task = async {
                         if let Some((character, text)) = speech {
-                            svc.play_voice(&cfg, &character, text, &tx).await
+                            svc.play_voice(&cfg, &character, text, &tx, &mut pose).await
                         } else {
                             svc.transcribe(&cfg, &tx, &cancel).await
                         }
@@ -292,12 +324,9 @@ impl ChatService {
                 })
             });
             if playback {
-                let _ = tx.send(VoiceEvent::Mouth {
-                    level: 0.,
-                    open: 0.,
-                    form: 0.,
-                });
+                pose(0., 0., 0.);
             }
+            drop(sink);
             let _ = tx.send(if cancel.is_cancelled() {
                 VoiceEvent::Cancelled
             } else if let Err(e) = result {
@@ -450,6 +479,7 @@ impl ChatService {
         character: &str,
         source: Source,
         tx: &Sender<VoiceEvent>,
+        on_pose: &mut impl FnMut(f32, f32, f32),
     ) -> Result<()> {
         // Keep device work and lip-sync sampling on the worker thread. The
         // interval also advances while HTTP/WS waits for the next packet.
@@ -457,16 +487,12 @@ impl ChatService {
         let set_playing = playback_notifier(tx);
         let mut ticks = tokio::time::interval(Duration::from_millis(33));
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let sample = || -> Result<()> {
+        let mut sample = || -> Result<()> {
             let player = player.borrow();
             if player.layout().is_some() {
                 let (level, pose, _) = player.tick()?;
                 set_playing(!player.is_idle());
-                let _ = tx.send(VoiceEvent::Mouth {
-                    level,
-                    open: pose.open,
-                    form: pose.form,
-                });
+                on_pose(level, pose.open, pose.form);
             }
             Ok(())
         };

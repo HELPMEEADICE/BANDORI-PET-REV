@@ -53,17 +53,15 @@ impl Desktop {
             }
         }
     }
-    fn lips(&mut self, level: f32, form: f32) {
-        if let Some(c) = self.speaker.as_ref().map(|s| &s.character) {
-            if !c.contains(['\n', '\t', '\r']) {
-                let _ = self.host.send(&format!("LIP\t{c}\t{level:.3}\t{form:.3}"));
-            }
-        }
-    }
     fn next_speech(&mut self) {
         if self.voice.is_none() {
             if let Some((speaker, text)) = self.speech_queue.pop_front() {
-                self.voice = Some(self.view.svc.speak(&speaker.character, &text));
+                let (input, job) = self
+                    .view
+                    .svc
+                    .speak_with_lips(&speaker.character, self.host.lip_sink(&speaker.character));
+                input.finish(&text);
+                self.voice = Some(job);
                 self.speaker = Some(speaker);
             }
         }
@@ -85,7 +83,6 @@ impl Desktop {
     }
     pub(super) fn stop_audio(&mut self) {
         self.playback_active(false);
-        self.lips(0., 0.);
         self.speaker = None;
         self.speech_input = None;
         self.speech_queue.clear();
@@ -280,7 +277,10 @@ impl Desktop {
                 if !text.is_empty() && self.read_aloud() {
                     if self.voice.is_none() {
                         if let Some(m) = &self.partial {
-                            let (input, playback) = self.view.svc.speak_stream(&m.character);
+                            let (input, playback) = self
+                                .view
+                                .svc
+                                .speak_with_lips(&m.character, self.host.lip_sink(&m.character));
                             self.speaker = Some(Speaker {
                                 character: m.character.clone(),
                                 message: speech_key(m, true),
@@ -396,8 +396,7 @@ impl Desktop {
                 self.ui.set_status(self.view.tr("asr_inserted").into());
                 self.ui.invoke_focus_editor();
             }
-            VoiceEvent::Mouth { open, form, .. } => self.lips(open, form),
-            VoiceEvent::Recording => {}
+            VoiceEvent::Recording | VoiceEvent::Mouth { .. } => {}
             VoiceEvent::Playing => self.playback_active(true),
             VoiceEvent::PlaybackIdle => self.playback_active(false),
             end => {
@@ -406,7 +405,6 @@ impl Desktop {
                 }
                 self.ui.set_recording(false);
                 self.playback_active(false);
-                self.lips(0., 0.);
                 self.speaker = None;
                 self.voice = None;
                 self.next_speech();

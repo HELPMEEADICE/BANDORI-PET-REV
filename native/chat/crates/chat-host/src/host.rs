@@ -1,9 +1,14 @@
-use super::{pipe::Pipe, Args, Event};
+use super::{
+    lip::{LipLane, LipStream},
+    pipe::Pipe,
+    Args, Event,
+};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use pet_ipc::{Envelope, Queue};
 use serde_json::{json, Value};
 use std::fs::{File, OpenOptions};
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 type Result<T> = std::result::Result<T, String>;
@@ -20,7 +25,7 @@ pub struct Host {
 }
 
 struct Bus {
-    inbound: Queue,
+    inbound: Arc<Mutex<LipLane>>,
     reliable: Queue,
     control: Queue,
     broadcast: Queue,
@@ -33,37 +38,30 @@ impl Bus {
             return Ok(None);
         };
         let attach = |path: &Path| Queue::attach(path, true).map_err(|e| e.to_string());
+        let id = format!(
+            "{}-{}",
+            if args.compact { "compact" } else { "chat" },
+            std::process::id()
+        );
         Ok(Some(Self {
-            inbound: attach(inbound)?,
+            inbound: LipLane::new(attach(inbound)?, id.clone()),
             reliable: attach(reliable)?,
             control: attach(control)?,
             broadcast: attach(broadcast)?,
-            id: format!(
-                "{}-{}",
-                if args.compact { "compact" } else { "chat" },
-                std::process::id()
-            ),
+            id,
         }))
     }
 
     fn send(&mut self, line: &str) -> Result<()> {
         // Lip poses are transient. Never let an animation burst evict a
         // settings, interaction or shutdown receipt on the reliable ring.
-        let reliable = !line.starts_with("LIP\t");
-        let msg = Envelope {
-            sender: self.id.clone(),
-            line: line.into(),
-            reliable,
-            ..Default::default()
-        };
-        let queue = if reliable {
-            &mut self.reliable
+        if line.starts_with("LIP\t") {
+            self.inbound.lock().map_err(|e| e.to_string())?.send(line)
         } else {
-            &mut self.inbound
-        };
-        queue
-            .publish(&serde_json::to_string(&msg).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())
+            self.reliable
+                .publish(&pet_ipc::message::encode(&self.id, line, "", "", true))
+        }
+        .map_err(|e| e.to_string())
     }
 
     fn read(&mut self, compact: bool, events: &mut Vec<Event>) -> Result<()> {
@@ -186,14 +184,9 @@ fn publish_focus(control: &mut Queue, character: &str) -> Result<()> {
         "" => "FOCUS_CHAT".to_owned(),
         name => format!("FOCUS_CHAT\t{name}"),
     };
-    let message = Envelope {
-        sender: format!("chat-focus-{}", std::process::id()),
-        line,
-        reliable: true,
-        ..Default::default()
-    };
+    let sender = format!("chat-focus-{}", std::process::id());
     control
-        .publish(&serde_json::to_string(&message).map_err(|e| e.to_string())?)
+        .publish(&pet_ipc::message::encode(&sender, &line, "", "", true))
         .map_err(|e| format!("cannot publish chat focus: {e}"))
 }
 
@@ -353,6 +346,20 @@ impl Host {
         Ok(())
     }
 
+    /// The speech worker receives no UI or private-pipe handle. A weak
+    /// reference prevents stalled network requests keeping the session alive.
+    pub fn lip_sink(&self, character: &str) -> impl FnMut(f32, f32) + Send + 'static {
+        let mut stream = self
+            .bus
+            .as_ref()
+            .and_then(|bus| LipStream::start(&bus.inbound, character));
+        move |open, form| {
+            if let Some(stream) = &mut stream {
+                stream.sample(open, form);
+            }
+        }
+    }
+
     pub fn invoke_tool(
         &self,
         request: u64,
@@ -420,6 +427,9 @@ impl Host {
 impl Drop for Host {
     fn drop(&mut self) {
         if let Some(bus) = &mut self.bus {
+            if let Ok(mut lane) = bus.inbound.lock() {
+                lane.stop();
+            }
             let _ = bus.send("UNREGISTER\t");
         }
     }
@@ -494,6 +504,54 @@ mod tests {
         assert_eq!(host.poll(), [Event::Shutdown]);
         drop(host);
         assert!(Host::open(&args).unwrap().is_some());
+    }
+
+    #[test]
+    fn worker_poses_do_not_wait_for_ui_poll_or_cross_utterances() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (args, mut queues) = session(&tmp);
+        let host = Host::open(&args).unwrap().unwrap();
+        let mut first = host.lip_sink("雪");
+        let mut second = host.lip_sink("other");
+        let mut old = std::thread::spawn(move || {
+            first(0.4, -0.5);
+            first
+        })
+        .join()
+        .unwrap();
+        let mut live = host.lip_sink("雪");
+        live(0.6, 0.5);
+        old(0.8, 0.3);
+        drop(old);
+        host.lip_sink("invalid\tname")(1., 1.);
+        second(0.2, 0.1);
+        drop(second);
+        drop(host);
+        live(1., 0.);
+        drop(live);
+        let poses = queues[0]
+            .read()
+            .unwrap()
+            .into_iter()
+            .map(|raw| {
+                let envelope: Envelope = serde_json::from_str(&raw).unwrap();
+                assert!(!envelope.reliable);
+                assert_eq!(envelope.sender, format!("chat-{}", std::process::id()));
+                envelope.line
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            poses,
+            [
+                "LIP\t雪\t0.400\t-0.500",
+                "LIP\t雪\t0.000\t0.000",
+                "LIP\t雪\t0.600\t0.500",
+                "LIP\tother\t0.200\t0.100",
+                "LIP\tother\t0.000\t0.000",
+                "LIP\t雪\t0.000\t0.000",
+            ]
+        );
+        assert_eq!(queues[1].read().unwrap().len(), 2);
     }
 
     #[test]

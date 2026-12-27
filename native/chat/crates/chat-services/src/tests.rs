@@ -872,6 +872,26 @@ fn speech_cancellation_resets_mouth_and_drops_blocked_probe() {
 }
 
 #[test]
+fn native_speech_cancel_resets_the_sink_without_queueing_a_mouth_event() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (_tmp, svc) = setup(json!({"tts_api_url":url}));
+    let (tx, poses) = std::sync::mpsc::channel();
+    let (_input, (token, events)) = svc.speak_with_lips("a", move |open, form| {
+        tx.send((open, form)).unwrap();
+    });
+    token.cancel();
+    assert_eq!(
+        poses.recv_timeout(Duration::from_secs(2)).unwrap(),
+        (0., 0.)
+    );
+    assert!(matches!(
+        events.recv_timeout(Duration::from_secs(2)),
+        Ok(crate::VoiceEvent::Cancelled)
+    ));
+}
+
+#[test]
 fn companion_summaries_keep_title_preview_and_local_timestamps_distinct() {
     use chrono::TimeZone;
     let (tmp, svc) = setup(json!({"user_name":"one"}));

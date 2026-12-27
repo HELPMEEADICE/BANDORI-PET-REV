@@ -1,6 +1,7 @@
 //! Process lifetime and routing for the Slint chat executable.
 mod args;
 mod host;
+mod lip;
 mod pipe;
 pub use host::{focus_existing, Host};
 
