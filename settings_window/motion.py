@@ -3,9 +3,10 @@
 from itertools import islice
 
 from PySide6.QtCore import (
-    QAbstractAnimation, QEasingCurve, QEvent, QPointF, QPropertyAnimation, QTimer, QVariantAnimation, Signal,
+    QAbstractAnimation, QCoreApplication, QEasingCurve, QEvent, QPointF, QPropertyAnimation, QTimer,
+    QVariantAnimation, Signal,
 )
-from PySide6.QtWidgets import QGraphicsOpacityEffect, QStyle, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QAbstractScrollArea, QGraphicsOpacityEffect, QStyle, QVBoxLayout, QWidget
 from shiboken6 import isValid
 
 
@@ -68,7 +69,18 @@ class RevealPanel(QWidget):
             self.body.setMinimumHeight(self._height)
         self._progress = progress
         self.setFixedHeight(round(self._height * progress))
+        self._sync_layout()
         self.progressChanged.emit(progress)
+
+    def _sync_layout(self):
+        # Each layout posts a request to its parent. Settle just this chain
+        # before Qt paints a resized panel inside the previous card geometry.
+        parent = self.parentWidget()
+        while parent is not None and parent.isVisible():
+            QCoreApplication.sendPostedEvents(parent, QEvent.Type.LayoutRequest)
+            if isinstance(parent, QAbstractScrollArea) or parent.isWindow():
+                break
+            parent = parent.parentWidget()
 
     def _finish(self):
         self.animation.stop()
@@ -80,6 +92,7 @@ class RevealPanel(QWidget):
         self.body.setMinimumHeight(0)
         self.setMinimumHeight(0)
         self.setMaximumHeight(self._unbounded)
+        self._sync_layout()
 
     def hideEvent(self, event):
         if self.animation.state() == QAbstractAnimation.State.Running:

@@ -3,7 +3,7 @@
 from PySide6.QtCore import QEvent, QLineF, QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
-    QAbstractButton, QGridLayout, QHBoxLayout, QLabel, QVBoxLayout, QWidget,
+    QAbstractButton, QGridLayout, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget,
 )
 
 from settings_window.constants import (
@@ -27,6 +27,9 @@ def setting_hint(text: str, parent: QWidget) -> BodyLabel:
 
 def page_layout(page, title, subtitle, *, accent, name="SettingsPage"):
     page.setProperty("sectionAccent", accent)
+    # Let the scroll area use heightForWidth throughout the reveal. A static
+    # minimum based on wrapped labels would change the range again at the end.
+    page.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Ignored)
     layout = QVBoxLayout(page)
     layout.setContentsMargins(0, 0, 0, 6)
     layout.setSpacing(12)
