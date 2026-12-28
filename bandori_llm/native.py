@@ -8,7 +8,7 @@ import urllib.request
 from bandori_core import _pet_llm
 
 
-@dataclass
+@dataclass(repr=False)
 class Request:
     full_url: str
     headers: dict

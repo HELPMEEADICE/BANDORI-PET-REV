@@ -12,7 +12,7 @@ struct Handle {
     #[pyo3(get)]
     id: u64,
     cancel: Cancel,
-    stream: Mutex<Stream>,
+    stream: Mutex<Option<Stream>>,
 }
 
 fn metadata(out: &Output) -> Value {
@@ -33,10 +33,18 @@ impl Handle {
         let event = py
             .detach(|| {
                 let mut rx = self.stream.try_lock().map_err(|_| "Concurrent receive")?;
-                Ok::<_, String>(runtime()?.block_on(rx.recv()))
+                let Some(stream) = rx.as_mut() else {
+                    return Ok(None);
+                };
+                Ok::<_, String>(runtime()?.block_on(stream.recv()))
             })
             .map_err(PyRuntimeError::new_err)?;
         if self.cancel.cancelled() && event.is_some() {
+            // Cancellation can race the return from detach after Rust dequeued a delta.
+            self.stream
+                .lock()
+                .map_err(|_| PyRuntimeError::new_err("LLM stream unavailable"))?
+                .take();
             return Ok(("cancelled", py.None()));
         }
         Ok(match event {
@@ -84,7 +92,7 @@ fn start(
     Ok(Handle {
         id: stream.id,
         cancel: stream.cancel.clone(),
-        stream: Mutex::new(stream),
+        stream: Mutex::new(Some(stream)),
     })
 }
 

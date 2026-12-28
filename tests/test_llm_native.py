@@ -175,3 +175,13 @@ def test_ordinary_json_instead_of_stream(endpoint):
     worker = ResponsesStreamWorker(endpoint[0], "plain", "plain", [])
     worker._stream_once([], "", [])
     assert worker._response_id == "json" and worker._full_text == "plain"
+
+
+def test_cancel_has_one_terminal_event_and_request_repr_is_private(endpoint):
+    request = native.Request(endpoint[0], {"Authorization": "Bearer dummy-secret"}, {"model": "stall"})
+    assert "dummy-secret" not in repr(request) and "stall" not in repr(request)
+    handle = native.open_request(request, 3)
+    handle.close()
+    handle.close()
+    assert handle.receive() == ("cancelled", None)
+    assert handle.receive() == ("end", None)
