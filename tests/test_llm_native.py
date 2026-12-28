@@ -38,10 +38,24 @@ def endpoint():
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             model = body["model"]
             counts.append(model)
-            if model == "stall":
+            if model == "redirect":
+                self.send_response(307)
+                self.send_header("Location", "/must-not-replay")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if model == "midstream":
+                self.send_response(200)
+                self.send_header("Content-Length", "1000000")
+                self.end_headers()
+                self.wfile.write(b'data: {"choices":[{"delta":{"content":"first"}}]}\n\n')
+            if model in ("stall", "midstream"):
                 started.set()
                 self.connection.settimeout(4)
-                if not self.connection.recv(1):
+                try:
+                    if not self.connection.recv(1):
+                        disconnected.set()
+                except ConnectionResetError:
                     disconnected.set()
                 return
             if model == "plain":
@@ -185,3 +199,44 @@ def test_cancel_has_one_terminal_event_and_request_repr_is_private(endpoint):
     handle.close()
     assert handle.receive() == ("cancelled", None)
     assert handle.receive() == ("end", None)
+
+
+def test_cancel_midstream_and_disallow_post_redirects(endpoint):
+    url, counts, _, disconnected = endpoint
+    handle = _pet_llm.start(url, {}, {"model": "midstream", "stream": True}, 5)
+    assert handle.receive() == ("delta", [("first", "")])
+    handle.close()
+    assert handle.receive() == ("cancelled", None)
+    assert handle.receive() == ("end", None)
+    assert disconnected.wait(2)
+    follow = _pet_llm.start(url, {"X-Token": "dummy"}, {"model": "redirect"}, 5)
+    assert follow.id != handle.id
+    assert follow.receive() == ("http", (307, ""))
+    assert counts == ["midstream", "redirect"]
+
+
+def test_parallel_calls_and_extensions_survive_every_byte_split():
+    calls = [
+        {"index": 0, "id": "a", "function": {"name": "a", "arguments": "{"},
+         "extra_content": {"google": {"thought_signature": "fixture"}}},
+        {"index": 1, "id": "b", "function": {"name": "b", "arguments": "{}"}},
+    ]
+    events = [
+        {"choices": [{"delta": {"tool_calls": calls, "content": "猫🙂", "thinking": "思考"}}]},
+        {"choices": [{"delta": {"tool_calls": [
+            {"index": 0, "function": {"arguments": "}"}, "extra_content": {"google": {"x": 1}}},
+        ]}, "finish_reason": "tool_calls"}]},
+        {"choices": [], "usage": {"total_tokens": 7}},
+    ]
+    replay = _pet_llm.Replay()
+    payload = "".join(f"data: {json.dumps(e, ensure_ascii=False)}\r\n\r\n" for e in events)
+    deltas = []
+    for byte in payload.encode():
+        batch, _ = replay.feed(bytes([byte]), False)
+        deltas.extend(batch)
+    _, meta = replay.feed(b"data: [DONE]\n\n", True)
+    assert deltas == [("猫🙂", "思考")]
+    assert meta["finish_reason"] == "tool_calls" and meta["usage"]["total_tokens"] == 7
+    assert [c["id"] for c in meta["calls"]] == ["a", "b"]
+    assert meta["calls"][0]["extra_content"]["google"] == {"thought_signature": "fixture", "x": 1}
+    assert all(c["function"]["arguments"] == "{}" for c in meta["calls"])
