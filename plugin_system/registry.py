@@ -29,16 +29,10 @@ def permission_allowed(permissions: dict[str, Any], permission: str) -> bool:
     return current is True or (isinstance(current, (list, dict)) and bool(current))
 
 
-def merge_patch(target: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
-    result = copy.deepcopy(target)
-    for key, value in patch.items():
-        if value is None:
-            result.pop(key, None)
-        elif isinstance(value, dict) and isinstance(result.get(key), dict):
-            result[key] = merge_patch(result[key], value)
-        else:
-            result[key] = copy.deepcopy(value)
-    return result
+from bandori_core._pet_plugin import (
+    ContributionRegistry as ContributionRegistry, EventRouter, ServiceRegistry,
+    merge_patch as merge_patch,
+)
 
 
 @dataclass(frozen=True)
@@ -53,11 +47,8 @@ class EventSubscription:
 class PluginEventBus:
     def __init__(self):
         self._lock = threading.RLock()
-        self._subscriptions: dict[str, EventSubscription] = {}
-
-    @staticmethod
-    def _key(plugin_id: str, subscription_id: str) -> str:
-        return f"{plugin_id}\x00{subscription_id}"
+        self._router = EventRouter()
+        self._callbacks: dict[int, EventSubscription] = {}
 
     def subscribe(
         self,
@@ -71,29 +62,23 @@ class PluginEventBus:
             str(plugin_id), str(subscription_id), str(event), int(priority), invoke
         )
         with self._lock:
-            self._subscriptions[
-                self._key(subscription.plugin_id, subscription.subscription_id)
-            ] = subscription
+            old = self._router.subscribe(subscription.plugin_id, subscription.subscription_id,
+                                         subscription.event, subscription.priority, id(subscription))
+            self._callbacks[id(subscription)] = subscription
+            self._callbacks.pop(old, None)
 
     def unsubscribe(self, plugin_id: str, subscription_id: str) -> None:
         with self._lock:
-            self._subscriptions.pop(
-                self._key(str(plugin_id), str(subscription_id)), None
-            )
+            self._callbacks.pop(self._router.unsubscribe(str(plugin_id), str(subscription_id)), None)
 
     def remove_plugin(self, plugin_id: str) -> None:
         with self._lock:
-            stale = [
-                key for key, item in self._subscriptions.items()
-                if item.plugin_id == str(plugin_id)
-            ]
-            for key in stale:
-                self._subscriptions.pop(key, None)
+            for handle in self._router.remove_plugin(str(plugin_id)):
+                self._callbacks.pop(handle, None)
 
     def subscriptions(self, event: str) -> list[EventSubscription]:
         with self._lock:
-            selected = [item for item in self._subscriptions.values() if item.event == event]
-        return sorted(selected, key=lambda item: (-item.priority, item.plugin_id, item.subscription_id))
+            return [self._callbacks[k] for k in self._router.subscriptions(event)]
 
     def dispatch(self, event: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         current = copy.deepcopy(payload or {})
@@ -143,7 +128,8 @@ class ServiceRegistration:
 class PluginServiceRegistry:
     def __init__(self):
         self._lock = threading.RLock()
-        self._services: dict[str, list[ServiceRegistration]] = {}
+        self._services = ServiceRegistry()
+        self._handlers: dict[int, ServiceRegistration] = {}
 
     def register(
         self,
@@ -156,111 +142,30 @@ class PluginServiceRegistry:
     ) -> None:
         registration = ServiceRegistration(str(name), handler, str(permission), str(owner), int(priority))
         with self._lock:
-            items = [item for item in self._services.get(registration.name, []) if item.owner != registration.owner]
-            items.append(registration)
-            items.sort(key=lambda item: (-item.priority, item.owner))
-            self._services[registration.name] = items
+            old = self._services.register(registration.name, registration.permission, registration.owner,
+                                          registration.priority, id(registration))
+            self._handlers[id(registration)] = registration
+            self._handlers.pop(old, None)
 
     def unregister_owner(self, owner: str) -> None:
         with self._lock:
-            for name in list(self._services):
-                items = [item for item in self._services[name] if item.owner != owner]
-                if items:
-                    self._services[name] = items
-                else:
-                    self._services.pop(name, None)
+            for handle in self._services.unregister_owner(owner):
+                self._handlers.pop(handle, None)
 
     def unregister(self, name: str, owner: str) -> None:
         with self._lock:
-            items = [item for item in self._services.get(str(name), []) if item.owner != str(owner)]
-            if items:
-                self._services[str(name)] = items
-            else:
-                self._services.pop(str(name), None)
+            self._handlers.pop(self._services.unregister(str(name), str(owner)), None)
 
     def resolve(self, name: str) -> ServiceRegistration | None:
         with self._lock:
-            items = self._services.get(str(name), [])
-            return items[0] if items else None
+            return self._handlers.get(self._services.resolve(str(name), None))
 
     def resolve_after(self, name: str, owner: str) -> ServiceRegistration | None:
         with self._lock:
-            items = self._services.get(str(name), [])
-            for index, item in enumerate(items):
-                if item.owner == str(owner):
-                    return items[index + 1] if index + 1 < len(items) else None
-            return None
+            return self._handlers.get(self._services.resolve(str(name), str(owner)))
 
     def required_permissions(self, name: str) -> tuple[str, ...]:
-        with self._lock:
-            return tuple(sorted({
-                item.permission
-                for item in self._services.get(str(name), [])
-                if item.permission
-            }))
+        return tuple(self._services.required_permissions(str(name)))
 
     def names(self) -> list[str]:
-        with self._lock:
-            return sorted(self._services)
-
-
-class ContributionRegistry:
-    def __init__(self):
-        self._lock = threading.RLock()
-        self._items: dict[str, dict[str, dict[str, Any]]] = {
-            "commands": {}, "tools": {}, "ui": {},
-        }
-
-    @staticmethod
-    def _key(plugin_id: str, item_id: str) -> str:
-        return f"{plugin_id}\x00{item_id}"
-
-    def register(self, kind: str, plugin_id: str, item_id: str, spec: dict[str, Any]) -> None:
-        with self._lock:
-            self._items.setdefault(kind, {})[self._key(str(plugin_id), str(item_id))] = {
-                "plugin_id": str(plugin_id),
-                "id": str(item_id),
-                "spec": copy.deepcopy(spec),
-            }
-
-    def update(self, kind: str, plugin_id: str, item_id: str, patch: dict[str, Any]) -> None:
-        with self._lock:
-            item = self._items.setdefault(kind, {}).get(self._key(str(plugin_id), str(item_id)))
-            if item is None:
-                raise KeyError(f"Unknown {kind} contribution: {item_id}")
-            item["spec"] = merge_patch(item.get("spec", {}), patch)
-
-    def unregister(self, kind: str, plugin_id: str, item_id: str) -> None:
-        with self._lock:
-            self._items.setdefault(kind, {}).pop(
-                self._key(str(plugin_id), str(item_id)), None
-            )
-
-    def remove_plugin(self, plugin_id: str) -> None:
-        with self._lock:
-            for values in self._items.values():
-                stale = [key for key, item in values.items() if item.get("plugin_id") == str(plugin_id)]
-                for key in stale:
-                    values.pop(key, None)
-
-    def list(self, kind: str, *, location: str = "") -> list[dict[str, Any]]:
-        with self._lock:
-            result = [copy.deepcopy(item) for item in self._items.get(kind, {}).values()]
-        if location:
-            result = [item for item in result if item.get("spec", {}).get("location") == location]
-        return sorted(result, key=lambda item: (int(item.get("spec", {}).get("order", 0)), item["plugin_id"], item["id"]))
-
-    def get(self, kind: str, item_id: str) -> dict[str, Any] | None:
-        with self._lock:
-            matches = [
-                item for item in self._items.get(str(kind), {}).values()
-                if item.get("id") == str(item_id)
-            ]
-            return copy.deepcopy(matches[0]) if len(matches) == 1 else None
-
-    def get_for_plugin(self, kind: str, plugin_id: str, item_id: str) -> dict[str, Any] | None:
-        with self._lock:
-            item = self._items.get(str(kind), {}).get(
-                self._key(str(plugin_id), str(item_id))
-            )
-            return copy.deepcopy(item) if item is not None else None
+        return self._services.names()

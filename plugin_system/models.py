@@ -1,15 +1,11 @@
 from __future__ import annotations
 
-import json
 import re
 import sys
 import platform
 from dataclasses import asdict, dataclass, field
-from pathlib import Path
 from typing import Any
 
-from packaging.specifiers import InvalidSpecifier, SpecifierSet
-from packaging.version import InvalidVersion, Version
 
 from bandori_core.app_info import APP_VERSION
 
@@ -28,49 +24,14 @@ PLATFORM_NAMES = {
 RISK_ORDER = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
 
 
-class PluginError(RuntimeError):
-    """A user-facing plugin package or runtime error."""
+from bandori_core import _pet_plugin as native
+from bandori_core._pet_plugin import PluginError as PluginError
 
 
 def current_platform_name() -> str:
     if sys.platform.startswith("linux"):
         return "linux"
     return PLATFORM_NAMES.get(sys.platform, sys.platform)
-
-
-def _normalized_architecture(value: str) -> str:
-    aliases = {
-        "amd64": "x86_64", "x64": "x86_64", "x86-64": "x86_64",
-        "aarch64": "arm64", "arm64e": "arm64",
-        "i386": "x86", "i686": "x86", "win32": "x86",
-    }
-    text = str(value or "").strip().lower()
-    return aliases.get(text, text)
-
-
-def _version_matches(specifier: str, version: str, label: str) -> None:
-    try:
-        accepted = SpecifierSet(specifier)
-        candidate = Version(version)
-    except (InvalidSpecifier, InvalidVersion) as exc:
-        raise PluginError(f"Invalid {label} version constraint: {specifier!r}") from exc
-    if candidate not in accepted:
-        raise PluginError(
-            f"Plugin requires {label} {specifier}, but {version} is running"
-        )
-
-
-def _normalized_string_list(value: Any, label: str) -> list[str]:
-    if value is None:
-        return []
-    if not isinstance(value, list):
-        raise PluginError(f"{label} must be an array")
-    result: list[str] = []
-    for item in value:
-        text = str(item or "").strip()
-        if text and text not in result:
-            result.append(text)
-    return result
 
 
 @dataclass(frozen=True)
@@ -99,122 +60,20 @@ class PluginManifest:
         *,
         check_compatibility: bool = True,
     ) -> "PluginManifest":
-        if not isinstance(raw, dict):
-            raise PluginError("plugin.json must contain a JSON object")
-        try:
-            schema_version = int(raw.get("schema_version", 0))
-        except (TypeError, ValueError, OverflowError) as exc:
-            raise PluginError("schema_version must be an integer") from exc
-        if schema_version != PLUGIN_SCHEMA_VERSION:
-            raise PluginError(
-                f"Unsupported plugin schema {schema_version}; expected {PLUGIN_SCHEMA_VERSION}"
-            )
-
-        plugin_id = str(raw.get("id", "") or "").strip().lower()
-        if not PLUGIN_ID_RE.fullmatch(plugin_id):
-            raise PluginError(
-                "Plugin id must be 3-128 lowercase ASCII letters, digits, dots, dashes or underscores"
-            )
-        name = str(raw.get("name", "") or "").strip()
-        if not name or len(name) > 120:
-            raise PluginError("Plugin name is required and must be at most 120 characters")
-        version = str(raw.get("version", "") or "").strip()
-        try:
-            Version(version)
-        except InvalidVersion as exc:
-            raise PluginError(f"Invalid plugin version: {version!r}") from exc
-
-        api = str(raw.get("api", "") or "").strip()
-        app = str(raw.get("app", "") or "").strip()
-        if not api or not app:
-            raise PluginError("Both api and app compatibility constraints are required")
-        if check_compatibility:
-            _version_matches(api, PLUGIN_API_VERSION, "plugin API")
-            _version_matches(app, APP_VERSION, "BandoriPet")
-
-        language = str(raw.get("language", "") or "").strip().lower()
-        execution = str(raw.get("execution", "managed") or "managed").strip().lower()
-        if language not in SUPPORTED_LANGUAGES:
-            raise PluginError(f"Unsupported plugin language: {language!r}")
-        if execution not in SUPPORTED_EXECUTIONS:
-            raise PluginError(f"Unsupported execution mode: {execution!r}")
-        if execution == "native" and language != "python":
-            raise PluginError("Native plugins must use Python")
-
-        raw_entrypoints = raw.get("entrypoints", {})
-        if not isinstance(raw_entrypoints, dict):
-            raise PluginError("entrypoints must be an object")
-        entrypoints: dict[str, str] = {}
-        for target, value in raw_entrypoints.items():
-            target = str(target or "").strip().lower()
-            value = str(value or "").strip().replace("\\", "/")
-            if not target or not value:
-                continue
-            if value.startswith("/") or ".." in Path(value).parts:
-                raise PluginError(f"Unsafe entrypoint path: {value!r}")
-            entrypoints[target] = value
-        if execution == "managed":
-            if set(entrypoints) != {"worker"}:
-                raise PluginError("Managed plugins require exactly the 'worker' entrypoint")
-        else:
-            unknown_targets = set(entrypoints) - PROCESS_TARGETS
-            if unknown_targets or not entrypoints:
-                raise PluginError(
-                    "Native entrypoints must target one or more of: "
-                    + ", ".join(sorted(PROCESS_TARGETS))
-                )
-
-        permissions = raw.get("permissions", {})
-        if not isinstance(permissions, dict):
-            raise PluginError("permissions must be an object")
-        platforms = tuple(_normalized_string_list(raw.get("platforms"), "platforms"))
-        allowed_platforms = {"windows", "macos", "linux"}
-        if set(platforms) - allowed_platforms:
-            raise PluginError("platforms contains an unsupported platform name")
-        if check_compatibility and platforms and current_platform_name() not in platforms:
-            raise PluginError(
-                f"Plugin does not support this platform ({current_platform_name()})"
-            )
-        architectures = tuple(_normalized_string_list(raw.get("architectures"), "architectures"))
-        if check_compatibility and architectures:
-            current_arch = _normalized_architecture(platform.machine())
-            accepted_arches = {_normalized_architecture(item) for item in architectures}
-            if current_arch not in accepted_arches:
-                raise PluginError(
-                    f"Plugin does not support this architecture ({current_arch})"
-                )
-
-        return cls(
-            schema_version=schema_version,
-            id=plugin_id,
-            name=name,
-            version=version,
-            api=api,
-            app=app,
-            language=language,
-            execution=execution,
-            entrypoints=entrypoints,
-            permissions=permissions,
-            platforms=platforms,
-            architectures=architectures,
-            update_url=str(raw.get("update_url", "") or "").strip(),
-            description=str(raw.get("description", "") or "").strip(),
-            author=str(raw.get("author", "") or "").strip(),
-            homepage=str(raw.get("homepage", "") or "").strip(),
-        )
+        return cls._normalized(native.manifest(
+            raw, APP_VERSION if check_compatibility else "", current_platform_name(), platform.machine()
+        ))
 
     @classmethod
-    def from_bytes(
-        cls,
-        payload: bytes,
-        *,
-        check_compatibility: bool = True,
-    ) -> "PluginManifest":
-        try:
-            raw = json.loads(payload.decode("utf-8-sig"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise PluginError(f"plugin.json is not valid UTF-8 JSON: {exc}") from exc
-        return cls.from_dict(raw, check_compatibility=check_compatibility)
+    def from_bytes(cls, payload: bytes, *, check_compatibility: bool = True) -> "PluginManifest":
+        return cls._normalized(native.manifest(
+            payload, APP_VERSION if check_compatibility else "", current_platform_name(), platform.machine()
+        ))
+
+    @classmethod
+    def _normalized(cls, fields: dict[str, Any]) -> "PluginManifest":
+        return cls(**{**fields, "platforms": tuple(fields["platforms"]),
+                      "architectures": tuple(fields["architectures"])})
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
