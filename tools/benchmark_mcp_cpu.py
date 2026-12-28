@@ -1,6 +1,7 @@
-"""Compare equal call counts and sample idle resources after Tokio's blocking pool cools."""
+"""Compare equal call counts, idle resources and independent server fan-out."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 import json
 from pathlib import Path
 import subprocess
@@ -30,6 +31,15 @@ def trial(baseline):
     time.sleep(12)
     data["idle"] = sample()
     assert not data["idle"]["children"]
+    with ExitStack() as stack:
+        for i in range(1, 21):
+            client = stack.enter_context(bridge.StdioMcpClient(STDIO))
+            validated(client.call_tool("echo", {"data": payload}), payload)
+            if i in (1, 5, 20):
+                data[f"servers_{i}"] = sample()
+                assert data[f"servers_{i}"]["children"] == i
+    data["servers_closed"] = sample()
+    assert not data["servers_closed"]["children"]
     return data
 
 

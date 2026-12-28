@@ -170,8 +170,8 @@ def http_server():
             child.wait(timeout=10)
 
 
-def interruption(call, timeout=False):
-    event = threading.Event()
+def interruption(call, timeout=False, event_factory=threading.Event):
+    event = event_factory()
     stamp = []
 
     def cancel():
@@ -254,6 +254,12 @@ def run(data, bridge, old, ticks):
         protocol(rows, bridge)
     payload = b'{"jsonrpc":"2.0","id":1,"result":{}}\n'
     measure(rows, "bridge_decode", lambda: bridge._extract_stdio_message(payload), 10000)
+    if not old:
+        # Additional production signal measurement outside the common workload.
+        with bridge.StdioMcpClient(STDIO) as client:
+            delays = [interruption(client.call_tool, event_factory=bridge.McpCancelEvent) for _ in range(101)]
+            rows["native_cancel"] = stats(delays[1:])
+            validated(client.call_tool("echo", {"data": "ok"}), "ok")
 
 
 def stress(data, bridge, seconds):
