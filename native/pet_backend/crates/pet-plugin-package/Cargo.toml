@@ -14,7 +14,7 @@ tempfile.workspace = true
 sha2 = "0.10"
 base64 = "0.22"
 ed25519-dalek = { version = "2", features = ["pem"] }
-zip = { version = "6", default-features = false, features = ["deflate", "bzip2", "lzma", "zstd", "xz"] }
+zip = { version = "6", default-features = false, features = ["deflate", "bzip2", "lzma", "zstd"] }
 walkdir = "2"
 unicode-normalization = "0.1"
 caseless = "0.2"

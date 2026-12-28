@@ -162,15 +162,49 @@ pub fn sha256_file(path: &Path) -> Result<String> {
 }
 
 pub fn sha256_directory(root: &Path) -> Result<String> {
+    Ok(hashes(root)?.0)
+}
+
+// Preserve the historical digest externally. Internally also bind the size of each
+// file, so moving a boundary between two files always invalidates a staged preview.
+pub(crate) fn hashes(root: &Path) -> Result<(String, String)> {
     let mut hash = Sha256::new();
+    let mut seal = Sha256::new();
+    let mut buf = vec![0; 64 * 1024];
     for entry in files(root)? {
-        hash.update((entry.name.len() as u32).to_be_bytes());
-        hash.update(entry.name.as_bytes());
-        if io::copy(&mut File::open(entry.path)?.take(entry.size + 1), &mut hash)? != entry.size {
+        let raw = entry
+            .path
+            .strip_prefix(root)
+            .ok()
+            .and_then(Path::to_str)
+            .ok_or_else(|| invalid("Invalid plugin path"))?
+            .replace(std::path::MAIN_SEPARATOR, "/");
+        for h in [&mut hash, &mut seal] {
+            h.update((raw.len() as u32).to_be_bytes());
+            h.update(raw.as_bytes());
+        }
+        seal.update(entry.size.to_be_bytes());
+        let mut remaining = entry.size;
+        let mut file = File::open(entry.path)?;
+        loop {
+            let n = file.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            remaining = remaining
+                .checked_sub(n as u64)
+                .ok_or_else(|| invalid("File grew during hashing"))?;
+            hash.update(&buf[..n]);
+            seal.update(&buf[..n]);
+        }
+        if remaining != 0 {
             return Err(invalid("Plugin file size changed while hashing"));
         }
     }
-    Ok(format!("{:x}", hash.finalize()))
+    Ok((
+        format!("{:x}", hash.finalize()),
+        format!("{:x}", seal.finalize()),
+    ))
 }
 
 #[cfg(test)]
