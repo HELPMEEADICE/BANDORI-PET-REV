@@ -420,10 +420,33 @@ pub fn report(
         "findings":findings,"inferred_permissions":inferred,"declared_permissions":manifest["permissions"],"signature":signature})
 }
 
-/// Inspect immediate plugin directories without executing code. A duplicate ID
-/// never hides the first directory in deterministic path order.
+fn inspect(path: &Path, app: &str, platform: &str, arch: &str) -> Result<Value> {
+    crate::paths::real_directory(path)?;
+    let file = path.join("plugin.json");
+    let metadata = file.symlink_metadata()?;
+    if !metadata.is_file() || crate::paths::link(&metadata) || metadata.len() > 2 << 20 {
+        return Err(invalid("Invalid plugin.json"));
+    }
+    let mut bytes = Vec::new();
+    File::open(file)?
+        .take((2 << 20) + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > 2 << 20 {
+        return Err(invalid("Invalid plugin.json"));
+    }
+    let manifest = pet_plugin_core::Manifest::from_bytes(&bytes, app, platform, arch)?;
+    let value = json!(manifest);
+    let inspection = scan(path, &value, false)?;
+    Ok(json!({"path":path.to_string_lossy(),"manifest":value,"scan":inspection}))
+}
+
+/// Inspect immediate plugin directories without executing code. Workers only
+/// produce static results. Directory order, never completion order, decides IDs.
 pub fn discover(root: &Path, app: &str, platform: &str, arch: &str) -> Result<Vec<Value>> {
-    use pet_plugin_core::Manifest;
+    use std::{
+        sync::atomic::{AtomicUsize, Ordering},
+        thread,
+    };
     crate::paths::real_directory(root)?;
     let mut children = std::fs::read_dir(root)?
         .take(crate::paths::COUNT_LIMIT + 1)
@@ -432,37 +455,60 @@ pub fn discover(root: &Path, app: &str, platform: &str, arch: &str) -> Result<Ve
         return Err(invalid("Too many plugin directories"));
     }
     children.sort_by_key(|entry| entry.file_name());
-    let mut seen = BTreeSet::new();
-    let mut reports = Vec::new();
-    for entry in children {
-        let path = entry.path();
-        if entry.file_type()?.is_file() {
-            continue;
+    let bytes = AtomicUsize::new(0);
+    let batch = |entries: &[std::fs::DirEntry]| -> Result<Vec<Value>> {
+        let mut results = Vec::new();
+        for entry in entries {
+            if entry.file_type()?.is_file() {
+                continue;
+            }
+            let path = entry.path();
+            let row = inspect(&path, app, platform, arch)
+                .unwrap_or_else(|e| json!({"path":path.to_string_lossy(),"error":e.to_string()}));
+            // Match the registry limit, including untrusted aggregate diagnostics.
+            let size = serde_json::to_vec(&row)
+                .map_err(|_| invalid("Invalid plugin inspection"))?
+                .len();
+            if bytes.fetch_add(size, Ordering::Relaxed) + size > 128 << 20 {
+                return Err(invalid("Plugin discovery results exceed 128 MiB"));
+            }
+            results.push(row);
         }
-        let inspect = || -> Result<Value> {
-            crate::paths::real_directory(&path)?;
-            let file = path.join("plugin.json");
-            let metadata = file.symlink_metadata()?;
-            if !metadata.is_file() || crate::paths::link(&metadata) || metadata.len() > 2 << 20 {
-                return Err(invalid("Invalid plugin.json"));
+        Ok(results)
+    };
+    let workers = if children.len() < 32 {
+        1
+    } else {
+        thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(4)
+    };
+    let mut reports = if workers == 1 {
+        batch(&children)?
+    } else {
+        thread::scope(|scope| -> Result<Vec<Value>> {
+            let mut handles = Vec::new();
+            for chunk in children.chunks(children.len().div_ceil(workers)) {
+                handles.push(thread::Builder::new().spawn_scoped(scope, move || batch(chunk))?);
             }
-            let mut bytes = Vec::new();
-            File::open(file)?
-                .take((2 << 20) + 1)
-                .read_to_end(&mut bytes)?;
-            if bytes.len() > 2 << 20 {
-                return Err(invalid("Invalid plugin.json"));
+            let mut rows = Vec::new();
+            for handle in handles {
+                rows.extend(
+                    handle
+                        .join()
+                        .map_err(|_| invalid("Plugin inspection failed"))??,
+                );
             }
-            let manifest = Manifest::from_bytes(&bytes, app, platform, arch)?;
-            let value = json!(manifest);
-            let inspection = scan(&path, &value, false)?;
-            if !seen.insert(manifest.id) {
-                return Err(invalid("Duplicate plugin id"));
+            Ok(rows)
+        })?
+    };
+    let mut seen = BTreeSet::new();
+    for row in &mut reports {
+        if let Some(id) = row["manifest"]["id"].as_str() {
+            if !seen.insert(id.to_owned()) {
+                *row = json!({"path":row["path"],"error":"Duplicate plugin id"});
             }
-            Ok(json!({"path":path,"manifest":value,"scan":inspection}))
-        };
-        let mut inspect = inspect;
-        reports.push(inspect().unwrap_or_else(|e| json!({"path":path,"error":e.to_string()})));
+        }
     }
     Ok(reports)
 }

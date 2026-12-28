@@ -240,3 +240,22 @@ fn linked_file_is_never_staged() {
     )
     .is_err());
 }
+
+#[test]
+fn batch_discovery_keeps_first_id_in_path_order() {
+    let tmp = tempdir().unwrap();
+    for i in (0..40).rev() {
+        let mut m = fixture("python", "managed");
+        m["id"] = json!(format!("plugin.{}", i % 20));
+        write_plugin(&tmp.path().join(format!("{i:02}")), &m);
+    }
+    let rows = discover(tmp.path(), "3.3", "windows", "x64").unwrap();
+    assert_eq!(rows.len(), 40);
+    for (i, row) in rows.iter().enumerate() {
+        if i < 20 {
+            assert_eq!(row["manifest"]["id"], format!("plugin.{i}"));
+        } else {
+            assert_eq!(row["error"], "Duplicate plugin id");
+        }
+    }
+}
