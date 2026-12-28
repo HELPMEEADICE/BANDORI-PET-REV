@@ -166,9 +166,9 @@ python tools/build_screen.py
 
 `tools/build_audio.py` 为当前 Python 构建录音、TTS 设备输出、WAV／OGG 解码和口型同步扩展。聊天语音输入直接使用 Rust 音频库，更新音频代码后也需重新构建聊天程序。性能对比见 [旧版录音基准](docs/benchmarks/asr-recording.md)和 [TTS 播放基准](docs/benchmarks/tts-playback.md)。
 
-`tools/build_scheduler.py`、`tools/build_process.py`、`tools/build_update.py` 分别构建提醒调度、进程管理、更新和数据包处理扩展。更新相关 Rust 代码后，请用运行桌宠的 Python 重新构建对应扩展。
+`tools/build_scheduler.py`、`tools/build_process.py`、`tools/build_update.py` 分别构建提醒调度、进程管理、更新和数据包处理扩展。源码启动和测试都需要这些扩展及最新版 `pet-assets`。更新 Rust 代码后，请用运行桌宠的 Python 重新构建对应扩展，模型库使用上方的 Cargo 命令重新构建。
 
-`tools/build_config.py` 为当前 Python 构建配置保存扩展。它使用现有的 `config.json` 和 `config.json.lock`，在锁内重新读取、合并并原子替换配置文件。
+`tools/build_config.py` 为当前 Python 构建配置校验、动作设置、数据包导入和配置保存扩展。它使用现有的 `config.json` 和 `config.json.lock`，在锁内重新读取、合并并原子替换配置文件。
 
 `tools/build_screen.py` 为屏幕感知与 Computer Use 构建 `bandori_core._pet_screen`。更新共享的 [pet-screen](docs/rust-screen.md) 后，请重新构建 Python 扩展和原生聊天程序。构建时的导入检查不会截取桌面。
 

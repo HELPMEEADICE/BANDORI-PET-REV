@@ -36,8 +36,7 @@ def _block_config_replace(path):
 
 
 class ConfigSaveResultTests(unittest.TestCase):
-    @patch("bandori_core.config_manager._native_config", None)
-    def test_python_save_merges_runtime_updates_and_explicit_settings(self):
+    def test_save_merges_runtime_updates_and_explicit_settings(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "config.json"
             ui = ConfigManager(path)
@@ -57,14 +56,13 @@ class ConfigSaveResultTests(unittest.TestCase):
                 "global_cooldown_minutes": 15, "last_skip_reason": "busy",
             })
 
-    @patch("bandori_core.config_manager._native_config", None)
-    def test_python_replace_failure_preserves_file_and_pending_changes(self):
+    def test_native_save_exception_preserves_file_and_pending_changes(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "config.json"
             path.write_bytes(b"{}")
             config = ConfigManager(path)
             config.set("llm_model_id", "test-model")
-            with patch("os.replace", side_effect=OSError("replace failed")):
+            with patch("bandori_core._pet_config.save", side_effect=OSError("replace failed")):
                 self.assertFalse(config.save())
             self.assertEqual(path.read_bytes(), b"{}")
             self.assertFalse(list(path.parent.glob("config.json.*.tmp")))

@@ -1,14 +1,13 @@
 import json
 import logging
 import os
-import re
 import copy
 import shutil
-import tempfile
 import time
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
+from bandori_core import _pet_config as _native_config
 from bandori_core.app_theme import BANDORI_PRIMARY
 from bandori_live2d.live2d_click_actions import normalize_click_motion_actions
 from bandori_core.process_utils import app_base_dir, app_data_dir
@@ -29,16 +28,6 @@ from bandori_models.outfit_description_config import (
     OUTFIT_RECOGNITION_ENABLED_KEY,
     normalize_outfit_descriptions,
 )
-
-
-# Source checkouts may still have an older save-only extension.
-# Preserve Python's handling of lone surrogate escapes that Rust strings cannot represent.
-try:
-    from bandori_core import _pet_config as _native_config
-except ImportError:
-    _native_config = None
-if not hasattr(_native_config, "actions"):
-    _native_config = None
 
 
 CONFIG_FILE_LOCK_TIMEOUT_SECONDS = 10.0
@@ -87,7 +76,6 @@ BASE_DIR = app_data_dir()
 LEGACY_BASE_DIR = app_base_dir()
 CONFIG_PATH = BASE_DIR / "config.json"
 DEFAULT_USER_PROFILE_KEY = "__default__"
-ROLE_USER_KEY_PREFIX = "__role__:"
 CONFIG_TMP_CLEANUP_AGE_SECONDS = 24 * 60 * 60
 
 
@@ -482,25 +470,7 @@ def normalize_model_action_profile(profile) -> dict:
     if not isinstance(profile, dict):
         return {}
 
-    if _native_config is not None:
-        with suppress(UnicodeError):
-            return _native_config.actions(profile)
-    normalized = {}
-    default_motion = str(profile.get("default_motion", "")).strip()
-    default_expression = str(profile.get("default_expression", "")).strip()
-    click_motion_profile_name = str(profile.get("click_motion_profile_name", "")).strip()
-    click_motion_actions = normalize_click_motion_actions(
-        profile.get("click_motion_actions", {})
-    )
-    if default_motion:
-        normalized["default_motion"] = default_motion
-    if default_expression:
-        normalized["default_expression"] = default_expression
-    if click_motion_profile_name:
-        normalized["click_motion_profile_name"] = click_motion_profile_name
-    if click_motion_actions:
-        normalized["click_motion_actions"] = click_motion_actions
-    return normalized
+    return _native_config.actions(profile)
 
 
 def _int_value(value, default: int) -> int:
@@ -511,59 +481,13 @@ def _int_value(value, default: int) -> int:
 
 
 def _normalize_web_search_engine(value) -> str:
-    engine = str(value or "").strip().lower()
-    return engine if engine in {"bing", "bing_cn", "google", "duckduckgo", "baidu"} else "bing_cn"
+    return _native_config.search_engine(str(value or ""))
 
 
 def _normalize_llm_api_profile(profile) -> dict | None:
     if not isinstance(profile, dict):
         return None
-    if _native_config is not None:
-        with suppress(UnicodeError):
-            return _native_config.llm(profile)
-    name = str(profile.get("name", "")).strip()
-    if not name:
-        return None
-    api_mode = str(profile.get("llm_api_mode", "chat_completions"))
-    if api_mode not in ("chat_completions", "responses"):
-        api_mode = "chat_completions"
-    return {
-        "name": name,
-        "llm_api_url": str(profile.get("llm_api_url", "")).strip(),
-        "llm_api_key": str(profile.get("llm_api_key", "")).strip(),
-        "llm_model_id": str(profile.get("llm_model_id", "")).strip(),
-        "llm_aux_api_url": str(profile.get("llm_aux_api_url", "")).strip(),
-        "llm_aux_api_key": str(profile.get("llm_aux_api_key", "")).strip(),
-        "llm_aux_model_id": str(profile.get("llm_aux_model_id", "")).strip(),
-        "llm_aux_enable_thinking": profile.get("llm_aux_enable_thinking")
-        if isinstance(profile.get("llm_aux_enable_thinking"), (bool, type(None))) else None,
-        "llm_aux_vision_fallback_enabled": bool(profile.get("llm_aux_vision_fallback_enabled", False)),
-        OUTFIT_RECOGNITION_ENABLED_KEY: bool(profile.get(OUTFIT_RECOGNITION_ENABLED_KEY, False)),
-        "llm_api_mode": api_mode,
-        "llm_web_search_enabled": bool(profile.get("llm_web_search_enabled", False)),
-        "llm_web_search_engine": _normalize_web_search_engine(
-            profile.get("llm_web_search_engine", DEFAULTS["llm_web_search_engine"])
-        ),
-        "llm_web_search_show_sources": bool(profile.get("llm_web_search_show_sources", True)),
-        "llm_web_fetch_enabled": bool(profile.get("llm_web_fetch_enabled", False)),
-        "llm_auto_continue_enabled": bool(profile.get("llm_auto_continue_enabled", False)),
-        "llm_auto_continue_max_turns": max(
-            1,
-            min(20, _int_value(profile.get("llm_auto_continue_max_turns"), 5)),
-        ),
-        "llm_chat_history_message_limit": (
-            0 if _int_value(profile.get("llm_chat_history_message_limit"), 40) == 0
-            else max(2, min(100, _int_value(profile.get("llm_chat_history_message_limit"), 40)))
-        ),
-        "llm_compact_history_message_limit": (
-            0 if _int_value(profile.get("llm_compact_history_message_limit"), 12) == 0
-            else max(2, min(100, _int_value(profile.get("llm_compact_history_message_limit"), 12)))
-        ),
-        "llm_cross_chat_history_enabled": bool(profile.get("llm_cross_chat_history_enabled", True)),
-        "llm_enable_thinking": profile.get("llm_enable_thinking")
-        if isinstance(profile.get("llm_enable_thinking"), (bool, type(None))) else None,
-        "llm_show_reasoning": bool(profile.get("llm_show_reasoning", True)),
-    }
+    return _native_config.llm(profile)
 
 
 def _merge_builtin_llm_api_profiles(profiles: list[dict]) -> list[dict]:
@@ -588,13 +512,7 @@ def _merge_builtin_llm_api_profiles(profiles: list[dict]) -> list[dict]:
 
 
 def _clean_user_profile_key(value: str) -> str:
-    key = str(value or "").strip()
-    if not key:
-        return ""
-    key = re.sub(r"[\r\n\t]+", " ", key).strip()
-    if key.startswith(ROLE_USER_KEY_PREFIX):
-        key = key.replace(ROLE_USER_KEY_PREFIX, "role-", 1)
-    return key[:80]
+    return _native_config.clean_user_key(str(value or "").strip())
 
 
 def make_user_profile_key(name: str = "", existing_keys=None) -> str:
@@ -621,21 +539,7 @@ def normalized_llm_profiles(profiles):
 def _normalize_user_profile(profile, fallback_key: str = "") -> dict | None:
     if not isinstance(profile, dict):
         return None
-    if _native_config is not None:
-        with suppress(UnicodeError):
-            return _native_config.user(profile, fallback_key or "", BANDORI_PRIMARY)
-    name = str(profile.get("name", "") or profile.get("display_name", "") or "").strip()
-    key = _clean_user_profile_key(profile.get("key", "") or profile.get("id", "") or fallback_key or name)
-    if not key:
-        key = DEFAULT_USER_PROFILE_KEY
-    avatar_color = str(profile.get("avatar_color", "") or "").strip() or BANDORI_PRIMARY
-    avatar_path = str(profile.get("avatar_path", "") or "").strip()
-    return {
-        "key": key,
-        "name": name,
-        "avatar_color": avatar_color,
-        "avatar_path": avatar_path,
-    }
+    return _native_config.user(profile, fallback_key or "", BANDORI_PRIMARY)
 
 
 def load_configured_models(cfg, model_manager, *, current_char: str = "", current_costume: str = "", entry_processor=None) -> list[dict]:
@@ -865,66 +769,7 @@ class ConfigManager:
 
     def _normalize_mcp_servers(self):
         servers = self._data.get("llm_mcp_servers", [])
-        if not isinstance(servers, list):
-            self._data["llm_mcp_servers"] = []
-            return
-        if _native_config is not None:
-            with suppress(UnicodeError):
-                self._data["llm_mcp_servers"] = _native_config.mcp(servers)
-                return
-        normalized = []
-        seen = set()
-        for item in servers:
-            if not isinstance(item, dict):
-                continue
-            label = str(item.get("label", "") or item.get("server_label", "")).strip()
-            if not label or label in seen:
-                continue
-            seen.add(label)
-            transport = str(item.get("transport", "stdio")).strip().lower()
-            if transport not in ("stdio", "http", "native"):
-                transport = "stdio"
-            allowed_tools = item.get("allowed_tools", [])
-            if isinstance(allowed_tools, str):
-                allowed_tools = [part.strip() for part in allowed_tools.split(",") if part.strip()]
-            elif isinstance(allowed_tools, list):
-                allowed_tools = [str(part or "").strip() for part in allowed_tools if str(part or "").strip()]
-            else:
-                allowed_tools = []
-            args = item.get("args", [])
-            if isinstance(args, str):
-                args = [part for part in args.split(" ") if part]
-            elif isinstance(args, list):
-                args = [str(part or "") for part in args if str(part or "")]
-            else:
-                args = []
-            require_approval = str(item.get("require_approval", "always")).strip().lower()
-            if require_approval not in ("always", "never"):
-                require_approval = "always"
-            normalized.append({
-                "enabled": bool(item.get("enabled", True)),
-                "label": label,
-                "description": str(item.get("description", "")).strip(),
-                "transport": transport,
-                "command": str(item.get("command", "")).strip(),
-                "args": args,
-                "cwd": str(item.get("cwd", "")).strip(),
-                "url": str(item.get("url", "") or item.get("server_url", "")).strip(),
-                "connector_id": str(item.get("connector_id", "")).strip(),
-                "authorization": str(item.get("authorization", "")).strip(),
-                "allowed_tools": allowed_tools,
-                "require_approval": require_approval,
-                "timeout_seconds": max(3, min(120, _int_value(item.get("timeout_seconds", 30), 30))),
-                **({"max_concurrency": max(1, min(128, _int_value(item["max_concurrency"], 1)))}
-                   if "max_concurrency" in item else {}),
-                **({"headers": {str(k): str(v) for k, v in item["headers"].items()}}
-                   if isinstance(item.get("headers"), dict) else {}),
-                "env": {
-                    str(key): str(value)
-                    for key, value in (item.get("env", {}) if isinstance(item.get("env"), dict) else {}).items()
-                },
-            })
-        self._data["llm_mcp_servers"] = normalized
+        self._data["llm_mcp_servers"] = _native_config.mcp(servers) if isinstance(servers, list) else []
 
     def _normalize_computer_use_settings(self):
         self._data["computer_use_max_screenshot_width"] = max(
@@ -948,13 +793,7 @@ class ConfigManager:
             self._data[key] = bool(self._data.get(key, DEFAULTS.get(key, False)))
 
     def _normalize_screen_awareness_settings(self):
-        if _native_config is not None:
-            try:
-                _native_config.screen(self._data)
-            except UnicodeError:
-                normalize_screen_patch(self._data)
-        else:
-            normalize_screen_patch(self._data)
+        normalize_screen_patch(self._data)
         for legacy_key in (
             "screen_awareness_vision_api_url",
             "screen_awareness_vision_api_key",
@@ -1027,74 +866,12 @@ class ConfigManager:
             self._data["character"] = first["character"]
             self._data["costume"] = first["costume"]
 
-    def _save_python(self, care_runtime, patch, merge_profiles):
-        # Match pet-config's read/merge/replace transaction for source installs.
-        with _config_file_lock(self._path):
-            try:
-                current = json.loads(self._path.read_text(encoding="utf-8"))
-            except FileNotFoundError:
-                current = self._loaded_data
-            if not isinstance(current, dict):
-                raise ValueError("config root must be a JSON object")
-
-            saved = {}
-            for key, default in DEFAULTS.items():
-                pending = self._data.get(key, default)
-                loaded = self._loaded_data.get(key, default)
-                disk = current.get(key, default)
-                if patch is not None and key in patch:
-                    saved[key] = patch[key]
-                elif key == "screen_awareness_display_mode" and key not in current:
-                    saved[key] = pending
-                else:
-                    saved[key] = disk if pending == loaded and disk != loaded else pending
-
-            if merge_profiles is not None:
-                saved["llm_api_profiles"] = merge_profiles(
-                    current.get("llm_api_profiles"), saved["llm_api_profiles"]
-                )
-            # Only the runtime owns timestamps. Keep concurrent UI edits to the policy.
-            key = "proactive_care_policy"
-            if isinstance(saved[key], dict):
-                disk_policy = current.get(key)
-                policy = disk_policy if care_runtime and isinstance(disk_policy, dict) else saved[key]
-                saved[key] = policy.copy()
-                source = self._data.get(key) if care_runtime else disk_policy
-                for field in ("last_care_at", "last_screen_awareness_at", "last_skip_reason"):
-                    if isinstance(source, dict) and field in source:
-                        saved[key][field] = source[field]
-                    else:
-                        saved[key].pop(field, None)
-
-            tmp = tempfile.NamedTemporaryFile(
-                mode="w", encoding="utf-8", dir=self._path.parent,
-                prefix=self._path.name + ".", suffix=".tmp", delete=False,
-            )
-            try:
-                with tmp:
-                    json.dump(saved, tmp, indent=2, ensure_ascii=False)
-                    tmp.flush()
-                    os.fsync(tmp.fileno())
-                for attempt in range(25):
-                    try:
-                        os.replace(tmp.name, self._path)
-                        return saved
-                    except PermissionError:
-                        if attempt == 24:
-                            raise
-                        time.sleep(min(0.02 * (attempt + 1), 0.2))
-            finally:
-                Path(tmp.name).unlink(missing_ok=True)
-
     def save(self, *, care_runtime=False, patch=None, merge_profiles=None) -> bool:
         try:
-            if _native_config is None:
-                saved = self._save_python(care_runtime, patch, merge_profiles)
-            else:
-                saved = _native_config.save(
-                    self._path, DEFAULTS, (self._data, self._loaded_data, self._loaded_from_file),
-                    care_runtime, patch, merge_profiles,
-                )
+            saved = _native_config.save(
+                self._path, DEFAULTS, (self._data, self._loaded_data, self._loaded_from_file),
+                care_runtime, patch, merge_profiles,
+            )
             self._data = saved
             self._loaded_data = copy.deepcopy(saved)
             self._loaded_from_file = True

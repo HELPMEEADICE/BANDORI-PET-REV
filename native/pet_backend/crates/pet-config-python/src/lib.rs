@@ -110,6 +110,12 @@ fn save<'py>(
 #[pymodule]
 fn _pet_config(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("BACKEND", "rust-pet-config")?;
+    module.add(
+        "CLICK_REGIONS",
+        pet_config::CLICK_REGIONS.map(|r| r.key()).to_vec(),
+    )?;
+    module.add_function(wrap_pyfunction!(normalize::clean_user_key, module)?)?;
+    module.add_function(wrap_pyfunction!(normalize::search_engine, module)?)?;
     module.add_function(wrap_pyfunction!(normalize::user, module)?)?;
     module.add_function(wrap_pyfunction!(normalize::llm, module)?)?;
     module.add_function(wrap_pyfunction!(normalize::mcp, module)?)?;

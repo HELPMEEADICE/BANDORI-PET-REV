@@ -384,9 +384,8 @@ class SettingsApplySaveSemanticsTest(unittest.TestCase):
         self.assertFalse(harness._launched)
         self.assertTrue(error_bar.called)
 
-    @patch("bandori_core.config_manager._native_config", None)
     @patch("settings_window.settings_window.is_startup_supported", return_value=False)
-    def test_apply_llm_asr_and_basic_settings_without_native_config(self, _startup):
+    def test_apply_llm_asr_and_basic_settings(self, _startup):
         from settings_window.settings_window import SettingsWindow
 
         catalog = Mock(characters=[], bands=[])

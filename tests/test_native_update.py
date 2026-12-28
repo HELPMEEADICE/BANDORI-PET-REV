@@ -43,12 +43,7 @@ def test_download_does_not_publish_incomplete_bytes(tmp_path, monkeypatch, failu
     assert list(target.parent.iterdir()) == [target]
 
 
-@pytest.mark.parametrize("native", [True, False])
-def test_bundle_export_keeps_previous_on_error(tmp_path, monkeypatch, native):
-    if native:
-        pytest.importorskip("bandori_core._pet_update")
-    else:
-        monkeypatch.setattr(data_package, "_pet_update", None)
+def test_bundle_export_keeps_previous_on_error(tmp_path):
     path = tmp_path / "设置.json"
     path.write_bytes(b"old")
     with pytest.raises(ValueError):

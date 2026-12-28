@@ -1,19 +1,11 @@
-"""Shared import rules for the Python fallback and native configuration extension."""
+"""Shared import rules for the native configuration extension."""
 
 import pytest
 
 from bandori_core import data_package as package
 
 
-@pytest.fixture(params=["python", "native"])
-def backend(request, monkeypatch):
-    if request.param == "python":
-        monkeypatch.setattr(package, "_bundle", None)
-    elif not hasattr(package._bundle, "package_sections"):
-        pytest.skip("native package bindings not installed")
-
-
-def test_sections_and_versions(backend):
+def test_sections_and_versions():
     payload = {"format": package.DATA_PACKAGE_FORMAT, "sections": {"llm": {}, "unknown": {}, "tts": []}}
     assert package.package_sections(payload, "all") == {"llm": {}}
     assert package.package_sections(dict(payload, version=1), "llm") == {"llm": {}}
@@ -23,7 +15,7 @@ def test_sections_and_versions(backend):
             package.package_sections(dict(payload, version=version), "all")
 
 
-def test_profile_filtering_and_numeric_coercion(backend):
+def test_profile_filtering_and_numeric_coercion():
     values = {
         "llm_api_profiles": [{"name": " custom ", "llm_api_key": "private", "llm_enable_thinking": None}],
         "llm_api_key": "private",

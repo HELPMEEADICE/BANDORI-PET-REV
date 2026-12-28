@@ -1,25 +1,31 @@
 use pet_config::{normalize::*, CLICK_REGIONS};
+use pyo3::types::PySet;
 use pyo3::{
     prelude::*,
     types::{PyBool, PyDict, PyList, PyString},
 };
-use std::collections::HashSet;
 
 type Dict<'py> = Bound<'py, PyDict>;
 
-fn string(value: &Bound<'_, PyAny>) -> PyResult<String> {
-    value.str()?.call_method0("strip")?.extract()
+// Keep free text as Python strings. JSON may contain lone surrogate escapes
+// which cannot be converted to UTF-8. Only finite-choice fields need Rust str.
+type Text<'py> = Bound<'py, PyString>;
+
+fn string<'py>(value: &Bound<'py, PyAny>) -> PyResult<Text<'py>> {
+    Ok(value
+        .str()?
+        .call_method0("strip")?
+        .cast_into::<PyString>()?)
 }
 
-fn field(d: &Dict<'_>, key: &str) -> PyResult<String> {
-    d.get_item(key)?
-        .as_ref()
-        .map(string)
-        .transpose()
-        .map(Option::unwrap_or_default)
+fn field<'py>(d: &Dict<'py>, key: &str) -> PyResult<Text<'py>> {
+    match d.get_item(key)? {
+        Some(v) => string(&v),
+        None => Ok(PyString::new(d.py(), "")),
+    }
 }
 
-fn first(d: &Dict<'_>, keys: &[&str], default: &str) -> PyResult<String> {
+fn first<'py>(d: &Dict<'py>, keys: &[&str]) -> PyResult<Text<'py>> {
     for key in keys {
         if let Some(v) = d.get_item(key)? {
             if v.is_truthy()? {
@@ -27,7 +33,17 @@ fn first(d: &Dict<'_>, keys: &[&str], default: &str) -> PyResult<String> {
             }
         }
     }
-    Ok(default.trim().to_owned())
+    Ok(PyString::new(d.py(), ""))
+}
+
+#[pyfunction]
+pub fn clean_user_key(value: &Text<'_>) -> String {
+    user_key(&value.to_string_lossy())
+}
+
+#[pyfunction]
+pub fn search_engine(value: &Text<'_>) -> &'static str {
+    engine(value.to_string_lossy().trim())
 }
 
 fn flag(d: &Dict<'_>, key: &str, default: bool) -> PyResult<bool> {
@@ -61,27 +77,33 @@ fn number(d: &Dict<'_>, key: &str, default: i64) -> PyResult<i64> {
 #[pyfunction]
 pub fn user<'py>(d: &Dict<'py>, fallback: &str, color: &str) -> PyResult<Dict<'py>> {
     let result = PyDict::new(d.py());
-    let name = first(d, &["name", "display_name"], "")?;
-    let key = user_key(&first(
-        d,
-        &["key", "id"],
-        if fallback.is_empty() { &name } else { fallback },
-    )?);
+    let name = first(d, &["name", "display_name"])?;
+    let key = if flag(d, "key", false)? || flag(d, "id", false)? {
+        clean_user_key(&first(d, &["key", "id"])?)
+    } else if fallback.is_empty() {
+        clean_user_key(&name)
+    } else {
+        user_key(fallback)
+    };
     result.set_item("key", if key.is_empty() { "__default__" } else { &key })?;
     result.set_item("name", name)?;
-    let avatar = first(d, &["avatar_color"], "")?;
+    let avatar = first(d, &["avatar_color"])?;
     result.set_item(
         "avatar_color",
-        if avatar.is_empty() { color } else { &avatar },
+        if avatar.is_truthy()? {
+            avatar
+        } else {
+            PyString::new(d.py(), color)
+        },
     )?;
-    result.set_item("avatar_path", first(d, &["avatar_path"], "")?)?;
+    result.set_item("avatar_path", first(d, &["avatar_path"])?)?;
     Ok(result)
 }
 
 #[pyfunction]
 pub fn llm<'py>(d: &Dict<'py>) -> PyResult<Option<Dict<'py>>> {
     let name = field(d, "name")?;
-    if name.is_empty() {
+    if !name.is_truthy()? {
         return Ok(None);
     }
     let out = PyDict::new(d.py());
@@ -116,7 +138,7 @@ pub fn llm<'py>(d: &Dict<'py>) -> PyResult<Option<Dict<'py>>> {
     }
     let mode = d
         .get_item("llm_api_mode")?
-        .map(|v| v.str()?.extract::<String>())
+        .map(|v| v.str().map(|s| s.to_string_lossy().into_owned()))
         .transpose()?
         .unwrap_or_default();
     out.set_item(
@@ -125,7 +147,7 @@ pub fn llm<'py>(d: &Dict<'py>) -> PyResult<Option<Dict<'py>>> {
     )?;
     out.set_item(
         "llm_web_search_engine",
-        engine(&field(d, "llm_web_search_engine")?),
+        engine(&field(d, "llm_web_search_engine")?.to_string_lossy()),
     )?;
     let key = "llm_auto_continue_max_turns";
     out.set_item(key, number(d, key, 5)?.clamp(1, 20))?;
@@ -138,27 +160,22 @@ pub fn llm<'py>(d: &Dict<'py>) -> PyResult<Option<Dict<'py>>> {
     Ok(Some(out))
 }
 
-fn parts(d: &Dict<'_>, key: &str, tools: bool) -> PyResult<Vec<String>> {
+fn parts<'py>(d: &Dict<'py>, key: &str, tools: bool) -> PyResult<Vec<Text<'py>>> {
     let mut out = Vec::new();
-    if let Some(raw) = d.get_item(key)? {
-        if let Ok(s) = raw.cast::<PyString>() {
-            for part in s.to_str()?.split(if tools { ',' } else { ' ' }) {
-                let part = if tools { part.trim() } else { part };
-                if !part.is_empty() {
-                    out.push(part.to_owned());
-                }
-            }
-        } else if let Ok(list) = raw.cast::<PyList>() {
-            for v in list {
-                if v.is_truthy()? {
-                    let s = if tools {
-                        string(&v)?
-                    } else {
-                        v.str()?.extract()?
-                    };
-                    if !s.is_empty() {
-                        out.push(s);
-                    }
+    let Some(raw) = d.get_item(key)? else {
+        return Ok(out);
+    };
+    let values = if let Ok(s) = raw.cast::<PyString>() {
+        s.call_method1("split", (if tools { "," } else { " " },))?
+    } else {
+        raw
+    };
+    if let Ok(list) = values.cast::<PyList>() {
+        for v in list {
+            if v.is_truthy()? {
+                let s = if tools { string(&v)? } else { v.str()? };
+                if s.is_truthy()? {
+                    out.push(s);
                 }
             }
         }
@@ -168,7 +185,7 @@ fn parts(d: &Dict<'_>, key: &str, tools: bool) -> PyResult<Vec<String>> {
 
 #[pyfunction]
 pub fn mcp<'py>(servers: &Bound<'py, PyList>) -> PyResult<Vec<Dict<'py>>> {
-    let mut seen = HashSet::new();
+    let seen = PySet::empty(servers.py())?;
     let mut result = Vec::new();
     for raw in servers {
         let Ok(d) = raw.cast::<PyDict>() else {
@@ -179,9 +196,10 @@ pub fn mcp<'py>(servers: &Bound<'py, PyList>) -> PyResult<Vec<Dict<'py>>> {
         } else {
             field(d, "server_label")?
         };
-        if label.is_empty() || !seen.insert(label.clone()) {
+        if !label.is_truthy()? || seen.contains(&label)? {
             continue;
         }
+        seen.add(&label)?;
         let out = PyDict::new(d.py());
         out.set_item("enabled", flag(d, "enabled", true)?)?;
         out.set_item("label", label)?;
@@ -194,7 +212,10 @@ pub fn mcp<'py>(servers: &Bound<'py, PyList>) -> PyResult<Vec<Dict<'py>>> {
         ] {
             out.set_item(key, field(d, key)?)?;
         }
-        out.set_item("transport", transport(&field(d, "transport")?))?;
+        out.set_item(
+            "transport",
+            transport(&field(d, "transport")?.to_string_lossy()),
+        )?;
         out.set_item("args", parts(d, "args", false)?)?;
         out.set_item("allowed_tools", parts(d, "allowed_tools", true)?)?;
         out.set_item(
@@ -208,7 +229,9 @@ pub fn mcp<'py>(servers: &Bound<'py, PyList>) -> PyResult<Vec<Dict<'py>>> {
         out.set_item(
             "require_approval",
             choice(
-                &field(d, "require_approval")?.to_lowercase(),
+                &field(d, "require_approval")?
+                    .to_string_lossy()
+                    .to_lowercase(),
                 "always",
                 &["never"],
             ),
@@ -267,13 +290,17 @@ pub fn screen(d: &Dict<'_>) -> PyResult<()> {
     }
     let key = "screen_awareness_character";
     if d.contains(key)? {
-        d.set_item(key, first(d, &[key], "")?)?;
+        d.set_item(key, first(d, &[key])?)?;
     }
     let key = "screen_awareness_character_mode";
     if d.contains(key)? {
         d.set_item(
             key,
-            choice(&field(d, key)?, "random_visible", &["default", "fixed"]),
+            choice(
+                &field(d, key)?.to_string_lossy(),
+                "random_visible",
+                &["default", "fixed"],
+            ),
         )?;
     }
     for (key, default, alt) in [
@@ -281,7 +308,14 @@ pub fn screen(d: &Dict<'_>) -> PyResult<()> {
         ("screen_awareness_display_mode", "floating", "system"),
     ] {
         if d.contains(key)? {
-            d.set_item(key, choice(&field(d, key)?.to_lowercase(), default, &[alt]))?;
+            d.set_item(
+                key,
+                choice(
+                    &field(d, key)?.to_string_lossy().to_lowercase(),
+                    default,
+                    &[alt],
+                ),
+            )?;
         }
     }
     Ok(())
@@ -296,7 +330,7 @@ pub fn actions<'py>(d: &Dict<'py>) -> PyResult<Dict<'py>> {
         "click_motion_profile_name",
     ] {
         let value = field(d, key)?;
-        if !value.is_empty() {
+        if value.is_truthy()? {
             out.set_item(key, value)?;
         }
     }
@@ -304,21 +338,18 @@ pub fn actions<'py>(d: &Dict<'py>) -> PyResult<Dict<'py>> {
     if let Some(v) = d.get_item("click_motion_actions")? {
         if let Ok(map) = v.cast::<PyDict>() {
             for (key, val) in map {
-                let region = key.str()?.extract::<String>()?;
+                let region = key.str()?.to_string_lossy().into_owned();
                 if !CLICK_REGIONS.iter().any(|r| r.key() == region) {
                     continue;
                 }
                 let (motion, expression) = if let Ok(item) = val.cast::<PyDict>() {
-                    (
-                        first(item, &["motion"], "")?,
-                        first(item, &["expression"], "")?,
-                    )
+                    (first(item, &["motion"])?, first(item, &["expression"])?)
                 } else if val.is_truthy()? {
-                    (string(&val)?, String::new())
+                    (string(&val)?, PyString::new(d.py(), ""))
                 } else {
                     continue;
                 };
-                if motion.is_empty() && expression.is_empty() {
+                if !motion.is_truthy()? && !expression.is_truthy()? {
                     continue;
                 }
                 let item = PyDict::new(d.py());

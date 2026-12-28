@@ -1,5 +1,4 @@
-"""Check native loading rules against the compatibility path for old extensions."""
-from unittest.mock import patch
+"""Regression coverage for configuration normalization through PyO3."""
 
 import pytest
 
@@ -49,8 +48,20 @@ def normalize(value):
     "\ud800", "responses", "HTTP", "never", "system", "fixed", "Google", [" A ", 2, False], {"motion": " jump "},
 ])
 def test_native_normalization(value):
-    if config._native_config is None:
-        pytest.skip("Build the new config extension with python tools/build_config.py")
-    actual = normalize(value)
-    with patch.object(config, "_native_config", None):
-        assert actual == normalize(value)
+    data, user, llm, actions, profiles = normalize(value)
+    assert data["screen_awareness_enabled"] is (value is True)
+    assert 5 <= data["screen_awareness_interval_minutes"] <= 120
+    assert "screen_awareness_vision_api_key" not in data
+    first, second = data["llm_mcp_servers"]
+    assert [first["label"], second["label"]] == ["a", "b"]
+    assert first["transport"] == ("http" if value == "HTTP" else "stdio")
+    assert second["args"] == ["one", "two"]
+    assert second["allowed_tools"] == ["a", "b"]
+    assert user["key"] == "role-愛 音"
+    assert user["name"] == str(value or "").strip()
+    assert llm["llm_api_url"] == str(value).strip()
+    assert llm["llm_api_mode"] == ("responses" if value == "responses" else "chat_completions")
+    assert llm["llm_aux_enable_thinking"] is (value if isinstance(value, bool) else None)
+    assert actions.get("default_motion", "") == str(value).strip()
+    assert "unknown" not in actions.get("click_motion_actions", {})
+    assert profiles == config.normalized_llm_profiles(profiles)

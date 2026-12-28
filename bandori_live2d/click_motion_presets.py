@@ -2,7 +2,7 @@
 
 from functools import cache
 
-from bandori_live2d.live2d_click_actions import CLICK_MOTION_AUTO, CLICK_MOTION_REGIONS
+from bandori_live2d.live2d_click_actions import CLICK_MOTION_AUTO, CLICK_MOTION_REGIONS, normalize_click_motion_actions
 from bandori_models import native_assets
 
 __all__ = [
@@ -59,18 +59,10 @@ def normalize_click_motion_profile(profile) -> dict | None:
     name = str(profile.get("name", "")).strip()
     if not name:
         return None
-    actions = {}
-    raw_actions = profile.get("click_motion_actions", {})
-    if isinstance(raw_actions, dict):
-        for region in CLICK_MOTION_REGIONS:
-            if region in raw_actions and isinstance(raw_actions[region], dict):
-                motion = str(raw_actions[region].get("motion", "")).strip()
-                expression = str(raw_actions[region].get("expression", "")).strip()
-                if motion or expression:
-                    actions[region] = {
-                        "motion": motion,
-                        "expression": expression,
-                    }
+    raw = profile.get("click_motion_actions")
+    actions = normalize_click_motion_actions({
+        key: raw[key] for key in CLICK_MOTION_REGIONS if isinstance(raw.get(key), dict)
+    }) if isinstance(raw, dict) else {}
     return {
         "name": name,
         "click_motion_actions": actions,

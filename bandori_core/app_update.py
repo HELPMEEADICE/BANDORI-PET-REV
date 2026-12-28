@@ -1,4 +1,3 @@
-import hashlib
 import json
 import os
 import platform
@@ -773,48 +772,16 @@ def _download_asset(
         )
     target = download_dir / safe_name
     req = urllib.request.Request(url, headers={"User-Agent": f"{APP_NAME}/{APP_VERSION}"})
-    try:
-        from bandori_core import _pet_update
-    except ImportError:
-        _pet_update = None
-    if _pet_update is not None:
-        writer = _pet_update.Download(target, max(0, expected_size), expected_digest)
-        try:
-            with _open_url(req, timeout=30, purpose="downloading the update") as resp:
-                while chunk := resp.read(1024 * 1024):
-                    writer.append(chunk)
-            writer.finish()
-        finally:
-            writer.abort()
-        return target
+    from bandori_core import _pet_update
 
-    # Source checkouts can still update before building the extension.
-    partial = target.with_name(f"{target.name}.part")
+    writer = _pet_update.Download(target, max(0, expected_size), expected_digest)
     try:
-        with (
-            _open_url(req, timeout=30, purpose="downloading the update") as resp,
-            open(partial, "wb") as f,
-        ):
-            digest = hashlib.sha256()
+        with _open_url(req, timeout=30, purpose="downloading the update") as resp:
             while chunk := resp.read(1024 * 1024):
-                f.write(chunk)
-                digest.update(chunk)
-        actual_size = partial.stat().st_size
-        if expected_size > 0 and actual_size != expected_size:
-            raise RuntimeError(
-                f"The update download is incomplete: expected {expected_size} bytes, "
-                f"received {actual_size} bytes."
-            )
-        actual_digest = digest.hexdigest()
-        if actual_digest != expected_digest:
-            raise RuntimeError(
-                "The update download failed SHA-256 verification: "
-                f"expected {expected_digest}, received {actual_digest}."
-            )
-        os.replace(partial, target)
-    except Exception:
-        partial.unlink(missing_ok=True)
-        raise
+                writer.append(chunk)
+        writer.finish()
+    finally:
+        writer.abort()
     return target
 
 
