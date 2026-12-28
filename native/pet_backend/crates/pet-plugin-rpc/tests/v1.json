@@ -1,0 +1,68 @@
+[
+  {
+    "message": {
+      "v": 1,
+      "id": "auth:1",
+      "kind": "request",
+      "method": "auth",
+      "params": {
+        "role": "plugin",
+        "plugin_id": "org.sample",
+        "token": "test-only"
+      }
+    },
+    "frame": "0000007e7b2276223a312c226964223a22617574683a31222c226b696e64223a2272657175657374222c226d6574686f64223a2261757468222c22706172616d73223a7b22726f6c65223a22706c7567696e222c22706c7567696e5f6964223a226f72672e73616d706c65222c22746f6b656e223a22746573742d6f6e6c79227d7d"
+  },
+  {
+    "message": {
+      "v": 1,
+      "id": "💖",
+      "kind": "request",
+      "method": "callback.invoke",
+      "params": {
+        "callback_id": "wasm:org.sample:你好",
+        "payload": [
+          true,
+          null,
+          "\n"
+        ]
+      }
+    },
+    "frame": "0000008c7b2276223a312c226964223a22f09f9296222c226b696e64223a2272657175657374222c226d6574686f64223a2263616c6c6261636b2e696e766f6b65222c22706172616d73223a7b2263616c6c6261636b5f6964223a227761736d3a6f72672e73616d706c653ae4bda0e5a5bd222c227061796c6f6164223a5b747275652c6e756c6c2c225c6e225d7d7d"
+  },
+  {
+    "message": {
+      "v": 1,
+      "kind": "event",
+      "method": "plugin.ready",
+      "params": {}
+    },
+    "frame": "0000003a7b2276223a312c226b696e64223a226576656e74222c226d6574686f64223a22706c7567696e2e7265616479222c22706172616d73223a7b7d7d"
+  },
+  {
+    "message": {
+      "v": 1,
+      "id": "auth:1",
+      "kind": "response",
+      "result": {
+        "ok": true
+      }
+    },
+    "frame": "0000003c7b2276223a312c226964223a22617574683a31222c226b696e64223a22726573706f6e7365222c22726573756c74223a7b226f6b223a747275657d7d"
+  },
+  {
+    "message": {
+      "v": 1,
+      "id": "💖",
+      "kind": "response",
+      "error": {
+        "code": "plugin_busy",
+        "message": "正在执行",
+        "data": {
+          "retry": false
+        }
+      }
+    },
+    "frame": "000000747b2276223a312c226964223a22f09f9296222c226b696e64223a22726573706f6e7365222c226572726f72223a7b22636f6465223a22706c7567696e5f62757379222c226d657373616765223a22e6ada3e59ca8e689a7e8a18c222c2264617461223a7b227265747279223a66616c73657d7d7d"
+  }
+]
