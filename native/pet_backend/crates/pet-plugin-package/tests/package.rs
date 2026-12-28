@@ -110,7 +110,10 @@ fn rejects_broken_or_ambiguous_zips_and_cleans_staging() {
             duplicate[i..i + 7].copy_from_slice(b"main.py");
         }
     }
+    let mut local_mismatch = archive("extra.py");
+    local_mismatch[30] = b'X';
     for bytes in [
+        local_mismatch,
         vec![0; 10],
         archive("../outside"),
         archive("MAIN.PY"),

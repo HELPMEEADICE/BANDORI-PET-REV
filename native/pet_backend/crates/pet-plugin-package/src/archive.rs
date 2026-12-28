@@ -18,7 +18,7 @@ const MANIFEST_LIMIT: u64 = 2 << 20;
 
 // zip 6 indexes central records by name, so .len() alone cannot identify duplicates.
 // Require a conventional, single-disk directory within package limits before allocating it.
-fn record_count(data: &[u8]) -> Result<usize> {
+fn directory(data: &[u8]) -> Result<(usize, u64)> {
     let bad = || invalid("Plugin package is not a valid bounded ZIP archive");
     if data.len() as u64 > FILE_LIMIT {
         return Err(invalid(
@@ -29,6 +29,14 @@ fn record_count(data: &[u8]) -> Result<usize> {
         .windows(4)
         .rposition(|w| w == b"PK\x05\x06")
         .ok_or_else(bad)?;
+    // The reader can retry an earlier end record after a malformed header.
+    // Bound every ZIP64 candidate before it can supply a 64-bit entry count.
+    if data
+        .windows(24)
+        .any(|s| &s[..4] == b"PK\x06\x07" && &s[20..] == b"PK\x05\x06")
+    {
+        return Err(bad());
+    }
     let end = data.get(pos..).filter(|s| s.len() >= 22).ok_or_else(bad)?;
     let count = u16::from_le_bytes([end[10], end[11]]) as usize;
     if end.len() != 22 + u16::from_le_bytes([end[20], end[21]]) as usize
@@ -36,11 +44,11 @@ fn record_count(data: &[u8]) -> Result<usize> {
         || end[8..10] != end[10..12]
         || count == 0
         || count > 2 * COUNT_LIMIT
-        || (pos >= 20 && &data[pos - 20..pos - 16] == b"PK\x06\x07")
     {
         return Err(bad());
     }
-    Ok(count)
+    let size = u32::from_le_bytes([end[12], end[13], end[14], end[15]]) as usize;
+    Ok((count, pos.checked_sub(size).ok_or_else(bad)? as u64))
 }
 
 fn create_output(root: &Path, name: &str) -> Result<File> {
@@ -56,9 +64,9 @@ fn create_output(root: &Path, name: &str) -> Result<File> {
 }
 
 fn archive(data: &[u8], payload: Option<&Path>, trusted: &[String]) -> Result<Value> {
-    let count = record_count(data)?;
+    let (count, start) = directory(data)?;
     let mut zip = ZipArchive::new(Cursor::new(data))?;
-    if zip.len() != count {
+    if zip.len() != count || zip.central_directory_start() != start {
         return Err(invalid("Duplicate package entry"));
     }
     let mut budget = Budget::default();
@@ -66,8 +74,29 @@ fn archive(data: &[u8], payload: Option<&Path>, trusted: &[String]) -> Result<Va
     let mut buf = vec![0; 64 * 1024];
     for i in 0..zip.len() {
         let mut f = zip.by_index(i)?;
+        // Read original headers, not Unicode-extra-field substitutions. ZIP
+        // readers must see the same names and links as the signature verifier.
+        let bad = || invalid("Invalid ZIP header");
+        let local = data
+            .get(usize::try_from(f.header_start()).map_err(|_| bad())?..)
+            .filter(|s| s.len() >= 30)
+            .ok_or_else(bad)?;
+        let central = data
+            .get(usize::try_from(f.central_header_start()).map_err(|_| bad())?..)
+            .filter(|s| s.len() >= 46)
+            .ok_or_else(bad)?;
+        let l = u16::from_le_bytes([local[26], local[27]]) as usize;
+        let c = u16::from_le_bytes([central[28], central[29]]) as usize;
+        let original = central.get(46..46 + c).ok_or_else(bad)?;
+        if local.get(30..30 + l) != Some(original)
+            || local[8..10] != central[10..12]
+            || local[6] & 1 != 0
+            || (central[9] & 8 != 0 && std::str::from_utf8(original).is_err())
+        {
+            return Err(invalid("Inconsistent or encrypted ZIP entry"));
+        }
         let raw = f.name().to_owned();
-        if f.is_symlink() {
+        if f.is_symlink() || central[41] & 0xf0 == 0xa0 {
             return Err(invalid("Symbolic links are not allowed in plugin packages"));
         }
         let name = budget.add(
