@@ -235,6 +235,8 @@ jobs:
           python tools/build_process.py --debug
           python tools/build_update.py --debug
           python tools/build_plugin.py --debug
+          python tools/build_llm.py --debug
+          cargo test --manifest-path native/pet_backend/Cargo.toml -p pet-llm --locked
           python tools/build_screen.py --debug
       - name: Run regression tests
         shell: bash

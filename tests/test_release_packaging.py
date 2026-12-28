@@ -33,7 +33,7 @@ def frozen_windows_tree(tmp_path, machine=0x8664, arch="AMD64"):
     (build / "lib" / "bandori_core" / "_pet_db.pyd").write_bytes(header)
     (build / "lib" / "bandori_core" / "_pet_audio.pyd").write_bytes(header)
     (build / "lib" / "bandori_core" / "_pet_config.pyd").write_bytes(header)
-    for service in ("scheduler", "process", "update", "screen", "plugin"):
+    for service in ("scheduler", "process", "update", "screen", "plugin", "llm"):
         (build / "lib" / "bandori_core" / f"_pet_{service}.pyd").write_bytes(header)
     return build
 
@@ -207,7 +207,7 @@ def test_packaging_requires_matching_rust_tts_audio(tmp_path):
         release.validate_build(build, "windows", "x86_64")
 
 
-@pytest.mark.parametrize("service", ["scheduler", "process", "update", "screen", "plugin"])
+@pytest.mark.parametrize("service", ["scheduler", "process", "update", "screen", "plugin", "llm"])
 def test_packaging_requires_service_extension(tmp_path, service):
     build = frozen_windows_tree(tmp_path)
     extension = build / "lib" / "bandori_core" / f"_pet_{service}.pyd"
