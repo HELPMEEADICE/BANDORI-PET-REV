@@ -1,6 +1,7 @@
 """Compare the settings and C ABI paths with the previous Python resolver."""
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -9,7 +10,8 @@ import pytest
 from bandori_core.config_manager import ConfigManager
 from bandori_live2d import click_motion_presets as presets
 from bandori_live2d.live2d_click_actions import CLICK_MOTION_REGIONS, normalize_click_motion_actions
-from tests.baselines import click_motion_presets as legacy
+
+BASELINE = json.loads((Path(__file__).parent / "baselines/click_presets.json").read_text(encoding="utf-8"))
 
 
 MOTIONS = [
@@ -24,34 +26,31 @@ EXPRESSIONS = [
 
 
 def test_native_catalog_matches_old_public_python_list():
-    assert presets.BUILTIN_CLICK_MOTION_PROFILES == legacy.BUILTIN_CLICK_MOTION_PROFILES
+    assert presets.BUILTIN_CLICK_MOTION_PROFILES == BASELINE["profiles"]
     assert presets.BUILTIN_PROFILE_NAMES == {p["name"] for p in presets.builtin_click_motion_profiles()}
 
 
-@pytest.mark.parametrize("preset", legacy.BUILTIN_CLICK_MOTION_PROFILES, ids=lambda p: p["name"])
+@pytest.mark.parametrize("preset", BASELINE["profiles"], ids=lambda p: p["name"])
 def test_all_preset_regions_have_the_same_candidates_and_expression(preset):
     name = preset["name"]
-    allowed = {region: set() for region in CLICK_MOTION_REGIONS}
-    # A single offered motion makes inclusion/exclusion deterministic, including
-    # when the original matcher rejects it. Do not depend on RNG sequences.
+    expected = BASELINE["actions"][name]
     for motion in MOTIONS:
-        expected = legacy.resolve_preset_to_actions(preset, [motion], EXPRESSIONS, "Kasumi")
-        assert presets.resolve_preset_to_actions(name, [motion], EXPRESSIONS, "Kasumi") == expected
-        for region, action in expected.items():
-            if action["motion"]:
-                allowed[region].add(action["motion"])
+        actual = presets.resolve_preset_to_actions(name, [motion], EXPRESSIONS, "Kasumi")
+        for region in CLICK_MOTION_REGIONS:
+            allowed = expected["motions"][region]
+            assert actual[region]["motion"] == ("__random__" if name == "random" else motion if motion in allowed else "")
+            assert actual[region]["expression"] == expected["expressions"][region]
 
     actual = presets.resolve_preset_to_actions(name, MOTIONS, EXPRESSIONS, "Kasumi")
-    expected = legacy.resolve_preset_to_actions(preset, MOTIONS, EXPRESSIONS, "Kasumi")
     assert tuple(actual) == CLICK_MOTION_REGIONS
     for region, action in actual.items():
-        assert action["expression"] == expected[region]["expression"]
-        assert action["motion"] in (allowed[region] or {""})
+        assert action["expression"] == expected["expressions"][region]
+        assert action["motion"] in (expected["motions"][region] or [""])
 
-    for expressions in ([], ["plain"], ["plain", "idle0"], ["idle0", "some_default"]):
-        assert presets.resolve_preset_to_actions(name, [], expressions) == (
-            legacy.resolve_preset_to_actions(preset, [], expressions)
-        )
+    cases = ([], ["plain"], ["plain", "idle0"], ["idle0", "some_default"])
+    for expressions, defaults in zip(cases, expected["defaults"], strict=True):
+        actions = presets.resolve_preset_to_actions(name, [], expressions)
+        assert [a["expression"] for a in actions.values()] == defaults
 
 
 @pytest.mark.parametrize("tag, names", [
@@ -63,18 +62,16 @@ def test_all_preset_regions_have_the_same_candidates_and_expression(preset):
     ("unknown", ["first", "x_idle", "x_smile", "x_default"]),
 ])
 def test_standalone_helpers_and_handwritten_tag_maps(tag, names):
-    assert presets.resolve_expression_by_tag(tag, names, "Kasumi") == (
-        legacy.resolve_expression_by_tag(tag, names, "Kasumi")
-    )
-    # A caller may edit a built-in's tags or pass an unnamed, partial preset.
+    expression, motions = BASELINE["tags"][tag]
+    assert presets.resolve_expression_by_tag(tag, names, "Kasumi") == expression
     for name in names:
-        assert presets.resolve_motion_by_tag(tag, [name], "Kasumi") == (
-            legacy.resolve_motion_by_tag(tag, [name], "Kasumi")
-        )
+        motion = name if name in motions else ""
+        assert presets.resolve_motion_by_tag(tag, [name], "Kasumi") == motion
         for preset in ({"tags": {"head": tag}}, {"name": "auto", "tags": {"head": tag}}):
-            assert presets.resolve_preset_to_actions(preset, [name], names, "Kasumi") == (
-                legacy.resolve_preset_to_actions(preset, [name], names, "Kasumi")
-            )
+            actual = presets.resolve_preset_to_actions(preset, [name], names, "Kasumi")
+            assert actual["head"] == {"motion": motion if tag else "", "expression": expression if tag else ""}
+            for region in CLICK_MOTION_REGIONS[1:]:
+                assert actual[region] == {"motion": "", "expression": ""}
 
 
 def test_custom_profile_load_edit_and_reload_without_native_library(tmp_path):
@@ -114,7 +111,7 @@ def test_settings_and_metadata_worker_use_the_same_native_resolver():
     settings = SimpleNamespace(_model_manager=manager)
     worker = ModelDetailMetadataWorker(manager, item)
     expected = normalize_click_motion_actions(
-        legacy.resolve_preset_to_actions(legacy.BUILTIN_CLICK_MOTION_PROFILES[1], motions, expressions, "kasumi"),
+        BASELINE["worker"],
         motions, expressions,
     )
     assert BehaviorPageMixin._click_motion_profile_actions(settings, "genki", item) == expected

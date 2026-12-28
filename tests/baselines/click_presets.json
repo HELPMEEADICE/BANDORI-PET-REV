@@ -1,0 +1,658 @@
+{
+  "profiles": [
+    {
+      "name": "auto",
+      "i18n_key": "SettingsWindow.click_motion_profile_preset_auto",
+      "is_builtin": true,
+      "tags": {}
+    },
+    {
+      "name": "genki",
+      "i18n_key": "SettingsWindow.click_motion_profile_preset_genki",
+      "is_builtin": true,
+      "tags": {
+        "head": "smile",
+        "upper_body_left": "nf_left",
+        "upper_body_center": "smile",
+        "upper_body_right": "nf_right",
+        "lower_body_left": "smile",
+        "lower_body_center": "kime",
+        "lower_body_right": "smile"
+      }
+    },
+    {
+      "name": "tsundere",
+      "i18n_key": "SettingsWindow.click_motion_profile_preset_tsundere",
+      "is_builtin": true,
+      "tags": {
+        "head": "shame",
+        "upper_body_left": "pui",
+        "upper_body_center": "angry",
+        "upper_body_right": "pui",
+        "lower_body_left": "shame",
+        "lower_body_center": "angry",
+        "lower_body_right": "serious"
+      }
+    },
+    {
+      "name": "shy",
+      "i18n_key": "SettingsWindow.click_motion_profile_preset_shy",
+      "is_builtin": true,
+      "tags": {
+        "head": "shame",
+        "upper_body_left": "nnf_left",
+        "upper_body_center": "shame",
+        "upper_body_right": "nnf_right",
+        "lower_body_left": "sad",
+        "lower_body_center": "shame",
+        "lower_body_right": "sad"
+      }
+    },
+    {
+      "name": "cool",
+      "i18n_key": "SettingsWindow.click_motion_profile_preset_cool",
+      "is_builtin": true,
+      "tags": {
+        "head": "serious",
+        "upper_body_left": "kime",
+        "upper_body_center": "serious",
+        "upper_body_right": "kime",
+        "lower_body_left": "serious",
+        "lower_body_center": "kime",
+        "lower_body_right": "serious"
+      }
+    },
+    {
+      "name": "surprised",
+      "i18n_key": "SettingsWindow.click_motion_profile_preset_surprised",
+      "is_builtin": true,
+      "tags": {
+        "head": "surprised",
+        "upper_body_left": "surprised",
+        "upper_body_center": "surprised",
+        "upper_body_right": "surprised",
+        "lower_body_left": "surprised",
+        "lower_body_center": "surprised",
+        "lower_body_right": "surprised"
+      }
+    },
+    {
+      "name": "random",
+      "i18n_key": "SettingsWindow.click_motion_profile_preset_random",
+      "is_builtin": true,
+      "tags": {
+        "__mode__": "random"
+      }
+    }
+  ],
+  "actions": {
+    "auto": {
+      "motions": {
+        "head": [],
+        "upper_body_left": [],
+        "upper_body_center": [],
+        "upper_body_right": [],
+        "lower_body_left": [],
+        "lower_body_center": [],
+        "lower_body_right": []
+      },
+      "expressions": {
+        "head": "",
+        "upper_body_left": "",
+        "upper_body_center": "",
+        "upper_body_right": "",
+        "lower_body_left": "",
+        "lower_body_center": "",
+        "lower_body_right": ""
+      },
+      "defaults": [
+        [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ]
+      ]
+    },
+    "genki": {
+      "motions": {
+        "head": [
+          "SMILE0",
+          "kasumi_smile1",
+          "outfit-Smile_2"
+        ],
+        "upper_body_left": [
+          "nf_left"
+        ],
+        "upper_body_center": [
+          "SMILE0",
+          "kasumi_smile1",
+          "outfit-Smile_2"
+        ],
+        "upper_body_right": [
+          "nf_right2"
+        ],
+        "lower_body_left": [
+          "SMILE0",
+          "kasumi_smile1",
+          "outfit-Smile_2"
+        ],
+        "lower_body_center": [
+          "école_kime３"
+        ],
+        "lower_body_right": [
+          "SMILE0",
+          "kasumi_smile1",
+          "outfit-Smile_2"
+        ]
+      },
+      "expressions": {
+        "head": "KASUMI_Smile2",
+        "upper_body_left": "KASUMI_Smile2",
+        "upper_body_center": "KASUMI_Smile2",
+        "upper_body_right": "KASUMI_Smile2",
+        "lower_body_left": "KASUMI_Smile2",
+        "lower_body_center": "kime",
+        "lower_body_right": "KASUMI_Smile2"
+      },
+      "defaults": [
+        [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        [
+          "plain",
+          "plain",
+          "plain",
+          "plain",
+          "plain",
+          "plain",
+          "plain"
+        ],
+        [
+          "idle0",
+          "idle0",
+          "idle0",
+          "idle0",
+          "idle0",
+          "idle0",
+          "idle0"
+        ],
+        [
+          "some_default",
+          "idle0",
+          "some_default",
+          "idle0",
+          "some_default",
+          "some_default",
+          "some_default"
+        ]
+      ]
+    },
+    "tsundere": {
+      "motions": {
+        "head": [
+          "shame"
+        ],
+        "upper_body_left": [
+          "pui"
+        ],
+        "upper_body_center": [
+          "angry"
+        ],
+        "upper_body_right": [
+          "pui"
+        ],
+        "lower_body_left": [
+          "shame"
+        ],
+        "lower_body_center": [
+          "angry"
+        ],
+        "lower_body_right": [
+          "serious"
+        ]
+      },
+      "expressions": {
+        "head": "shame",
+        "upper_body_left": "pui",
+        "upper_body_center": "angry",
+        "upper_body_right": "pui",
+        "lower_body_left": "shame",
+        "lower_body_center": "angry",
+        "lower_body_right": "expression-serious３"
+      },
+      "defaults": [
+        [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        [
+          "plain",
+          "plain",
+          "plain",
+          "plain",
+          "plain",
+          "plain",
+          "plain"
+        ],
+        [
+          "idle0",
+          "idle0",
+          "idle0",
+          "idle0",
+          "idle0",
+          "idle0",
+          "idle0"
+        ],
+        [
+          "some_default",
+          "some_default",
+          "some_default",
+          "some_default",
+          "some_default",
+          "some_default",
+          "some_default"
+        ]
+      ]
+    },
+    "shy": {
+      "motions": {
+        "head": [
+          "shame"
+        ],
+        "upper_body_left": [
+          "nnf_left"
+        ],
+        "upper_body_center": [
+          "shame"
+        ],
+        "upper_body_right": [
+          "nnf_right"
+        ],
+        "lower_body_left": [
+          "sad"
+        ],
+        "lower_body_center": [
+          "shame"
+        ],
+        "lower_body_right": [
+          "sad"
+        ]
+      },
+      "expressions": {
+        "head": "shame",
+        "upper_body_left": "KASUMI_Smile2",
+        "upper_body_center": "shame",
+        "upper_body_right": "KASUMI_Smile2",
+        "lower_body_left": "cry",
+        "lower_body_center": "shame",
+        "lower_body_right": "cry"
+      },
+      "defaults": [
+        [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        [
+          "plain",
+          "plain",
+          "plain",
+          "plain",
+          "plain",
+          "plain",
+          "plain"
+        ],
+        [
+          "idle0",
+          "idle0",
+          "idle0",
+          "idle0",
+          "idle0",
+          "idle0",
+          "idle0"
+        ],
+        [
+          "some_default",
+          "idle0",
+          "some_default",
+          "idle0",
+          "some_default",
+          "some_default",
+          "some_default"
+        ]
+      ]
+    },
+    "cool": {
+      "motions": {
+        "head": [
+          "serious"
+        ],
+        "upper_body_left": [
+          "école_kime３"
+        ],
+        "upper_body_center": [
+          "serious"
+        ],
+        "upper_body_right": [
+          "école_kime３"
+        ],
+        "lower_body_left": [
+          "serious"
+        ],
+        "lower_body_center": [
+          "école_kime３"
+        ],
+        "lower_body_right": [
+          "serious"
+        ]
+      },
+      "expressions": {
+        "head": "expression-serious３",
+        "upper_body_left": "kime",
+        "upper_body_center": "expression-serious３",
+        "upper_body_right": "kime",
+        "lower_body_left": "expression-serious３",
+        "lower_body_center": "kime",
+        "lower_body_right": "expression-serious３"
+      },
+      "defaults": [
+        [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        [
+          "plain",
+          "plain",
+          "plain",
+          "plain",
+          "plain",
+          "plain",
+          "plain"
+        ],
+        [
+          "idle0",
+          "idle0",
+          "idle0",
+          "idle0",
+          "idle0",
+          "idle0",
+          "idle0"
+        ],
+        [
+          "some_default",
+          "some_default",
+          "some_default",
+          "some_default",
+          "some_default",
+          "some_default",
+          "some_default"
+        ]
+      ]
+    },
+    "surprised": {
+      "motions": {
+        "head": [
+          "surprised"
+        ],
+        "upper_body_left": [
+          "surprised"
+        ],
+        "upper_body_center": [
+          "surprised"
+        ],
+        "upper_body_right": [
+          "surprised"
+        ],
+        "lower_body_left": [
+          "surprised"
+        ],
+        "lower_body_center": [
+          "surprised"
+        ],
+        "lower_body_right": [
+          "surprised"
+        ]
+      },
+      "expressions": {
+        "head": "surprised",
+        "upper_body_left": "surprised",
+        "upper_body_center": "surprised",
+        "upper_body_right": "surprised",
+        "lower_body_left": "surprised",
+        "lower_body_center": "surprised",
+        "lower_body_right": "surprised"
+      },
+      "defaults": [
+        [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        [
+          "plain",
+          "plain",
+          "plain",
+          "plain",
+          "plain",
+          "plain",
+          "plain"
+        ],
+        [
+          "idle0",
+          "idle0",
+          "idle0",
+          "idle0",
+          "idle0",
+          "idle0",
+          "idle0"
+        ],
+        [
+          "some_default",
+          "some_default",
+          "some_default",
+          "some_default",
+          "some_default",
+          "some_default",
+          "some_default"
+        ]
+      ]
+    },
+    "random": {
+      "motions": {
+        "head": [
+          "__random__"
+        ],
+        "upper_body_left": [
+          "__random__"
+        ],
+        "upper_body_center": [
+          "__random__"
+        ],
+        "upper_body_right": [
+          "__random__"
+        ],
+        "lower_body_left": [
+          "__random__"
+        ],
+        "lower_body_center": [
+          "__random__"
+        ],
+        "lower_body_right": [
+          "__random__"
+        ]
+      },
+      "expressions": {
+        "head": "",
+        "upper_body_left": "",
+        "upper_body_center": "",
+        "upper_body_right": "",
+        "lower_body_left": "",
+        "lower_body_center": "",
+        "lower_body_right": ""
+      },
+      "defaults": [
+        [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ]
+      ]
+    }
+  },
+  "tags": {
+    "thinking": [
+      "other",
+      [
+        "A-NNF-1",
+        "eeto",
+        "odoodo"
+      ]
+    ],
+    "idle": [
+      "idle2",
+      [
+        "idle2"
+      ]
+    ],
+    "": [
+      "first",
+      [
+        "first",
+        "second"
+      ]
+    ],
+    "éclat": [
+      "X-ÉCLAT-２",
+      [
+        "X-ÉCLAT-２"
+      ]
+    ],
+    "smile": [
+      "kasumi_Smile4",
+      [
+        "kasumi_Smile4",
+        "x-smile３"
+      ]
+    ],
+    "unknown": [
+      "x_default",
+      []
+    ]
+  },
+  "worker": {
+    "head": {
+      "motion": "smile1",
+      "expression": "smile2"
+    },
+    "upper_body_left": {
+      "motion": "",
+      "expression": "smile2"
+    },
+    "upper_body_center": {
+      "motion": "smile1",
+      "expression": "smile2"
+    },
+    "upper_body_right": {
+      "motion": "",
+      "expression": "smile2"
+    },
+    "lower_body_left": {
+      "motion": "smile1",
+      "expression": "smile2"
+    },
+    "lower_body_center": {
+      "motion": "",
+      "expression": "default"
+    },
+    "lower_body_right": {
+      "motion": "smile1",
+      "expression": "smile2"
+    }
+  }
+}

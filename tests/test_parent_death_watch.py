@@ -7,8 +7,11 @@ def test_parent_death_watch_uses_windows_process_handle():
     assert "def _install_windows_parent_handle_watch" in source
     assert 'if os.name == "nt":' in source
     assert "on_parent_death" in source
-    assert "kernel32.OpenProcess" in source
-    assert "kernel32.WaitForSingleObject" in source
+    assert "from bandori_core._pet_process import ParentHandle" in source
+    assert "handle = ParentHandle(parent_pid)" in source
+    native = Path("native/pet_backend/crates/pet-process/src/lib.rs").read_text(encoding="utf-8")
+    assert "OpenProcess(PROCESS_SYNCHRONIZE" in native
+    assert "WaitForSingleObject(handle.as_raw_handle(), INFINITE)" in native
     assert "BandoriPetParentDeathWatch" in source
 
 

@@ -1,5 +1,6 @@
 """Reproduce old/new IPC throughput, latency and process CPU on one machine.
 
+Set BANDORI_BASELINE_ROOT as described in tools/benchmarks/README.md.
 Build a release extension and release ipc_peer first; see docs/rust-ipc.md.
 Events coordinate cross-process batches without a spin loop. Event/OS wakeup
 cost is included equally for both implementations. Never run on production keys.
@@ -24,9 +25,9 @@ sys.path.insert(0, str(ROOT))
 
 def queue_type(implementation):
     if implementation == "legacy":
-        from tools.benchmarks.legacy_ipc import SharedMemoryLineQueue
-    else:
-        from bandori_core.shared_memory_ipc import SharedMemoryLineQueue
+        from tools.benchmarks.historical import baseline_module
+        return baseline_module("tools/benchmarks/legacy_ipc.py").SharedMemoryLineQueue
+    from bandori_core.shared_memory_ipc import SharedMemoryLineQueue
     return SharedMemoryLineQueue
 
 
@@ -192,7 +193,7 @@ def main():
     report = {"platform": platform.platform(), "machine": platform.machine(), "python": sys.version,
               "processor": platform.processor(), "logical_cpus": os.cpu_count(),
               "source_commit": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
-              "baseline_commit": "10a804c",
+              "baseline_commit": "2812ac7",
               "parameters": {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()},
               "rustc": subprocess.check_output(["rustc", "--version"], text=True).strip(),
               "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),

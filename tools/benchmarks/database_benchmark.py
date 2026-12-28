@@ -1,5 +1,6 @@
 """Isolated, reproducible legacy/Rust API benchmark (never opens user data).
 
+Set BANDORI_BASELINE_ROOT as described in tools/benchmarks/README.md.
 Build the release extension first: python tools/build_db.py
 python tools/benchmarks/database_benchmark.py --output docs/benchmarks/database.json
 """
@@ -77,8 +78,10 @@ def measure(action, repeats, operations=1):
 
 def worker(backend, workload, rows):
     from bandori_core.database_manager import DatabaseManager
-    from tests.baselines.legacy_database import DatabaseManager as LegacyDatabase
-    factory = DatabaseManager if backend == "rust" else LegacyDatabase
+    factory = DatabaseManager
+    if backend == "legacy":
+        from tools.benchmarks.historical import baseline_module
+        factory = baseline_module("tests/baselines/legacy_database.py").DatabaseManager
     with tempfile.TemporaryDirectory(prefix="bandori-db-benchmark-") as temp:
         path = str(Path(temp) / "bench.db")
         with closing(factory(path)) as db:
@@ -161,7 +164,7 @@ def main():
                         "python": sys.version, "cpu": platform.processor(), "logical_cpus": os.cpu_count(),
                         "psutil": psutil.__version__, "rust": subprocess.check_output(["rustc", "--version"], text=True).strip(),
                         "extension_build": "release, workspace profile (opt-level=s, LTO=fat)",
-                        "legacy_commit": "b0994b9:tests/baselines/legacy_database.py",
+                        "legacy_commit": "2812ac7:tests/baselines/legacy_database.py",
                         "sqlite_python": sqlite3.sqlite_version, "sqlite_rust": _pet_db.SQLITE_VERSION,
                         "memory_sampling_interval_ms": 1},
         "notes": ["Temporary databases only; normal WAL and durability defaults; fresh worker process per sample.",

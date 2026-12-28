@@ -17,8 +17,6 @@ from bandori_core.mapped_memory import MappedMemory, queue_file_path
 from bandori_core.shared_memory_ipc import (
     SharedMemoryLineQueue as Queue, decode_ipc_envelope, encode_ipc_envelope,
 )
-from tools.benchmarks.legacy_ipc import SharedMemoryLineQueue as LegacyQueue
-from tools.benchmarks.legacy_ipc import _lock, _unlock
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -29,13 +27,9 @@ def key():
 
 def patch(path, offset, data):
     with path.open("r+b") as file:
-        _lock(file)
-        try:
-            file.seek(offset)
-            file.write(data)
-            file.flush()
-        finally:
-            _unlock(file)
+        # Each corruption test owns its queue and has no concurrent writers.
+        file.seek(offset)
+        file.write(data)
 
 
 class Peer:
@@ -142,20 +136,23 @@ def test_rust_creates_python_attaches(rust_binary):
     assert not queue_file_path(name).exists()
 
 
-@pytest.mark.parametrize("creator,attacher", [(Queue, LegacyQueue), (LegacyQueue, Queue)])
-def test_frozen_v1_binary_compatibility(creator, attacher):
-    q = creator.create(key(), slot_count=4, slot_size=128)
-    reader = attacher.attach(q.key, start_at_tail=False)
+def test_frozen_v1_binary_compatibility():
+    q = Queue.create(key(), slot_count=4, slot_size=128)
     try:
-        assert q.publish("中文 / 日本語 / 🐈\r\n")
-        assert reader.read_available() == ["中文 / 日本語 / 🐈"]
-        assert reader.publish("reply")
-        assert q.read_available() == ["中文 / 日本語 / 🐈", "reply"]
-        raw = queue_file_path(q.key).read_bytes()
+        path = queue_file_path(q.key)
+        text = "中文 / 日本語 / 🐈"
+        payload = text.encode()
+        # Write the v1 header and first slot as a pre-migration peer would.
+        header = struct.pack("<8sIIIQ", b"BDIPC01!", 1, 4, 128, 1)
+        slot = struct.pack("<QI128s", 0, len(payload), payload)
+        patch(path, 0, header + slot)
+        assert q.read_available() == [text]
+        assert q.publish("reply")
+        raw = path.read_bytes()
         assert struct.unpack_from("<8sIIIQ", raw) == (b"BDIPC01!", 1, 4, 128, 2)
-        assert struct.unpack_from("<QI", raw, 28) == (0, len("中文 / 日本語 / 🐈".encode()))
+        assert raw[28:168] == slot
+        assert struct.unpack_from("<QI5s", raw, 168) == (1, 5, b"reply")
     finally:
-        reader.close()
         q.close()
 
 

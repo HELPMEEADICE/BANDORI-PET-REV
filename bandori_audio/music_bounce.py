@@ -1,8 +1,7 @@
 """Music Bounce configuration and lifecycle of the shared native audio service.
 
 Python never samples audio, advances physics or sends frame-level scale commands.
-The unused legacy MusicSpring/OutputLevelMonitor/MusicBounceController APIs were
-removed; the frozen algorithm lives only in tests/baselines for parity checks.
+Regression tests compare the Rust spring with recorded reference positions.
 """
 import logging
 import json

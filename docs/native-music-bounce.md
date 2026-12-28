@@ -24,7 +24,7 @@ random path per service generation prevents reconnecting to stale mappings.
 Each role advances its independent f64 MusicSpring in the existing frame loop,
 then uses the existing matrix setter for drawing and inverse hit testing.
 All constants, time-step cap, substeps and scale limits retain the Python baseline.
-The Python oracle is frozen under tests/baselines, never imported by production.
+Tests compare Rust positions with reference traces captured at commit 2812ac7.
 
 ## 生产数据流和生命周期
 
@@ -61,7 +61,7 @@ Python 仅发送 `NATIVE_MUSIC_SOURCE` 源变化通知和原有 `SETTINGS` 配�
 
 旧 Python `MusicSpring`、`OutputLevelMonitor`、`MusicBounceController` 已从生产模块
 删除：代码搜索未找到任何非测试调用方。没有保留会重新启动旧采样器的兼容层。
-迁移后测试对原行为的验证转为 Rust 单元测试、冻结 Python oracle 的数值对照以及
+迁移后测试对原行为的验证转为 Rust 单元测试、历史轨迹的数值对照以及
 原生服务和 GPU 集成测试。原 `music_scale` 的 IPC 分类仍保留，旧消息不会挤占
 可靠通道，但原生角色已不接受该控制命令，避免形成第二条缩放驱动路径。
 
@@ -116,7 +116,7 @@ Acquire/Release fence 配合锁保证内存可见性。写入先使 committed �
 | `bandori_audio/music_bounce.py` | 配置支持判断、幂等服务管理、异常恢复和退出 |
 | `bandori_ui/native_pet_services.py` | 按配置与角色活动管理服务；无菜单时停止 30 ms 轮询 |
 | `bandori_core/ipc_bus.py` | 共享源通知进入原有可靠控制通道 |
-| `tests/baselines/music_spring.py` | 冻结原 Python 算法，仅用于测试 |
+| `tests/baselines/music_trace.json` | 保存 30、60 和 144 FPS 的参考轨迹 |
 | `tests/test_music_bounce.py`、`tests/test_native_pet_services.py` | 数值对照、生命周期、无高频 Python 工作、多角色服务控制 |
 | `tools/benchmarks/music_bounce_benchmark.py` | 可复跑旧 / 新实际计时与 IPC / RSS 测量 |
 | `tools/smoke_music_bounce.py` | 确定性测试电平驱动的真实窗口 / GPU / 几何 / 禁用冒烟 |

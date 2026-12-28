@@ -34,9 +34,7 @@ unbounded path cache. It is replaced by SQLite transactions and busy timeout.
 
 Existing tests cover message mutation, pagination, external context privacy,
 token accounting, backgrounds, attachment cleanup and import failure atomicity.
-An immutable copy of the original implementation lives only in
-`tests/baselines/legacy_database.py` for differential tests and benchmarks.
-Production must never fall back to it.
+`tests/baselines/database.json` records signatures, query results and mutation effects from commit 2812ac7. See [benchmark setup](../tools/benchmarks/README.md) for historical comparisons.
 
 ## Stages
 

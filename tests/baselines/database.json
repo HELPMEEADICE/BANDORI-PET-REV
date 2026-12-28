@@ -1,0 +1,1384 @@
+{
+  "signatures": {
+    "add_character_memory": "(self, character: str, user_key: str, kind: str, content: str, importance: int = 50, *, source_message_id: int | None = None, source_group_message_id: int | None = None) -> int",
+    "add_external_chat_message": "(self, event: dict) -> dict",
+    "add_group_message": "(self, group_key: str, conversation_id: str, role: str, content: str, reasoning_content: str = '', attachments=None, tool_trace=None, user_key: str = '') -> int",
+    "add_message": "(self, conversation_id: int, role: str, content: str, reasoning_content: str = '', attachments=None, tool_trace=None) -> int",
+    "apply_relationship_delta": "(self, character: str, user_key: str = '', *, affection_delta: int = 0, trust_delta: int = 0, familiarity_delta: int = 0, mood: str = '', mood_intensity: int | None = None, event_type: str = 'interaction', reason: str = '') -> dict",
+    "assign_legacy_chat_history_user": "(self, user_key: str) -> int",
+    "change_revision": "(self) -> tuple[int, int]",
+    "close": "(self)",
+    "create_conversation": "(self, character: str, title: str = '', user_key: str = '') -> int",
+    "delete_character_memories": "(self, memory_ids, character: str = '', user_key: str = '') -> int",
+    "delete_character_memories_like": "(self, character: str, user_key: str, query: str) -> int",
+    "delete_character_memory": "(self, memory_id: int, character: str = '', user_key: str = '') -> bool",
+    "delete_conversation": "(self, conv_id: int)",
+    "delete_empty_conversations": "(self, character: str = '', user_key: str | None = None)",
+    "delete_external_chat": "(self, chat_type: str = '', platform: str = '') -> dict",
+    "delete_group_conversation": "(self, group_key: str, conversation_id: str, user_key: str | None = None)",
+    "delete_group_message": "(self, group_key: str, conversation_id: str, message_id: int, user_key: str | None = None) -> list[dict]",
+    "delete_group_messages_from": "(self, group_key: str, conversation_id: str, message_id: int, *, include_selected: bool = True, user_key: str | None = None) -> list[dict]",
+    "delete_message": "(self, conversation_id: int, message_id: int) -> list[dict]",
+    "delete_messages_from": "(self, conversation_id: int, message_id: int, *, include_selected: bool = True) -> list[dict]",
+    "end_usage_session": "(self, session_id: int)",
+    "external_chat_context_text": "(self, limit_threads: int = 4, limit_messages: int = 6, *, platform: str | None = None, thread_id: str | None = None, chat_type: str | None = None) -> str",
+    "get_character_album_days": "(self, character: str, user_key: str = '', limit: int = 30, character_aliases: list[str] | tuple[str, ...] | set[str] | None = None) -> list[dict]",
+    "get_character_conversation_chain": "(self, character: str, user_key: str = '', limit: int = 20, character_aliases: list[str] | tuple[str, ...] | set[str] | None = None) -> list[dict]",
+    "get_character_memories": "(self, character: str, user_key: str = '', limit: int = 8) -> list[dict]",
+    "get_character_memories_by_kind": "(self, character: str, user_key: str = '', kind: str = '', limit: int = 50) -> list[dict]",
+    "get_character_recent_messages": "(self, character: str, user_key: str = '', limit: int = 24, character_aliases: list[str] | tuple[str, ...] | set[str] | None = None) -> list[dict]",
+    "get_chat_history_filter_options": "(self) -> dict",
+    "get_chat_summary": "(self) -> dict",
+    "get_conversation_attachment_payloads": "(self, conversation_id: int) -> list[str]",
+    "get_conversation_temporary_background": "(self, conversation_id: int | None) -> str",
+    "get_conversation_token_usage": "(self, conversation_id: int | None) -> dict",
+    "get_conversations": "(self, character: str = '', user_key: str | None = None) -> list[dict]",
+    "get_daily_message_counts": "(self, days: int = 30, user_key: str | None = None) -> list[dict]",
+    "get_external_chat_unread_summary": "(self, limit_threads: int = 5, limit_messages: int = 3) -> dict",
+    "get_first_user_message_content": "(self, conversation_id: int) -> str",
+    "get_group_chats": "(self, user_key: str | None = None) -> list[dict]",
+    "get_group_conversation_attachment_payloads": "(self, group_key: str, conversation_id: str, user_key: str | None = None) -> list[str]",
+    "get_group_conversation_temporary_background": "(self, group_key: str, conversation_id: str, user_key: str | None = None) -> str",
+    "get_group_conversation_token_usage": "(self, group_key: str, conversation_id: str, user_key: str | None = None) -> dict",
+    "get_group_conversations": "(self, group_key: str, user_key: str | None = None) -> list[dict]",
+    "get_group_display_name": "(self, group_key: str) -> str",
+    "get_group_messages": "(self, group_key: str, conversation_id: str, limit: int | None = None, user_key: str | None = None, before_id: int | None = None) -> list[dict]",
+    "get_hourly_heatmap": "(self, days: int = 7, user_key: str | None = None) -> list[list[int]]",
+    "get_last_conversation": "(self, character: str, user_key: str | None = None) -> dict | None",
+    "get_messages": "(self, conversation_id: int, limit: int | None = None, before_id: int | None = None) -> list[dict]",
+    "get_messages_per_character_range": "(self, days: int = 0, user_key: str = '') -> list[dict]",
+    "get_mood_events_for_chart": "(self, character: str, days: int = 30, user_key: str = '') -> list[dict]",
+    "get_relationship_state": "(self, character: str, user_key: str = '') -> dict",
+    "get_usage_all_time": "(self) -> int",
+    "get_usage_daily": "(self, days: int = 30) -> list[dict]",
+    "get_usage_today": "(self) -> int",
+    "get_usage_week": "(self) -> int",
+    "heartbeat_usage_session": "(self, session_id: int)",
+    "mark_external_chat_read": "(self, platform: str = '', thread_id: str = '') -> dict",
+    "prune_external_group_chat_limit": "(self) -> dict",
+    "purge_external_chat_older_than": "(self, days, chat_type: str = '', platform: str = '') -> dict",
+    "search_chat_history": "(self, *, keyword: str = '', date_from: str = '', date_to: str = '', character: str = '', user_key: str = '', role: str = '', source: str = '', limit: int = 300, offset: int = 0, skip_count: bool = False) -> dict",
+    "set_conversation_temporary_background": "(self, conversation_id: int, content: str) -> None",
+    "set_group_conversation_temporary_background": "(self, group_key: str, conversation_id: str, content: str, user_key: str = '') -> None",
+    "set_group_display_name": "(self, group_key: str, display_name: str)",
+    "start_usage_session": "(self) -> int",
+    "update_character_memory": "(self, memory_id: int, character: str, user_key: str, kind: str, content: str, importance: int = 50) -> bool",
+    "update_group_message_content": "(self, group_key: str, conversation_id: str, message_id: int, content: str, user_key: str | None = None) -> bool",
+    "update_message_content": "(self, conversation_id: int, message_id: int, content: str) -> bool",
+    "upsert_relationship_state": "(self, character: str, user_key: str = '', *, affection: int | None = None, trust: int | None = None, familiarity: int | None = None, mood: str | None = None, mood_intensity: int | None = None, summary: str | None = None) -> dict"
+  },
+  "reads": {
+    "get_conversations": [
+      {
+        "id": 3,
+        "character": "灯",
+        "user_key": "__default__",
+        "title": "标题",
+        "created_at": "2026-01-01 12:00:00",
+        "last_message_at": "2026-01-01 12:00:00",
+        "last_message_content": "背景"
+      },
+      {
+        "id": 2,
+        "character": "灯",
+        "user_key": "乙",
+        "title": "标题",
+        "created_at": "2026-01-01 12:00:00",
+        "last_message_at": "2026-01-01 12:00:00",
+        "last_message_content": "背景"
+      },
+      {
+        "id": 1,
+        "character": "灯",
+        "user_key": "甲",
+        "title": "标题",
+        "created_at": "2026-01-01 12:00:00",
+        "last_message_at": "2026-01-01 12:00:00",
+        "last_message_content": "背景"
+      }
+    ],
+    "get_last_conversation": {
+      "id": 1,
+      "character": "灯",
+      "user_key": "甲",
+      "title": "标题",
+      "created_at": "2026-01-01 12:00:00",
+      "last_message_at": "2026-01-01 12:00:00",
+      "last_message_content": "背景"
+    },
+    "get_messages": [
+      {
+        "id": 1,
+        "conversation_id": 1,
+        "role": "user",
+        "content": "100%_\\ 中文",
+        "reasoning_content": "",
+        "attachments_json": "",
+        "tool_trace_json": "",
+        "created_at": "2026-01-01 12:00:00"
+      },
+      {
+        "id": 2,
+        "conversation_id": 1,
+        "role": "assistant",
+        "content": "回复🐈",
+        "reasoning_content": "",
+        "attachments_json": "",
+        "tool_trace_json": "",
+        "created_at": "2026-01-01 12:00:00"
+      },
+      {
+        "id": 3,
+        "conversation_id": 1,
+        "role": "system",
+        "content": "背景",
+        "reasoning_content": "",
+        "attachments_json": "",
+        "tool_trace_json": "",
+        "created_at": "2026-01-01 12:00:00"
+      }
+    ],
+    "get_conversation_attachment_payloads": [],
+    "get_conversation_token_usage": {
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "total_tokens": 0,
+      "estimated": false,
+      "request_count": 0,
+      "untracked_count": 1
+    },
+    "get_chat_history_filter_options": {
+      "characters": [
+        "灯",
+        "爱音"
+      ],
+      "user_keys": [
+        "__default__",
+        "乙",
+        "甲"
+      ]
+    },
+    "search_chat_history": {
+      "total": -1,
+      "has_more": false,
+      "records": [
+        {
+          "source": "group",
+          "id": 1,
+          "conversation_id": "会话",
+          "character": "",
+          "group_key": "__group__:灯|爱音",
+          "chat_title": "群聊",
+          "user_key": "甲",
+          "role": "user",
+          "content": "100%_\\ 中文",
+          "created_at": "2026-01-01 12:00:00"
+        }
+      ],
+      "limit": 1,
+      "offset": 0
+    },
+    "get_group_messages": [
+      {
+        "id": 1,
+        "group_key": "__group__:灯|爱音",
+        "conversation_id": "会话",
+        "role": "user",
+        "content": "100%_\\ 中文",
+        "reasoning_content": "",
+        "attachments_json": "",
+        "tool_trace_json": "",
+        "created_at": "2026-01-01 12:00:00"
+      },
+      {
+        "id": 2,
+        "group_key": "__group__:灯|爱音",
+        "conversation_id": "会话",
+        "role": "assistant",
+        "content": "回复🐈",
+        "reasoning_content": "",
+        "attachments_json": "",
+        "tool_trace_json": "",
+        "created_at": "2026-01-01 12:00:00"
+      },
+      {
+        "id": 3,
+        "group_key": "__group__:灯|爱音",
+        "conversation_id": "会话",
+        "role": "system",
+        "content": "背景",
+        "reasoning_content": "",
+        "attachments_json": "",
+        "tool_trace_json": "",
+        "created_at": "2026-01-01 12:00:00"
+      },
+      {
+        "id": 4,
+        "group_key": "__group__:灯|爱音",
+        "conversation_id": "会话",
+        "role": "assistant",
+        "content": "【灯】\n独白",
+        "reasoning_content": "",
+        "attachments_json": "",
+        "tool_trace_json": "",
+        "created_at": "2026-01-01 12:00:00"
+      }
+    ],
+    "get_group_conversations": [
+      {
+        "group_key": "__group__:灯|爱音",
+        "conversation_id": "仅背景",
+        "user_key": "甲",
+        "message_id": 0,
+        "role": "system",
+        "content": "",
+        "created_at": "2026-01-02 12:00:00"
+      },
+      {
+        "group_key": "__group__:灯|爱音",
+        "conversation_id": "会话",
+        "user_key": "甲",
+        "message_id": 4,
+        "role": "assistant",
+        "content": "【灯】\n独白",
+        "created_at": "2026-01-01 12:00:00"
+      }
+    ],
+    "get_group_chats": [
+      {
+        "group_key": "__group__:灯|爱音",
+        "conversation_id": "会话",
+        "user_key": "__default__",
+        "message_id": 12,
+        "role": "assistant",
+        "content": "【灯】\n独白",
+        "created_at": "2026-01-01 12:00:00"
+      }
+    ],
+    "get_group_display_name": "群聊",
+    "get_group_conversation_token_usage": {
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "total_tokens": 0,
+      "estimated": false,
+      "request_count": 0,
+      "untracked_count": 2
+    },
+    "get_group_conversation_attachment_payloads": [],
+    "get_group_conversation_temporary_background": "风景",
+    "get_relationship_state": {
+      "id": 1,
+      "character": "灯",
+      "user_key": "甲",
+      "affection": 63,
+      "trust": 52,
+      "familiarity": 0,
+      "mood": "happy",
+      "mood_intensity": 17,
+      "summary": "",
+      "updated_at": "2026-01-01 12:00:00"
+    },
+    "get_character_memories": [
+      {
+        "id": 1,
+        "character": "灯",
+        "user_key": "甲",
+        "kind": "favorite",
+        "content": "收藏语句：记得🌟",
+        "importance": 99,
+        "source_message_id": null,
+        "source_group_message_id": null,
+        "created_at": "2026-01-01 12:00:00",
+        "updated_at": "2026-01-01 12:00:00"
+      },
+      {
+        "id": 2,
+        "character": "灯",
+        "user_key": "甲",
+        "kind": "profile",
+        "content": "日本語",
+        "importance": 50,
+        "source_message_id": null,
+        "source_group_message_id": null,
+        "created_at": "2026-01-01 12:00:00",
+        "updated_at": "2026-01-01 12:00:00"
+      }
+    ],
+    "get_character_memories_by_kind": [
+      {
+        "id": 2,
+        "character": "灯",
+        "user_key": "甲",
+        "kind": "profile",
+        "content": "日本語",
+        "importance": 50,
+        "source_message_id": null,
+        "source_group_message_id": null,
+        "created_at": "2026-01-01 12:00:00",
+        "updated_at": "2026-01-01 12:00:00"
+      }
+    ],
+    "get_external_chat_unread_summary": {
+      "total_unread": 50,
+      "threads": [
+        {
+          "platform": "qq",
+          "thread_id": "群",
+          "thread_name": "群",
+          "unread_count": 50,
+          "last_message_at": "2026-01-01 00:00:00",
+          "messages": [
+            {
+              "id": 53,
+              "platform": "qq",
+              "thread_id": "群",
+              "external_message_id": "52",
+              "sender_id": "",
+              "sender_name": "unknown",
+              "direction": "inbound",
+              "content": "你好",
+              "unread": true,
+              "raw_json": "{\"platform\": \"qq\", \"thread_id\": \"群\", \"chat_type\": \"group\", \"message_id\": \"52\", \"text\": \"你好\", \"timestamp\": \"2026-01-01 00:00:00\"}",
+              "created_at": "2026-01-01 00:00:00"
+            },
+            {
+              "id": 54,
+              "platform": "qq",
+              "thread_id": "群",
+              "external_message_id": "53",
+              "sender_id": "",
+              "sender_name": "unknown",
+              "direction": "inbound",
+              "content": "你好",
+              "unread": true,
+              "raw_json": "{\"platform\": \"qq\", \"thread_id\": \"群\", \"chat_type\": \"group\", \"message_id\": \"53\", \"text\": \"你好\", \"timestamp\": \"2026-01-01 00:00:00\"}",
+              "created_at": "2026-01-01 00:00:00"
+            },
+            {
+              "id": 55,
+              "platform": "qq",
+              "thread_id": "群",
+              "external_message_id": "54",
+              "sender_id": "",
+              "sender_name": "unknown",
+              "direction": "inbound",
+              "content": "你好",
+              "unread": true,
+              "raw_json": "{\"platform\": \"qq\", \"thread_id\": \"群\", \"chat_type\": \"group\", \"message_id\": \"54\", \"text\": \"你好\", \"timestamp\": \"2026-01-01 00:00:00\"}",
+              "created_at": "2026-01-01 00:00:00"
+            }
+          ]
+        }
+      ]
+    },
+    "external_chat_context_text": "【外部聊天软件上下文】\n以下是 BandoriPet 最近从外部聊天软件收到的消息。可以用于理解用户当前可能在处理的对话；除非用户要求代写或总结，不要主动暴露隐私细节。\n[qq / 群 / 未读 50]\n- 2026-01-01 00:00:00 unknown（未读）：你好\n- 2026-01-01 00:00:00 unknown（未读）：你好\n- 2026-01-01 00:00:00 unknown（未读）：你好\n- 2026-01-01 00:00:00 unknown（未读）：你好\n- 2026-01-01 00:00:00 unknown（未读）：你好\n- 2026-01-01 00:00:00 unknown（未读）：你好",
+    "get_chat_summary": {
+      "total_conversations": 3,
+      "total_messages": 9,
+      "total_group_messages": 12
+    },
+    "get_usage_today": 0,
+    "get_usage_week": 0,
+    "get_usage_all_time": 0,
+    "get_usage_daily": [],
+    "get_mood_events_for_chart": [
+      {
+        "day": "2026-01-01 12:00:00",
+        "affection": 65,
+        "trust": 50,
+        "familiarity": 0
+      },
+      {
+        "day": "2026-01-01 12:00:00",
+        "affection": 63,
+        "trust": 52,
+        "familiarity": 0
+      }
+    ],
+    "get_daily_message_counts": [
+      {
+        "day": "2026-01-01",
+        "count": 7
+      }
+    ],
+    "get_messages_per_character_range": [
+      {
+        "character": "灯",
+        "count": 7
+      },
+      {
+        "character": "爱音",
+        "count": 3
+      }
+    ],
+    "get_hourly_heatmap": [
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        7,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    ],
+    "get_character_recent_messages": [
+      {
+        "id": 1,
+        "group_key": "__group__:灯|爱音",
+        "conversation_id": "会话",
+        "role": "user",
+        "content": "100%_\\ 中文",
+        "reasoning_content": "",
+        "attachments_json": "",
+        "tool_trace_json": "",
+        "created_at": "2026-01-01 12:00:00",
+        "source": "group"
+      },
+      {
+        "id": 1,
+        "conversation_id": 1,
+        "role": "user",
+        "content": "100%_\\ 中文",
+        "reasoning_content": "",
+        "attachments_json": "",
+        "tool_trace_json": "",
+        "created_at": "2026-01-01 12:00:00",
+        "source": "private"
+      },
+      {
+        "id": 2,
+        "group_key": "__group__:灯|爱音",
+        "conversation_id": "会话",
+        "role": "assistant",
+        "content": "回复🐈",
+        "reasoning_content": "",
+        "attachments_json": "",
+        "tool_trace_json": "",
+        "created_at": "2026-01-01 12:00:00",
+        "source": "group",
+        "speaker": ""
+      },
+      {
+        "id": 2,
+        "conversation_id": 1,
+        "role": "assistant",
+        "content": "回复🐈",
+        "reasoning_content": "",
+        "attachments_json": "",
+        "tool_trace_json": "",
+        "created_at": "2026-01-01 12:00:00",
+        "source": "private"
+      },
+      {
+        "id": 3,
+        "group_key": "__group__:灯|爱音",
+        "conversation_id": "会话",
+        "role": "system",
+        "content": "背景",
+        "reasoning_content": "",
+        "attachments_json": "",
+        "tool_trace_json": "",
+        "created_at": "2026-01-01 12:00:00",
+        "source": "group"
+      },
+      {
+        "id": 3,
+        "conversation_id": 1,
+        "role": "system",
+        "content": "背景",
+        "reasoning_content": "",
+        "attachments_json": "",
+        "tool_trace_json": "",
+        "created_at": "2026-01-01 12:00:00",
+        "source": "private"
+      },
+      {
+        "id": 4,
+        "group_key": "__group__:灯|爱音",
+        "conversation_id": "会话",
+        "role": "assistant",
+        "content": "【灯】\n独白",
+        "reasoning_content": "",
+        "attachments_json": "",
+        "tool_trace_json": "",
+        "created_at": "2026-01-01 12:00:00",
+        "source": "group",
+        "speaker": "灯"
+      }
+    ],
+    "get_character_conversation_chain": [
+      {
+        "source": "private",
+        "conversation_id": 1,
+        "group_key": "",
+        "user_key": "甲",
+        "title": "标题",
+        "created_at": "2026-01-01 12:00:00",
+        "first_message_at": "2026-01-01 12:00:00",
+        "last_message_at": "2026-01-01 12:00:00",
+        "message_count": 3,
+        "first_user": "100%_\\ 中文",
+        "preview": "背景"
+      },
+      {
+        "source": "group",
+        "conversation_id": "会话",
+        "group_key": "__group__:灯|爱音",
+        "user_key": "甲",
+        "title": "",
+        "created_at": "2026-01-01 12:00:00",
+        "first_message_at": "2026-01-01 12:00:00",
+        "last_message_at": "2026-01-01 12:00:00",
+        "message_count": 4,
+        "first_user": "100%_\\ 中文",
+        "preview": "【灯】\n独白"
+      }
+    ],
+    "get_character_album_days": [
+      {
+        "day": "2026-01-01",
+        "message_count": 7,
+        "user_count": 2,
+        "assistant_count": 3,
+        "first_at": "2026-01-01 12:00:00",
+        "last_at": "2026-01-01 12:00:00",
+        "snippets": [
+          "100%_\\ 中文",
+          "100%_\\ 中文",
+          "回复🐈"
+        ],
+        "snippet_items": [
+          {
+            "role": "user",
+            "content": "100%_\\ 中文",
+            "source": "group",
+            "speaker": ""
+          },
+          {
+            "role": "user",
+            "content": "100%_\\ 中文",
+            "source": "private",
+            "speaker": ""
+          },
+          {
+            "role": "assistant",
+            "content": "回复🐈",
+            "source": "group",
+            "speaker": ""
+          }
+        ],
+        "memory_count": 2,
+        "favorite_count": 1
+      }
+    ],
+    "get_messages_page": [
+      {
+        "id": 1,
+        "conversation_id": 1,
+        "role": "user",
+        "content": "100%_\\ 中文",
+        "reasoning_content": "",
+        "attachments_json": "",
+        "tool_trace_json": "",
+        "created_at": "2026-01-01 12:00:00"
+      },
+      {
+        "id": 2,
+        "conversation_id": 1,
+        "role": "assistant",
+        "content": "回复🐈",
+        "reasoning_content": "",
+        "attachments_json": "",
+        "tool_trace_json": "",
+        "created_at": "2026-01-01 12:00:00"
+      }
+    ],
+    "get_conversation_token_usage_none": {
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "total_tokens": 0,
+      "estimated": false,
+      "request_count": 0,
+      "untracked_count": 0
+    },
+    "search_chat_history_range": {
+      "total": 21,
+      "has_more": false,
+      "records": [
+        {
+          "source": "group",
+          "id": 11,
+          "conversation_id": "会话",
+          "character": "",
+          "group_key": "__group__:灯|爱音",
+          "chat_title": "群聊",
+          "user_key": "__default__",
+          "role": "system",
+          "content": "背景",
+          "created_at": "2026-01-01 12:00:00"
+        },
+        {
+          "source": "group",
+          "id": 10,
+          "conversation_id": "会话",
+          "character": "",
+          "group_key": "__group__:灯|爱音",
+          "chat_title": "群聊",
+          "user_key": "__default__",
+          "role": "assistant",
+          "content": "回复🐈",
+          "created_at": "2026-01-01 12:00:00"
+        },
+        {
+          "source": "private",
+          "id": 9,
+          "conversation_id": "3",
+          "character": "灯",
+          "group_key": "",
+          "chat_title": "标题",
+          "user_key": "__default__",
+          "role": "system",
+          "content": "背景",
+          "created_at": "2026-01-01 12:00:00"
+        },
+        {
+          "source": "group",
+          "id": 9,
+          "conversation_id": "会话",
+          "character": "",
+          "group_key": "__group__:灯|爱音",
+          "chat_title": "群聊",
+          "user_key": "__default__",
+          "role": "user",
+          "content": "100%_\\ 中文",
+          "created_at": "2026-01-01 12:00:00"
+        },
+        {
+          "source": "private",
+          "id": 8,
+          "conversation_id": "3",
+          "character": "灯",
+          "group_key": "",
+          "chat_title": "标题",
+          "user_key": "__default__",
+          "role": "assistant",
+          "content": "回复🐈",
+          "created_at": "2026-01-01 12:00:00"
+        },
+        {
+          "source": "group",
+          "id": 8,
+          "conversation_id": "会话",
+          "character": "",
+          "group_key": "__group__:灯|爱音",
+          "chat_title": "群聊",
+          "user_key": "乙",
+          "role": "assistant",
+          "content": "【灯】\n独白",
+          "created_at": "2026-01-01 12:00:00"
+        },
+        {
+          "source": "private",
+          "id": 7,
+          "conversation_id": "3",
+          "character": "灯",
+          "group_key": "",
+          "chat_title": "标题",
+          "user_key": "__default__",
+          "role": "user",
+          "content": "100%_\\ 中文",
+          "created_at": "2026-01-01 12:00:00"
+        },
+        {
+          "source": "group",
+          "id": 7,
+          "conversation_id": "会话",
+          "character": "",
+          "group_key": "__group__:灯|爱音",
+          "chat_title": "群聊",
+          "user_key": "乙",
+          "role": "system",
+          "content": "背景",
+          "created_at": "2026-01-01 12:00:00"
+        },
+        {
+          "source": "private",
+          "id": 6,
+          "conversation_id": "2",
+          "character": "灯",
+          "group_key": "",
+          "chat_title": "标题",
+          "user_key": "乙",
+          "role": "system",
+          "content": "背景",
+          "created_at": "2026-01-01 12:00:00"
+        },
+        {
+          "source": "group",
+          "id": 6,
+          "conversation_id": "会话",
+          "character": "",
+          "group_key": "__group__:灯|爱音",
+          "chat_title": "群聊",
+          "user_key": "乙",
+          "role": "assistant",
+          "content": "回复🐈",
+          "created_at": "2026-01-01 12:00:00"
+        },
+        {
+          "source": "private",
+          "id": 5,
+          "conversation_id": "2",
+          "character": "灯",
+          "group_key": "",
+          "chat_title": "标题",
+          "user_key": "乙",
+          "role": "assistant",
+          "content": "回复🐈",
+          "created_at": "2026-01-01 12:00:00"
+        },
+        {
+          "source": "group",
+          "id": 5,
+          "conversation_id": "会话",
+          "character": "",
+          "group_key": "__group__:灯|爱音",
+          "chat_title": "群聊",
+          "user_key": "乙",
+          "role": "user",
+          "content": "100%_\\ 中文",
+          "created_at": "2026-01-01 12:00:00"
+        },
+        {
+          "source": "private",
+          "id": 4,
+          "conversation_id": "2",
+          "character": "灯",
+          "group_key": "",
+          "chat_title": "标题",
+          "user_key": "乙",
+          "role": "user",
+          "content": "100%_\\ 中文",
+          "created_at": "2026-01-01 12:00:00"
+        },
+        {
+          "source": "group",
+          "id": 4,
+          "conversation_id": "会话",
+          "character": "",
+          "group_key": "__group__:灯|爱音",
+          "chat_title": "群聊",
+          "user_key": "甲",
+          "role": "assistant",
+          "content": "【灯】\n独白",
+          "created_at": "2026-01-01 12:00:00"
+        },
+        {
+          "source": "private",
+          "id": 3,
+          "conversation_id": "1",
+          "character": "灯",
+          "group_key": "",
+          "chat_title": "标题",
+          "user_key": "甲",
+          "role": "system",
+          "content": "背景",
+          "created_at": "2026-01-01 12:00:00"
+        },
+        {
+          "source": "group",
+          "id": 3,
+          "conversation_id": "会话",
+          "character": "",
+          "group_key": "__group__:灯|爱音",
+          "chat_title": "群聊",
+          "user_key": "甲",
+          "role": "system",
+          "content": "背景",
+          "created_at": "2026-01-01 12:00:00"
+        },
+        {
+          "source": "private",
+          "id": 2,
+          "conversation_id": "1",
+          "character": "灯",
+          "group_key": "",
+          "chat_title": "标题",
+          "user_key": "甲",
+          "role": "assistant",
+          "content": "回复🐈",
+          "created_at": "2026-01-01 12:00:00"
+        },
+        {
+          "source": "group",
+          "id": 2,
+          "conversation_id": "会话",
+          "character": "",
+          "group_key": "__group__:灯|爱音",
+          "chat_title": "群聊",
+          "user_key": "甲",
+          "role": "assistant",
+          "content": "回复🐈",
+          "created_at": "2026-01-01 12:00:00"
+        },
+        {
+          "source": "private",
+          "id": 1,
+          "conversation_id": "1",
+          "character": "灯",
+          "group_key": "",
+          "chat_title": "标题",
+          "user_key": "甲",
+          "role": "user",
+          "content": "100%_\\ 中文",
+          "created_at": "2026-01-01 12:00:00"
+        },
+        {
+          "source": "group",
+          "id": 1,
+          "conversation_id": "会话",
+          "character": "",
+          "group_key": "__group__:灯|爱音",
+          "chat_title": "群聊",
+          "user_key": "甲",
+          "role": "user",
+          "content": "100%_\\ 中文",
+          "created_at": "2026-01-01 12:00:00"
+        }
+      ],
+      "limit": 300,
+      "offset": 1
+    }
+  },
+  "mutations": {
+    "update_message_content": [
+      true,
+      {
+        "messages": [
+          1
+        ]
+      }
+    ],
+    "delete_messages_from": [
+      [
+        {
+          "id": 3,
+          "conversation_id": 1,
+          "role": "system",
+          "content": "背景",
+          "reasoning_content": "",
+          "attachments_json": "",
+          "tool_trace_json": "",
+          "created_at": "2026-01-01 12:00:00"
+        }
+      ],
+      {
+        "messages": [
+          3
+        ]
+      }
+    ],
+    "delete_message": [
+      [
+        {
+          "id": 2,
+          "conversation_id": 1,
+          "role": "assistant",
+          "content": "回复🐈",
+          "reasoning_content": "",
+          "attachments_json": "",
+          "tool_trace_json": "",
+          "created_at": "2026-01-01 12:00:00"
+        }
+      ],
+      {
+        "messages": [
+          2
+        ]
+      }
+    ],
+    "delete_conversation": [
+      null,
+      {
+        "conversations": [
+          1
+        ],
+        "messages": [
+          1,
+          2,
+          3
+        ]
+      }
+    ],
+    "delete_empty_conversations": [
+      null,
+      {}
+    ],
+    "delete_group_message": [
+      [
+        {
+          "id": 1,
+          "group_key": "__group__:灯|爱音",
+          "conversation_id": "会话",
+          "role": "user",
+          "content": "100%_\\ 中文",
+          "reasoning_content": "",
+          "attachments_json": "",
+          "tool_trace_json": "",
+          "created_at": "2026-01-01 12:00:00"
+        }
+      ],
+      {
+        "group_messages": [
+          1
+        ]
+      }
+    ],
+    "delete_group_messages_from": [
+      [
+        {
+          "id": 2,
+          "group_key": "__group__:灯|爱音",
+          "conversation_id": "会话",
+          "role": "assistant",
+          "content": "回复🐈",
+          "reasoning_content": "",
+          "attachments_json": "",
+          "tool_trace_json": "",
+          "created_at": "2026-01-01 12:00:00"
+        },
+        {
+          "id": 3,
+          "group_key": "__group__:灯|爱音",
+          "conversation_id": "会话",
+          "role": "system",
+          "content": "背景",
+          "reasoning_content": "",
+          "attachments_json": "",
+          "tool_trace_json": "",
+          "created_at": "2026-01-01 12:00:00"
+        },
+        {
+          "id": 4,
+          "group_key": "__group__:灯|爱音",
+          "conversation_id": "会话",
+          "role": "assistant",
+          "content": "【灯】\n独白",
+          "reasoning_content": "",
+          "attachments_json": "",
+          "tool_trace_json": "",
+          "created_at": "2026-01-01 12:00:00"
+        }
+      ],
+      {
+        "group_messages": [
+          2,
+          3,
+          4
+        ]
+      }
+    ],
+    "delete_group_conversation": [
+      null,
+      {
+        "group_messages": [
+          1,
+          2,
+          3,
+          4
+        ]
+      }
+    ],
+    "delete_character_memory": [
+      true,
+      {
+        "character_memories": [
+          1
+        ]
+      }
+    ],
+    "delete_character_memories": [
+      2,
+      {
+        "character_memories": [
+          1,
+          2
+        ]
+      }
+    ],
+    "delete_character_memories_like": [
+      1,
+      {
+        "character_memories": [
+          2
+        ]
+      }
+    ],
+    "mark_external_chat_read": [
+      {
+        "marked_read": 50,
+        "unread": {
+          "total_unread": 0,
+          "threads": []
+        }
+      },
+      {
+        "external_chat_messages": [
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25,
+          26,
+          27,
+          28,
+          29,
+          30,
+          31,
+          32,
+          33,
+          34,
+          35,
+          36,
+          37,
+          38,
+          39,
+          40,
+          41,
+          42,
+          43,
+          44,
+          45,
+          46,
+          47,
+          48,
+          49,
+          50,
+          51,
+          52,
+          53,
+          54,
+          55
+        ]
+      }
+    ],
+    "delete_external_chat": [
+      {
+        "deleted_messages": 50,
+        "deleted_threads": 1,
+        "unread": {
+          "total_unread": 0,
+          "threads": []
+        }
+      },
+      {
+        "external_chat_messages": [
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25,
+          26,
+          27,
+          28,
+          29,
+          30,
+          31,
+          32,
+          33,
+          34,
+          35,
+          36,
+          37,
+          38,
+          39,
+          40,
+          41,
+          42,
+          43,
+          44,
+          45,
+          46,
+          47,
+          48,
+          49,
+          50,
+          51,
+          52,
+          53,
+          54,
+          55
+        ]
+      }
+    ],
+    "prune_external_group_chat_limit": [
+      {
+        "deleted_messages": 0
+      },
+      {}
+    ],
+    "purge_external_chat_older_than": [
+      {
+        "deleted_messages": 50
+      },
+      {
+        "external_chat_messages": [
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25,
+          26,
+          27,
+          28,
+          29,
+          30,
+          31,
+          32,
+          33,
+          34,
+          35,
+          36,
+          37,
+          38,
+          39,
+          40,
+          41,
+          42,
+          43,
+          44,
+          45,
+          46,
+          47,
+          48,
+          49,
+          50,
+          51,
+          52,
+          53,
+          54,
+          55
+        ]
+      }
+    ]
+  }
+}

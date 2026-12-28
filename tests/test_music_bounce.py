@@ -1,4 +1,5 @@
 """Native parity, process boundaries and service lifecycle regressions."""
+import json
 import math
 import os
 from pathlib import Path
@@ -11,7 +12,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest
 from PySide6.QtCore import QCoreApplication, QProcess
 from bandori_audio.music_bounce import NativeMusicService
-from tests.baselines.music_spring import MusicSpring
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -39,57 +40,22 @@ def pump(app, predicate, timeout=6):
     assert predicate()
 
 
-def test_silence_and_noise_do_not_move_the_spring():
-    spring = MusicSpring()
-    for _ in range(120):
-        assert spring.step(0.002, 1 / 60) == 0.0
-
-
-def test_beat_has_lift_rebound_and_eventually_settles():
-    spring = MusicSpring()
-    positions = [spring.step(0.8 if frame < 5 else 0.0, 1 / 60) for frame in range(240)]
-
-    assert min(positions) < -0.5
-    assert max(positions[10:]) > 0.15
-    assert positions[-1] == 0.0
-    assert spring.velocity == 0.0
+def trace(samples):
+    binary = native_binary("music_trace", True)
+    data = "\n".join(f"{p} {d}" for p, d in samples) + "\nreset\n0.8 0.03\n"
+    result = subprocess.run([str(binary)], input=data, text=True, capture_output=True, check=True, timeout=10)
+    return [float(v) for v in result.stdout.splitlines()]
 
 
 def test_strong_beats_move_more_than_barely_audible_audio():
     def lift(level):
-        spring = MusicSpring()
-        return -min(spring.step(level if frame < 5 else 0, 1 / 60) for frame in range(60))
+        return -min(trace([(level if frame < 5 else 0, 1 / 60) for frame in range(60)])[:-1])
 
     assert lift(0.8) > lift(0.01) * 1.4
 
 
 @pytest.mark.parametrize("fps", [30, 60, 144])
-def test_spring_remains_bounded_at_different_frame_rates(fps):
-    spring = MusicSpring()
-    positions = []
-    for frame in range(fps * 12):
-        # 120 BPM attacks; silence after 8 seconds.
-        peak = 0.7 if frame / fps < 8 and (frame / fps) % 0.5 < 0.08 else 0.0
-        positions.append(spring.step(peak, 1 / fps))
-
-    assert all(math.isfinite(value) and -1.6 <= value <= 0.9 for value in positions)
-    assert min(positions) < -0.4
-    assert max(positions) > 0.15
-    assert abs(positions[-1]) < 0.001
-
-
-def test_invalid_samples_and_delayed_frames_cannot_poison_physics():
-    spring = MusicSpring()
-    for peak, dt in [(float("nan"), 1 / 60), (float("inf"), 1 / 60), (0.5, 10), (1, -1)]:
-        assert math.isfinite(spring.step(peak, dt))
-    previous = spring.position
-    assert spring.step(1, float("nan")) == previous
-
-
-@pytest.mark.parametrize("fps", [30, 60, 144])
-def test_rust_trace_matches_frozen_python_for_beats_volume_changes_and_invalid_data(fps):
-    binary = native_binary("music_trace", True)
-    spring = MusicSpring()
+def test_rust_trace_matches_frozen_positions(fps):
     samples = []
     for frame in range(fps * 20):
         t = frame / fps
@@ -98,12 +64,10 @@ def test_rust_trace_matches_frozen_python_for_beats_volume_changes_and_invalid_d
         samples.append((peak, 1 / fps))
     samples += [(p, d) for p in [math.nan, math.inf, -math.inf, -1, 2, 0.002, 0.003]
                 for d in [math.nan, math.inf, -1, 0, 1e-300, 0.03, 10]]
-    expected = [spring.step(p, d) for p, d in samples]
-    trace = "\n".join(f"{p} {d}" for p, d in samples) + "\nreset\n0.8 0.03\n"
-    result = subprocess.run([str(binary)], input=trace, text=True, capture_output=True, check=True, timeout=10)
-    actual = [float(v) for v in result.stdout.splitlines()]
-    assert actual[:-1] == pytest.approx(expected, abs=1e-11, rel=1e-11)
-    assert actual[-1] == pytest.approx(MusicSpring().step(0.8, 0.03), abs=1e-11)
+    expected = json.loads((ROOT / "tests/baselines/music_trace.json").read_text(encoding="utf-8"))
+    actual = trace(samples)
+    assert actual[:-1] == pytest.approx(expected[str(fps)], abs=1e-11, rel=1e-11)
+    assert actual[-1] == pytest.approx(expected["reset"], abs=1e-11)
 
 
 def peer_command(process, line):

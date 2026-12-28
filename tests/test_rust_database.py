@@ -1,9 +1,10 @@
-"""Storage contract: isolated files only; legacy is a test oracle, never a fallback."""
+"""Storage contracts captured from the Python backend at 2812ac7."""
+import json
+from pathlib import Path
 import sqlite3
 import inspect
 import multiprocessing
 import os
-import shutil
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -13,12 +14,12 @@ import pytest
 
 from bandori_core.database_manager import DatabaseManager
 from bandori_core import database_manager as storage
-from tests.baselines.legacy_database import DatabaseManager as LegacyDatabase
+
+CONTRACT = json.loads(Path(__file__).with_name("baselines").joinpath("database.json").read_text(encoding="utf-8"))
 
 
-@pytest.mark.parametrize("factory", [LegacyDatabase, DatabaseManager])
-def test_storage_contract(factory, tmp_path):
-    db = factory(str(tmp_path / "contract.db"))
+def test_storage_contract(tmp_path):
+    db = DatabaseManager(str(tmp_path / "contract.db"))
     try:
         cid = db.create_conversation("灯🐈", "中文・日本語", "甲")
         mid = db.add_message(cid, "user", "100%_\\ ' 🐈\nこんにちは")
@@ -51,9 +52,8 @@ def test_storage_contract(factory, tmp_path):
 
 
 def test_public_signatures_are_compatible():
-    for name, member in inspect.getmembers(LegacyDatabase, inspect.isfunction):
-        if not name.startswith("_"):
-            assert inspect.signature(getattr(DatabaseManager, name)) == inspect.signature(member), name
+    for name, signature in CONTRACT["signatures"].items():
+        assert str(inspect.signature(getattr(DatabaseManager, name))) == signature, name
 
 
 @pytest.mark.parametrize("method,args", [
@@ -67,27 +67,23 @@ def test_public_signatures_are_compatible():
     ("set_conversation_temporary_background", ("bad-id", "x")),
 ])
 def test_argument_errors_preserve_class_and_rollback(tmp_path, method, args):
-    for i, factory in enumerate((LegacyDatabase, DatabaseManager)):
-        with closing(factory(str(tmp_path / f"{i}.db"))) as db:
-            db._conn.execute("INSERT INTO conversations(character) VALUES ('uncommitted')")
-            with pytest.raises(ValueError):
-                getattr(db, method)(*args)
-            assert not db._conn.in_transaction
-            assert db._conn.execute("SELECT COUNT(*) FROM conversations").fetchone() == (0,)
+    with closing(DatabaseManager(str(tmp_path / "rollback.db"))) as db:
+        db._conn.execute("INSERT INTO conversations(character) VALUES ('uncommitted')")
+        with pytest.raises(ValueError):
+            getattr(db, method)(*args)
+        assert not db._conn.in_transaction
+        assert db._conn.execute("SELECT COUNT(*) FROM conversations").fetchone() == (0,)
 
 
 def test_legacy_falsy_and_numeric_id_coercions(tmp_path):
-    outputs = []
-    for i, factory in enumerate((LegacyDatabase, DatabaseManager)):
-        with closing(factory(str(tmp_path / f"{i}.db"))) as db:
-            cid = db.create_conversation("灯", user_key=False)
-            db.set_conversation_temporary_background(cid, "background")
-            db.add_group_message("group", 0, "user", "default conversation")
-            outputs.append((db.get_conversation_temporary_background(float(cid)+0.8),
-                            db.get_group_messages("group", "default")[0]["content"],
-                            db.add_character_memory("灯", "甲", "note", False),
-                            db.get_conversations(user_key="__default__")[0]["user_key"]))
-    assert outputs[0] == outputs[1]
+    with closing(DatabaseManager(str(tmp_path / "ids.db"))) as db:
+        cid = db.create_conversation("灯", user_key=False)
+        db.set_conversation_temporary_background(cid, "background")
+        db.add_group_message("group", 0, "user", "default conversation")
+        assert db.get_conversation_temporary_background(float(cid) + 0.8) == "background"
+        assert db.get_group_messages("group", "default")[0]["content"] == "default conversation"
+        assert db.add_character_memory("灯", "甲", "note", False) == 0
+        assert db.get_conversations(user_key="__default__")[0]["user_key"] == "__default__"
 
 
 def test_native_binding_and_clear_missing_extension(monkeypatch, tmp_path):
@@ -111,14 +107,11 @@ def test_native_binding_and_clear_missing_extension(monkeypatch, tmp_path):
     assert not (tmp_path / "missing.db").exists()
 
 
-@pytest.mark.parametrize("value", [0, 2.5, 3.5, "67.8", "bad", float("inf")])
-def test_numeric_state_compatibility(tmp_path, value):
-    results = []
-    for i, factory in enumerate((LegacyDatabase, DatabaseManager)):
-        with closing(factory(str(tmp_path / f"{i}.db"))) as db:
-            db.upsert_relationship_state("灯", "甲", affection=13)
-            results.append(db.upsert_relationship_state("灯", "甲", affection=value)["affection"])
-    assert results[0] == results[1]
+@pytest.mark.parametrize("value,expected", [(0, 0), (2.5, 2), (3.5, 4), ("67.8", 68), ("bad", 50), (float("inf"), 50)])
+def test_numeric_state_compatibility(tmp_path, value, expected):
+    with closing(DatabaseManager(str(tmp_path / "state.db"))) as db:
+        db.upsert_relationship_state("灯", "甲", affection=13)
+        assert db.upsert_relationship_state("灯", "甲", affection=value)["affection"] == expected
 
 
 def test_upgrade_old_schema_preserves_rows_and_unknown_columns(tmp_path):
@@ -137,12 +130,12 @@ def test_upgrade_old_schema_preserves_rows_and_unknown_columns(tmp_path):
         assert db.get_group_messages("group", "default")[0]["content"] == "旧群聊"
         assert db._conn.execute("SELECT custom FROM conversations").fetchone() == ("插件数据",)
         assert db.assign_legacy_chat_history_user("甲") == 2
-    with closing(LegacyDatabase(str(path))) as db:
-        assert db.get_messages(1)[0]["content"] == "旧消息🐈"
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("SELECT content FROM messages WHERE conversation_id=1").fetchone() == ("旧消息🐈",)
 
 
 def _seed(path):
-    with closing(LegacyDatabase(str(path))) as db:
+    with closing(DatabaseManager(str(path))) as db:
         for user in ("甲", "乙", "__default__"):
             cid = db.create_conversation("灯", "标题", user)
             for role, content in (("user", "100%_\\ 中文"), ("assistant", "回复🐈"), ("system", "背景")):
@@ -161,6 +154,9 @@ def _seed(path):
                                           "message_id": str(i), "text": "你好", "timestamp": "2026-01-01 00:00:00"})
         sid = db.start_usage_session()
         db.end_usage_session(sid)
+        db._conn.execute("UPDATE usage_sessions SET duration_seconds=0, start_time='2000-01-01 00:00:00', end_time='2000-01-01 00:00:00'")
+        db._conn.execute("UPDATE character_memories SET updated_at='2026-01-01 12:00:00'")
+        db._conn.execute("UPDATE group_conversation_backgrounds SET updated_at='2026-01-02 12:00:00'")
         for table in ("messages", "group_messages", "character_memories", "mood_events", "conversations"):
             db._conn.execute(f"UPDATE {table} SET created_at='2026-01-01 12:00:00'")
         db._conn.execute("UPDATE relationship_states SET updated_at='2026-01-01 12:00:00'")
@@ -168,14 +164,11 @@ def _seed(path):
 
 
 @pytest.fixture
-def pair(tmp_path):
-    seed = tmp_path / "seed.db"
-    _seed(seed)
-    paths = [tmp_path / "old.db", tmp_path / "rust.db"]
-    for path in paths:
-        shutil.copy2(seed, path)
-    with closing(LegacyDatabase(str(paths[0]))) as old, closing(DatabaseManager(str(paths[1]))) as new:
-        yield old, new
+def seeded(tmp_path):
+    path = tmp_path / "seed.db"
+    _seed(path)
+    with closing(DatabaseManager(str(path))) as db:
+        yield db
 
 
 @pytest.mark.parametrize("method,args,kwargs", [
@@ -207,9 +200,15 @@ def pair(tmp_path):
     ("get_character_conversation_chain", ("灯", "甲"), {}),
     ("get_character_album_days", ("灯", "甲"), {}),
 ])
-def test_read_parity(pair, method, args, kwargs):
-    old, new = pair
-    assert getattr(new, method)(*args, **kwargs) == getattr(old, method)(*args, **kwargs)
+def test_read_parity(seeded, method, args, kwargs):
+    case = method
+    if method == "get_messages" and kwargs:
+        case += "_page"
+    elif method == "get_conversation_token_usage" and args == (None,):
+        case += "_none"
+    elif method == "search_chat_history" and "offset" in kwargs:
+        case += "_range"
+    assert getattr(seeded, method)(*args, **kwargs) == CONTRACT["reads"][case]
 
 
 @pytest.mark.parametrize("method,args,kwargs", [
@@ -228,11 +227,27 @@ def test_read_parity(pair, method, args, kwargs):
     ("prune_external_group_chat_limit", (), {}),
     ("purge_external_chat_older_than", (1, "group", "qq"), {}),
 ])
-def test_mutation_parity(pair, method, args, kwargs):
-    old, new = pair
-    assert getattr(new, method)(*args, **kwargs) == getattr(old, method)(*args, **kwargs)
-    for table in ("conversations", "messages", "group_messages", "character_memories", "external_chat_messages"):
-        assert new._conn.execute(f"SELECT * FROM {table} ORDER BY id").fetchall() == old._conn.execute(f"SELECT * FROM {table} ORDER BY id").fetchall()
+def test_mutation_parity(seeded, method, args, kwargs):
+    def snapshot():
+        return {
+            table: {row[0]: row for row in seeded._conn.execute(f"SELECT * FROM {table} ORDER BY id").fetchall()}
+            for table in ("conversations", "messages", "group_messages", "character_memories", "external_chat_messages")
+        }
+
+    before = snapshot()
+    result, changed = CONTRACT["mutations"][method]
+    assert getattr(seeded, method)(*args, **kwargs) == result
+    after = snapshot()
+    for table, rows in before.items():
+        for row_id in changed.get(table, []):
+            if method == "mark_external_chat_read":
+                assert after[table][row_id][8] == 0
+                rows[row_id] = (*rows[row_id][:8], 0, *rows[row_id][9:])
+            elif method == "update_message_content":
+                rows[row_id] = (*rows[row_id][:3], "改🐈", *rows[row_id][4:])
+            else:
+                del rows[row_id]
+    assert after == before
 
 
 def _write_process(path, cid, count):
@@ -346,9 +361,8 @@ def test_live_import_export_and_relationship_roundtrip(tmp_path):
         data = storage.export_relationship_data(str(source))
         assert storage.import_relationship_data(data, str(target)) == {"relationship_states": 1, "character_memories": 1}
         assert live.get_relationship_state("灯", "甲")["affection"] == 23
-        # Original Python code can read native output without any format conversion.
-        with closing(LegacyDatabase(str(backup))) as old:
-            assert old.get_messages(cid) == source_db.get_messages(cid)
+        with closing(sqlite3.connect(backup)) as old:
+            assert old.execute("SELECT content FROM messages WHERE conversation_id=?", (cid,)).fetchall() == [("WAL 中的数据",)]
 
 
 def test_corrupt_import_and_attachment_cleanup_are_non_destructive(tmp_path):
