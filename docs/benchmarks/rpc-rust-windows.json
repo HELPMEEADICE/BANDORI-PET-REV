@@ -1,0 +1,32 @@
+{
+  "128": {
+    "encode_us": 0.438,
+    "decode_us": 0.831,
+    "batch_size": 32,
+    "batch_decode_us": 32.094
+  },
+  "1024": {
+    "encode_us": 0.651,
+    "decode_us": 0.952,
+    "batch_size": 32,
+    "batch_decode_us": 38.86
+  },
+  "16384": {
+    "encode_us": 4.233,
+    "decode_us": 2.776,
+    "batch_size": 32,
+    "batch_decode_us": 99.663
+  },
+  "262144": {
+    "encode_us": 193.656,
+    "decode_us": 100.95,
+    "batch_size": 16,
+    "batch_decode_us": 1720.6
+  },
+  "2097152": {
+    "encode_us": 1171.0,
+    "decode_us": 631.675,
+    "batch_size": 2,
+    "batch_decode_us": 1250.35
+  }
+}

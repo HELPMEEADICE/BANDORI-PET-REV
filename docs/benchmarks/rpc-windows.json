@@ -1,0 +1,74 @@
+{
+  "baseline": "1cf83124a5d774644735c4bedd5203a01fc59fa5",
+  "python_version": "3.14.6",
+  "platform": "Windows-10-10.0.19045-SP0",
+  "machine": "Intel64 Family 6 Model 183 Stepping 1, GenuineIntel",
+  "python": {
+    "128": {
+      "encode_us": 2.206,
+      "decode_us": 2.923,
+      "batch_size": 32,
+      "batch_decode_us": 88.597
+    },
+    "1024": {
+      "encode_us": 5.328,
+      "decode_us": 5.32,
+      "batch_size": 32,
+      "batch_decode_us": 167.807
+    },
+    "16384": {
+      "encode_us": 40.589,
+      "decode_us": 13.78,
+      "batch_size": 32,
+      "batch_decode_us": 849.675
+    },
+    "262144": {
+      "encode_us": 621.862,
+      "decode_us": 188.85,
+      "batch_size": 16,
+      "batch_decode_us": 5803.9
+    },
+    "2097152": {
+      "encode_us": 6241.675,
+      "decode_us": 2981.9,
+      "batch_size": 2,
+      "batch_decode_us": 6174.75
+    },
+    "empty_feed_us": 0.097,
+    "peak_working_set_bytes": 58912768
+  },
+  "pyo3": {
+    "128": {
+      "encode_us": 1.343,
+      "decode_us": 1.293,
+      "batch_size": 32,
+      "batch_decode_us": 37.815
+    },
+    "1024": {
+      "encode_us": 1.628,
+      "decode_us": 1.493,
+      "batch_size": 32,
+      "batch_decode_us": 47.252
+    },
+    "16384": {
+      "encode_us": 6.244,
+      "decode_us": 4.016,
+      "batch_size": 32,
+      "batch_decode_us": 124.125
+    },
+    "262144": {
+      "encode_us": 215.563,
+      "decode_us": 46.206,
+      "batch_size": 16,
+      "batch_decode_us": 2084.9
+    },
+    "2097152": {
+      "encode_us": 1985.7,
+      "decode_us": 1185.225,
+      "batch_size": 2,
+      "batch_decode_us": 2274.05
+    },
+    "empty_feed_us": 0.124,
+    "peak_working_set_bytes": 52920320
+  }
+}
