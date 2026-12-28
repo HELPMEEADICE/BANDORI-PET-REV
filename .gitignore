@@ -57,5 +57,7 @@ config.json.*
 /revue_starlight_characters/*/portrait.png
 /bandori_core/_pet_llm*.pyd
 /bandori_core/_pet_llm*.so
+/bandori_core/_pet_mcp*.pyd
+/bandori_core/_pet_mcp*.so
 /bandori_core/_pet_plugin*.pyd
 /bandori_core/_pet_plugin*.so

@@ -45,6 +45,7 @@ jobs:
           python tools/build_ipc.py --debug
           python tools/build_plugin.py --debug
           python tools/build_llm.py --debug
+          python tools/build_mcp.py --debug
       - name: Test standalone radial host and multi-character desktop lifecycle
         shell: bash
         env:
@@ -111,6 +112,7 @@ jobs:
           python tools/build_ipc.py --debug
           python tools/build_plugin.py --debug
           python tools/build_llm.py --debug
+          python tools/build_mcp.py --debug
       - name: Exercise chat discovery, packaging and the isolated two-process protocol
         env:
           BANDORI_CHAT_TEST_EXE: native/chat/target/debug/bandori-chat.exe
@@ -210,6 +212,7 @@ jobs:
           python tools/build_update.py --debug
           python tools/build_plugin.py --debug
           python tools/build_llm.py --debug
+          python tools/build_mcp.py --debug
           python tools/build_screen.py --debug
           cargo build --manifest-path native/pet_backend/Cargo.toml -p pet-ipc --example ipc_peer --locked
           cargo build --manifest-path native/pet_backend/Cargo.toml -p pet-ipc --example router_load --locked

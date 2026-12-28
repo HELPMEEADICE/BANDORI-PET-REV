@@ -152,6 +152,7 @@ cargo build --release --manifest-path native/chat/Cargo.toml -p bandori-radial -
 "$PYTHON" tools/build_update.py
 "$PYTHON" tools/build_plugin.py
 "$PYTHON" tools/build_llm.py
+"$PYTHON" tools/build_mcp.py
 "$PYTHON" tools/build_screen.py
 
 echo "Source dependencies are ready. Start BandoriPet with:"

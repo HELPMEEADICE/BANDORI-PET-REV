@@ -33,7 +33,7 @@ def frozen_windows_tree(tmp_path, machine=0x8664, arch="AMD64"):
     (build / "lib" / "bandori_core" / "_pet_db.pyd").write_bytes(header)
     (build / "lib" / "bandori_core" / "_pet_audio.pyd").write_bytes(header)
     (build / "lib" / "bandori_core" / "_pet_config.pyd").write_bytes(header)
-    for service in ("scheduler", "process", "update", "screen", "plugin", "llm"):
+    for service in ("scheduler", "process", "update", "screen", "plugin", "llm", "mcp"):
         (build / "lib" / "bandori_core" / f"_pet_{service}.pyd").write_bytes(header)
     return build
 
@@ -85,6 +85,8 @@ def test_windows_zip_unpacks_at_executable_root_and_preserves_resources(
         assert archive.read("lib/library.zip") == b"frozen python"
         screen = "lib/bandori_core/_pet_screen.pyd"
         assert archive.read(screen) == (build / screen).read_bytes()
+        mcp = "lib/bandori_core/_pet_mcp.pyd"
+        assert archive.read(mcp) == (build / mcp).read_bytes()
         assert "models/" in archive.namelist()
         assert ".bandoripet-managed-files" in archive.namelist()
         assert all(name not in archive.namelist() for name in release.USER_DATA)
@@ -207,7 +209,7 @@ def test_packaging_requires_matching_rust_tts_audio(tmp_path):
         release.validate_build(build, "windows", "x86_64")
 
 
-@pytest.mark.parametrize("service", ["scheduler", "process", "update", "screen", "plugin", "llm"])
+@pytest.mark.parametrize("service", ["scheduler", "process", "update", "screen", "plugin", "llm", "mcp"])
 def test_packaging_requires_service_extension(tmp_path, service):
     build = frozen_windows_tree(tmp_path)
     extension = build / "lib" / "bandori_core" / f"_pet_{service}.pyd"
@@ -284,6 +286,11 @@ def test_unix_packaging_requires_matching_native_binaries(tmp_path, target, arch
     with pytest.raises(ValueError, match="screen extension architecture"):
         release.validate_build(build, target, arch)
     screen.write_bytes(header)
+    mcp = build / "lib" / "bandori_core" / "_pet_mcp.abi3.so"
+    mcp.write_bytes(binary_header(target, other))
+    with pytest.raises(ValueError, match="mcp extension architecture"):
+        release.validate_build(build, target, arch)
+    mcp.write_bytes(header)
     for name in ("bandori-radial", "bandori-wasm-worker"):
         (build / name).write_bytes(binary_header(target, other))
         with pytest.raises(ValueError, match=f"architecture.*{name}"):

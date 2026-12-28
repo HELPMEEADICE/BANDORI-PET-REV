@@ -108,7 +108,8 @@ class BuildExeWithEmptyModels(build_exe):
         from tools.build_screen import build as build_screen
         from tools.build_plugin import build as build_plugin
         from tools.build_llm import build as build_llm
-        for builder in (build_llm, build_plugin, build_scheduler, build_process, build_update, build_screen):
+        from tools.build_mcp import build as build_mcp
+        for builder in (build_llm, build_mcp, build_plugin, build_scheduler, build_process, build_update, build_screen):
             builder(target=rust_target)
         super().run()
         build_dir = Path(self.build_exe)
@@ -142,9 +143,14 @@ class BuildExeWithEmptyModels(build_exe):
         )
         # Load the frozen copy without source/site paths or any desktop access.
         subprocess.run([sys.executable, "-IS", "-c", (
-            "import sys; sys.path.insert(0, 'lib'); "
-            "from bandori_core import _pet_screen, _pet_plugin, _pet_llm; "
+            "import json, sys; sys.path.insert(0, 'lib'); "
+            "from bandori_core import _pet_screen, _pet_plugin, _pet_llm, _pet_mcp; "
             "assert _pet_llm.BACKEND == 'rust-pet-llm'; "
+            "assert _pet_mcp.BACKEND == 'rust-pet-mcp'; "
+            "reply = {'jsonrpc': '2.0', 'id': 7, 'result': {}}; "
+            "wire = json.dumps(reply); "
+            "assert _pet_mcp.extract_stdio(wire.encode() + b'\\n') == (reply, b''); "
+            "assert _pet_mcp.parse_http(wire, 7) == reply; "
             "assert _pet_plugin.BACKEND == 'rust-pet-plugin'; "
             "assert _pet_plugin.permission_allowed({'test': True}, 'test'); "
             "assert _pet_screen.BACKEND == 'rust-pet-screen'; "
@@ -603,7 +609,7 @@ build_exe_options = {
         "bandori_audio.tts_manager", "bandori_audio.asr_manager", "lupa.luajit21", "bandori_core._pet_ipc",
         "bandori_core._pet_db", "bandori_core._pet_audio", "bandori_core._pet_config",
         "bandori_core._pet_scheduler", "bandori_core._pet_process", "bandori_core._pet_update",
-        "bandori_core._pet_screen", "bandori_core._pet_plugin", "bandori_core._pet_llm",
+        "bandori_core._pet_screen", "bandori_core._pet_plugin", "bandori_core._pet_llm", "bandori_core._pet_mcp",
     ],
     "packages": [
         "OpenGL",

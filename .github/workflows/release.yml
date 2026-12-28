@@ -161,6 +161,7 @@ jobs:
           python tools/build_update.py
           python tools/build_plugin.py
           python tools/build_llm.py
+          python tools/build_mcp.py
           python tools/build_screen.py
       - name: Install Inno Setup 6
         if: runner.os == 'Windows'
