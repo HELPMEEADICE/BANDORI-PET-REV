@@ -1,7 +1,5 @@
-import json
 import sys
-from collections import OrderedDict
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QDesktopServices, QIcon
@@ -12,13 +10,10 @@ from bandori_core.process_utils import app_base_dir, app_data_dir
 from bandori_models.collections_data import REVUE_MODELS, REVUE_PACKS, catalog, is_revue, model_key
 from bandori_models.native_assets import request as _asset_request
 from bandori_models.zst_model_archive import (
-    VIRTUAL_SEP,
     is_virtual_path,
     load_virtual_bytes,
-    load_virtual_json,
     prefetch_virtual_resources,
     scan_model_archive,
-    virtual_resource_revision,
 )
 
 BASE_DIR = app_base_dir()
@@ -33,8 +28,6 @@ MODEL_FORMAT_MOC = "moc"
 MODEL_FORMAT_MOC3 = "moc3"
 MODEL_FORMAT_VRM = "vrm"
 ARCHIVE_SCAN_CACHE_NAME = ".bandori_model_index.json"
-ARCHIVE_SCAN_CACHE_VERSION = 1
-_MODEL_JSON_CACHE_LIMIT = 32
 
 
 def models_dir_exists() -> bool:
@@ -62,70 +55,8 @@ def models_dir_exists() -> bool:
     return False
 
 
-def _model_manifest_candidates(costume_dir: Path):
-    model_json = costume_dir / "model.json"
-    if model_json.is_file():
-        yield model_json
-    yield from sorted(
-        path for path in costume_dir.glob("*.model3.json") if path.is_file()
-    )
-    yield from sorted(path for path in costume_dir.glob("*") if path.is_file() and path.suffix.lower() == ".vrm")
-
-
-def _model_resource_exists(model_json: Path, resource) -> bool:
-    if not isinstance(resource, str) or not resource.strip():
-        return False
-    raw = resource.strip()
-    if Path(raw).is_absolute() or PureWindowsPath(raw).is_absolute():
-        return False
-    try:
-        return (model_json.parent / Path(*raw.replace("\\", "/").split("/"))).is_file()
-    except (OSError, ValueError):
-        return False
-
-
-def is_basic_valid_model_manifest(model_json: Path) -> bool:
-    """Check the initial Live2D resources or the loose VRM metadata."""
-    if model_json.suffix.lower() == ".vrm":
-        try:
-            _asset_request("vrm", path=str(model_json), metadata="validate")
-        except (OSError, RuntimeError, ValueError):
-            return False
-        return True
-    try:
-        data = json.loads(model_json.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError):
-        return False
-    if not isinstance(data, dict):
-        return False
-
-    refs = data.get("FileReferences")
-    if isinstance(refs, dict):
-        moc = refs.get("Moc")
-        textures = refs.get("Textures")
-    else:
-        moc = data.get("model")
-        textures = data.get("textures")
-    if not _model_resource_exists(model_json, moc):
-        return False
-    return (
-        isinstance(textures, list)
-        and bool(textures)
-        and all(_model_resource_exists(model_json, texture) for texture in textures)
-    )
-
-
 def has_valid_model_directory(character_dir: Path) -> bool:
-    """Return whether a character directory contains at least one loadable costume."""
-    try:
-        costume_dirs = sorted(path for path in character_dir.iterdir() if path.is_dir())
-    except OSError:
-        return False
-    return any(
-        is_basic_valid_model_manifest(manifest)
-        for costume_dir in costume_dirs
-        for manifest in _model_manifest_candidates(costume_dir)
-    )
+    return _asset_request("has_costumes", path=str(character_dir))
 
 
 def model_search_dirs() -> list[Path]:
@@ -173,7 +104,6 @@ class ModelManager:
         self._costume_names: dict[str, dict[str, str]] = {}
         self._bands: list[dict] = []
         self._advanced_roleplay_cache: dict[str, bool] | None = None
-        self._model_json_cache: OrderedDict[str, dict] = OrderedDict()
         if discover_models:
             if scan_models:
                 self._scan()
@@ -192,7 +122,6 @@ class ModelManager:
         self._costume_names = {}
         self._bands = []
         self._advanced_roleplay_cache = None
-        self._model_json_cache = OrderedDict()
         self._scan()
         self._parse_outfit_json()
         self._parse_band_json()
@@ -216,164 +145,26 @@ class ModelManager:
         # Native catalogs index by basename. Keep collections separate until
         # their package names have been translated to stable character IDs.
         catalogs = []
-        try:
-            for revue in (False, True):
-                group = [root for root in roots if (root.name == REVUE_MODELS) == revue]
-                if not group:
-                    continue
-                sources = [{"path": str(root), "override_folders": root == MODELS_DIR and root != BUNDLED_MODELS_DIR}
-                           for root in group]
-                result = _asset_request("catalog", roots=sources, mode="keys" if keys_only else "full")
-                catalogs.append((group[0], result))
-        except ValueError as exc:
-            # Earlier ABI-v1 libraries implement individual archive reads but lack the catalog operation.
-            if "unknown variant" not in str(exc):
-                raise
-        except (OSError, RuntimeError):
-            # Source checkouts may only have loose models and no native library.
-            pass
-        else:
-            self._character_images = {}
-            self._model_paths = {}
-            for root, result in catalogs:
-                for stem, costumes in result["characters"]:
-                    character = model_key(root, stem)
-                    if not character:
-                        continue
-                    if stem in result["images"]:
-                        self._character_images[character] = result["images"][stem]
-                    self._characters.setdefault(character, {})["costumes"] = list(costumes.values())
-                    if not keys_only:
-                        self._model_paths.update(((character, item["id"]), item["path"]) for item in costumes.values())
-            return
-        self._scan_compat(roots, keys_only=keys_only)
-
-    def _scan_compat(self, roots: list[Path], *, keys_only: bool):
-        """Discover loose models and reuse existing indexes with an older or unavailable library."""
-        self._model_paths = {}
+        for revue in (False, True):
+            group = [root for root in roots if (root.name == REVUE_MODELS) == revue]
+            if not group:
+                continue
+            sources = [{"path": str(root), "override_folders": root == MODELS_DIR and root != BUNDLED_MODELS_DIR}
+                       for root in group]
+            result = _asset_request("catalog", roots=sources, mode="keys" if keys_only else "full")
+            catalogs.append((group[0], result))
         self._character_images = {}
-        placeholder = [{"id": "default", "path": ""}]
-        for root in roots:
-            if not root.is_dir():
-                continue
-            entries = [entry for entry in sorted(root.iterdir()) if not entry.name.startswith("_")]
-            override = root == MODELS_DIR and root != BUNDLED_MODELS_DIR
-            for entry in entries:
-                character = model_key(root, entry.name)
-                if not entry.is_dir() or not character:
+        self._model_paths = {}
+        for root, result in catalogs:
+            for stem, costumes in result["characters"]:
+                character = model_key(root, stem)
+                if not character:
                     continue
+                if stem in result["images"]:
+                    self._character_images[character] = result["images"][stem]
+                self._characters.setdefault(character, {})["costumes"] = list(costumes.values())
                 if not keys_only:
-                    self._scan_model_dir(entry, override=override)
-                elif has_valid_model_directory(entry):
-                    self._merge_character_costumes(character, placeholder, override=override)
-                    image = self._find_dir_character_image(entry)
-                    if image:
-                        self._character_images[character] = image
-
-            archive_cache = self._load_archive_scan_cache(root)
-            for entry in entries:
-                if entry.is_file() and entry.suffix.lower() == ".zst":
-                    character = model_key(root, entry.stem)
-                    if not character:
-                        continue
-                    result = self._cached_archive_scan_result(entry, archive_cache)
-                    if result is None:
-                        result = self._read_model_archive(entry)
-                    if keys_only:
-                        self._merge_character_costumes(character, placeholder, override=True)
-                        if result and result.get("image_path"):
-                            self._character_images[character] = result["image_path"]
-                    elif result is not None:
-                        self._apply_archive_scan_result(result, character)
-
-    @staticmethod
-    def _load_archive_scan_cache(root: Path) -> dict:
-        cache_path = root / ARCHIVE_SCAN_CACHE_NAME
-        try:
-            data = json.loads(cache_path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError):
-            return {}
-        if not isinstance(data, dict) or data.get("version") != ARCHIVE_SCAN_CACHE_VERSION:
-            return {}
-        entries = data.get("archives", {})
-        return entries if isinstance(entries, dict) else {}
-
-    @staticmethod
-    def _cached_archive_scan_result(archive_path: Path, cache: dict):
-        resolved = str(archive_path.resolve())
-        record = cache.get(resolved)
-        if not isinstance(record, dict):
-            return None
-        try:
-            stat = archive_path.stat()
-        except OSError:
-            return None
-        if record.get("size") != stat.st_size or record.get("mtime_ns") != stat.st_mtime_ns:
-            return None
-        result = record.get("result")
-        if not isinstance(result, dict) or result.get("character") != archive_path.stem:
-            return None
-
-        prefix = f"{resolved}{VIRTUAL_SEP}"
-        costumes = result.get("costumes")
-        model_paths = result.get("model_paths")
-        image_path = result.get("image_path", "")
-        if not isinstance(costumes, list) or not isinstance(model_paths, list):
-            return None
-        if image_path and (not isinstance(image_path, str) or not image_path.startswith(prefix)):
-            return None
-        normalized_paths = []
-        for item in model_paths:
-            if not isinstance(item, (list, tuple)) or len(item) != 3:
-                return None
-            character, costume, model_path = item
-            if character != archive_path.stem or not isinstance(costume, str):
-                return None
-            if not isinstance(model_path, str) or not model_path.startswith(prefix):
-                return None
-            normalized_paths.append((character, costume, model_path))
-        return {
-            "character": archive_path.stem,
-            "costumes": costumes,
-            "image_path": image_path,
-            "model_paths": normalized_paths,
-        }
-
-    def _merge_character_costumes(self, character: str, costumes: list[dict], override: bool = False):
-        existing = self._characters.setdefault(character, {})
-        by_id = {
-            item.get("id", ""): dict(item)
-            for item in existing.get("costumes", [])
-            if isinstance(item, dict) and item.get("id")
-        }
-        for costume in costumes:
-            costume_id = costume.get("id", "") if isinstance(costume, dict) else ""
-            if not costume_id:
-                continue
-            if override or costume_id not in by_id:
-                by_id[costume_id] = dict(costume)
-        existing["costumes"] = sorted(by_id.values(), key=lambda item: item["id"])
-
-    def _scan_model_dir(self, entry: Path, *, override: bool = False):
-        char_name = model_key(entry.parent, entry.name)
-        costumes = []
-        for costume_dir in sorted(entry.iterdir()):
-            if not costume_dir.is_dir():
-                continue
-            model_json = self._find_valid_model_manifest(costume_dir)
-            if model_json:
-                model_path = str(model_json.resolve())
-                costumes.append({
-                    "id": costume_dir.name,
-                    "path": model_path,
-                    "format": self._model_format_from_path(model_path),
-                })
-                self._model_paths[(char_name, costume_dir.name)] = model_path
-        image_path = self._find_dir_character_image(entry)
-        if image_path:
-            self._character_images[char_name] = image_path
-        if costumes:
-            self._merge_character_costumes(char_name, costumes, override=override)
+                    self._model_paths.update(((character, item["id"]), item["path"]) for item in costumes.values())
 
     def _read_model_archive(self, archive_path: Path):
         try:
@@ -381,14 +172,6 @@ class ModelManager:
         except Exception as exc:
             print(f"Failed to scan model archive {archive_path}: {exc}")
             return None
-
-    def _apply_archive_scan_result(self, result: dict, character: str = ""):
-        character = character or result["character"]
-        for _, costume_id, model_path in result["model_paths"]:
-            self._model_paths[(character, costume_id)] = model_path
-        if result["image_path"]:
-            self._character_images[character] = result["image_path"]
-        self._merge_character_costumes(character, result["costumes"], override=True)
 
     def _parse_outfit_json(self):
         chars = catalog(OUTFIT_JSON, "characters")
@@ -560,26 +343,11 @@ class ModelManager:
                 return str(path.resolve())
         return ""
 
-    @classmethod
-    def _find_model_manifest(cls, costume_dir: Path) -> Path | None:
-        return next(_model_manifest_candidates(costume_dir), None)
-
-    @classmethod
-    def _find_valid_model_manifest(cls, costume_dir: Path) -> Path | None:
-        return next(
-            (
-                path for path in _model_manifest_candidates(costume_dir)
-                if is_basic_valid_model_manifest(path)
-            ),
-            None,
-        )
-
     @staticmethod
     def _native_metadata(path: str) -> dict | None:
         try:
             return _asset_request("model_metadata", path=str(path))
         except (OSError, ValueError, KeyError, RuntimeError):
-            # Older libraries and loose source checkouts use the Python reader.
             return None
 
     def _model_format_from_path(self, path: str) -> str:
@@ -588,22 +356,7 @@ class ModelManager:
         if str(path).lower().endswith(".model3.json"):
             return MODEL_FORMAT_MOC3
         metadata = self._native_metadata(path)
-        if metadata is not None:
-            return metadata["format"]
-        try:
-            data = self._read_model_json(path)
-        except (json.JSONDecodeError, OSError, ValueError, KeyError, RuntimeError, UnicodeDecodeError):
-            return MODEL_FORMAT_MOC
-        return self._model_format_from_data(data)
-
-    @staticmethod
-    def _model_format_from_data(data: dict) -> str:
-        if isinstance(data, dict) and (
-            isinstance(data.get("FileReferences"), dict)
-            or str(data.get("Version", "")).startswith("3")
-        ):
-            return MODEL_FORMAT_MOC3
-        return MODEL_FORMAT_MOC
+        return metadata["format"] if metadata else MODEL_FORMAT_MOC
 
     def get_costumes(self, character: str) -> list[dict]:
         return self._characters.get(character, {}).get("costumes", [])
@@ -629,9 +382,10 @@ class ModelManager:
         for root in model_lookup_dirs():
             if is_revue(character) != (root.name == REVUE_MODELS):
                 continue
-            path = self._find_valid_model_manifest(root / REVUE_PACKS.get(character, character) / costume)
+            directory = root / REVUE_PACKS.get(character, character) / costume
+            path = _asset_request("find_manifest", path=str(directory))
             if path:
-                return str(path.resolve())
+                return str(Path(path).resolve())
         return ""
 
     def get_model_format(self, character: str, costume: str) -> str:
@@ -643,69 +397,16 @@ class ModelManager:
             return ""
         return self._model_format_from_path(path)
 
-    def _read_model_json(self, path: str) -> dict:
-        if is_virtual_path(path):
-            revision = virtual_resource_revision(path)
-        else:
-            stat = Path(path).stat()
-            revision = (stat.st_size, stat.st_mtime_ns)
-            if str(path).lower().endswith(".vrm"):
-                sidecar = Path(path).with_suffix(".pet.json")
-                if sidecar.is_file():
-                    revision += (sidecar.stat().st_mtime_ns,)
-        cached = self._model_json_cache.get(path)
-        if cached is not None and cached[0] == revision:
-            self._model_json_cache.move_to_end(path)
-            return cached[1]
-        if is_virtual_path(path):
-            data = load_virtual_json(path)
-        elif str(path).lower().endswith(".vrm"):
-            from bandori_models.vrm_manifest import vrm_capabilities
-            data = vrm_capabilities(Path(path))
-        else:
-            data = json.loads(Path(path).read_text(encoding="utf-8"))
-        self._model_json_cache[path] = (revision, data)
-        while len(self._model_json_cache) > _MODEL_JSON_CACHE_LIMIT:
-            self._model_json_cache.popitem(last=False)
-        return data
-
     def get_motion_names(self, character: str, costume: str) -> list[str]:
         path = self.get_model_json_path(character, costume)
         if not path:
             return []
         metadata = self._native_metadata(path)
-        if metadata is not None:
-            return metadata["motions"]
-        try:
-            data = self._read_model_json(path)
-        except (json.JSONDecodeError, OSError, ValueError, KeyError, RuntimeError, UnicodeDecodeError):
-            return []
-        motions = data.get("motions", {})
-        if not motions and isinstance(data.get("FileReferences"), dict):
-            motions = data.get("FileReferences", {}).get("Motions", {})
-        if not isinstance(motions, dict):
-            return []
-        return sorted(str(name) for name in motions if name)
+        return metadata["motions"] if metadata else []
 
     def get_expression_names(self, character: str, costume: str) -> list[str]:
         path = self.get_model_json_path(character, costume)
         if not path:
             return []
         metadata = self._native_metadata(path)
-        if metadata is not None:
-            return metadata["expressions"]
-        try:
-            data = self._read_model_json(path)
-        except (json.JSONDecodeError, OSError, ValueError, KeyError, RuntimeError, UnicodeDecodeError):
-            return []
-        expressions = data.get("expressions", [])
-        if not expressions and isinstance(data.get("FileReferences"), dict):
-            expressions = data.get("FileReferences", {}).get("Expressions", [])
-        if not isinstance(expressions, list):
-            return []
-        names = [
-            str(item.get("name") or item.get("Name"))
-            for item in expressions
-            if isinstance(item, dict) and (item.get("name") or item.get("Name"))
-        ]
-        return sorted(names)
+        return metadata["expressions"] if metadata else []

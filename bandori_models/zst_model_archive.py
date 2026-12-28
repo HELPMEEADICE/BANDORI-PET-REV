@@ -1,6 +1,5 @@
 """Archive API for the UI; pet-assets owns validation, IO and caches."""
 
-import json
 from pathlib import Path
 
 from bandori_models.native_assets import request as _request
@@ -33,10 +32,6 @@ def load_archive_resources(archive_path: Path | str, members, cache: bool = True
 def prefetch_virtual_resources(paths):
     """Warm known UI resources, grouped by archive and read once per archive."""
     _request("prefetch_paths", paths=list(paths))
-
-
-def load_virtual_json(path: str) -> dict:
-    return json.loads(load_virtual_bytes(path).decode("utf-8"))
 
 
 def clear_virtual_byte_cache():

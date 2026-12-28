@@ -138,7 +138,7 @@ class ModelManagerMoc3Test(unittest.TestCase):
             _write_indexed_archive(archive, model_member)
 
             with (
-                patch.object(model_manager, "load_virtual_json", side_effect=AssertionError("archive model json was read")) as load_json,
+                patch.object(model_manager, "load_virtual_bytes", side_effect=AssertionError("archive model json was read")) as load_json,
             ):
                 result = ModelManager(scan_models=False)._read_model_archive(archive)
 

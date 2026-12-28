@@ -135,8 +135,8 @@ def test_portrait_loading_prefetches_default_manifest_through_rust(tmp_path):
 
     archive = tmp_path / "model.zst"
     write_archive(archive, {"character.png": b"avatar", "live_default/model.json": b'{"motions":{"idle":[]}}'})
-    manager = ModelManager(discover_models=False)
-    manager._apply_archive_scan_result(assets.scan_model_archive(archive))
+    with patch("bandori_models.model_manager.model_search_dirs", return_value=[tmp_path]):
+        manager = ModelManager()
     with patch("bandori_models.model_manager.prefetch_virtual_resources", wraps=assets.prefetch_virtual_resources) as prefetch:
         assert manager.get_character_image_data("model") == b"avatar"
     prefetch.assert_called_once_with([

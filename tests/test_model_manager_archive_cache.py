@@ -5,7 +5,8 @@ from unittest.mock import patch
 import pytest
 
 from bandori_models import model_manager
-from bandori_models.model_manager import ARCHIVE_SCAN_CACHE_NAME, ModelManager, VIRTUAL_SEP
+from bandori_models.model_manager import ARCHIVE_SCAN_CACHE_NAME, ModelManager
+from bandori_models.zst_model_archive import VIRTUAL_SEP
 from tests.test_native_assets import write_archive
 
 
@@ -42,9 +43,8 @@ def test_archive_scan_cache_is_reused_and_invalidated_by_file_changes(tmp_path):
         assert cached.get_model_json_path("kasumi", "new") == f"{key}::new/model.json"
         assert cached.get_model_json_path("kasumi", "live_default") == ""
 
-    # The previous Python reader can consume the replacement created by Rust.
-    persisted = ModelManager._cached_archive_scan_result(archive, ModelManager._load_archive_scan_cache(tmp_path))
-    assert persisted["model_paths"] == [("kasumi", "new", f"{key}::new/model.json")]
+    persisted = json.loads(index.read_text(encoding="utf-8"))["archives"][key]["result"]
+    assert persisted["model_paths"] == [["kasumi", "new", f"{key}::new/model.json"]]
 
 
 def test_lightweight_scan_uses_disk_index_and_leaves_it_untouched(tmp_path):
@@ -72,7 +72,7 @@ def test_lightweight_scan_uses_disk_index_and_leaves_it_untouched(tmp_path):
         assert not index.exists()
 
 
-def test_native_catalog_and_compatibility_scan_produce_the_same_models(tmp_path):
+def test_native_catalog_prefers_archive_and_requires_library(tmp_path):
     source = tmp_path / "models"
     loose = source / "custom" / "jacket"
     loose.mkdir(parents=True)
@@ -82,13 +82,13 @@ def test_native_catalog_and_compatibility_scan_produce_the_same_models(tmp_path)
     write_archive(source / "custom.zst", {"jacket/model.json": b"{}", "hat/model.json": b"{}"})
 
     with patch.object(model_manager, "model_search_dirs", return_value=[source]):
-        with patch.object(ModelManager, "_scan_compat", side_effect=AssertionError("unexpected Python fallback")):
-            native = ModelManager()
+        native = ModelManager()
+        assert {item["id"] for item in native.get_costumes("custom")} == {"hat", "jacket"}
+        for costume in ("hat", "jacket"):
+            assert native.get_model_json_path("custom", costume) == f"{(source / 'custom.zst').resolve()}::{costume}/model.json"
         with patch.object(model_manager, "_asset_request", side_effect=RuntimeError("native library missing")):
-            legacy = ModelManager()
-    assert legacy.get_costumes("custom") == native.get_costumes("custom")
-    assert legacy._model_paths == native._model_paths
-    assert legacy._character_images == native._character_images
+            with pytest.raises(RuntimeError, match="native library missing"):
+                ModelManager()
 
 
 @pytest.mark.parametrize("bad_json", [True, False])
@@ -104,25 +104,19 @@ def test_damaged_disk_index_is_rebuilt_from_actual_archive(tmp_path, bad_json):
         "version": 1, "archives": {key: {"size": stat.st_size, "mtime_ns": stat.st_mtime_ns, "result": corrupt}}
     }), encoding="utf-8")
 
-    with (
-        patch.object(model_manager, "model_search_dirs", return_value=[tmp_path]),
-        patch.object(ModelManager, "_scan_compat", side_effect=AssertionError("native scan required")),
-    ):
+    with patch.object(model_manager, "model_search_dirs", return_value=[tmp_path]):
         manager = ModelManager()
     assert manager.get_model_json_path("kasumi", "casual") == f"{key}::casual/model.json"
-    assert model_manager.ModelManager._load_archive_scan_cache(tmp_path)[key]["result"]["image_path"] == ""
+    assert json.loads(index.read_text(encoding="utf-8"))["archives"][key]["result"]["image_path"] == ""
 
 
-def test_loose_models_work_without_a_native_library(tmp_path):
+def test_native_catalog_handles_loose_models(tmp_path):
     loose = tmp_path / "角色" / "春"
     loose.mkdir(parents=True)
     (loose / "model.json").write_text('{"model":"model.moc","textures":["texture.png"]}', encoding="utf-8")
     (loose / "model.moc").touch()
     (loose / "texture.png").touch()
-    with (
-        patch.object(model_manager, "model_search_dirs", return_value=[tmp_path]),
-        patch("bandori_models.native_assets._load_library", side_effect=RuntimeError("library unavailable")),
-    ):
+    with patch.object(model_manager, "model_search_dirs", return_value=[tmp_path]):
         manager = ModelManager()
         assert manager.get_model_json_path("角色", "春") == str((loose / "model.json").resolve())
         assert ModelManager(scan_models=False).get_costumes("角色") == [{"id": "default", "path": ""}]

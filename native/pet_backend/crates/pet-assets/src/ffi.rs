@@ -30,6 +30,12 @@ enum Request {
         path: PathBuf,
         metadata: VrmMetadata,
     },
+    FindManifest {
+        path: PathBuf,
+    },
+    HasCostumes {
+        path: PathBuf,
+    },
     ModelMetadata {
         path: String,
     },
@@ -103,6 +109,17 @@ fn success(value: impl Serialize, body: Vec<u8>) -> Result<(Vec<u8>, Vec<u8>), C
 
 fn dispatch(request: Request) -> Result<(Vec<u8>, Vec<u8>), CacheError> {
     let request = match request {
+        Request::FindManifest { path } => {
+            let manifest = crate::manifest::find_manifest(&path)
+                .map(|(file, _)| crate::resources::public_path(&file));
+            return success(manifest, vec![]);
+        }
+        Request::HasCostumes { path } => {
+            let found = crate::catalog::sorted_children(&path)
+                .iter()
+                .any(|dir| dir.is_dir() && crate::manifest::find_manifest(dir).is_some());
+            return success(found, vec![]);
+        }
         Request::ImportModel(request) => return success(request.run(), vec![]),
         Request::Vrm { path, metadata } => {
             let value = match metadata {
@@ -198,6 +215,8 @@ fn dispatch(request: Request) -> Result<(Vec<u8>, Vec<u8>), CacheError> {
             return success((), vec![]);
         }
         Request::Revision { .. }
+        | Request::FindManifest { .. }
+        | Request::HasCostumes { .. }
         | Request::ImportModel(_)
         | Request::Vrm { .. }
         | Request::Presets
