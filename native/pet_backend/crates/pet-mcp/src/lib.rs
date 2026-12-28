@@ -6,6 +6,7 @@ pub mod sse;
 pub use error::{Error, Result};
 mod client;
 mod pool;
+pub mod runtime;
 pub use pool::Pool;
 pub mod http;
 mod stdio;

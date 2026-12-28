@@ -2369,6 +2369,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "pet-mcp-python"
+version = "0.1.0"
+dependencies = [
+ "pet-mcp",
+ "pet-python-json",
+ "pyo3",
+ "pyo3-build-config",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "pet-memory"
 version = "0.1.0"
 dependencies = [
