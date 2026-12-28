@@ -8,7 +8,7 @@ exclude = ["vendor/neocari"]
 # Keep the portrait loader and WASM worker beside the renderer.
 default-members = [".", "crates/pet-assets", "crates/bandori-wasm-worker"]
 members = [
-    "crates/pet-llm",
+    "crates/pet-llm", "crates/pet-llm-python", "crates/pet-python-json",
     "crates/pet-plugin-core", "crates/pet-plugin-rpc", "crates/pet-plugin-package", "crates/pet-plugin-python",
     "crates/pet-config", "crates/pet-config-python", "crates/pet-i18n", "crates/pet-live2d", "crates/pet-pixel", "crates/pet-render", "crates/pet-input", "crates/pet-behavior", "crates/pet-window", "crates/pet-util", "crates/pet-assets", "crates/pet-vrm", "crates/pet-ipc", "crates/pet-ipc-python", "crates/pet-memory", "crates/pet-db", "crates/pet-db-python", "crates/pet-audio", "crates/pet-audio-python",
     "crates/bandori-wasm-worker", "crates/pet-screen", "crates/pet-screen-python",
@@ -23,6 +23,7 @@ authors = ["BANDORI-PET contributors"]
 repository = "https://github.com/HELPMEEADICE/BANDORI-PET-REV"
 
 [workspace.dependencies]
+pet-python-json = { path = "crates/pet-python-json" }
 pet-llm = { path = "crates/pet-llm" }
 pet-plugin-core = { path = "crates/pet-plugin-core" }
 pet-plugin-rpc = { path = "crates/pet-plugin-rpc" }

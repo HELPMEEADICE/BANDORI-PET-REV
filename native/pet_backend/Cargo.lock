@@ -2325,6 +2325,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "pet-llm-python"
+version = "0.1.0"
+dependencies = [
+ "pet-llm",
+ "pet-python-json",
+ "pyo3",
+ "pyo3-build-config",
+ "serde_json",
+]
+
+[[package]]
 name = "pet-memory"
 version = "0.1.0"
 dependencies = [
@@ -2383,6 +2394,7 @@ dependencies = [
  "pet-plugin-core",
  "pet-plugin-package",
  "pet-plugin-rpc",
+ "pet-python-json",
  "pyo3",
  "pyo3-build-config",
  "serde",
@@ -2411,6 +2423,14 @@ dependencies = [
  "pet-process",
  "pyo3",
  "pyo3-build-config",
+]
+
+[[package]]
+name = "pet-python-json"
+version = "0.1.0"
+dependencies = [
+ "pyo3",
+ "serde_json",
 ]
 
 [[package]]

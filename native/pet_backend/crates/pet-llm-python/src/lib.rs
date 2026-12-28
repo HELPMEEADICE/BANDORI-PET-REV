@@ -1,0 +1,120 @@
+use pet_llm::{runtime, Cancel, Decoder, Delta, Event, Output, Request, Stream};
+use pet_python_json::{from_python, to_python};
+use pyo3::{
+    exceptions::{PyRuntimeError, PyValueError},
+    prelude::*,
+};
+use serde_json::{json, Value};
+use std::{collections::HashMap, sync::Mutex, time::Duration};
+
+#[pyclass(frozen)]
+struct Handle {
+    #[pyo3(get)]
+    id: u64,
+    cancel: Cancel,
+    stream: Mutex<Stream>,
+}
+
+fn metadata(out: &Output) -> Value {
+    json!({"calls":out.calls.values().map(|c|c.chat_json()).collect::<Vec<_>>(),
+        "usage":out.usage,"id":out.response_id,"finish_reason":out.finish_reason,"complete":out.complete})
+}
+type Batch = Vec<(String, String)>;
+fn pairs(d: Vec<Delta>) -> Batch {
+    d.into_iter().map(|d| (d.text, d.reasoning)).collect()
+}
+
+#[pymethods]
+impl Handle {
+    fn close(&self) {
+        self.cancel.cancel()
+    }
+    fn receive(&self, py: Python<'_>) -> PyResult<(&'static str, Py<PyAny>)> {
+        let event = py
+            .detach(|| {
+                let mut rx = self.stream.try_lock().map_err(|_| "Concurrent receive")?;
+                Ok::<_, String>(runtime()?.block_on(rx.recv()))
+            })
+            .map_err(PyRuntimeError::new_err)?;
+        if self.cancel.cancelled() && event.is_some() {
+            return Ok(("cancelled", py.None()));
+        }
+        Ok(match event {
+            Some(Event::Deltas(d)) => ("delta", pairs(d).into_pyobject(py)?.into_any().unbind()),
+            Some(Event::Finished(out)) => ("finished", to_python(py, metadata(&out))?),
+            Some(Event::Json(v)) => ("json", to_python(py, v)?),
+            Some(Event::Http(code, hint)) => {
+                ("http", (code, hint).into_pyobject(py)?.into_any().unbind())
+            }
+            Some(Event::Error(msg)) => return Err(PyRuntimeError::new_err(msg)),
+            Some(Event::Cancelled) => ("cancelled", py.None()),
+            None => ("end", py.None()),
+        })
+    }
+}
+
+#[pyfunction]
+fn start(
+    py: Python<'_>,
+    url: &str,
+    headers: HashMap<String, String>,
+    body: &Bound<'_, PyAny>,
+    timeout: f64,
+) -> PyResult<Handle> {
+    let body = if body.is_none() {
+        None
+    } else {
+        Some(from_python(body)?)
+    };
+    if !(0.001..=86400.).contains(&timeout) {
+        return Err(PyValueError::new_err("Invalid timeout"));
+    }
+    let stream = py
+        .detach(move || {
+            let mut req = Request::new(url, body)?;
+            req.headers = headers;
+            req.first = Duration::from_secs_f64(timeout);
+            req.idle = req.first;
+            if !req.stream {
+                req.total = req.first;
+            }
+            req.start()
+        })
+        .map_err(PyRuntimeError::new_err)?;
+    Ok(Handle {
+        id: stream.id,
+        cancel: stream.cancel.clone(),
+        stream: Mutex::new(stream),
+    })
+}
+
+/// Replay injected byte streams through the same protocol implementation.
+#[pyclass]
+#[derive(Default)]
+struct Replay(Decoder);
+#[pymethods]
+impl Replay {
+    #[new]
+    fn new() -> Self {
+        Self::default()
+    }
+    fn feed(&mut self, py: Python<'_>, data: &[u8], finish: bool) -> PyResult<(Batch, Py<PyAny>)> {
+        let batch = py
+            .detach(|| {
+                let mut d = self.0.feed(data)?;
+                if finish {
+                    d.extend(self.0.finish()?);
+                }
+                Ok::<_, String>(pairs(d))
+            })
+            .map_err(PyRuntimeError::new_err)?;
+        Ok((batch, to_python(py, metadata(&self.0.output))?))
+    }
+}
+#[pymodule]
+fn _pet_llm(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add("BACKEND", "rust-pet-llm")?;
+    m.add_function(wrap_pyfunction!(start, m)?)?;
+    m.add_class::<Handle>()?;
+    m.add_class::<Replay>()
+}

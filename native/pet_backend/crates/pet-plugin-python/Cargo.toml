@@ -12,6 +12,7 @@ test = false
 doctest = false
 
 [dependencies]
+pet-python-json.workspace = true
 pet-plugin-core.workspace = true
 pet-plugin-rpc.workspace = true
 pet-plugin-package.workspace = true

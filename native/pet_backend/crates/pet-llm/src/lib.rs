@@ -118,7 +118,10 @@ impl Decoder {
         if !self.output.complete {
             return Err("模型回复不完整 (missing completion marker or completion event)".into());
         }
-        if self.output.text.trim().is_empty() && self.output.calls.is_empty() {
+        if (self.output.tags || self.frames == 0)
+            && self.output.text.trim().is_empty()
+            && self.output.calls.is_empty()
+        {
             return Err("模型未返回可显示的内容".into());
         }
         self.output.terminal = true;
