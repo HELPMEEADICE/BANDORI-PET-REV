@@ -1,3 +1,4 @@
+use crate::install::{check_report, Prepared};
 use crate::{install_record, invalid, rollback, Result, Transaction};
 use pet_plugin_core::{can_enable, grant_subset, load_state, lock_state, save_state};
 use serde_json::{json, Value};
@@ -8,11 +9,12 @@ pub struct Store<'a> {
     pub packages: &'a Path,
 }
 
-fn persist(path: &Path, state: Value, mut tx: Transaction) -> Result<()> {
+fn persist(lock: std::fs::File, path: &Path, state: Value, mut tx: Transaction) -> Result<()> {
     if let Err(e) = save_state(path, state) {
         tx.abort()?;
         return Err(e.into());
     }
+    drop(lock);
     tx.commit();
     Ok(())
 }
@@ -42,8 +44,10 @@ impl Store<'_> {
                 .ok_or_else(|| invalid("Missing staging directory"))?,
         )
         .join("payload");
+        check_report(&preview)?;
+        let prepared = Prepared::new(staging, self.packages, &payload, seal)?;
         let target = self.packages.join(&id).join(&version);
-        let _lock = lock_state(self.state)?;
+        let lock = lock_state(self.state)?;
         let mut state = load_state(self.state)?;
         if trust
             && matches!(
@@ -69,13 +73,13 @@ impl Store<'_> {
             downgrade,
         )?;
         state["plugins"][&id] = item.clone();
-        let tx = Transaction::install(staging, self.packages, &payload, seal, &id, &version)?;
-        persist(self.state, state, tx)?;
+        let tx = prepared.publish(self.packages, &id, &version)?;
+        persist(lock, self.state, state, tx)?;
         Ok(item)
     }
 
     pub fn uninstall(&self, data: &Path, id: &str, delete_data: bool) -> Result<()> {
-        let _lock = lock_state(self.state)?;
+        let lock = lock_state(self.state)?;
         let mut state = load_state(self.state)?;
         if !state["plugins"]
             .as_object_mut()
@@ -85,7 +89,7 @@ impl Store<'_> {
             return Err(missing(id));
         }
         let tx = Transaction::uninstall(self.packages, data, id, delete_data)?;
-        persist(self.state, state, tx)
+        persist(lock, self.state, state, tx)
     }
 }
 

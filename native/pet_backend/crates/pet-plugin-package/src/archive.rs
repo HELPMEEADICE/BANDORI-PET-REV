@@ -142,7 +142,7 @@ pub fn verify_archive(data: &[u8], trusted: &[String]) -> Value {
     archive(data,None,trusted).unwrap_or_else(|err|json!({"status":"invalid","message":format!("Plugin signature verification failed: {err}")}))
 }
 
-fn copy_directory(source: &Path, payload: &Path) -> Result<()> {
+pub(crate) fn copy_directory(source: &Path, payload: &Path) -> Result<()> {
     if payload.starts_with(source.canonicalize()?) {
         return Err(invalid("Plugin directory contains the staging area"));
     }

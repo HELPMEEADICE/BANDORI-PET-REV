@@ -29,18 +29,21 @@ fn plugin_parent(root: &Path, id: &str) -> Result<PathBuf> {
 pub struct Transaction {
     moves: Vec<(PathBuf, PathBuf)>,
     trash: Vec<PathBuf>,
+    copy: Option<tempfile::TempDir>,
 }
 
-impl Transaction {
-    pub fn install(
-        staging: &Path,
-        packages: &Path,
-        payload: &Path,
-        expected_payload_sha256: &str,
-        id: &str,
-        version_text: &str,
-    ) -> Result<Self> {
+/// Private, verified directory on the package filesystem. No other installer
+/// can publish through the original preview name while state is being locked.
+pub(crate) struct Prepared {
+    guard: Transaction,
+    private: PathBuf,
+    copy: Option<tempfile::TempDir>,
+}
+
+impl Prepared {
+    pub fn new(staging: &Path, packages: &Path, payload: &Path, expected: &str) -> Result<Self> {
         real_directory(staging)?;
+        real_directory(packages)?;
         real_directory(payload)?;
         let src = payload.canonicalize()?;
         let root = staging.canonicalize()?;
@@ -48,6 +51,36 @@ impl Transaction {
         {
             return Err(invalid("Plugin staging directory is invalid"));
         }
+        let temporary = tempfile::Builder::new()
+            .prefix(".install-")
+            .tempdir_in(packages)?;
+        let private = temporary.path().join("verified");
+        let mut guard = Transaction::default();
+        let copy = match fs::rename(&src, &private) {
+            Ok(()) => {
+                guard.moves.push((src, private.clone()));
+                guard.trash.push(temporary.keep());
+                None
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
+                fs::create_dir(&private)?;
+                crate::archive::copy_directory(&src, &private.canonicalize()?)?;
+                Some(temporary)
+            }
+            Err(e) => return Err(e.into()),
+        };
+        if hashes(&private)?.1 != expected {
+            return Err(invalid("Plugin staging content changed after preview"));
+        }
+        Ok(Self {
+            guard,
+            private,
+            copy,
+        })
+    }
+
+    pub fn publish(mut self, packages: &Path, id: &str, version_text: &str) -> Result<Transaction> {
+        real_directory(&self.private)?;
         version(version_text)?;
         if safe_relative_name(version_text)? != version_text || version_text.contains('/') {
             return Err(invalid("Invalid version path"));
@@ -63,14 +96,28 @@ impl Transaction {
                 "Plugin version is already installed: {id} {version_text}"
             )));
         }
-        if hashes(&src)?.1 != expected_payload_sha256 {
-            return Err(invalid("Plugin staging content changed after preview"));
-        }
-        fs::rename(&src, &target)?;
-        Ok(Self {
-            moves: vec![(src, target)],
-            trash: Vec::new(),
-        })
+
+        fs::rename(&self.private, &target)?;
+        self.guard.moves.push((self.private, target));
+        self.guard.copy = self.copy;
+        Ok(self.guard)
+    }
+}
+
+impl Transaction {
+    pub fn install(
+        staging: &Path,
+        packages: &Path,
+        payload: &Path,
+        expected_payload_sha256: &str,
+        id: &str,
+        version_text: &str,
+    ) -> Result<Self> {
+        Prepared::new(staging, packages, payload, expected_payload_sha256)?.publish(
+            packages,
+            id,
+            version_text,
+        )
     }
 
     fn quarantine(&mut self, root: &Path, id: &str) -> Result<()> {
@@ -101,6 +148,7 @@ impl Transaction {
     /// State is durable. A locked file may remain quarantined and is never reactivated.
     pub fn commit(&mut self) {
         self.moves.clear();
+        self.copy.take();
         for path in self.trash.drain(..) {
             let _ = fs::remove_dir_all(path);
         }
@@ -149,15 +197,7 @@ fn preserve_grants(item: &mut Value) {
     }
 }
 
-/// Pure single-record mutation. The caller writes this and optional publisher
-/// trust in the same state transaction.
-pub fn install_record(
-    mut item: Value,
-    preview: &Value,
-    target: &Path,
-    enable: Option<bool>,
-    allow_downgrade: bool,
-) -> Result<Value> {
+pub(crate) fn check_report(preview: &Value) -> Result<()> {
     let report = &preview["report"];
     if report["blocked"] != false
         || matches!(
@@ -172,6 +212,20 @@ pub fn install_record(
             "Plugin cannot be installed because its security report is blocking",
         ));
     }
+    Ok(())
+}
+
+/// Pure single-record mutation. The caller writes this and optional publisher
+/// trust in the same state transaction.
+pub fn install_record(
+    mut item: Value,
+    preview: &Value,
+    target: &Path,
+    enable: Option<bool>,
+    allow_downgrade: bool,
+) -> Result<Value> {
+    check_report(preview)?;
+    let report = &preview["report"];
     let manifest = &preview["manifest"];
     let next = manifest["version"]
         .as_str()
@@ -187,6 +241,9 @@ pub fn install_record(
         item["versions"] = json!({});
     }
     preserve_grants(&mut item);
+    let target = target
+        .to_str()
+        .ok_or_else(|| invalid("Invalid package target encoding"))?;
     item["versions"][next] = json!({"path":target,"package_sha256":report["package_sha256"],
         "manifest":manifest,"scan":report,"source":preview["source"],"granted_permissions":manifest["permissions"]});
     if old != next {

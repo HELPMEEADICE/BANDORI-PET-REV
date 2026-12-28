@@ -259,3 +259,57 @@ fn batch_discovery_keeps_first_id_in_path_order() {
         }
     }
 }
+
+#[test]
+fn persistence_failure_restores_preview_and_leaves_active_version_untouched() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    let state = root.join("plugins.json");
+    let staging = root.join("staging");
+    let packages = root.join("packages");
+    let source = root.join("source");
+    let staged = staging.join("preview");
+    let payload = staged.join("payload");
+    let active = packages.join("demo.plugin/0.9");
+    fs::create_dir_all(&active).unwrap();
+    fs::create_dir_all(&staged).unwrap();
+    fs::write(active.join("main.py"), b"previous").unwrap();
+    let before = json!({"plugins":{"demo.plugin":{"active_version":"0.9","versions":{"0.9":{}}}}})
+        .to_string();
+    fs::write(&state, &before).unwrap();
+    write_plugin(&source, &fixture("python", "managed"));
+    let item = stage(&source, &payload, &[], "3.3", "windows", "x64").unwrap();
+    let store = Store {
+        state: &state,
+        packages: &packages,
+    };
+    let mut preview =
+        json!({"manifest":item["manifest"],"staging_path":staged,"report":{"blocked":true}});
+    let blocked = store
+        .install(&staging, preview.clone(), "invalid", None, false, false)
+        .unwrap_err();
+    assert!(blocked.to_string().contains("blocking"));
+    preview["report"]["blocked"] = json!(false);
+    // A record beyond the state's nesting budget fails at save, after directory publication.
+    let mut deep = Value::Null;
+    for _ in 0..128 {
+        deep = Value::Array(vec![deep]);
+    }
+    preview["report"]["detail"] = deep;
+    let err = store
+        .install(
+            &staging,
+            preview,
+            item["payload_sha256"].as_str().unwrap(),
+            None,
+            false,
+            false,
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("nesting limit"), "{err}");
+    assert_eq!(fs::read_to_string(&state).unwrap(), before);
+    assert_eq!(fs::read(active.join("main.py")).unwrap(), b"previous");
+    assert!(payload.join("main.py").is_file());
+    assert!(!packages.join("demo.plugin/1.0").exists());
+    assert_eq!(fs::read_dir(packages).unwrap().count(), 1);
+}

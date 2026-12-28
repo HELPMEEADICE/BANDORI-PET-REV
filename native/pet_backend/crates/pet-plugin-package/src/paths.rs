@@ -195,16 +195,14 @@ pub(crate) fn hashes(root: &Path) -> Result<(String, String)> {
                 .checked_sub(n as u64)
                 .ok_or_else(|| invalid("File grew during hashing"))?;
             hash.update(&buf[..n]);
-            seal.update(&buf[..n]);
         }
         if remaining != 0 {
             return Err(invalid("Plugin file size changed while hashing"));
         }
     }
-    Ok((
-        format!("{:x}", hash.finalize()),
-        format!("{:x}", seal.finalize()),
-    ))
+    let digest = hash.finalize();
+    seal.update(digest);
+    Ok((format!("{digest:x}"), format!("{:x}", seal.finalize())))
 }
 
 #[cfg(test)]
