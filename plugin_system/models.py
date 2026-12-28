@@ -1,14 +1,15 @@
 from __future__ import annotations
 
+import platform
 import re
 import sys
-import platform
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+from bandori_core._pet_plugin import PluginError as PluginError
 
+from bandori_core import _pet_plugin as native
 from bandori_core.app_info import APP_VERSION
-
 
 PLUGIN_SCHEMA_VERSION = 1
 PLUGIN_API_VERSION = "1.0"
@@ -22,10 +23,6 @@ PLATFORM_NAMES = {
     "darwin": "macos",
 }
 RISK_ORDER = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
-
-
-from bandori_core import _pet_plugin as native
-from bandori_core._pet_plugin import PluginError as PluginError
 
 
 def current_platform_name() -> str:

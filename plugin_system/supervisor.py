@@ -19,7 +19,7 @@ from bandori_core.process_utils import app_base_dir, ipc_server_name, process_pr
 from bandori_services.public_network import open_public_url
 
 from .installer import PluginInstaller
-from .models import PluginError, PluginManifest, ScanReport
+from .models import PluginError, PluginManifest
 from .paths import PluginPaths, PluginStateStore, plugin_paths
 from .protocol import RpcPeer, RpcRemoteError
 from .redaction import is_sensitive_key, redact_secrets
@@ -128,7 +128,7 @@ class PluginSupervisor(QObject):
         self._processes: dict[str, QProcess] = {}
         self._startup_timers: dict[str, QTimer] = {}
         self._lifecycle = native.Lifecycle()
-        self._temporary_files: dict[str, dict[str, tuple[Path, float]]] = {}
+        self._temporary_files = native.TemporaryFiles()
         self._auth = native.Sessions()
         self._app_started_payload: dict[str, Any] | None = None
         self._update_check_running = False
@@ -220,8 +220,7 @@ class PluginSupervisor(QObject):
             raise PluginError(f"Managed plugin is not installed: {plugin_id}")
         active_version = str(item.get("active_version", "") or "")
         active = item.get("versions", {}).get(active_version, {})
-        report = ScanReport.from_dict(active.get("scan", {}))
-        if report.blocked:
+        if not native.can_enable(item):
             raise PluginError("Plugin security report blocks execution")
         root = Path(active.get("path", "")).resolve()
         manifest = PluginManifest.from_dict(active.get("manifest", {}))
@@ -283,6 +282,7 @@ class PluginSupervisor(QObject):
         peer = self._plugin_peers.get(plugin_id)
         process = self._processes.get(plugin_id)
         self._lifecycle.stop(plugin_id)
+        self._plugin_tokens.pop(plugin_id, None)
         if peer is not None and peer.connected:
             if reason in {"update", "rollback", "reload"}:
                 # Grants have changed. Never give an outgoing worker the
@@ -632,55 +632,14 @@ class PluginSupervisor(QObject):
         raise RpcRemoteError("method_not_found", f"Unknown plugin event method: {method}")
 
     def _storage_path(self, plugin_id: str) -> Path:
-        path = (self.paths.data / plugin_id / "storage.json").resolve()
-        if not path.is_relative_to(self.paths.data.resolve()):
-            raise RpcRemoteError("invalid_path", "Plugin data path is invalid")
-        return path
+        return Path(_host(native.storage_path, self.paths.data, plugin_id))
 
     def _read_storage(self, plugin_id: str) -> dict[str, Any]:
-        path = self._storage_path(plugin_id)
-        try:
-            value = json.loads(path.read_text(encoding="utf-8-sig"))
-        except FileNotFoundError:
-            return {}
-        except (json.JSONDecodeError, UnicodeDecodeError):
-            raise RpcRemoteError("storage_corrupt", "Plugin storage is not a valid JSON object") from None
-        except OSError as exc:
-            raise RpcRemoteError(
-                "storage_read_error", "Plugin storage could not be read", {"errno": exc.errno}
-            ) from None
-        if not isinstance(value, dict):
-            raise RpcRemoteError("storage_corrupt", "Plugin storage is not a valid JSON object")
-        return value
-
-    def _write_storage(self, plugin_id: str, value: dict[str, Any]) -> None:
-        payload = json.dumps(value, ensure_ascii=False, indent=2).encode("utf-8")
-        if len(payload) > MAX_STORAGE_BYTES:
-            raise RpcRemoteError("storage_limit", "Plugin storage exceeds 1 MiB")
-        path = self._storage_path(plugin_id)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_suffix(f".json.{secrets.token_hex(4)}.tmp")
-        try:
-            temporary.write_bytes(payload)
-            os.replace(temporary, path)
-        finally:
-            temporary.unlink(missing_ok=True)
+        return _host(native.read_storage, self.paths.data, plugin_id)
 
     def _storage_call(self, plugin_id: str, method: str, data: dict[str, Any]) -> Any:
-        key = str(data.get("key", "") or "")
-        if method != "storage.keys" and (not key or len(key) > 128):
-            raise RpcRemoteError("invalid_params", "Storage key must be 1-128 characters")
-        storage = self._read_storage(plugin_id)
-        if method == "storage.get":
-            return storage.get(key)
-        if method == "storage.keys":
-            return sorted(storage)
-        if method == "storage.set":
-            storage[key] = data.get("value")
-        elif method == "storage.delete":
-            storage.pop(key, None)
-        self._write_storage(plugin_id, storage)
-        return {"ok": True}
+        return _host(native.storage_call, self.paths.data, plugin_id, method,
+                     str(data.get("key", "") or ""), data.get("value"))
 
     def _network_request(self, plugin_id: str, data: dict[str, Any]) -> dict[str, Any]:
         url = str(data.get("url", "") or "")
@@ -745,63 +704,28 @@ class PluginSupervisor(QObject):
             result["body_base64"] = base64.b64encode(payload).decode("ascii")
         else:
             reference = secrets.token_urlsafe(24)
-            directory = self.paths.data / plugin_id / "temp"
-            directory.mkdir(parents=True, exist_ok=True)
-            path = directory / f"{reference}.bin"
-            path.write_bytes(payload)
-            self._temporary_files.setdefault(plugin_id, {})[reference] = (path, time.time())
+            _host(self._temporary_files.store, self.paths.data, plugin_id, reference, bytes(payload))
             result["body_ref"] = {"reference": reference, "size": len(payload)}
         return result
 
     def _temporary_call(self, plugin_id: str, method: str, data: dict[str, Any]) -> Any:
         reference = str(data.get("reference", "") or "")
-        registered = self._temporary_files.get(plugin_id, {}).get(reference)
-        if registered is None:
-            raise RpcRemoteError("not_found", "Temporary file reference is unknown or expired")
-        path, created = registered
-        if time.time() - created > 10 * 60 or not path.is_file():
-            self._temporary_files.get(plugin_id, {}).pop(reference, None)
-            path.unlink(missing_ok=True)
-            raise RpcRemoteError("not_found", "Temporary file reference is unknown or expired")
         if method == "temporary.release":
-            self._temporary_files.get(plugin_id, {}).pop(reference, None)
-            path.unlink(missing_ok=True)
+            _host(self._temporary_files.release, plugin_id, reference)
             return {"ok": True}
         offset = max(0, int(data.get("offset", 0) or 0))
-        size = max(1, min(512 * 1024, int(data.get("size", 512 * 1024) or 512 * 1024)))
-        with path.open("rb") as stream:
-            stream.seek(offset)
-            chunk = stream.read(size)
+        size = max(1, int(data.get("size", 512 * 1024) or 512 * 1024))
+        chunk, eof = _host(self._temporary_files.read, plugin_id, reference, offset, size)
         return {
             "body_base64": base64.b64encode(chunk).decode("ascii"),
             "offset": offset,
             "next_offset": offset + len(chunk),
-            "eof": offset + len(chunk) >= path.stat().st_size,
+            "eof": eof,
         }
 
-    def _filesystem_roots(self, plugin_id: str, mode: str) -> list[Path]:
-        roots = [(self.paths.data / plugin_id).resolve()]
-        filesystem = self._plugin_permissions(plugin_id).get("filesystem", {})
-        if not isinstance(filesystem, dict):
-            return roots
-        values = filesystem.get(mode, [])
-        if not isinstance(values, list):
-            return roots
-        for value in values:
-            text = str(value or "").replace("$PLUGIN_DATA", str(roots[0]))
-            try:
-                roots.append(Path(text).expanduser().resolve())
-            except OSError:
-                continue
-        return roots
-
     def _resolve_filesystem_path(self, plugin_id: str, value: str, mode: str) -> Path:
-        data_root = (self.paths.data / plugin_id).resolve()
-        raw = Path(str(value or ".")).expanduser()
-        path = (data_root / raw).resolve() if not raw.is_absolute() else raw.resolve()
-        if not any(path.is_relative_to(root) for root in self._filesystem_roots(plugin_id, mode)):
-            raise RpcRemoteError("permission_denied", f"Path is outside approved {mode} roots")
-        return path
+        return Path(_host(native.resolve_path, self.paths.data, plugin_id,
+                          self._plugin_permissions(plugin_id), mode, Path(value or ".").expanduser()))
 
     def _filesystem_call(self, plugin_id: str, method: str, data: dict[str, Any]) -> Any:
         mode = "write" if method == "filesystem.write_text" else "read"
@@ -928,7 +852,7 @@ class PluginSupervisor(QObject):
         data = _require_dict(params)
         plugin_id = str(data.get("plugin_id", "") or "")
         item = self.state.plugin(plugin_id)
-        if not item.get("enabled") or item.get("execution") != "native":
+        if not native.native_enabled(item):
             raise RpcRemoteError("unauthorized", "Native plugin is not enabled")
         return self.handle_plugin_call(
             plugin_id,
@@ -942,7 +866,7 @@ class PluginSupervisor(QObject):
         data = _require_dict(params)
         plugin_id = str(data.get("plugin_id", "") or "")
         item = self.state.plugin(plugin_id)
-        if not item.get("enabled") or item.get("execution") != "native":
+        if not native.native_enabled(item):
             raise RpcRemoteError("unauthorized", "Native plugin is not enabled")
         self.handle_plugin_event(plugin_id, str(data.get("method", "")), data.get("params"))
 
@@ -1130,8 +1054,7 @@ class PluginSupervisor(QObject):
         self.contributions.remove_plugin(plugin_id)
         self._plugin_tokens.pop(plugin_id, None)
         self._native_transports.pop(plugin_id, None)
-        for path, _created in self._temporary_files.pop(plugin_id, {}).values():
-            path.unlink(missing_ok=True)
+        self._temporary_files.remove_plugin(plugin_id)
         self._contributions_updated()
 
     def _peer_disconnected(self, peer: RpcPeer) -> None:

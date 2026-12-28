@@ -1,7 +1,7 @@
 use super::*;
 use pet_plugin_core as core;
 
-fn error(e: core::CoreError) -> PyErr {
+pub(super) fn error(e: core::CoreError) -> PyErr {
     HostError::new_err((e.code, e.message, e.errno))
 }
 

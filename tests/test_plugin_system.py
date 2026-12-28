@@ -155,7 +155,8 @@ class PluginSystemTest(unittest.TestCase):
                 for failure in (PermissionError(13, "denied"), OSError(5, "I/O failure")):
                     for method in ("get", "set", "delete", "keys"):
                         with self.subTest(failure=failure, method=method):
-                            with patch.object(Path, "read_text", side_effect=failure):
+                            with patch.object(native, "storage_call", side_effect=native.HostError(
+                                "storage_read_error", "Plugin storage could not be read", failure.errno)):
                                 with self.assertRaises(RpcRemoteError) as caught:
                                     supervisor._storage_call("com.example.test", "storage." + method,
                                                              {"key": "key", "value": 1})
@@ -184,8 +185,10 @@ class PluginSystemTest(unittest.TestCase):
                                              {"key": "key", "value": "x" * MAX_STORAGE_BYTES})
                 self.assertEqual("storage_limit", caught.exception.code)
                 self.assertEqual(original, path.read_bytes())
-                for target in ("pathlib.Path.write_bytes", "plugin_system.supervisor.os.replace"):
-                    with self.subTest(target=target), patch(target, side_effect=OSError("write failed")):
+                for target in ("write", "replace"):
+                    with self.subTest(target=target), patch.object(
+                        native, "storage_call", side_effect=native.HostError("storage_write_error", target, 5)
+                    ):
                         with self.assertRaises(OSError):
                             supervisor._storage_call("com.example.test", "storage.set",
                                                      {"key": "key", "value": "new"})
@@ -247,7 +250,8 @@ class PluginSystemTest(unittest.TestCase):
                     for operation in operations:
                         with self.subTest(code=code, operation=operation):
                             failure = PermissionError(13, "denied")
-                            read_failure = (patch.object(Path, "read_text", side_effect=failure)
+                            read_failure = (patch.object(native, "storage_call", side_effect=native.HostError(
+                                "storage_read_error", "Plugin storage could not be read", failure.errno))
                                             if code == "storage_read_error" else nullcontext())
                             with read_failure:
                                 with self.assertRaises(RpcRemoteError) as caught:
@@ -905,7 +909,7 @@ return p
             _cancel_startup_timer=lambda _plugin_id: None,
             _plugin_peers={"com.example.test": peer},
             _processes={},
-            _lifecycle=native.Lifecycle(),
+            _lifecycle=native.Lifecycle(), _plugin_tokens={},
             _cleanup_plugin=lambda _plugin_id: None,
         )
 
@@ -942,7 +946,7 @@ return p
                     _cancel_startup_timer=lambda _plugin_id: None,
                     _plugin_peers={},
                     _processes={"com.example.test": process},
-                    _lifecycle=native.Lifecycle(),
+                    _lifecycle=native.Lifecycle(), _plugin_tokens={},
                     _cleanup_plugin=lambda _plugin_id: cleanup_states.append(process.reaped),
                 )
 

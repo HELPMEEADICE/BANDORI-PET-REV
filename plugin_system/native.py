@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from bandori_core import _pet_plugin as backend
 from .models import PluginManifest
 from .paths import PluginPaths, PluginStateStore, plugin_paths
 from .sdk import PluginContext
@@ -136,7 +137,7 @@ class NativePluginLoader:
             return []
         candidates: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
         for plugin_id, item in state.get("plugins", {}).items():
-            if not isinstance(item, dict) or not item.get("enabled") or item.get("execution") != "native":
+            if not backend.native_enabled(item) or not backend.can_enable(item):
                 continue
             active = item.get("versions", {}).get(item.get("active_version", ""), {})
             manifest_raw = active.get("manifest", {}) if isinstance(active, dict) else {}
@@ -144,7 +145,7 @@ class NativePluginLoader:
                 manifest = PluginManifest.from_dict(manifest_raw)
             except Exception:
                 continue
-            if self.component not in manifest.entrypoints:
+            if manifest.id != plugin_id or manifest.execution != "native" or self.component not in manifest.entrypoints:
                 continue
             candidates.append((plugin_id, active, manifest_raw))
         candidates.sort(key=lambda item: item[0])
