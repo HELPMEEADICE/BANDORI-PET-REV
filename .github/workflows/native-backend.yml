@@ -151,10 +151,15 @@ jobs:
           rustup toolchain install stable --profile minimal
           rustup default stable
           python -m pip install pytest
-      - name: Build and test the native database binding
+      - name: Build database and relationship import dependencies
         run: |
           python tools/build_db.py --debug
-          python -m pytest tests/test_rust_database.py -q
+          # Relationship imports validate numbers through data_package and config_manager.
+          python tools/build_config.py --debug
+          python tools/build_update.py --debug
+          python tools/build_scheduler.py --debug
+      - name: Test the native database binding
+        run: python -m pytest tests/test_rust_database.py -q
   native:
     strategy:
       fail-fast: false
