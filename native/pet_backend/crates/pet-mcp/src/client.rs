@@ -17,6 +17,10 @@ use tokio::sync::{OnceCell, Semaphore};
 #[serde(default)]
 pub struct Config {
     pub label: String,
+    pub transport: String,
+    pub url: String,
+    pub headers: BTreeMap<String, String>,
+    pub authorization: String,
     pub command: String,
     pub args: Vec<String>,
     pub cwd: String,
@@ -31,10 +35,23 @@ impl Config {
     }
 }
 
+enum Transport {
+    Stdio(Pipe),
+    Http(crate::http::Http),
+}
+impl Transport {
+    fn alive(&self) -> bool {
+        match self {
+            Self::Stdio(p) => p.alive(),
+            Self::Http(_) => true,
+        }
+    }
+}
+
 pub struct Client {
     config: Config,
     seq: AtomicI64,
-    transport: OnceCell<Pipe>,
+    transport: OnceCell<Transport>,
     closed: CancellationToken,
     slots: Semaphore,
     admission: Semaphore,
@@ -42,7 +59,10 @@ pub struct Client {
 
 impl Client {
     pub fn new(config: Config) -> Self {
-        let concurrency = config.max_concurrency.unwrap_or(1).clamp(1, 128);
+        let concurrency = config
+            .max_concurrency
+            .unwrap_or(if config.transport == "http" { 16 } else { 1 })
+            .clamp(1, 128);
         Self {
             config,
             seq: AtomicI64::new(1),
@@ -54,31 +74,46 @@ impl Client {
     }
 
     pub fn alive(&self) -> bool {
-        !self.closed.is_cancelled() && self.transport.get().is_none_or(Pipe::alive)
+        !self.closed.is_cancelled() && self.transport.get().is_none_or(Transport::alive)
     }
 
-    fn id(&self) -> Id {
+    pub(crate) fn id(&self) -> Id {
         Id::Number(self.seq.fetch_add(1, Ordering::Relaxed))
     }
 
     pub async fn close(&self) {
         self.closed.cancel();
-        if let Some(pipe) = self.transport.get() {
+        if let Some(Transport::Stdio(pipe)) = self.transport.get() {
             pipe.close().await;
         }
     }
 
-    async fn send(&self, pipe: &Pipe, method: &str, params: Value) -> Result<Value> {
-        let id = self.id();
-        pipe.send(Some(id.clone()), protocol::request(id, method, params))
-            .await
+    async fn send(&self, pipe: &Transport, method: &str, params: Value) -> Result<Value> {
+        match pipe {
+            Transport::Stdio(p) => {
+                let id = self.id();
+                p.send(Some(id.clone()), protocol::request(id, method, params))
+                    .await
+            }
+            Transport::Http(h) => h.send(self, method, params).await,
+        }
     }
 
-    async fn connect(&self) -> Result<Pipe> {
+    async fn connect(&self) -> Result<Transport> {
+        if self.config.transport == "http" {
+            return Ok(Transport::Http(crate::http::Http::new(&self.config)?));
+        }
+        if !matches!(self.config.transport.as_str(), "" | "stdio") {
+            return Err(Error::Protocol("Invalid MCP transport"));
+        }
         let pipe = Pipe::open(&self.config)?;
         let handshake = async {
-            let init = self
-                .send(&pipe, "initialize", protocol::initialize("BandoriPet"))
+            let id = self.id();
+            let init = pipe
+                .send(
+                    Some(id.clone()),
+                    protocol::request(id, "initialize", protocol::initialize("BandoriPet")),
+                )
                 .await?;
             negotiate(&init)?;
             // Keep Chat's existing sequence (initialize=1, initialized consumes 2).
@@ -95,7 +130,7 @@ impl Client {
             pipe.close().await;
             return Err(e);
         }
-        Ok(pipe)
+        Ok(Transport::Stdio(pipe))
     }
 
     /// The deadline includes admission, handshake and all pages. Dropping this
@@ -116,6 +151,7 @@ impl Client {
                 let _active = self.slots.acquire().await.map_err(|_| Error::Closed)?;
                 let pipe = self.transport.get_or_try_init(|| self.connect()).await?;
                 if method == "initialize" {
+                    if let Transport::Http(h) = pipe { h.session(self).await?; }
                     return Ok(Value::Null);
                 }
                 if method == "tools/list" {
@@ -126,7 +162,7 @@ impl Client {
         }
     }
 
-    async fn list(&self, pipe: &Pipe, mut params: Value) -> Result<Value> {
+    async fn list(&self, pipe: &Transport, mut params: Value) -> Result<Value> {
         let mut tools = Vec::new();
         let mut budget = crate::codec::MAX_MESSAGE;
         for _ in 0..128 {
@@ -163,7 +199,7 @@ impl Client {
     }
 }
 
-fn negotiate(init: &Value) -> Result<()> {
+pub(crate) fn negotiate(init: &Value) -> Result<()> {
     if !init.is_object() || init.get("capabilities").is_some_and(|v| !v.is_object()) {
         return Err(Error::Protocol("Invalid MCP initialization"));
     }

@@ -16,4 +16,8 @@ pub enum Error {
     Spawn(std::io::ErrorKind),
     #[error("Too many pending MCP requests")]
     Busy,
+    #[error("MCP HTTP status {0}")]
+    Http(u16),
+    #[error("MCP network request failed")]
+    Network,
 }

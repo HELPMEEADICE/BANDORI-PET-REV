@@ -13,6 +13,7 @@ bytes = "1"
 memchr = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "process"] }
 tokio-util = { version = "0.7", features = ["rt"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "rustls-tls-native-roots", "system-proxy", "json"] }
 
 [dev-dependencies]
 tempfile.workspace = true

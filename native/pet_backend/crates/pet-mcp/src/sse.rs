@@ -12,7 +12,7 @@ pub struct Decoder {
     scan: usize,
     after_cr: bool,
     started: bool,
-    data: Vec<u8>,
+    data: Option<BytesMut>,
 }
 
 impl Decoder {
@@ -20,36 +20,38 @@ impl Decoder {
         append(&mut self.buf, bytes)
     }
 
-    fn event(&mut self) -> Result<Value> {
-        // Drop the final newline appended by the data field algorithm.
-        self.data.pop();
-        let message = parse_json(&self.data);
-        self.data.clear();
-        message
-    }
-
-    fn line(&mut self, mut bytes: &[u8]) -> Result<Option<Value>> {
+    fn line(&mut self, mut bytes: BytesMut) -> Result<Option<Value>> {
         if !self.started {
             self.started = true;
-            bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+            if bytes.starts_with(b"\xef\xbb\xbf") {
+                bytes.advance(3);
+            }
         }
-        if bytes.is_empty() && !self.data.is_empty() {
+        if bytes.is_empty() {
             // Complete malformed events and historical [DONE] markers
             // are skippable. Do not lose the next event in this read.
-            return Ok(self.event().ok());
+            return Ok(self.data.take().and_then(|data| parse_json(&data).ok()));
         }
-        let value = if let Some(raw) = bytes.strip_prefix(b"data:") {
-            raw.strip_prefix(b" ").unwrap_or(raw)
-        } else if bytes == b"data" {
-            &[]
+        if bytes.starts_with(b"data:") {
+            bytes.advance(5);
+            if bytes.starts_with(b" ") {
+                bytes.advance(1);
+            }
+        } else if &bytes[..] == b"data" {
+            bytes.clear();
         } else {
             return Ok(None); // comment heartbeat, event, id, retry or extension
-        };
-        if self.data.len() + value.len() > MAX_MESSAGE {
+        }
+        if self.data.as_ref().map_or(0, |data| data.len() + 1) + bytes.len() > MAX_MESSAGE {
             return Err(Error::Protocol("MCP SSE event too large"));
         }
-        self.data.extend_from_slice(value);
-        self.data.push(b'\n');
+        if let Some(data) = &mut self.data {
+            data.extend_from_slice(b"\n");
+            data.extend_from_slice(&bytes);
+        } else {
+            // Single-line events retain the input slice until the blank line.
+            self.data = Some(bytes);
+        }
         Ok(None)
     }
 
@@ -69,8 +71,9 @@ impl Decoder {
             };
             self.after_cr = self.buf[end] == b'\r';
             self.scan = 0;
-            let line = self.buf.split_to(end + 1);
-            if let Some(message) = self.line(&line[..end])? {
+            let mut line = self.buf.split_to(end + 1);
+            line.truncate(end);
+            if let Some(message) = self.line(line)? {
                 return Ok(Some(message));
             }
         }
@@ -86,14 +89,11 @@ impl Decoder {
         if !self.buf.is_empty() {
             let line = self.buf.split();
             self.scan = 0;
-            if let Some(message) = self.line(&line)? {
+            if let Some(message) = self.line(line)? {
                 return Ok(Some(message));
             }
         }
-        if self.data.is_empty() {
-            return Ok(None);
-        }
-        self.event().map(Some)
+        self.data.take().map(|data| parse_json(&data)).transpose()
     }
 }
 
@@ -142,6 +142,18 @@ mod tests {
                 assert_eq!(decoder.finish().unwrap(), None);
             }
         }
+    }
+
+    #[test]
+    fn event_budget_spans_all_data_fields() {
+        let mut decoder = Decoder::default();
+        let line = format!("data:{}\n", "x".repeat(32767));
+        for _ in 0..MAX_MESSAGE / 32768 {
+            decoder.feed(line.as_bytes()).unwrap();
+            assert_eq!(decoder.next_message().unwrap(), None);
+        }
+        decoder.feed(b"data:x\n").unwrap();
+        assert!(decoder.next_message().is_err());
     }
 
     #[test]
