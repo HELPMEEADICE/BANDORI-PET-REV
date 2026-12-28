@@ -143,3 +143,11 @@ fn nested_pending_response_ownership() {
     assert_eq!(calls.disconnect(), ["left"]);
     assert!(matches!(calls.begin("other", 1), Err(Error::Disconnected)));
 }
+
+#[test]
+fn preserve_python_double_precision() {
+    let msg = event_message("float", json!([0.9452706955539223, 1e-300, 1e300]));
+    let mut decoder = FrameDecoder::default();
+    let decoded = decoder.feed(&encode_message(&msg).unwrap()).unwrap();
+    assert_eq!(decoded, [msg]);
+}
