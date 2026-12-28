@@ -120,6 +120,43 @@ async fn cancellation_timeout_late_response_and_process_failure() {
 }
 
 #[tokio::test]
+async fn simultaneous_completion_timeout_and_cancellation_are_single_shot() {
+    let c = Client::new(Config {
+        timeout_seconds: Some(1),
+        ..config()
+    });
+    let never = CancellationToken::new();
+    c.request("initialize", json!({}), &never).await.unwrap();
+    let check = || c.request("tools/call", json!({"name":"check"}), &never);
+    for name in ["hang", "check"] {
+        let cancel = CancellationToken::new();
+        let mut pending = Box::pin(c.request("tools/call", json!({"name":name}), &cancel));
+        // Queue this call without yielding to the writer, then leave its
+        // caller parked. The subsequent check is a barrier on the same pipe.
+        tokio::select! {
+            biased;
+            result = &mut pending => panic!("unexpected synchronous reply {result:?}"),
+            _ = std::future::ready(()) => {}
+        }
+        let expected = if name == "hang" {
+            json!([])
+        } else {
+            json!([3])
+        };
+        assert_eq!(check().await.unwrap(), expected);
+        if name == "hang" {
+            sleep(Duration::from_millis(1050)).await;
+        }
+        // The timeout or the reply is now ready too. The explicit cancel
+        // wins the wait, but only the still outstanding ID gets a notice.
+        cancel.cancel();
+        assert!(matches!(pending.await, Err(Error::Cancelled)));
+        assert_eq!(check().await.unwrap(), json!([3]));
+    }
+    c.close().await;
+}
+
+#[tokio::test]
 async fn initialization_failure_and_missing_executable() {
     for missing in [false, true] {
         let mut cfg = config();
