@@ -1,5 +1,6 @@
 """Exercise the production native boundary. All tool subprocesses use temporary roots."""
 from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import shutil
@@ -73,6 +74,53 @@ def test_native_extension_loaded_and_no_python_reader(server):
         assert isinstance(client._handle, _pet_mcp.Handle)
         assert client.list_tools()[0]["name"] == "echo"
         assert not [t for t in threading.enumerate() if t not in before and t.name.startswith("MCP:")]
+
+
+def test_configured_authentication_and_header_changes_isolate_sessions():
+    from bandori_core.config_manager import ConfigManager
+
+    records = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            method = request["method"]
+            identity = self.headers["Authorization"], self.headers["X-Profile"]
+            records.append((method, identity, self.headers.get("Mcp-Session-Id")))
+            self.send_response(200 if "id" in request else 202)
+            if method == "initialize":
+                self.send_header("Mcp-Session-Id", f"session-{len(records)}")
+            self.end_headers()
+            if "id" in request:
+                result = {"protocolVersion": "2025-06-18"} if method == "initialize" else {"tools": []}
+                self.wfile.write(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}).encode())
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as http:
+        thread = threading.Thread(target=http.serve_forever, args=(0.01,))
+        thread.start()
+        try:
+            manager = ConfigManager.__new__(ConfigManager)
+            for token, profile in [("a", "p"), ("a", "q"), ("b", "q"), ("a", "p")]:
+                manager._data = {"llm_mcp_servers": [dict(
+                    transport="http", label="test", url=f"http://127.0.0.1:{http.server_port}",
+                    authorization=token, headers={"X-Profile": profile}, max_concurrency=3,
+                )]}
+                manager._normalize_mcp_servers()
+                cfg = manager._data["llm_mcp_servers"][0]
+                assert cfg["max_concurrency"] == 3
+                assert bridge._list_http_tools(cfg) == []
+            assert [r[1:] for r in records if r[0] == "tools/list"] == [
+                (("Bearer a", "p"), "session-1"), (("Bearer a", "q"), "session-4"),
+                (("Bearer b", "q"), "session-7"), (("Bearer a", "p"), "session-1"),
+            ]
+            assert all(sid is None for method, _, sid in records if method == "initialize")
+        finally:
+            bridge.close_mcp_clients()
+            http.shutdown()
+            thread.join()
 
 
 @pytest.mark.parametrize("level", [1, 5, 20, 50, 100])
