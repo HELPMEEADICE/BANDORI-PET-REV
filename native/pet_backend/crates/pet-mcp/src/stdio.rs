@@ -18,7 +18,23 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-type Pending = Arc<Mutex<HashMap<Id, oneshot::Sender<Result<Value>>>>>;
+struct Entry {
+    reply: oneshot::Sender<Result<Value>>,
+    // Committed to a write. The writer will finish the full line or retire the pipe.
+    issued: bool,
+}
+
+type Pending = Arc<Mutex<HashMap<Id, Entry>>>;
+
+fn begin_write(pending: &Pending, request: &Option<Id>) -> bool {
+    let Some(id) = request else { return true };
+    let mut entries = pending.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(entry) = entries.get_mut(id) else {
+        return false;
+    };
+    entry.issued = true;
+    true
+}
 
 struct Write {
     body: Vec<u8>,
@@ -55,7 +71,7 @@ impl Drop for Registration<'_> {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&self.id);
-        if removed.is_some() && self.notify && self.pipe.alive() {
+        if removed.is_some_and(|e| e.issued) && self.notify && self.pipe.alive() {
             let cancel = protocol::cancelled(
                 self.id.clone(),
                 "User requested cancellation or request timeout",
@@ -123,8 +139,8 @@ impl Pipe {
             stop.cancel();
             let outstanding =
                 std::mem::take(&mut *pending.lock().unwrap_or_else(|e| e.into_inner()));
-            for (_, reply) in outstanding {
-                let _ = reply.send(Err(cause.clone()));
+            for (_, entry) in outstanding {
+                let _ = entry.reply.send(Err(cause.clone()));
             }
             let _ = child.start_kill();
             let _ = timeout(Duration::from_secs(2), child.wait()).await;
@@ -164,7 +180,13 @@ impl Pipe {
             if !self.alive() {
                 return Err(Error::Closed);
             }
-            map.insert(id.clone(), tx);
+            map.insert(
+                id.clone(),
+                Entry {
+                    reply: tx,
+                    issued: false,
+                },
+            );
         }
         let mut guard = Registration {
             pipe: self,
@@ -187,24 +209,13 @@ async fn write(
     while let Some(frame) = rx.recv().await {
         let mut bytes = frame.body;
 
-        if let Some(id) = frame.request {
-            if !pending
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .contains_key(&id)
-            {
-                continue;
-            }
+        if !begin_write(pending, &frame.request) {
+            continue;
         }
         // Batch only lines already queued. No batching delay on interactive calls.
         while bytes.len() < 32 * 1024 {
             let Ok(next) = rx.try_recv() else { break };
-            if next.request.as_ref().is_none_or(|id| {
-                pending
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .contains_key(id)
-            }) {
+            if begin_write(pending, &next.request) {
                 bytes.extend_from_slice(&next.body);
             }
         }
@@ -264,12 +275,17 @@ fn dispatch(frames: &mut Decoder, pending: &Pending, buf: &[u8]) -> Result<()> {
         frames.next_message()?
     } {
         if let Some(id) = protocol::response_id(&message) {
-            let tx = pending
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&id);
-            if let Some(tx) = tx {
-                let _ = tx.send(protocol::result(message));
+            let reply = {
+                let mut entries = pending.lock().unwrap_or_else(|e| e.into_inner());
+                match entries.entry(id) {
+                    std::collections::hash_map::Entry::Occupied(e) if e.get().issued => {
+                        Some(e.remove())
+                    }
+                    _ => None,
+                }
+            };
+            if let Some(entry) = reply {
+                let _ = entry.reply.send(protocol::result(message));
             }
         }
     }
@@ -277,4 +293,38 @@ fn dispatch(frames: &mut Decoder, pending: &Pending, buf: &[u8]) -> Result<()> {
         return Err(Error::Protocol("MCP server stdout is closed"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn cancellation_before_write_does_not_issue_a_notice_or_accept_a_guessed_id() {
+        let (tx, mut rx) = mpsc::channel(2);
+        let pipe = Pipe {
+            tx,
+            pending: Pending::default(),
+            stop: CancellationToken::new(),
+            done: CancellationToken::new(),
+            budget: Arc::new(Semaphore::new(2048)),
+        };
+        let mut call = Box::pin(pipe.send(Some(Id::Number(3)), json!({"method":"tools/call"})));
+        tokio::select! {
+            biased;
+            _ = &mut call => panic!("completed without a write"),
+            _ = rx.recv() => {}
+        }
+        dispatch(
+            &mut Decoder::default(),
+            &pipe.pending,
+            b"{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{}}\n",
+        )
+        .unwrap();
+        assert_eq!(pipe.pending.lock().unwrap().len(), 1);
+        drop(call);
+        assert!(pipe.pending.lock().unwrap().is_empty());
+        assert!(rx.try_recv().is_err());
+    }
 }
