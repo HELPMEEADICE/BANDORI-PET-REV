@@ -323,12 +323,48 @@ def stress(data, bridge, seconds):
     data["end"] = sample()
 
 
+def paired(data, bridge):
+    """Alternate equal batches on two warm child processes to control for scheduler drift."""
+    data["baseline"] = BASE
+    old = load_bridge(True)
+    rows = data["measurements"] = {}
+    data["calls_per_batch"] = 500
+    with old.StdioMcpClient(STDIO) as previous, bridge.StdioMcpClient(STDIO) as current:
+        clients = {"python": previous, "rust": current}
+        for size in (0, 128, 1024, 10240):
+            value = "x" * size
+
+            def call(c):
+                if size:
+                    validated(c.call_tool("echo", {"data": value}), value)
+                else:
+                    validated(c.list_tools()[0]["name"], "echo")
+
+            for client in clients.values():
+                for _ in range(20):
+                    call(client)
+            samples = {key: [] for key in clients}
+            for key in ["python", "rust", "rust", "python"] * 5:
+                client = clients[key]
+                t = now()
+                for _ in range(data["calls_per_batch"]):
+                    call(client)
+                samples[key].append((now() - t) * 1e6 / data["calls_per_batch"])
+            rows[f"stdio/{size}" if size else "stdio_list"] = {
+                key: dict(batch_us=values, median_us=statistics.median(values))
+                for key, values in samples.items()
+            }
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--baseline", action="store_true")
+    parser.add_argument("--paired", action="store_true", help="compare stdio using ABBA scheduling")
     parser.add_argument("--stress", type=int, metavar="SECONDS", help="run sustained mixed traffic, e.g. 600")
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
+    if args.paired and (args.baseline or args.stress):
+        parser.error("--paired is a separate measurement of both clients")
     app = QCoreApplication([])
     bridge = load_bridge(args.baseline)
     data = dict(
@@ -351,12 +387,14 @@ def main():
     ticks = [now()]
     timer = QTimer()
     timer.setTimerType(Qt.PreciseTimer)
-    if not args.stress:
+    if not args.stress and not args.paired:
         timer.timeout.connect(lambda: ticks.append(now()))
     timer.start(100 if args.stress else 5)
     with ThreadPoolExecutor(1) as pool:
         if args.stress:
             future = pool.submit(stress, data, bridge, args.stress)
+        elif args.paired:
+            future = pool.submit(paired, data, bridge)
         else:
             future = pool.submit(run, data, bridge, args.baseline, ticks)
         timer.timeout.connect(lambda: app.quit() if future.done() else None)

@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::AsyncWriteExt,
     process::{ChildStdin, ChildStdout, Command},
     sync::{mpsc, oneshot, OwnedSemaphorePermit, Semaphore},
     time::timeout,
@@ -185,6 +185,8 @@ async fn write(
     limit: Duration,
 ) -> Result<()> {
     while let Some(frame) = rx.recv().await {
+        let mut bytes = frame.body;
+
         if let Some(id) = frame.request {
             if !pending
                 .lock()
@@ -194,9 +196,21 @@ async fn write(
                 continue;
             }
         }
+        // Batch only lines already queued. No batching delay on interactive calls.
+        while bytes.len() < 32 * 1024 {
+            let Ok(next) = rx.try_recv() else { break };
+            if next.request.as_ref().is_none_or(|id| {
+                pending
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .contains_key(id)
+            }) {
+                bytes.extend_from_slice(&next.body);
+            }
+        }
         // Never abandon a partially written line and continue using that pipe.
         timeout(limit, async {
-            input.write_all(&frame.body).await?;
+            input.write_all(&bytes).await?;
             input.flush().await
         })
         .await
@@ -206,29 +220,61 @@ async fn write(
     Ok(())
 }
 
+#[cfg(not(windows))]
 async fn read(mut output: ChildStdout, pending: &Pending) -> Result<()> {
+    use tokio::io::AsyncReadExt;
     let mut buf = vec![0; 64 * 1024];
     let mut frames = Decoder::default();
     loop {
         let n = output.read(&mut buf).await.map_err(|_| Error::Closed)?;
-        frames.feed(&buf[..n])?;
-        while let Some(message) = if n == 0 {
-            frames.finish()?
-        } else {
-            frames.next_message()?
-        } {
-            if let Some(id) = protocol::response_id(&message) {
-                let tx = pending
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&id);
-                if let Some(tx) = tx {
-                    let _ = tx.send(protocol::result(message));
-                }
+        dispatch(&mut frames, pending, &buf[..n])?;
+    }
+}
+
+// Tokio implements Windows anonymous pipes with blocking-pool reads. Keep
+// decoding on that same worker, avoiding a task hop and copy per read.
+// Terminating the owned child closes the writer and wakes the pending read.
+#[cfg(windows)]
+async fn read(output: ChildStdout, pending: &Pending) -> Result<()> {
+    use std::io::Read;
+    let pending = pending.clone();
+    let mut output = std::fs::File::from(output.into_owned_handle().map_err(|_| Error::Closed)?);
+    tokio::task::spawn_blocking(move || {
+        let mut buf = vec![0; 64 * 1024];
+        let mut frames = Decoder::default();
+        loop {
+            let n = match output.read(&mut buf) {
+                Ok(n) => n,
+                Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => 0,
+                Err(_) => return Err(Error::Closed),
+            };
+            dispatch(&mut frames, &pending, &buf[..n])?;
+        }
+    })
+    .await
+    .map_err(|_| Error::Closed)?
+}
+
+fn dispatch(frames: &mut Decoder, pending: &Pending, buf: &[u8]) -> Result<()> {
+    let n = buf.len();
+    frames.feed(&buf[..n])?;
+    while let Some(message) = if n == 0 {
+        frames.finish()?
+    } else {
+        frames.next_message()?
+    } {
+        if let Some(id) = protocol::response_id(&message) {
+            let tx = pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&id);
+            if let Some(tx) = tx {
+                let _ = tx.send(protocol::result(message));
             }
         }
-        if n == 0 {
-            return Err(Error::Protocol("MCP server stdout is closed"));
-        }
     }
+    if n == 0 {
+        return Err(Error::Protocol("MCP server stdout is closed"));
+    }
+    Ok(())
 }
