@@ -915,6 +915,10 @@ class ConfigManager:
                 "allowed_tools": allowed_tools,
                 "require_approval": require_approval,
                 "timeout_seconds": max(3, min(120, _int_value(item.get("timeout_seconds", 30), 30))),
+                **({"max_concurrency": max(1, min(128, _int_value(item["max_concurrency"], 1)))}
+                   if "max_concurrency" in item else {}),
+                **({"headers": {str(k): str(v) for k, v in item["headers"].items()}}
+                   if isinstance(item.get("headers"), dict) else {}),
                 "env": {
                     str(key): str(value)
                     for key, value in (item.get("env", {}) if isinstance(item.get("env"), dict) else {}).items()

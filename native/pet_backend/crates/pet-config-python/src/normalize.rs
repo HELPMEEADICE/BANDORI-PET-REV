@@ -217,15 +217,27 @@ pub fn mcp<'py>(servers: &Bound<'py, PyList>) -> PyResult<Vec<Dict<'py>>> {
             "timeout_seconds",
             number(d, "timeout_seconds", 30)?.clamp(3, 120),
         )?;
-        let env = PyDict::new(d.py());
-        if let Some(v) = d.get_item("env")? {
-            if let Ok(map) = v.cast::<PyDict>() {
-                for (k, v) in map {
-                    env.set_item(k.str()?, v.str()?)?;
+        if d.contains("max_concurrency")? {
+            out.set_item(
+                "max_concurrency",
+                number(d, "max_concurrency", 1)?.clamp(1, 128),
+            )?;
+        }
+        for key in ["env", "headers"] {
+            let values = PyDict::new(d.py());
+            if let Some(v) = d.get_item(key)? {
+                if let Ok(map) = v.cast::<PyDict>() {
+                    for (k, v) in map {
+                        values.set_item(k.str()?, v.str()?)?;
+                    }
+                    out.set_item(key, values)?;
+                    continue;
                 }
             }
+            if key == "env" {
+                out.set_item(key, values)?;
+            }
         }
-        out.set_item("env", env)?;
         result.push(out);
     }
     Ok(result)

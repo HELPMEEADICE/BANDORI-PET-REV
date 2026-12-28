@@ -21,7 +21,8 @@ def normalize(value):
         "llm_mcp_servers": [
             None,
             {"server_label": " a ", "transport": value, "args": value, "allowed_tools": value,
-             "timeout_seconds": value, "env": {"key": value}, "require_approval": value},
+             "timeout_seconds": value, "env": {"key": value}, "require_approval": value,
+             "headers": {"X-Opt": value}, "max_concurrency": value},
             {"label": "a"}, {"label": " b ", "args": "one  two", "allowed_tools": "a, b"},
         ],
     }
