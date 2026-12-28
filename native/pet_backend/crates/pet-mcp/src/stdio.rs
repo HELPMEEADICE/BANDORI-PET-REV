@@ -1,0 +1,234 @@
+use crate::{
+    codec::{Decoder, MAX_MESSAGE},
+    protocol::{self, Id},
+    Config, Error, Result,
+};
+use serde_json::Value;
+use std::{
+    collections::HashMap,
+    process::Stdio,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    process::{ChildStdin, ChildStdout, Command},
+    sync::{mpsc, oneshot, OwnedSemaphorePermit, Semaphore},
+    time::timeout,
+};
+use tokio_util::sync::CancellationToken;
+
+type Pending = Arc<Mutex<HashMap<Id, oneshot::Sender<Result<Value>>>>>;
+
+struct Write {
+    body: Vec<u8>,
+    request: Option<Id>,
+    _budget: Option<OwnedSemaphorePermit>,
+}
+
+pub(crate) struct Pipe {
+    tx: mpsc::Sender<Write>,
+    budget: Arc<Semaphore>,
+    pending: Pending,
+    stop: CancellationToken,
+    done: CancellationToken,
+}
+
+impl Drop for Pipe {
+    fn drop(&mut self) {
+        self.stop.cancel();
+    }
+}
+
+// Dropping a future (including timeout or host task cancellation) unregisters it.
+// The reader removes first on success, so a late cancellation cannot double-complete.
+struct Registration<'a> {
+    pipe: &'a Pipe,
+    id: Id,
+    notify: bool,
+}
+impl Drop for Registration<'_> {
+    fn drop(&mut self) {
+        let removed = self
+            .pipe
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.id);
+        if removed.is_some() && self.notify && self.pipe.alive() {
+            let cancel = protocol::cancelled(
+                self.id.clone(),
+                "User requested cancellation or request timeout",
+            );
+            if let Ok(body) = encode(&cancel) {
+                let _ = self.pipe.tx.try_send(Write {
+                    body,
+                    request: None,
+                    _budget: None,
+                });
+            }
+        }
+    }
+}
+
+fn encode(value: &Value) -> Result<Vec<u8>> {
+    let mut body = serde_json::to_vec(value).map_err(|_| Error::Protocol("Invalid MCP request"))?;
+    if body.len() > MAX_MESSAGE {
+        return Err(Error::Protocol("MCP request too large"));
+    }
+    body.push(b'\n');
+    Ok(body)
+}
+
+impl Pipe {
+    pub fn open(cfg: &Config) -> Result<Self> {
+        if cfg.command.trim().is_empty() {
+            return Err(Error::Protocol("stdio MCP command is empty"));
+        }
+        let mut cmd = Command::new(&cfg.command);
+        cmd.args(&cfg.args)
+            .envs(&cfg.env)
+            .kill_on_drop(true)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        if !cfg.cwd.is_empty() {
+            cmd.current_dir(&cfg.cwd);
+        }
+        #[cfg(windows)]
+        cmd.creation_flags(0x08000000);
+        let mut child = cmd.spawn().map_err(|e| Error::Spawn(e.kind()))?;
+        let input = child.stdin.take().ok_or(Error::Closed)?;
+        let output = child.stdout.take().ok_or(Error::Closed)?;
+        let (tx, rx) = mpsc::channel(256);
+        let pending = Pending::default();
+        let stop = CancellationToken::new();
+        let done = CancellationToken::new();
+        let pipe = Self {
+            tx,
+            pending: pending.clone(),
+            stop: stop.clone(),
+            done: done.clone(),
+            budget: Arc::new(Semaphore::new(2 * MAX_MESSAGE)),
+        };
+        let wait = cfg.timeout();
+        tokio::spawn(async move {
+            // This task exclusively owns the child. Keep reading through exit so
+            // that responses already in the pipe can complete before EOF.
+            let cause = tokio::select! {
+                _ = stop.cancelled() => Error::Closed,
+                err = read(output, &pending) => err.err().unwrap_or(Error::Closed),
+                err = write(input, rx, &pending, wait) => err.err().unwrap_or(Error::Closed),
+            };
+            stop.cancel();
+            let outstanding =
+                std::mem::take(&mut *pending.lock().unwrap_or_else(|e| e.into_inner()));
+            for (_, reply) in outstanding {
+                let _ = reply.send(Err(cause.clone()));
+            }
+            let _ = child.start_kill();
+            let _ = timeout(Duration::from_secs(2), child.wait()).await;
+            done.cancel();
+        });
+        Ok(pipe)
+    }
+
+    pub fn alive(&self) -> bool {
+        !self.stop.is_cancelled()
+    }
+
+    pub async fn close(&self) {
+        self.stop.cancel();
+        self.done.cancelled().await;
+    }
+
+    pub async fn send(&self, id: Option<Id>, payload: Value) -> Result<Value> {
+        let body = encode(&payload)?;
+        let permit = self
+            .budget
+            .clone()
+            .try_acquire_many_owned(body.len() as u32)
+            .map_err(|_| Error::Busy)?;
+        let write = Write {
+            body,
+            request: id.clone(),
+            _budget: Some(permit),
+        };
+        let Some(id) = id else {
+            self.tx.send(write).await.map_err(|_| Error::Closed)?;
+            return Ok(Value::Null);
+        };
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut map = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            if !self.alive() {
+                return Err(Error::Closed);
+            }
+            map.insert(id.clone(), tx);
+        }
+        let mut guard = Registration {
+            pipe: self,
+            id,
+            notify: false,
+        };
+        self.tx.send(write).await.map_err(|_| Error::Closed)?;
+        guard.notify = payload["method"] != "initialize";
+        drop(payload);
+        rx.await.map_err(|_| Error::Closed)?
+    }
+}
+
+async fn write(
+    mut input: ChildStdin,
+    mut rx: mpsc::Receiver<Write>,
+    pending: &Pending,
+    limit: Duration,
+) -> Result<()> {
+    while let Some(frame) = rx.recv().await {
+        if let Some(id) = frame.request {
+            if !pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains_key(&id)
+            {
+                continue;
+            }
+        }
+        // Never abandon a partially written line and continue using that pipe.
+        timeout(limit, async {
+            input.write_all(&frame.body).await?;
+            input.flush().await
+        })
+        .await
+        .map_err(|_| Error::Closed)?
+        .map_err(|_| Error::Protocol("MCP server stdin is closed"))?;
+    }
+    Ok(())
+}
+
+async fn read(mut output: ChildStdout, pending: &Pending) -> Result<()> {
+    let mut buf = vec![0; 64 * 1024];
+    let mut frames = Decoder::default();
+    loop {
+        let n = output.read(&mut buf).await.map_err(|_| Error::Closed)?;
+        frames.feed(&buf[..n])?;
+        while let Some(message) = if n == 0 {
+            frames.finish()?
+        } else {
+            frames.next_message()?
+        } {
+            if let Some(id) = protocol::response_id(&message) {
+                let tx = pending
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&id);
+                if let Some(tx) = tx {
+                    let _ = tx.send(protocol::result(message));
+                }
+            }
+        }
+        if n == 0 {
+            return Err(Error::Protocol("MCP server stdout is closed"));
+        }
+    }
+}

@@ -6,4 +6,14 @@ pub enum Error {
     Protocol(&'static str),
     #[error("MCP JSON-RPC error")]
     Rpc(serde_json::Value),
+    #[error("MCP request cancelled")]
+    Cancelled,
+    #[error("MCP request timed out: {0}")]
+    Timeout(&'static str),
+    #[error("MCP client closed")]
+    Closed,
+    #[error("MCP server process could not be started ({0})")]
+    Spawn(std::io::ErrorKind),
+    #[error("Too many pending MCP requests")]
+    Busy,
 }
