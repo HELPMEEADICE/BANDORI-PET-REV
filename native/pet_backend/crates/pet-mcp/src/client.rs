@@ -141,6 +141,8 @@ impl Client {
         params: Value,
         cancel: &CancellationToken,
     ) -> Result<Value> {
+        static GLOBAL: Semaphore = Semaphore::const_new(512);
+        let _global = GLOBAL.try_acquire().map_err(|_| Error::Busy)?;
         let _admitted = self.admission.try_acquire().map_err(|_| Error::Busy)?;
         tokio::select! {
             biased;
