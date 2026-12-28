@@ -4,6 +4,12 @@ BandoriPet exposes plugin API 1.0. Plugins are installed from a directory, a
 `.bdplugin` ZIP, or a public HTTP/HTTPS URL. There is no market and updates are never
 installed silently.
 
+Source builds require `python tools/build_plugin.py` before importing the SDK.
+Frozen releases include the extension. See [build and migration](rust-plugin-migration.md),
+[host policy](rust-plugin-core.md), [RPC v1](rust-plugin-rpc.md) and
+[package transactions](rust-plugin-package.md). No existing installation needs to be reimported.
+The extension has no Python fallback. A missing binary stops initialization.
+
 ## Execution modes
 
 - `managed` supports Python, Lua and [WebAssembly](#webassembly-plugins). Each

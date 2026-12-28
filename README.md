@@ -153,6 +153,8 @@ python tools/build_plugin.py
 python tools/build_screen.py
 ```
 
+`tools/build_plugin.py` 构建 Python、Lua 和 WASM 插件共用的本机后端。升级源码后请同时重建扩展和 WASM Worker。已有插件及授权继续使用原目录。详见 [Rust 插件架构与迁移](docs/rust-plugin-migration.md)。
+
 `tools/build_ipc.py` 为当前 Python 和 CPU 架构显式构建 Rust IPC 扩展。更新 IPC 源码后需重新运行；模块导入不会触发编译，缺少扩展会明确报错。协议、生命周期、测试与基准见 [Rust IPC 说明](docs/rust-ipc.md)。
 
 `tools/build_db.py` 显式构建必需的 Rust SQLite 扩展，复用同一套 PyO3 abi3 和架构选择逻辑。源码修改后需重新构建；程序启动不会自动运行 Cargo。数据库结构、兼容接口、备份恢复及性能结果见 [Rust 数据库说明](docs/rust-database-migration.md)。
