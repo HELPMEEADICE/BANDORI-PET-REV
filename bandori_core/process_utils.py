@@ -492,66 +492,22 @@ def _install_windows_parent_handle_watch(
 ) -> bool:
     if os.name != "nt" or parent_pid <= 0:
         return False
-    try:
-        from bandori_core._pet_process import ParentHandle
-    except ImportError:
-        pass
-    else:
-        try:
-            handle = ParentHandle(parent_pid)
-        except OSError:
-            return False
-
-        def _watch_native():
-            if handle.wait():
-                try:
-                    if callable(on_parent_death):
-                        on_parent_death()
-                finally:
-                    (request_quit or app.quit)()
-
-        threading.Thread(target=_watch_native, name="BandoriPetParentDeathWatch", daemon=True).start()
-        return True
+    from bandori_core._pet_process import ParentHandle
 
     try:
-        import ctypes
-        from ctypes import wintypes
-    except Exception:
+        handle = ParentHandle(parent_pid)
+    except OSError:
         return False
 
-    kernel32 = ctypes.windll.kernel32
-    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-    kernel32.OpenProcess.restype = wintypes.HANDLE
-    kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
-    kernel32.WaitForSingleObject.restype = wintypes.DWORD
-    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-    kernel32.CloseHandle.restype = wintypes.BOOL
-    synchronize = 0x00100000
-    wait_object_0 = 0x00000000
-    infinite = 0xFFFFFFFF
-
-    handle = kernel32.OpenProcess(synchronize, False, int(parent_pid))
-    if not handle:
-        return False
-
-    def _watch_parent_handle():
-        try:
-            result = kernel32.WaitForSingleObject(handle, infinite)
-            if result == wait_object_0:
+    def _watch_native():
+        if handle.wait():
+            try:
                 if callable(on_parent_death):
                     on_parent_death()
-                if callable(request_quit):
-                    request_quit()
-                else:
-                    app.quit()
-        finally:
-            kernel32.CloseHandle(handle)
+            finally:
+                (request_quit or app.quit)()
 
-    threading.Thread(
-        target=_watch_parent_handle,
-        name="BandoriPetParentDeathWatch",
-        daemon=True,
-    ).start()
+    threading.Thread(target=_watch_native, name="BandoriPetParentDeathWatch", daemon=True).start()
     return True
 
 

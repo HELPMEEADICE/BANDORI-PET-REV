@@ -1,36 +1,33 @@
-"""Compare native scheduling decisions with the source-checkout fallback."""
-from datetime import datetime, timedelta
-from unittest.mock import patch
+"""Exercise scheduling through the application boundary."""
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
 from bandori_core import reminder_core as core
 
 
-def decisions():
-    monday = datetime(2024, 2, 26, 9, 30, 55)
+@pytest.mark.parametrize("tz", [None, timezone(timedelta(hours=8))])
+def test_alarm_calendar_and_wall_clock(tz):
+    monday = datetime(2024, 2, 26, 9, 30, 55, tzinfo=tz)
     for day in range(7):
         now = monday + timedelta(days=day)
-        for days in ([], [day], [0, 4, 6], "工作日", "每天"):
-            for time in ("09:29", "09:30", "09:31"):
-                yield core.compute_next_alarm_at(time, days, now)
-        for date in ("2024-02-29", "2024-03-01", "2024-02-30"):
-            yield core.compute_next_alarm_at("09:30", [], now, date)
-    for start, end in (("22:00", "08:00"), ("09:00", "09:00"), ("09:00", "22:00")):
-        for minute in range(0, 1440, 10):
-            yield core.compute_next_proactive_at({
-                "schedule_type": "interval", "active_start": start, "active_end": end,
-                "interval_minutes": 30,
-            }, monday + timedelta(minutes=minute))
-    for repeats in (1, 4, 24):
-        for phase in ("focus", "short_break", "long_break"):
-            for completed in range(repeats + 1):
-                yield core.advance_pomodoro_phase(phase, completed, repeats)
+        minute = now.replace(second=0)
+        assert core.compute_next_alarm_at("09:30", [day], now) == minute + timedelta(days=7)
+        assert core.compute_next_alarm_at("09:31", "每天", now) == minute + timedelta(minutes=1)
+        assert core.compute_next_alarm_at("09:29", [], now) == minute + timedelta(days=1, minutes=-1)
+    assert core.compute_next_alarm_at("09:30", [], monday, "2024-02-29") == datetime(2024, 2, 29, 9, 30, tzinfo=tz)
+    assert core.compute_next_alarm_at("09:30", [], monday, "2024-02-30") is None
 
 
-def test_native_scheduler_matches_python():
-    if core._scheduler is None:
-        pytest.skip("Build tools/build_scheduler.py before testing the native scheduler")
-    actual = list(decisions())
-    with patch.object(core, "_scheduler", None):
-        assert actual == list(decisions())
+@pytest.mark.parametrize("tz", [None, timezone.utc])
+def test_overnight_window_includes_last_minute(tz):
+    item = {"schedule_type": "interval", "active_start": "22:00", "active_end": "08:00", "interval_minutes": 30}
+    now = datetime(2024, 2, 29, 7, 30, 59, tzinfo=tz)
+    assert core.compute_next_proactive_at(item, now) == now + timedelta(minutes=30)
+    assert core.compute_next_proactive_at(item, now + timedelta(seconds=1)) == now.replace(hour=22, minute=0, second=0)
+
+
+def test_pomodoro_finishes_after_final_break():
+    assert core.advance_pomodoro_phase("focus", 3, 4) == ("long_break", 4)
+    assert core.advance_pomodoro_phase("long_break", 4, 4) == ("completed", 4)
+    assert core.advance_pomodoro_phase("short_break", 1, 4) == ("focus", 1)

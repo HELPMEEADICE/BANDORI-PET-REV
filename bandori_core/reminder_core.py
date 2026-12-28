@@ -6,10 +6,7 @@ from datetime import datetime, timedelta
 
 from bandori_core.i18n_manager import tr as _tr
 
-try:
-    from bandori_core import _pet_scheduler as _scheduler
-except ImportError:
-    _scheduler = None
+from bandori_core import _pet_scheduler as _scheduler
 
 
 ALARM_CONFIG_KEY = "alarms"
@@ -205,26 +202,12 @@ def compute_next_alarm_at(time_text: str, repeat_days=None, after: datetime | No
             return None
         date_offset = (date - after.date()).days
 
-    if _scheduler is not None and after.tzinfo is None:
-        offset = _scheduler.alarm_day(
-            after.weekday(), after.hour * 60 + after.minute, hour * 60 + minute, repeat_days, date_offset,
-        )
-        if offset is None:
-            return None
-        return after.replace(hour=hour, minute=minute, second=0) + timedelta(days=offset)
-
-    if date_offset is not None:
-        candidate = datetime.combine(date, datetime.min.time()).replace(hour=hour, minute=minute)
-        return candidate if candidate > after else None
-
-    for offset in range(0, 15):
-        date = (after + timedelta(days=offset)).date()
-        candidate = datetime.combine(date, datetime.min.time()).replace(hour=hour, minute=minute)
-        if candidate <= after:
-            continue
-        if not repeat_days or candidate.weekday() in repeat_days:
-            return candidate
-    return None
+    offset = _scheduler.alarm_day(
+        after.weekday(), after.hour * 60 + after.minute, hour * 60 + minute, repeat_days, date_offset,
+    )
+    if offset is None:
+        return None
+    return after.replace(hour=hour, minute=minute, second=0) + timedelta(days=offset)
 
 
 def _clamp_minutes(value, default: int, minimum: int, maximum: int) -> int:
@@ -267,34 +250,8 @@ def _minutes_of_day(time_text: str) -> int | None:
     return hour * 60 + minute
 
 
-def _is_in_active_window(dt: datetime, active_start: str, active_end: str) -> bool:
-    start = _minutes_of_day(active_start)
-    end = _minutes_of_day(active_end)
-    if start is None or end is None:
-        return True
-    return in_time_window(dt.hour * 60 + dt.minute, start, end)
-
-
 def in_time_window(current: int, start: int, end: int) -> bool:
-    if _scheduler is not None:
-        return _scheduler.in_window(current, start, end)
-    if start <= end:
-        return start <= current <= end
-    return current >= start or current <= end
-
-
-def _next_active_window_start(after: datetime, active_start: str, active_end: str) -> datetime | None:
-    start = _minutes_of_day(active_start)
-    end = _minutes_of_day(active_end)
-    if start is None or end is None:
-        return after
-    for offset in range(0, 3):
-        date = (after + timedelta(days=offset)).date()
-        candidate = datetime.combine(date, datetime.min.time()) + timedelta(minutes=start)
-        if candidate <= after:
-            continue
-        return candidate
-    return None
+    return _scheduler.in_window(current, start, end)
 
 
 def compute_next_proactive_at(item: dict, after: datetime | None = None) -> datetime | None:
@@ -308,16 +265,11 @@ def compute_next_proactive_at(item: dict, after: datetime | None = None) -> date
     interval = _clamp_minutes(item.get("interval_minutes"), 60, 10, 480)
     active_start = normalize_time(item.get("active_start") or "09:00") or "09:00"
     active_end = normalize_time(item.get("active_end") or "22:00") or "22:00"
-    if _scheduler is not None and after.tzinfo is None:
-        delay = _scheduler.proactive_delay(
-            after.hour * 60 + after.minute, after.second, interval,
-            _minutes_of_day(active_start), _minutes_of_day(active_end),
-        )
-        return after + timedelta(seconds=delay)
-    candidate = after + timedelta(minutes=interval)
-    if _is_in_active_window(candidate, active_start, active_end):
-        return candidate
-    return _next_active_window_start(after, active_start, active_end)
+    delay = _scheduler.proactive_delay(
+        after.hour * 60 + after.minute, after.second, interval,
+        _minutes_of_day(active_start), _minutes_of_day(active_end),
+    )
+    return after + timedelta(seconds=delay)
 
 
 def normalize_alarm(item, now: datetime | None = None) -> dict | None:
@@ -470,12 +422,7 @@ def clamp_repeat_count(value) -> int:
 
 
 def advance_pomodoro_phase(phase: str, completed: int, repeats: int) -> tuple[str, int]:
-    if _scheduler is not None:
-        return _scheduler.advance(phase == "focus", completed, repeats)
-    if phase == "focus":
-        completed += 1
-        return ("long_break" if completed % 4 == 0 else "short_break"), completed
-    return ("completed" if completed >= repeats else "focus"), completed
+    return _scheduler.advance(phase == "focus", completed, repeats)
 
 
 def normalize_pomodoro(item, now: datetime | None = None) -> dict | None:

@@ -9,12 +9,7 @@ from PySide6.QtCore import QProcess
 from bandori_core import owned_processes
 
 
-@pytest.mark.parametrize("native", [True, False])
-def test_launch_exception_reaps_once_even_on_reentry(monkeypatch, native):
-    if native:
-        pytest.importorskip("bandori_core._pet_process")
-    else:
-        monkeypatch.setattr(owned_processes, "Lifecycle", None)
+def test_launch_exception_reaps_once_even_on_reentry(monkeypatch):
     owner = owned_processes.OwnedProcesses()
     process = QProcess()
     receipts = []
@@ -31,8 +26,7 @@ def test_launch_exception_reaps_once_even_on_reentry(monkeypatch, native):
         owner.start(process, finished, stderr=lambda p: None)
     assert receipts == [process]
     assert not owner._children
-    if native:
-        assert owner._lifecycle.register(id(process))
+    assert owner._lifecycle.register(id(process))
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows process handle")

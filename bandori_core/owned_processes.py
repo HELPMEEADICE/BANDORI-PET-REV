@@ -7,10 +7,7 @@ from typing import Callable
 
 from PySide6.QtCore import QEventLoop, QObject, QProcess, QTimer, Slot
 
-try:
-    from bandori_core._pet_process import Lifecycle
-except ImportError:
-    Lifecycle = None  # Allow source checkouts without the extension.
+from bandori_core._pet_process import Lifecycle
 
 
 def _read_stderr(process):
@@ -28,8 +25,6 @@ class _Child:
     stderr: Callable
     stdout: Callable | None
     request_stop: Callable | None
-    retiring: bool = False
-    reaping: bool = False
 
 
 class OwnedProcesses(QObject):
@@ -39,7 +34,7 @@ class OwnedProcesses(QObject):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._children = {}
-        self._lifecycle = Lifecycle() if Lifecycle is not None else None
+        self._lifecycle = Lifecycle()
         self.shutting_down = False
         self.forced_shutdown = False
         self._done = False
@@ -61,7 +56,7 @@ class OwnedProcesses(QObject):
             raise RuntimeError("cannot launch an owned process during shutdown")
         if process in self._children:
             raise RuntimeError("process already owned")
-        if self._lifecycle is not None and not self._lifecycle.register(id(process)):
+        if not self._lifecycle.register(id(process)):
             raise RuntimeError("cannot register owned process")
         self._children[process] = _Child(finished, stderr, stdout, request_stop)
         try:
@@ -109,21 +104,15 @@ class OwnedProcesses(QObject):
         child = self._children.get(p)
         if child is None or p.state() != QProcess.ProcessState.NotRunning:
             return
-        if self._lifecycle is not None:
-            if not self._lifecycle.begin_reap(id(p)):
-                return
-        elif child.reaping:
+        if not self._lifecycle.begin_reap(id(p)):
             return
-        else:
-            child.reaping = True
         try:
             child.stderr(p)
             if child.stdout is not None:
                 child.stdout(p)
             child.finished(p)
         finally:
-            if self._lifecycle is not None:
-                self._lifecycle.release(id(p))
+            self._lifecycle.release(id(p))
             del self._children[p]
             p.deleteLater()
 
@@ -138,9 +127,7 @@ class OwnedProcesses(QObject):
         if p.state() == QProcess.ProcessState.NotRunning:
             self._reap(p)
             return
-        should_stop = self._lifecycle.retire(id(p)) if self._lifecycle is not None else not child.retiring
-        if should_stop:
-            child.retiring = True
+        if self._lifecycle.retire(id(p)):
             QTimer.singleShot(self.KILL_AFTER_MS, p, lambda: self._kill_if_running(p))
             if child.request_stop is not None:
                 child.request_stop()
@@ -149,13 +136,10 @@ class OwnedProcesses(QObject):
 
     def _kill_if_running(self, p):
         if p in self._children and p.state() != QProcess.ProcessState.NotRunning:
-            if self._lifecycle is not None and not self._lifecycle.escalate(id(p)):
+            if not self._lifecycle.escalate(id(p)):
                 return
             print(f"Forcing owned child to exit: {p.program()} (pid={p.processId()})", file=sys.stderr)
-            if self._lifecycle is not None:
-                self.forced_shutdown = self._lifecycle.forced
-            elif self.shutting_down:
-                self.forced_shutdown = True
+            self.forced_shutdown = self._lifecycle.forced
             p.kill()  # Still owned until the OS exit and final output have been observed.
 
     @staticmethod
@@ -166,10 +150,7 @@ class OwnedProcesses(QObject):
             os._exit(1)
 
     def shutdown(self, notify, stop_workers, workers_busy, on_drained):
-        if self._lifecycle is not None:
-            if not self._lifecycle.shutdown():
-                return
-        elif self.shutting_down:
+        if not self._lifecycle.shutdown():
             return
         self.shutting_down = True
         self._workers_busy = workers_busy
@@ -188,8 +169,7 @@ class OwnedProcesses(QObject):
         if self._children or self._done:
             return
         busy = bool(self._workers_busy())
-        drained_now = self._lifecycle.drain(busy) if self._lifecycle is not None else not busy
-        if drained_now:
+        if self._lifecycle.drain(busy):
             self._poll.stop()
             self._done = True
             drained, self._on_drained = self._on_drained, None
