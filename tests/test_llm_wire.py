@@ -1,5 +1,7 @@
 """Local wire contract shared by the legacy and native workers."""
 import json
+from pathlib import Path
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -74,3 +76,59 @@ def test_responses_and_nonstream_contract(server):
     plain.finished.connect(lambda *args: results.append(args))
     plain.run()
     assert results == [("answer", "thought", [])]
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_chat_round_trip_and_interrupt_across_native_mcp(server, tmp_path, cancel):
+    from bandori_tools import mcp_bridge
+
+    url, requests, replies = server
+    script = tmp_path / "health server.py"
+    if cancel:
+        script.write_text("""
+import json, sys
+from pathlib import Path
+for line in sys.stdin.buffer:
+    r = json.loads(line)
+    if r.get('method') == 'tools/call':
+        Path('started').touch()
+        continue
+    if 'id' in r:
+        print(json.dumps({'jsonrpc':'2.0', 'id':r['id'],
+                          'result':{'tools':[{'name':'bandori_health'}]}}), flush=True)
+""", encoding="utf-8")
+    else:
+        script = Path(__file__).resolve().parents[1] / "bandori_mcp_server.py"
+    cfg = dict(llm_mcp_enabled=True, llm_mcp_servers=[
+        dict(transport="stdio", command=sys.executable, args=[str(script)], cwd=str(tmp_path),
+             timeout_seconds=5, allowed_tools=["bandori_health"], require_approval="never", label="pet"),
+    ])
+    name = "mcp__pet__bandori_health"
+    call = {"index": 0, "id": "health-id", "type": "function",
+            "function": {"name": name, "arguments": "{}"}}
+    frame = {"choices": [{"delta": {"tool_calls": [call]}, "finish_reason": "tool_calls"}]}
+    replies.append((200, f"data: {json.dumps(frame)}\n\ndata: [DONE]\n\n".encode()))
+    replies.append((200, b'data: {"choices":[{"delta":{"content":"fine"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'))
+    worker = LLMStreamWorker(url, "", "mock", [{"role": "user", "content": "status"}], tool_config=cfg)
+    worker.start()
+    try:
+        if cancel:
+            for _ in range(300):
+                if (tmp_path / "started").exists() or worker.wait(10):
+                    break
+            assert (tmp_path / "started").exists()
+            worker.cancel()
+            assert worker.wait(1000)
+            assert len(requests) == 1
+        else:
+            assert worker.wait(5000)
+            assert worker._full_text == "fine"
+            assert len(requests) == 2
+            assert requests[1][2]["messages"][-1] == {
+                "role": "tool", "tool_call_id": "health-id", "content": "BandoriPet MCP server is running."
+            }
+        assert name in [t["function"]["name"] for t in requests[0][2]["tools"]]
+    finally:
+        worker.cancel()
+        worker.wait(6000)
+        mcp_bridge.close_mcp_clients()
