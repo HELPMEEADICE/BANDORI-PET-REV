@@ -33,6 +33,22 @@ class ConfigTempCleanupTest(unittest.TestCase):
             self.assertTrue(lock_file.exists())
             self.assertTrue(config_path.exists())
 
+    def test_cleanup_matches_literal_file_name_and_ignores_directories(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            config = root / "config[1].json"
+            target = root / "config[1].json.abc.tmp"
+            unrelated = root / "config1.json.abc.tmp"
+            directory = root / "config[1].json.dir.tmp"
+            target.touch()
+            unrelated.touch()
+            directory.mkdir()
+            os.utime(target, (1_700_000_000, 1_700_000_000))
+            self.assertEqual(1, cleanup_stale_config_temp_files(config, max_age_seconds=0))
+            self.assertFalse(target.exists())
+            self.assertTrue(unrelated.exists())
+            self.assertTrue(directory.is_dir())
+
     def test_config_file_lock_marker_persists_after_release(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             config_path = Path(temp_dir) / "config.json"

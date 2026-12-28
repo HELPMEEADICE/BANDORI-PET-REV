@@ -188,7 +188,7 @@ class ConfigSaveResultTests(unittest.TestCase):
             self.assertEqual("ja", saved["language"])
             self.assertTrue(saved["dark_theme"])
 
-    def test_native_writer_waits_for_python_reader_lock(self):
+    def test_native_writer_waits_for_reader_lock(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "config.json"
             config = ConfigManager(path)

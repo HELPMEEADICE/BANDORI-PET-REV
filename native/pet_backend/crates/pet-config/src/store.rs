@@ -262,7 +262,9 @@ pub fn save_config(path: &Path, config: &Config) -> Result<(), ConfigError> {
     let mut bytes = serde_json::to_vec_pretty(config)?;
     bytes.push(b'\n');
     write_atomic(path, &bytes, 6, 100)?;
-    let _ = cleanup_stale_temp_files(path);
+    cleanup_matching(path, Duration::from_secs(24 * 60 * 60), |suffix| {
+        suffix.starts_with("tmp")
+    });
     Ok(())
 }
 
@@ -315,35 +317,48 @@ pub(crate) fn write_atomic(
     })
 }
 
-/// Removes `config.json.tmp*` leftovers older than 24h (spec §3.6).
-pub fn cleanup_stale_temp_files(path: &Path) -> std::io::Result<()> {
-    let Some(parent) = path.parent() else {
-        return Ok(());
+/// Remove only the selected writer's scratch files, never its lock marker.
+fn cleanup_matching(path: &Path, age: Duration, matches: impl Fn(&str) -> bool) -> usize {
+    let Some(stem) = path.file_name().and_then(|s| s.to_str()) else {
+        return 0;
     };
-    let Some(stem) = path
-        .file_name()
-        .map(|name| name.to_string_lossy().to_string())
-    else {
-        return Ok(());
+    let prefix = format!("{stem}.");
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let Ok(entries) = fs::read_dir(parent) else {
+        return 0;
     };
-    let cutoff = SystemTime::now() - std::time::Duration::from_secs(24 * 60 * 60);
-    for entry in fs::read_dir(parent)? {
-        let entry = entry?;
-        let name = entry.file_name().to_string_lossy().to_string();
-        if !name.starts_with(&format!("{stem}.tmp")) {
+    let now = SystemTime::now();
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(suffix) = name.to_str().and_then(|s| s.strip_prefix(&prefix)) else {
+            continue;
+        };
+        if !matches(suffix) {
             continue;
         }
-        if let Ok(metadata) = entry.metadata() {
-            if metadata
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        if metadata.is_file()
+            && metadata
                 .modified()
-                .map(|time| time < cutoff)
-                .unwrap_or(false)
-            {
-                let _ = fs::remove_file(entry.path());
-            }
+                .ok()
+                .and_then(|t| now.duration_since(t).ok())
+                .is_some_and(|elapsed| elapsed >= age)
+            && fs::remove_file(entry.path()).is_ok()
+        {
+            removed += 1;
         }
     }
-    Ok(())
+    removed
+}
+
+pub fn cleanup_app_temp_files(path: &Path, age: Duration) -> usize {
+    cleanup_matching(path, age, |suffix| suffix.ends_with(".tmp"))
 }
 
 #[cfg(test)]

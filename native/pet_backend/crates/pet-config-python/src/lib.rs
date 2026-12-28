@@ -1,6 +1,7 @@
 mod normalize;
 mod package;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use pet_config::{merge_app_document, AppConfigSnapshots, AppConfigTransaction};
 use pyo3::{
@@ -8,6 +9,42 @@ use pyo3::{
     prelude::*,
     types::{PyDict, PyString},
 };
+
+#[pyclass(module = "bandori_core._pet_config")]
+struct ConfigLock {
+    path: PathBuf,
+    file: Option<std::fs::File>,
+}
+
+#[pymethods]
+impl ConfigLock {
+    #[new]
+    fn new(path: PathBuf) -> Self {
+        Self { path, file: None }
+    }
+
+    fn __enter__(&mut self, py: Python<'_>) -> PyResult<()> {
+        if self.file.is_some() {
+            return Err(PyValueError::new_err("configuration lock already held"));
+        }
+        self.file = Some(py.detach(|| AppConfigTransaction::lock(&self.path))?);
+        Ok(())
+    }
+
+    fn __exit__(
+        &mut self,
+        _ty: &Bound<'_, PyAny>,
+        _value: &Bound<'_, PyAny>,
+        _tb: &Bound<'_, PyAny>,
+    ) {
+        self.file = None;
+    }
+}
+
+#[pyfunction]
+fn cleanup_temp_files(py: Python<'_>, path: PathBuf, seconds: u64) -> usize {
+    py.detach(|| pet_config::cleanup_app_temp_files(&path, Duration::from_secs(seconds)))
+}
 
 #[pyfunction]
 #[pyo3(signature = (path, defaults, snapshot, care_runtime=false, patch=None, merge_profiles=None))]
@@ -109,6 +146,8 @@ fn save<'py>(
 
 #[pymodule]
 fn _pet_config(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_class::<ConfigLock>()?;
+    module.add_function(wrap_pyfunction!(cleanup_temp_files, module)?)?;
     module.add("BACKEND", "rust-pet-config")?;
     module.add(
         "CLICK_REGIONS",

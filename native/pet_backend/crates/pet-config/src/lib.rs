@@ -30,7 +30,10 @@ pub use presets::{
     is_builtin_name, preset, preset_names, Preset, PresetMode, PRESETS, PRESET_NAMES,
 };
 pub use role::project_role;
-pub use store::{apply_patch, load_config, save_config, ConfigError, LoadOutcome, SaveOutcome};
+pub use store::{
+    apply_patch, cleanup_app_temp_files, load_config, save_config, ConfigError, LoadOutcome,
+    SaveOutcome,
+};
 
 /// Range-clamp helpers shared by validation and the settings UI.
 pub mod bounds {

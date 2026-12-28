@@ -13,14 +13,7 @@ CLICK_MOTION_SPECIAL_VALUES = {
 
 
 def normalize_click_motion_actions(actions, valid_motions=None, valid_expressions=None) -> dict[str, dict[str, str]]:
-    normalized = _pet_config.actions({"click_motion_actions": actions}).get("click_motion_actions", {})
-    if valid_motions is None and valid_expressions is None:
-        return normalized
-    motions = CLICK_MOTION_SPECIAL_VALUES.union(map(str, valid_motions)) if valid_motions is not None else None
+    motions = set(map(str, valid_motions)) if valid_motions is not None else None
     expressions = set(map(str, valid_expressions)) if valid_expressions is not None else None
-    for item in normalized.values():
-        if motions is not None and item["motion"] not in motions:
-            item["motion"] = ""
-        if expressions is not None and item["expression"] not in expressions:
-            item["expression"] = ""
-    return {key: item for key, item in normalized.items() if item["motion"] or item["expression"]}
+    profile = _pet_config.actions({"click_motion_actions": actions}, motions, expressions)
+    return profile.get("click_motion_actions", {})

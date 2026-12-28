@@ -322,7 +322,12 @@ pub fn screen(d: &Dict<'_>) -> PyResult<()> {
 }
 
 #[pyfunction]
-pub fn actions<'py>(d: &Dict<'py>) -> PyResult<Dict<'py>> {
+#[pyo3(signature = (d, motions=None, expressions=None))]
+pub fn actions<'py>(
+    d: &Dict<'py>,
+    motions: Option<&Bound<'py, PySet>>,
+    expressions: Option<&Bound<'py, PySet>>,
+) -> PyResult<Dict<'py>> {
     let out = PyDict::new(d.py());
     for key in [
         "default_motion",
@@ -342,13 +347,25 @@ pub fn actions<'py>(d: &Dict<'py>) -> PyResult<Dict<'py>> {
                 if !CLICK_REGIONS.iter().any(|r| r.key() == region) {
                     continue;
                 }
-                let (motion, expression) = if let Ok(item) = val.cast::<PyDict>() {
+                let (mut motion, mut expression) = if let Ok(item) = val.cast::<PyDict>() {
                     (first(item, &["motion"])?, first(item, &["expression"])?)
                 } else if val.is_truthy()? {
                     (string(&val)?, PyString::new(d.py(), ""))
                 } else {
                     continue;
                 };
+                if let Some(allowed) = motions {
+                    if !allowed.contains(&motion)?
+                        && !matches!(motion.to_str(), Ok("__random__" | "__none__"))
+                    {
+                        motion = PyString::new(d.py(), "");
+                    }
+                }
+                if let Some(allowed) = expressions {
+                    if !allowed.contains(&expression)? {
+                        expression = PyString::new(d.py(), "");
+                    }
+                }
                 if !motion.is_truthy()? && !expression.is_truthy()? {
                     continue;
                 }

@@ -17,6 +17,14 @@ pub struct AppConfigTransaction<'a> {
 
 impl<'a> AppConfigTransaction<'a> {
     pub fn begin(path: &'a Path) -> io::Result<Self> {
+        Ok(Self {
+            path,
+            _lock: Self::lock(path)?,
+        })
+    }
+
+    /// Readers and writers must lock the same marker across atomic replacements.
+    pub fn lock(path: &Path) -> io::Result<File> {
         let mut lock_name = path.as_os_str().to_os_string();
         lock_name.push(".lock");
         let lock_path = Path::new(&lock_name);
@@ -30,8 +38,6 @@ impl<'a> AppConfigTransaction<'a> {
             .truncate(false)
             .open(lock_path)?;
         let deadline = Instant::now() + Duration::from_secs(10);
-        // flock on Unix and an overlapping byte-range lock on Windows both
-        // contend with the Python reader's lock on this same file.
         while let Err(error) = FileExt::try_lock_exclusive(&lock) {
             if error.raw_os_error() != fs2::lock_contended_error().raw_os_error()
                 && error.kind() != io::ErrorKind::WouldBlock
@@ -47,7 +53,7 @@ impl<'a> AppConfigTransaction<'a> {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        Ok(Self { path, _lock: lock })
+        Ok(lock)
     }
 
     /// A missing document or a transient I/O error with a previously loaded

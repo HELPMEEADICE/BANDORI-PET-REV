@@ -1,10 +1,7 @@
 import json
 import logging
-import os
 import copy
 import shutil
-import time
-from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from bandori_core import _pet_config as _native_config
@@ -30,46 +27,7 @@ from bandori_models.outfit_description_config import (
 )
 
 
-CONFIG_FILE_LOCK_TIMEOUT_SECONDS = 10.0
-CONFIG_FILE_LOCK_RETRY_SECONDS = 0.05
-
-
-@contextmanager
-def _config_file_lock(path: Path):
-    lock_path = path.with_suffix(path.suffix + ".lock")
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(lock_path, "a+b") as lock_file:
-        deadline = time.monotonic() + CONFIG_FILE_LOCK_TIMEOUT_SECONDS
-        if os.name == "nt":
-            import msvcrt
-            while True:
-                try:
-                    lock_file.seek(0)
-                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
-                    break
-                except OSError:
-                    if time.monotonic() >= deadline:
-                        raise TimeoutError(f"Timed out waiting for config lock: {lock_path}")
-                    time.sleep(CONFIG_FILE_LOCK_RETRY_SECONDS)
-            try:
-                yield
-            finally:
-                lock_file.seek(0)
-                msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
-        else:
-            import fcntl
-            while True:
-                try:
-                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    break
-                except OSError:
-                    if time.monotonic() >= deadline:
-                        raise TimeoutError(f"Timed out waiting for config lock: {lock_path}")
-                    time.sleep(CONFIG_FILE_LOCK_RETRY_SECONDS)
-            try:
-                yield
-            finally:
-                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+_config_file_lock = _native_config.ConfigLock
 
 
 BASE_DIR = app_data_dir()
@@ -93,26 +51,8 @@ def _migrate_legacy_config(path: Path) -> None:
 
 
 def cleanup_stale_config_temp_files(path: Path, max_age_seconds: int = CONFIG_TMP_CLEANUP_AGE_SECONDS) -> int:
-    path = Path(path)
-    cutoff = time.time() - max(0, int(max_age_seconds))
-    removed = 0
-    try:
-        candidates = list(path.parent.glob(f"{path.name}.*.tmp"))
-    except OSError:
-        return 0
-    for candidate in candidates:
-        try:
-            if not candidate.is_file():
-                continue
-            if candidate.name == path.name or candidate.name == f"{path.name}.lock":
-                continue
-            if candidate.stat().st_mtime > cutoff:
-                continue
-            candidate.unlink()
-            removed += 1
-        except OSError:
-            continue
-    return removed
+    return _native_config.cleanup_temp_files(path, max(0, int(max_age_seconds)))
+
 
 BUILTIN_LLM_API_PROFILES = [
     {

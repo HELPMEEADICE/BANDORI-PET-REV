@@ -9,7 +9,7 @@ def _source(path: str) -> str:
 
 def test_config_loading_does_not_import_vision_or_outfit_workers():
     source = _source("bandori_core/config_manager.py")
-    eager_imports = source.split("CONFIG_FILE_LOCK_TIMEOUT_SECONDS", 1)[0]
+    eager_imports = source.split("BASE_DIR = app_data_dir()", 1)[0]
 
     assert "from bandori_platform.screen_awareness import" not in eager_imports
     assert "from bandori_models.outfit_description import" not in eager_imports
