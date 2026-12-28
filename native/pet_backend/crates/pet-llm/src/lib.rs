@@ -200,4 +200,6 @@ mod tests {
 mod transport;
 pub use transport::*;
 mod endpoint;
-pub use endpoint::Endpoint;
+pub use endpoint::{api_url, Endpoint};
+mod history;
+pub use history::responses_input;

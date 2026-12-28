@@ -5,6 +5,38 @@ use std::time::Duration;
 fn string(v: &Value) -> &str {
     v.as_str().unwrap_or_default().trim()
 }
+const GOOGLE: &str = "generativelanguage.googleapis.com";
+
+pub fn api_url(base: &str, mode: &str) -> Result<Url> {
+    let mut url = Url::parse(base).map_err(|_| "请先在设置中配置有效的模型 API 地址")?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err("Invalid API URL".into());
+    }
+    let google = url.host_str() == Some(GOOGLE);
+    let suffix = match mode {
+        "models" => "models",
+        "responses" if !google => "responses",
+        "responses" | "chat/completions" => "chat/completions",
+        _ => return Err("Invalid API mode".into()),
+    };
+    let path = url.path().trim_end_matches('/');
+    let root = path
+        .strip_suffix("/chat/completions")
+        .or_else(|| path.strip_suffix("/responses"))
+        .or_else(|| path.strip_suffix("/models"))
+        .unwrap_or(path);
+    let root = if google && (!root.ends_with("/openai") || mode == "models") {
+        "/v1beta/openai"
+    } else {
+        root
+    };
+    url.set_path(&format!("{root}/{suffix}"));
+    Ok(url)
+}
+
 pub struct Endpoint {
     url: Url,
     pub model: String,
@@ -24,31 +56,14 @@ impl Endpoint {
                 string(&cfg[format!("llm_{field}")]).to_owned()
             }
         };
-        let mut url =
-            Url::parse(&setting("api_url")).map_err(|_| "请先在设置中配置有效的模型 API 地址")?;
-        if !matches!(url.scheme(), "http" | "https") {
-            return Err("模型地址必须使用 HTTP 或 HTTPS".into());
-        }
-        let google = url.host_str() == Some("generativelanguage.googleapis.com");
-        let responses = !aux && !google && cfg["llm_api_mode"] == "responses";
-        let path = url.path().trim_end_matches('/');
-        let root = path
-            .strip_suffix("/chat/completions")
-            .or_else(|| path.strip_suffix("/responses"))
-            .unwrap_or(path);
-        let root = if google && !root.ends_with("/openai") {
-            "/v1beta/openai"
+        let mode = if !aux && cfg["llm_api_mode"] == "responses" {
+            "responses"
         } else {
-            root
+            "chat/completions"
         };
-        url.set_path(&format!(
-            "{root}/{}",
-            if responses {
-                "responses"
-            } else {
-                "chat/completions"
-            }
-        ));
+        let url = api_url(&setting("api_url"), mode)?;
+        let google = url.host_str() == Some(GOOGLE);
+        let responses = !google && mode == "responses";
         let model = setting("model_id");
         if model.is_empty() {
             return Err("请先在设置中配置模型 ID".into());

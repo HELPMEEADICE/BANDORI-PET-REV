@@ -4,6 +4,7 @@ from copy import deepcopy
 import re
 import threading
 from bandori_llm import native
+from bandori_core._pet_llm import responses_input as _messages_to_responses_input
 import urllib.error
 from datetime import datetime
 from functools import lru_cache
@@ -14,6 +15,7 @@ from bandori_llm.llm_api_compat import (
     openai_compat_headers,
     responses_api_url,
     sanitize_chat_body_for_url,
+    supports_openai_responses_api,
 )
 from bandori_llm.emotion_tool import emotion_tool_request, parse_emotion_call
 from bandori_llm.llm_thinking import (
@@ -1207,7 +1209,7 @@ class LLMStreamWorker(_CancelableNetworkWorker):
             body["tool_choice"] = "auto"
         _apply_thinking_options(body, self._enable_thinking)
         sanitize_chat_body_for_url(body, self._api_url)
-        if "api.openai.com" in self._api_url.lower():
+        if supports_openai_responses_api(self._api_url):
             body["stream_options"] = {"include_usage": True}
         self._consume_stream(body, 120)
         if self._cancelled:
@@ -1760,69 +1762,3 @@ def extract_inline_search_sources(content: str) -> tuple[str, list[dict]]:
 
 def _responses_api_url(api_url: str) -> str:
     return responses_api_url(api_url)
-
-
-def _messages_to_responses_input(messages: list[dict]) -> tuple[str, list[dict]]:
-    instructions = ""
-    input_items = []
-    for message in messages:
-        role = message.get("role", "user")
-        content = _responses_content(message.get("content", ""))
-        if role == "system":
-            text = _content_to_text(content)
-            instructions = (instructions + "\n\n" + text).strip() if instructions else text
-            continue
-        if role == "tool":
-            call_id = str(message.get("tool_call_id") or message.get("call_id") or "").strip()
-            if call_id:
-                input_items.append({
-                    "type": "function_call_output",
-                    "call_id": call_id,
-                    "output": _content_to_text(content),
-                })
-            continue
-        if role not in ("user", "assistant", "developer"):
-            role = "user"
-
-        # Responses API requires assistant history text to be output_text.
-        if role == "assistant":
-            content = [
-                {**part, "type": "output_text"}
-                if part.get("type") == "input_text" else part
-                for part in content
-            ]
-        input_items.append({"role": role, "content": content})
-
-    return instructions, input_items
-
-
-def _responses_content(content):
-    if isinstance(content, list):
-        result = []
-        for part in content:
-            if not isinstance(part, dict):
-                continue
-            part_type = part.get("type")
-            if part_type in ("text", "input_text"):
-                text = part.get("text", "")
-                if text:
-                    result.append({"type": "input_text", "text": text})
-            elif part_type in ("image_url", "input_image"):
-                image_url = part.get("image_url", "")
-                if isinstance(image_url, dict):
-                    image_url = image_url.get("url", "")
-                if image_url:
-                    result.append({"type": "input_image", "image_url": image_url})
-        return result or [{"type": "input_text", "text": ""}]
-    return [{"type": "input_text", "text": str(content or "")}]
-
-
-def _content_to_text(content) -> str:
-    if isinstance(content, list):
-        parts = [
-            str(part.get("text", ""))
-            for part in content
-            if isinstance(part, dict) and part.get("type") in ("text", "input_text")
-        ]
-        return "\n".join(p for p in parts if p).strip()
-    return str(content or "").strip()

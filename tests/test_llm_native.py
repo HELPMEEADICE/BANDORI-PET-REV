@@ -148,3 +148,19 @@ def test_size_limit_and_truncated_tools(endpoint):
     for frame in [incomplete, partial]:
         with pytest.raises(RuntimeError):
             _pet_llm.Replay().feed(f"data: {json.dumps(frame)}\n\ndata: [DONE]\n\n".encode(), True)
+
+
+def test_endpoint_paths_and_history():
+    from bandori_llm.llm_api_compat import chat_completions_api_url, models_api_url, supports_openai_responses_api
+    url = "https://example.org/custom/responses?version=test"
+    assert chat_completions_api_url(url) == "https://example.org/custom/chat/completions?version=test"
+    assert models_api_url(url) == "https://example.org/custom/models?version=test"
+    assert not supports_openai_responses_api("https://api.openai.com.example.org")
+    rules, items = _pet_llm.responses_input([
+        {"role": "system", "content": "rules"},
+        {"role": "assistant", "content": "text"},
+        {"role": "tool", "tool_call_id": "a", "content": "done"},
+    ])
+    assert rules == "rules"
+    assert items[0]["content"] == [{"type": "output_text", "text": "text"}]
+    assert items[1] == {"type": "function_call_output", "call_id": "a", "output": "done"}

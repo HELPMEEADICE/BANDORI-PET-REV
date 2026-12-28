@@ -111,10 +111,27 @@ impl Replay {
         Ok((batch, to_python(py, metadata(&self.0.output))?))
     }
 }
+#[pyfunction]
+fn responses_input(py: Python<'_>, messages: &Bound<'_, PyAny>) -> PyResult<(String, Py<PyAny>)> {
+    let Value::Array(messages) = from_python(messages)? else {
+        return Err(PyValueError::new_err("Expected messages"));
+    };
+    let (rules, items) = py.detach(|| pet_llm::responses_input(messages));
+    Ok((rules, to_python(py, Value::Array(items))?))
+}
+
+#[pyfunction]
+fn api_url(url: &str, mode: &str) -> PyResult<String> {
+    pet_llm::api_url(url, mode)
+        .map(|u| u.into())
+        .map_err(PyValueError::new_err)
+}
 #[pymodule]
 fn _pet_llm(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("BACKEND", "rust-pet-llm")?;
     m.add_function(wrap_pyfunction!(start, m)?)?;
+    m.add_function(wrap_pyfunction!(api_url, m)?)?;
+    m.add_function(wrap_pyfunction!(responses_input, m)?)?;
     m.add_class::<Handle>()?;
     m.add_class::<Replay>()
 }

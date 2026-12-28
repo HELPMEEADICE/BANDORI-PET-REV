@@ -1,4 +1,6 @@
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import urlsplit
+
+from bandori_core import _pet_llm
 
 
 GOOGLE_GENERATIVE_LANGUAGE_HOST = "generativelanguage.googleapis.com"
@@ -50,51 +52,26 @@ def append_google_chat_continuation(
     ]
 
 
+def _endpoint(api_url, mode):
+    if not api_url:
+        return ""
+    try:
+        return _pet_llm.api_url(api_url, mode)
+    except ValueError:
+        # Editable settings may still be incomplete. Reject on dispatch.
+        return api_url
+
+
 def chat_completions_api_url(api_url: str) -> str:
-    url = (api_url or "").rstrip("/")
-    if not url:
-        return url
-    if is_google_generative_language_url(url):
-        return _google_openai_chat_completions_url(url)
-    if url.endswith("/chat/completions"):
-        return url
-    if url.endswith("/responses"):
-        return url[: -len("/responses")] + "/chat/completions"
-    parts = urlsplit(url)
-    path = parts.path.rstrip("/")
-    if path.endswith("/v1"):
-        return urlunsplit((parts.scheme, parts.netloc, path + "/chat/completions", parts.query, parts.fragment))
-    return url + "/chat/completions"
+    return _endpoint(api_url, "chat/completions")
 
 
 def responses_api_url(api_url: str) -> str:
-    url = (api_url or "").rstrip("/")
-    if not url:
-        return url
-    if is_google_generative_language_url(url):
-        return chat_completions_api_url(url)
-    if url.endswith("/responses"):
-        return url
-    if url.endswith("/chat/completions"):
-        return url[: -len("/chat/completions")] + "/responses"
-    parts = urlsplit(url)
-    path = parts.path.rstrip("/")
-    if path.endswith("/v1"):
-        return urlunsplit((parts.scheme, parts.netloc, path + "/responses", parts.query, parts.fragment))
-    return url + "/responses"
+    return _endpoint(api_url, "responses")
 
 
 def models_api_url(api_url: str) -> str:
-    url = (api_url or "").rstrip("/")
-    if not url:
-        return url
-    if is_google_generative_language_url(url):
-        parts = urlsplit(url)
-        return urlunsplit((parts.scheme, parts.netloc, GOOGLE_OPENAI_BASE_PATH + "/models", parts.query, parts.fragment))
-    base_url = chat_completions_api_url(url)
-    base_url = base_url.rsplit("/chat/completions", 1)[0]
-    base_url = base_url.rsplit("/responses", 1)[0]
-    return base_url + "/models"
+    return _endpoint(api_url, "models")
 
 
 def sanitize_chat_body_for_url(body: dict, api_url: str) -> dict:
@@ -119,22 +96,13 @@ def sanitize_chat_body_for_url(body: dict, api_url: str) -> dict:
 
 
 def supports_openai_responses_api(api_url: str) -> bool:
-    return "api.openai.com" in (api_url or "").lower()
+    try:
+        return urlsplit(api_url or "").hostname == "api.openai.com"
+    except ValueError:
+        return False
 
 
 def use_responses_api(config: dict | None, api_url: str = "") -> bool:
     if not config or config.get("llm_api_mode", "chat_completions") != "responses":
         return False
     return supports_openai_responses_api(api_url or config.get("llm_api_url", ""))
-
-
-def _google_openai_chat_completions_url(api_url: str) -> str:
-    parts = urlsplit(api_url)
-    path = parts.path.rstrip("/")
-    if "/openai/chat/completions" in path:
-        new_path = path
-    elif "/openai" in path:
-        new_path = path.split("/openai", 1)[0] + "/openai/chat/completions"
-    else:
-        new_path = GOOGLE_OPENAI_BASE_PATH + "/chat/completions"
-    return urlunsplit((parts.scheme, parts.netloc, new_path, parts.query, parts.fragment))
