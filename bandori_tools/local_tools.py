@@ -280,7 +280,7 @@ def chat_completion_tools(
         if not isinstance(spec, dict):
             continue
         name = str(spec.get("name", "") or "").strip()
-        if not name or name in existing_names:
+        if not name or name in existing_names or is_mcp_tool_name(name):
             continue
         tools.append({
             "type": "function",
@@ -444,6 +444,10 @@ def run_local_tool_call(name: str, arguments, tool_config: dict | None = None) -
     if name == WEB_FETCH_TOOL_NAME:
         return _run_web_fetch_tool_call(arguments, tool_config or {})
     if name != WEB_SEARCH_TOOL_NAME:
+        if is_mcp_tool_name(name):
+            return {"content": call_mcp_tool(
+                name, arguments, cancel_event=cancel_event, tool_config=tool_config,
+            ), "extra_messages": []}
         plugin_tool = next((
             item for item in tool_config.get("_plugin_tools", []) or []
             if isinstance(item, dict)
@@ -463,10 +467,6 @@ def run_local_tool_call(name: str, arguments, tool_config: dict | None = None) -
             except Exception as exc:
                 content = f"Plugin tool failed: {exc}"
             return {"content": content, "extra_messages": []}
-        if is_mcp_tool_name(name):
-            return {"content": call_mcp_tool(
-                name, arguments, cancel_event=cancel_event, tool_config=tool_config,
-            ), "extra_messages": []}
         if is_computer_tool_name(name):
             return run_computer_tool(name, arguments, tool_config or {})
         return {"content": f"Unsupported tool: {name}", "extra_messages": []}

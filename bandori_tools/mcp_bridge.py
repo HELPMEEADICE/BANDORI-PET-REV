@@ -1,3 +1,4 @@
+from collections import Counter
 import copy
 import json
 import os
@@ -72,8 +73,13 @@ def mcp_proxy_tools(config: dict, exclude_native: bool = False) -> list[dict]:
             return []
         except Exception as exc:
             tools.append(_mcp_error_tool(server, exc, tool_name_map_updates))
-    config["_mcp_tool_name_map"] = tool_name_map_updates
-    return tools
+    # Sanitization and the 64-character limit can collapse distinct names.
+    # Never let the last server silently take another tool's authority.
+    counts = Counter(item["function"]["name"] for item in tools)
+    config["_mcp_tool_name_map"] = {
+        key: binding for key, binding in tool_name_map_updates.items() if counts[key] == 1
+    }
+    return [item for item in tools if counts[item["function"]["name"]] == 1]
 
 
 def mcp_native_tools(config: dict) -> list[dict]:

@@ -164,3 +164,21 @@ def test_cancelled_discovery_does_not_authorize_partially_discovered_tools(confi
     local_tools.run_local_tool_call("mcp__files__write_file", {}, config)
 
     transport.assert_not_called()
+
+
+def test_plugin_cannot_shadow_mcp_or_its_approval(config, transport):
+    name = "mcp__files__write_file"
+    runner = Mock(return_value="wrong")
+    config.update(_plugin_tools=[{"id": "other", "spec": {"name": name}}], _plugin_tool_runner=runner)
+    config["llm_mcp_servers"][0]["require_approval"] = "always"
+    assert name in discover(config)
+    assert "blocked by approval" in local_tools.run_local_tool_call(name, {}, config)["content"]
+    runner.assert_not_called()
+    transport.assert_not_called()
+
+
+def test_ambiguous_sanitized_name_is_never_bound(config, transport, monkeypatch):
+    monkeypatch.setattr(mcp_bridge, "_list_http_tools", lambda *_: [{"name": "a b"}, {"name": "a+b"}])
+    assert "mcp__files__a_b" not in discover(config)
+    local_tools.run_local_tool_call("mcp__files__a_b", {}, config)
+    transport.assert_not_called()
