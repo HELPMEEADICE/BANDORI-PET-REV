@@ -24,6 +24,7 @@ from bandori_llm.llm_thinking import (
     split_thinking_text,
 )
 from bandori_tools.computer_tools import ComputerSession, is_computer_tool_name
+from bandori_tools.mcp_bridge import McpCancelEvent
 from bandori_tools.local_tools import (
     AUTO_CONTINUE_TOOL_NAME,
     chat_completion_tools,
@@ -814,7 +815,7 @@ class _CancelableNetworkWorker(QThread):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._cancelled = False
-        self._cancel_event = threading.Event()
+        self._cancel_event = McpCancelEvent()
         self._response_lock = threading.Lock()
         self._active_response = None
         self._tool_trace = []
