@@ -1,0 +1,22 @@
+{
+  "os": "windows",
+  "architecture": "x86_64",
+  "samples": 7,
+  "warmup_calls": 100,
+  "permission_ns": 33.803,
+  "manifest_from_bytes_ns": 5236.91,
+  "event_router": [
+    {
+      "subscriptions": 10,
+      "snapshot_ns": 57.52
+    },
+    {
+      "subscriptions": 100,
+      "snapshot_ns": 155.8
+    },
+    {
+      "subscriptions": 1000,
+      "snapshot_ns": 1318.68
+    }
+  ]
+}
