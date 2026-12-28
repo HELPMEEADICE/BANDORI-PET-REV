@@ -106,7 +106,14 @@ impl Replay {
     fn new() -> Self {
         Self::default()
     }
-    fn feed(&mut self, py: Python<'_>, data: &[u8], finish: bool) -> PyResult<(Batch, Py<PyAny>)> {
+    #[pyo3(signature=(data,finish,snapshot=false))]
+    fn feed(
+        &mut self,
+        py: Python<'_>,
+        data: &[u8],
+        finish: bool,
+        snapshot: bool,
+    ) -> PyResult<(Batch, Py<PyAny>)> {
         let batch = py
             .detach(|| {
                 let mut d = self.0.feed(data)?;
@@ -116,7 +123,12 @@ impl Replay {
                 Ok::<_, String>(pairs(d))
             })
             .map_err(PyRuntimeError::new_err)?;
-        Ok((batch, to_python(py, metadata(&self.0.output))?))
+        let meta = if finish || snapshot {
+            to_python(py, metadata(&self.0.output))?
+        } else {
+            py.None()
+        };
+        Ok((batch, meta))
     }
 }
 #[pyfunction]

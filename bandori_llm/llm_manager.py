@@ -972,7 +972,7 @@ class _CancelableNetworkWorker(QThread):
         """Compatibility entry point for callers replaying individual provider frames."""
         if not hasattr(self, "_replay"):
             self._replay = native._pet_llm.Replay()
-        batch, metadata = self._replay.feed((line + "\n\n").encode(), False)
+        batch, metadata = self._replay.feed((line + "\n\n").encode(), False, snapshot=True)
         self._apply_batch(batch)
         self._apply_metadata(metadata)
 
