@@ -57,6 +57,13 @@ pub fn lock_state(path: &Path) -> Result<File, CoreError> {
 }
 
 fn read(path: &Path, limit: usize) -> io::Result<Option<Vec<u8>>> {
+    // Check before opening so a FIFO or device cannot block the host.
+    match fs::symlink_metadata(path) {
+        Ok(meta) if !meta.is_file() => return Err(io::ErrorKind::InvalidData.into()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+        Ok(_) => {}
+    }
     let file = match File::open(path) {
         Ok(file) => file,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -114,11 +121,26 @@ pub fn load_state(path: &Path) -> Result<Value, CoreError> {
     Ok(state)
 }
 
+// Files written by this crate must also fit serde_json's read-side nesting budget.
+fn readable(value: &Value, depth: usize) -> bool {
+    match value {
+        Value::Object(items) => depth < 127 && items.values().all(|v| readable(v, depth + 1)),
+        Value::Array(items) => depth < 127 && items.iter().all(|v| readable(v, depth + 1)),
+        _ => true,
+    }
+}
+
 pub fn save_state(path: &Path, mut state: Value) -> Result<(), CoreError> {
     if !state.is_object() {
         return Err(CoreError::new(
             "state_error",
             "Plugin state root must be an object",
+        ));
+    }
+    if !readable(&state, 0) {
+        return Err(CoreError::new(
+            "state_error",
+            "Plugin state nesting limit exceeded",
         ));
     }
     state["schema_version"] = json!(1);
@@ -190,6 +212,12 @@ pub fn storage_call(
         }
         _ => return Err(CoreError::new("method_not_found", "Unknown storage method")),
     }
+    if !readable(&storage, 0) {
+        return Err(CoreError::new(
+            "storage_limit",
+            "Plugin storage nesting limit exceeded",
+        ));
+    }
     let payload = serde_json::to_vec_pretty(&storage)
         .map_err(|_| CoreError::new("storage_write_error", "Cannot serialize plugin storage"))?;
     if payload.len() > STORAGE_LIMIT {
@@ -217,6 +245,21 @@ mod tests {
         assert_eq!(load_state(&path).unwrap(), state);
         fs::write(&path, "[]").unwrap();
         assert!(load_state(&path).is_err());
+    }
+    #[test]
+    fn oversized_or_deep_storage_preserves_existing_bytes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        storage_call(root, "abc", "storage.set", "x", json!(1)).unwrap();
+        let mut deep = json!(1);
+        for _ in 0..127 {
+            deep = Value::Array(vec![deep]);
+        }
+        for value in [deep, Value::String("a".repeat(STORAGE_LIMIT))] {
+            let err = storage_call(root, "abc", "storage.set", "x", value).unwrap_err();
+            assert_eq!(err.code, "storage_limit");
+            assert_eq!(read_storage(root, "abc").unwrap(), json!({"x":1}));
+        }
     }
     #[test]
     fn concurrent_storage_and_isolation() {

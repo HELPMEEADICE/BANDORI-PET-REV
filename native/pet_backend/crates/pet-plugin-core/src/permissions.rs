@@ -24,9 +24,10 @@ pub fn grant_subset(granted: &Value, declared: &Value) -> bool {
             .all(|(name, v)| declared.get(name).is_some_and(|d| grant_subset(v, d))),
         Value::Array(items) => {
             items.is_empty()
-                || declared
-                    .as_array()
-                    .is_some_and(|allowed| items.iter().all(|item| allowed.contains(item)))
+                || declared.as_array().is_some_and(|allowed| {
+                    let set: std::collections::HashSet<_> = allowed.iter().collect();
+                    items.iter().all(|item| set.contains(item))
+                })
         }
         _ => granted == declared,
     }
@@ -97,11 +98,12 @@ fn event_matches(pattern: &str, event: &str) -> bool {
     }
     let mut expression = String::from("(?s)\\A");
     let mut chars = pattern.chars().peekable();
+    let mut no_closing_bracket = false;
     while let Some(ch) = chars.next() {
         match ch {
             '*' => expression.push_str(".*"),
             '?' => expression.push('.'),
-            '[' => {
+            '[' if !no_closing_bracket => {
                 let mut look = chars.clone();
                 let negative = look.next_if_eq(&'!').is_some();
                 let mut group = String::new();
@@ -129,6 +131,8 @@ fn event_matches(pattern: &str, event: &str) -> bool {
                     expression.push(']');
                     chars = look;
                 } else {
+                    // No more closing brackets exist. Do not rescan a long malformed tail.
+                    no_closing_bracket = true;
                     expression.push_str("\\[");
                 }
             }
@@ -192,6 +196,10 @@ pub fn origin_matches(pattern: &str, url: &str) -> bool {
     let Some(actual) = parse_url(url) else {
         return false;
     };
+    matches_origin(pattern, &actual)
+}
+
+fn matches_origin(pattern: &str, actual: &Url) -> bool {
     if pattern.trim() == "*" {
         return true;
     }
@@ -216,15 +224,18 @@ pub fn origin_matches(pattern: &str, url: &str) -> bool {
 }
 
 pub fn network_allowed(grants: &Value, url: &str) -> bool {
+    let Some(actual) = parse_url(url) else {
+        return false;
+    };
     let network = &grants["network"];
     if network == true {
-        return origin_matches("*", url);
+        return true;
     }
     network["origins"].as_array().is_some_and(|items| {
         items
             .iter()
             .filter_map(Value::as_str)
-            .any(|p| origin_matches(p, url))
+            .any(|p| matches_origin(p, &actual))
     })
 }
 
@@ -247,6 +258,13 @@ mod tests {
         assert!(!grant_subset(&json!({"config":true}), &grants));
         assert!(!grant_subset(&json!({"config":["*"]}), &grants));
         assert!(require_permission("x", false, &json!({}), "config.read").is_err());
+    }
+    #[test]
+    fn malformed_event_patterns_are_literal() {
+        assert!(event_matches("x[[[", "x[[["));
+        assert!(!event_matches("a[!123]", "a1"));
+        assert!(event_matches("a[!123]", "ac"));
+        assert!(event_matches("a[b-d]", "ad"));
     }
     #[test]
     fn origins() {

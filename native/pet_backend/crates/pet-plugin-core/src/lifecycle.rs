@@ -90,6 +90,16 @@ impl Sessions {
             _ => return Err(CoreError::new("auth_failed", "Unknown RPC peer role")),
         };
         if role == Role::Plugin {
+            if !crate::valid_plugin_id(identity)
+                || self.peers.values().any(|peer| {
+                    peer.role == Role::Plugin && peer.identity == identity && peer.retiring
+                })
+            {
+                return Err(CoreError::new(
+                    "auth_failed",
+                    "Plugin RPC authentication failed",
+                ));
+            }
             self.peers
                 .retain(|_, entry| entry.role != Role::Plugin || entry.identity != identity);
         }
@@ -186,6 +196,7 @@ mod tests {
         sessions.register(2, "plugin", "x").unwrap();
         assert!(sessions.authorize(1, "plugin", "storage.set").is_err());
         sessions.retire(2);
+        assert!(sessions.register(3, "plugin", "x").is_err());
         assert_eq!(sessions.authorize(2, "plugin", "storage.set").unwrap(), "x");
         assert!(sessions.authorize(2, "plugin", "services.call").is_err());
         sessions.disconnect(2);
