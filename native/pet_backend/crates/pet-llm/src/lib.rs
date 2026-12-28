@@ -170,3 +170,5 @@ mod tests {
         assert!(Decoder::default().feed(&vec![0; EVENT + 1]).is_err());
     }
 }
+mod transport;
+pub use transport::*;
