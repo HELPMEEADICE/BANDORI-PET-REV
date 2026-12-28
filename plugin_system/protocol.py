@@ -78,6 +78,7 @@ class RpcPeer(QObject):
     def __init__(self, socket: QLocalSocket, parent: QObject | None = None):
         super().__init__(parent)
         self.socket = socket
+        socket.setReadBufferSize(MAX_MESSAGE_BYTES + 4)
         self.decoder = FrameDecoder()
         self.handlers: dict[str, Callable[[Any], Any]] = {}
         self._requests = PendingRequests()
@@ -97,6 +98,8 @@ class RpcPeer(QObject):
         if not self.connected:
             raise ProtocolError("Plugin RPC peer is disconnected")
         frame = encode_message(message)
+        if self.socket.bytesToWrite() > 4 * MAX_MESSAGE_BYTES:
+            raise ProtocolError("Plugin RPC output buffer is full")
         if self.socket.write(frame) != len(frame):
             raise ProtocolError("Plugin RPC socket could not queue the complete frame")
         self.socket.flush()

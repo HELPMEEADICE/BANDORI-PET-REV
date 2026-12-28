@@ -10,7 +10,7 @@ fn encode_message<'py>(
     py: Python<'py>,
     message: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyBytes>> {
-    let value = from_python(message)?;
+    let value = convert(message, 0, &mut (16 * rpc::MAX_MESSAGE_BYTES))?;
     let frame = py
         .detach(move || rpc::encode_message(&value))
         .map_err(error)?;

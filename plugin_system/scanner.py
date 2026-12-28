@@ -19,104 +19,26 @@ from .models import (
 from .wasm_worker import validate_entrypoint
 
 SCANNER_VERSION = "1.1.0"
-class _PythonVisitor(ast.NodeVisitor):
-    IMPORT_RULES = {
-        "ctypes": ("PY_NATIVE_MEMORY", "critical", "system.native"),
-        "cffi": ("PY_NATIVE_MEMORY", "critical", "system.native"),
-        "subprocess": ("PY_PROCESS", "high", "system.process"),
-        "multiprocessing": ("PY_PROCESS", "high", "system.process"),
-        "socket": ("PY_NETWORK", "high", "network"),
-        "http": ("PY_NETWORK", "high", "network"),
-        "urllib": ("PY_NETWORK", "high", "network"),
-        "requests": ("PY_NETWORK", "high", "network"),
-        "os": ("PY_OS_ACCESS", "high", "system"),
-        "pathlib": ("PY_FILESYSTEM", "high", "filesystem"),
-        "shutil": ("PY_FILESYSTEM", "high", "filesystem"),
-        "tempfile": ("PY_FILESYSTEM", "high", "filesystem"),
-        "importlib": ("PY_DYNAMIC_IMPORT", "high", "system.dynamic_code"),
-        "marshal": ("PY_OPAQUE_CODE", "critical", "system.dynamic_code"),
-        "pickle": ("PY_DESERIALIZATION", "high", "filesystem.read"),
-    }
-    CALL_RULES = {
-        "eval": ("PY_DYNAMIC_EXEC", "critical", "system.dynamic_code"),
-        "exec": ("PY_DYNAMIC_EXEC", "critical", "system.dynamic_code"),
-        "compile": ("PY_DYNAMIC_EXEC", "critical", "system.dynamic_code"),
-        "__import__": ("PY_DYNAMIC_IMPORT", "critical", "system.dynamic_code"),
-        "open": ("PY_DIRECT_FILE", "high", "filesystem"),
-        "breakpoint": ("PY_DEBUGGER", "high", "system.debug"),
-    }
 
-    def __init__(self, path: str, managed: bool):
-        self.path = path
-        self.managed = managed
-        self.findings: list[SecurityFinding] = []
 
-    def _add(self, node, rule: str, severity: str, permission: str, evidence: str):
-        self.findings.append(SecurityFinding(
-            rule=rule,
-            severity=severity,
-            message=f"Code directly uses {permission}; use the plugin capability API instead",
-            path=self.path,
-            line=int(getattr(node, "lineno", 0) or 0),
-            evidence=evidence[:240],
-            blocking=self.managed and severity in {"high", "critical"},
-            inferred_permission=permission,
-        ))
-
-    def visit_Import(self, node: ast.Import):
-        for alias in node.names:
-            root = alias.name.split(".", 1)[0]
-            if root in self.IMPORT_RULES:
-                rule, severity, permission = self.IMPORT_RULES[root]
-                self._add(node, rule, severity, permission, f"import {alias.name}")
-        self.generic_visit(node)
-
-    def visit_ImportFrom(self, node: ast.ImportFrom):
-        root = str(node.module or "").split(".", 1)[0]
-        if root in self.IMPORT_RULES:
-            rule, severity, permission = self.IMPORT_RULES[root]
-            self._add(node, rule, severity, permission, f"from {node.module} import ...")
-        self.generic_visit(node)
-
-    def visit_Call(self, node: ast.Call):
-        name = ""
-        if isinstance(node.func, ast.Name):
-            name = node.func.id
-        elif isinstance(node.func, ast.Attribute):
-            name = node.func.attr
-        if name in self.CALL_RULES:
-            rule, severity, permission = self.CALL_RULES[name]
-            self._add(node, rule, severity, permission, f"{name}(...)")
-        elif name in {"getattr", "setattr", "delattr"}:
-            attribute = node.args[1] if len(node.args) > 1 else None
-            if not isinstance(attribute, ast.Constant) or not isinstance(attribute.value, str):
-                self._add(
-                    node,
-                    "PY_DYNAMIC_REFLECTION",
-                    "high",
-                    "system.dynamic_code",
-                    f"{name}(..., dynamic_name)",
-                )
-            elif attribute.value.startswith("_"):
-                self._add(
-                    node,
-                    "PY_PRIVATE_REFLECTION",
-                    "critical",
-                    "system.dynamic_code",
-                    f"{name}(..., {attribute.value!r})",
-                )
-        self.generic_visit(node)
-
-    def visit_Attribute(self, node: ast.Attribute):
-        if node.attr.startswith("__") and node.attr.endswith("__"):
-            self._add(
-                node,
-                "PY_DUNDER_REFLECTION",
-                "high",
-                "system.dynamic_code",
-                node.attr,
-            )
-        self.generic_visit(node)
+def _syntax_facts(tree: ast.AST):
+    # Preserve NodeVisitor's preorder without consuming Python recursion depth.
+    stack = [tree]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                yield ("import", alias.name, node.lineno, None)
+        elif isinstance(node, ast.ImportFrom):
+            yield ("from", node.module or "", node.lineno, None)
+        elif isinstance(node, ast.Call) and isinstance(node.func, (ast.Name, ast.Attribute)):
+            name = node.func.id if isinstance(node.func, ast.Name) else node.func.attr
+            arg = node.args[1] if len(node.args) > 1 else None
+            attr = arg.value if isinstance(arg, ast.Constant) and isinstance(arg.value, str) else None
+            yield ("call", name, node.lineno, attr)
+        elif isinstance(node, ast.Attribute):
+            yield ("attr", node.attr, node.lineno, None)
+        stack.extend(reversed(list(ast.iter_child_nodes(node))))
 
 
 def _scan_lua(path: str, text: str, managed: bool) -> list[SecurityFinding]:
@@ -196,9 +118,7 @@ def scan_plugin_directory(
                     blocking=True,
                 ))
                 continue
-            visitor = _PythonVisitor(relative, managed)
-            visitor.visit(tree)
-            findings.extend(visitor.findings)
+            inspection["findings"].extend(native.python_findings(relative, managed, list(_syntax_facts(tree))))
         else:
             findings.extend(_scan_lua(relative, text, managed))
     for entrypoint in inspection["wasm"]:

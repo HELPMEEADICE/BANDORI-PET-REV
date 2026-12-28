@@ -195,7 +195,23 @@ impl Installer {
         to_python(py, pkg::list_installed(&state["plugins"]))
     }
 }
+#[pyfunction]
+fn python_findings(
+    py: Python<'_>,
+    path: &str,
+    managed: bool,
+    facts: Vec<pkg::Fact>,
+) -> PyResult<Py<PyAny>> {
+    to_python(
+        py,
+        Value::Array(
+            py.detach(|| pkg::python_findings(path, managed, facts))
+                .map_err(invalid)?,
+        ),
+    )
+}
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(python_findings, m)?)?;
     m.add_class::<Installer>()?;
     m.add_function(wrap_pyfunction!(stage, m)?)?;
     m.add_function(wrap_pyfunction!(discover, m)?)?;

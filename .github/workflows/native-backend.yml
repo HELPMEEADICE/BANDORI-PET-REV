@@ -43,6 +43,7 @@ jobs:
           cargo build --manifest-path native/chat/Cargo.toml -p bandori-radial --locked
           python -m pip install pytest PySide6 packaging platformdirs psutil
           python tools/build_ipc.py --debug
+          python tools/build_plugin.py --debug
       - name: Test standalone radial host and multi-character desktop lifecycle
         shell: bash
         env:
@@ -107,6 +108,7 @@ jobs:
         run: |
           python -m pip install pytest PySide6 packaging platformdirs psutil
           python tools/build_ipc.py --debug
+          python tools/build_plugin.py --debug
       - name: Exercise chat discovery, packaging and the isolated two-process protocol
         env:
           BANDORI_CHAT_TEST_EXE: native/chat/target/debug/bandori-chat.exe

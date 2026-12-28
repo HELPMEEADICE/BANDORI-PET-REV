@@ -34,3 +34,6 @@ mod scanner;
 pub use scanner::{discover, report, scan};
 mod state;
 pub use state::{edit_record, Action, Store};
+
+mod ast;
+pub use ast::{python_findings, Fact};

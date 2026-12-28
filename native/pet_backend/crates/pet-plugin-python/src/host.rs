@@ -58,12 +58,39 @@ fn record_fault(faults: Vec<f64>, now: f64) -> (Vec<f64>, bool) {
     core::record_fault(faults, now)
 }
 
+struct Grant<'py>(Bound<'py, PyAny>);
+impl core::GrantNode for Grant<'_> {
+    fn object(&self) -> bool {
+        self.0.is_instance_of::<PyDict>()
+    }
+    fn field(&self, name: &str) -> Option<Self> {
+        self.0
+            .cast::<PyDict>()
+            .ok()?
+            .get_item(name)
+            .ok()
+            .flatten()
+            .map(Self)
+    }
+    fn enabled(&self) -> bool {
+        self.0.is(PyBool::new(self.0.py(), true))
+    }
+    fn list(&self) -> bool {
+        self.0.is_instance_of::<PyList>()
+    }
+    fn contains(&self, name: &str) -> bool {
+        self.0.cast::<PyList>().is_ok_and(|l| {
+            l.iter()
+                .any(|v| v.extract::<&str>().is_ok_and(|s| s == name))
+        })
+    }
+    fn nonempty(&self) -> bool {
+        self.0.len().is_ok_and(|len| len > 0)
+    }
+}
 #[pyfunction]
-fn permission_allowed(permissions: &Bound<'_, PyAny>, permission: &str) -> PyResult<bool> {
-    Ok(core::permission_allowed(
-        &from_python(permissions)?,
-        permission,
-    ))
+fn permission_allowed(permissions: Bound<'_, PyAny>, permission: &str) -> bool {
+    core::permission_allowed(Grant(permissions), permission)
 }
 #[pyfunction]
 fn grant_subset(granted: &Bound<'_, PyAny>, declared: &Bound<'_, PyAny>) -> PyResult<bool> {
@@ -79,7 +106,7 @@ fn require_permission(
     grants: &Bound<'_, PyAny>,
     permission: &str,
 ) -> PyResult<()> {
-    core::require_permission(plugin, native, &from_python(grants)?, permission).map_err(error)
+    core::require_permission(plugin, native, Grant(grants.clone()), permission).map_err(error)
 }
 #[pyfunction]
 fn require_event(

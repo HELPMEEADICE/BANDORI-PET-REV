@@ -7,7 +7,15 @@ use serde_json::Value;
 use std::path::PathBuf;
 
 fn from_python(v: &Bound<'_, PyAny>) -> PyResult<Value> {
-    convert(v, 0, &mut 4_194_304)
+    convert(v, 0, &mut (128 << 20))
+}
+
+fn string(v: &Bound<'_, PyAny>, remaining: &mut usize) -> PyResult<String> {
+    let text = v.extract::<&str>()?;
+    *remaining = remaining
+        .checked_sub(text.len())
+        .ok_or_else(|| PyValueError::new_err("JSON string budget exceeded"))?;
+    Ok(text.to_owned())
 }
 
 // Bound expansion of cyclic graphs and repeated references before serde sees them.
@@ -16,7 +24,7 @@ fn convert(v: &Bound<'_, PyAny>, depth: usize, remaining: &mut usize) -> PyResul
         return Err(PyRecursionError::new_err("JSON nesting limit exceeded"));
     }
     *remaining = remaining
-        .checked_sub(1)
+        .checked_sub(16)
         .ok_or_else(|| PyValueError::new_err("Too many JSON values"))?;
 
     if v.is_none() {
@@ -42,12 +50,12 @@ fn convert(v: &Bound<'_, PyAny>, depth: usize, remaining: &mut usize) -> PyResul
         });
     }
     if v.is_instance_of::<PyString>() {
-        return Ok(Value::String(v.extract()?));
+        return Ok(Value::String(string(v, remaining)?));
     }
     if let Ok(d) = v.cast::<PyDict>() {
         let mut m = serde_json::Map::new();
         for (k, v) in d.iter() {
-            m.insert(k.extract()?, convert(&v, depth + 1, remaining)?);
+            m.insert(string(&k, remaining)?, convert(&v, depth + 1, remaining)?);
         }
         return Ok(Value::Object(m));
     }

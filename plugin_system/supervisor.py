@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QTimer, Signal
+from PySide6.QtCore import QEventLoop, QThread, Qt, QObject, QProcess, QProcessEnvironment, QTimer, Signal
 from PySide6.QtNetwork import QLocalServer
 
 from bandori_core import _pet_plugin as native
@@ -64,6 +64,34 @@ def _host(function: Callable[..., Any], *args: Any) -> Any:
         if code == "storage_write_error":
             raise OSError(errno, message) from None
         raise RpcRemoteError(code, message, {"errno": errno} if errno is not None else None) from None
+
+
+class _PackageTask(QThread):
+    """One bounded job, never touching sockets, QProcesses or UI objects."""
+
+    def __init__(self, operation: Callable[[], Any]):
+        super().__init__()
+        self.operation = operation
+        self.result: Any = None
+        self.failure: BaseException | None = None
+
+    def run(self) -> None:
+        try:
+            self.result = self.operation()
+        except BaseException as exc:
+            self.failure = exc
+
+    def execute(self) -> Any:
+        loop = QEventLoop()
+        self.finished.connect(loop.quit, Qt.ConnectionType.QueuedConnection)
+        self.start()
+        if not self.isFinished():
+            loop.exec()
+        # Also join during application teardown, when exec can return early.
+        self.wait()
+        if self.failure is not None:
+            raise self.failure
+        return self.result
 
 
 class LocalPluginTransport:
@@ -134,6 +162,8 @@ class PluginSupervisor(QObject):
         self._update_check_running = False
         self._update_check_lock = threading.Lock()
         self._closing = False
+        self._admin_running = False
+        self._publishing = ""
         QLocalServer.removeServer(self.server_name)
         if not self.server.listen(self.server_name):
             raise PluginError(f"Could not start plugin RPC server: {self.server.errorString()}")
@@ -470,6 +500,8 @@ class PluginSupervisor(QObject):
 
     def _peer_plugin_call(self, peer: RpcPeer, method: str, params: Any) -> Any:
         session = self._session(peer, "plugin", method)
+        if session["identity"] == self._publishing:
+            raise RpcRemoteError("plugin_busy", "Plugin version is changing")
         session["handling_call"] = True
         try:
             return self.handle_plugin_call(str(session["identity"]), method, params, peer=peer)
@@ -811,8 +843,7 @@ class PluginSupervisor(QObject):
     ) -> Any:
         try:
             if peer is not None and peer.connected:
-                # QLocalSocket cannot deliver another readyRead recursively
-                # while dispatching an RPC from this same worker.
+                # A synchronous guest waiting on the host cannot reenter itself.
                 if self._sessions.get(peer, {}).get("handling_call"):
                     raise RpcRemoteError("plugin_busy", "Plugin is waiting for a host call")
                 return peer.call(
@@ -872,28 +903,44 @@ class PluginSupervisor(QObject):
 
     def _component_plugin_admin(self, peer: RpcPeer, method: str, params: Any) -> Any:
         self._session(peer, "component")
-        data = _require_dict(params or {})
+        if self._closing or self._admin_running:
+            raise RpcRemoteError("plugin_busy", "Plugin administration is busy")
+        self._admin_running = True
+        try:
+            return self._run_admin(method, _require_dict(params or {}))
+        finally:
+            self._admin_running = False
+
+    def _run_admin(self, method: str, data: dict[str, Any]) -> Any:
         if method == "list":
             return self.installer.list_installed()
         if method == "stage_local":
-            return self.installer.stage_local(str(data.get("path", ""))).to_dict()
+            return _PackageTask(lambda: self.installer.stage_local(str(data.get("path", "")))).execute().to_dict()
         if method == "stage_url":
-            return self.installer.stage_url(
+            return _PackageTask(lambda: self.installer.stage_url(
                 str(data.get("url", "")),
                 allow_insecure_http=bool(data.get("allow_insecure_http", False)),
                 expected_sha256=str(data.get("sha256", "") or ""),
-            ).to_dict()
+            )).execute().to_dict()
         if method == "commit":
             token = str(data.get("token", "") or "")
             preview = self.installer._previews.get(token)
             plugin_id = preview.manifest.id if preview is not None else ""
             previous_item = self.state.plugin(plugin_id) if plugin_id else {}
-            installed = self.installer.commit(
-                token,
-                enable=bool(data.get("enable", False)),
-                trust_publisher=bool(data.get("trust_publisher", False)),
-                allow_downgrade=bool(data.get("allow_downgrade", False)),
-            )
+            # Keep the outgoing worker from borrowing new grants while the
+            # event loop continues to deliver other peers' requests.
+            self._publishing = plugin_id
+            try:
+                installed = _PackageTask(lambda: self.installer.commit(
+                    token,
+                    enable=bool(data.get("enable", False)),
+                    trust_publisher=bool(data.get("trust_publisher", False)),
+                    allow_downgrade=bool(data.get("allow_downgrade", False)),
+                )).execute()
+            finally:
+                self._publishing = ""
+            if self._closing:
+                return installed
             if plugin_id and previous_item.get("execution") == "managed":
                 self.stop_plugin(plugin_id, reason="update")
             if (
@@ -925,10 +972,12 @@ class PluginSupervisor(QObject):
             return item
         if method == "uninstall":
             self.stop_plugin(plugin_id, reason="uninstall")
-            self.installer.uninstall(plugin_id, delete_data=bool(data.get("delete_data", False)))
+            _PackageTask(lambda: self.installer.uninstall(
+                plugin_id, delete_data=bool(data.get("delete_data", False))
+            )).execute()
             return {"ok": True}
         if method == "check_update":
-            return self.installer.check_update(plugin_id)
+            return _PackageTask(lambda: self.installer.check_update(plugin_id)).execute()
         raise RpcRemoteError("method_not_found", f"Unknown plugin admin method: {method}")
 
     def _plugin_ready(self, peer: RpcPeer, _params: Any) -> None:

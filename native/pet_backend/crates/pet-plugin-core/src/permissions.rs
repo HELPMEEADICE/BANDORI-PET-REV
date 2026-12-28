@@ -33,47 +33,77 @@ pub fn grant_subset(granted: &Value, declared: &Value) -> bool {
     }
 }
 
-pub fn permission_allowed(permissions: &Value, permission: &str) -> bool {
+/// Read a single grant path without copying unrelated subtrees across the FFI.
+pub trait GrantNode: Sized {
+    fn object(&self) -> bool;
+    fn field(&self, name: &str) -> Option<Self>;
+    fn enabled(&self) -> bool;
+    fn list(&self) -> bool;
+    fn contains(&self, name: &str) -> bool;
+    fn nonempty(&self) -> bool;
+}
+
+impl GrantNode for &Value {
+    fn object(&self) -> bool {
+        self.is_object()
+    }
+    fn field(&self, name: &str) -> Option<Self> {
+        self.get(name)
+    }
+    fn enabled(&self) -> bool {
+        self.as_bool() == Some(true)
+    }
+    fn list(&self) -> bool {
+        self.is_array()
+    }
+    fn contains(&self, name: &str) -> bool {
+        self.as_array().is_some_and(|a| a.iter().any(|v| v == name))
+    }
+    fn nonempty(&self) -> bool {
+        active(self)
+    }
+}
+
+pub fn permission_allowed(mut current: impl GrantNode, permission: &str) -> bool {
     if permission.is_empty() {
         return true;
     }
-    if !permissions.is_object() {
+    if !current.object() {
         return false;
     }
-    let mut current = permissions;
     let mut path = permission.split('.').filter(|s| !s.is_empty());
     while let Some(part) = path.next() {
-        match current {
-            Value::Bool(true) => return true,
-            Value::Array(items) => {
-                let rest = std::iter::once(part)
-                    .chain(path)
-                    .collect::<Vec<_>>()
-                    .join(".");
-                return items.iter().any(|v| v == "*" || v == part || v == &rest);
-            }
-            Value::Object(fields) => {
-                if fields.get("*").and_then(Value::as_bool) == Some(true) {
-                    return true;
-                }
-                let Some(next) = fields.get(part) else {
-                    return false;
-                };
-                current = next;
-            }
-            _ => return false,
+        if current.enabled() {
+            return true;
         }
+        if current.list() {
+            return current.contains("*")
+                || current.contains(part)
+                || current.contains(
+                    &std::iter::once(part)
+                        .chain(path)
+                        .collect::<Vec<_>>()
+                        .join("."),
+                );
+        }
+        if !current.object() {
+            return false;
+        }
+        if current.field("*").is_some_and(|v| v.enabled()) {
+            return true;
+        }
+        let Some(next) = current.field(part) else {
+            return false;
+        };
+        current = next;
     }
-    matches!(
-        current,
-        Value::Bool(true) | Value::Array(_) | Value::Object(_)
-    ) && active(current)
+    current.enabled() || ((current.list() || current.object()) && current.nonempty())
 }
 
 pub fn require_permission(
     plugin: &str,
     native: bool,
-    grants: &Value,
+    grants: impl GrantNode,
     permission: &str,
 ) -> Result<(), CoreError> {
     if native || permission_allowed(grants, permission) {
