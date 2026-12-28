@@ -1,17 +1,12 @@
 //! Bind tools to one model request. Only an explicitly approved server may
 //! execute a call, and its settings must still match the discovery snapshot.
-use crate::{config::string, model::network_error, ChatService, Result};
+use crate::{config::string, ChatService, Result};
 use pet_llm::Call;
 use reqwest::Client;
 use serde_json::{json, Value};
-use std::{collections::HashMap, process::Stdio, sync::Arc, time::Duration};
-use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    process::{Child, ChildStdin, ChildStdout, Command},
-    time::timeout,
-};
+use std::{collections::HashMap, sync::Arc, time::Duration};
+use tokio::time::timeout;
 
-const VERSION: &str = "2025-06-18";
 const MAX_RESPONSE: usize = 8 * 1024 * 1024;
 
 type PluginInvoker = dyn Fn(&str, Value) -> Result<Value> + Send + Sync;
@@ -62,18 +57,9 @@ impl PluginTools {
     }
 }
 
-struct StdioServer {
-    _process: Child,
-    input: ChildStdin,
-    output: BufReader<ChildStdout>,
-}
-
 struct Server {
     cfg: Value,
-    session: String,
-    protocol: String,
-    child: Option<StdioServer>,
-    seq: u64,
+    transport: pet_mcp::Client,
 }
 
 fn approved(cfg: &Value) -> bool {
@@ -96,181 +82,27 @@ impl Server {
         if !approved(cfg) {
             return Err("未授权使用该 MCP 服务".into());
         }
-        let child = if cfg["transport"] == "stdio" {
-            let command = string(&cfg["command"]);
-            if command.is_empty() {
-                return Err("MCP 服务启动命令为空".into());
-            }
-            let mut cmd = Command::new(command);
-            if let Some(args) = cfg["args"].as_array() {
-                cmd.args(args.iter().filter_map(Value::as_str));
-            }
-            if let Some(env) = cfg["env"].as_object() {
-                for (name, val) in env {
-                    if let Some(s) = val.as_str() {
-                        cmd.env(name, s);
-                    }
-                }
-            }
-            if !string(&cfg["cwd"]).is_empty() {
-                cmd.current_dir(string(&cfg["cwd"]));
-            }
-            #[cfg(windows)]
-            cmd.creation_flags(0x08000000);
-            let mut process = cmd
-                .kill_on_drop(true)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()
-                .map_err(|e| e.to_string())?;
-            let input = process.stdin.take().ok_or("无法打开 MCP 输入流")?;
-            let output = BufReader::new(process.stdout.take().ok_or("无法打开 MCP 输出流")?);
-            Some(StdioServer {
-                _process: process,
-                input,
-                output,
-            })
-        } else {
-            None
-        };
+        let mut config: pet_mcp::Config =
+            serde_json::from_value(cfg.clone()).map_err(|_| "无效的 MCP 配置")?;
+        config.timeout_seconds = Some(config.timeout_seconds.unwrap_or(30).clamp(3, 120));
+        // Preserve the scope of the discovery snapshot. The transport lives
+        // until the end of this turn and uses the host's existing Tokio runtime.
         Ok(Self {
-            child,
             cfg: cfg.clone(),
-            session: String::new(),
-            protocol: VERSION.into(),
-            seq: 0,
+            transport: pet_mcp::Client::new(config),
         })
     }
 
-    async fn request(&mut self, client: &Client, method: &str, params: Value) -> Result<Value> {
-        let secs = self.cfg["timeout_seconds"]
-            .as_u64()
-            .unwrap_or(30)
-            .clamp(3, 120);
-        timeout(
-            Duration::from_secs(secs),
-            self.request_inner(client, method, params),
-        )
-        .await
-        .map_err(|_| "MCP 请求超时")?
-    }
-
-    async fn request_inner(
-        &mut self,
-        client: &Client,
-        method: &str,
-        params: Value,
-    ) -> Result<Value> {
-        let notify = method.starts_with("notifications/");
-        self.seq += 1;
-        let mut body = json!({"jsonrpc":"2.0","method":method,"params":params});
-        if !notify {
-            body["id"] = json!(self.seq)
-        }
-        if let Some(child) = &mut self.child {
-            child
-                .input
-                .write_all(format!("{body}\n").as_bytes())
-                .await
-                .map_err(|e| e.to_string())?;
-            if notify {
-                return Ok(Value::Null);
-            }
-            let mut line = Vec::new();
-            loop {
-                let buf = child.output.fill_buf().await.map_err(|e| e.to_string())?;
-                if buf.is_empty() {
-                    return Err("MCP 进程已退出".into());
-                }
-                let end = buf.iter().position(|&b| b == b'\n');
-                let n = end.unwrap_or(buf.len());
-                if line.len() + n > MAX_RESPONSE {
-                    return Err("MCP 响应过长".into());
-                }
-                line.extend_from_slice(&buf[..n]);
-                child.output.consume(n + usize::from(end.is_some()));
-                if end.is_some() {
-                    let value =
-                        serde_json::from_slice::<Value>(&line).map_err(|_| "无效的 MCP 响应")?;
-                    if value["id"] == self.seq {
-                        return mcp_result(value);
-                    }
-                    line.clear();
-                }
-            }
-        }
-        let mut request = client
-            .post(string(&self.cfg["url"]))
-            .header("Accept", "application/json, text/event-stream")
-            .header("MCP-Protocol-Version", &self.protocol)
-            .json(&body);
-        let auth = string(&self.cfg["authorization"]);
-        if !auth.is_empty() {
-            request = if auth.to_ascii_lowercase().starts_with("bearer ") {
-                request.header("Authorization", auth)
-            } else {
-                request.bearer_auth(auth)
-            };
-        }
-        if !self.session.is_empty() {
-            request = request.header("Mcp-Session-Id", &self.session)
-        }
-        let mut r = request
-            .send()
+    async fn request(&self, method: &'static str, params: Value) -> Result<Value> {
+        self.transport
+            .request(method, params, &pet_mcp::CancellationToken::new())
             .await
-            .and_then(|r| r.error_for_status())
-            .map_err(network_error)?;
-        if let Some(s) = r
-            .headers()
-            .get("Mcp-Session-Id")
-            .and_then(|v| v.to_str().ok())
-        {
-            self.session = s.into()
-        }
-        if notify {
-            return Ok(Value::Null);
-        }
-        let mut data = Vec::new();
-        while let Some(chunk) = r.chunk().await.map_err(network_error)? {
-            if data.len() + chunk.len() > MAX_RESPONSE {
-                return Err("MCP 响应过长".into());
-            }
-            data.extend_from_slice(&chunk);
-            if let Ok(value) = serde_json::from_slice::<Value>(&data) {
-                if value["id"] == self.seq {
-                    return mcp_result(value);
-                }
-            }
-            if let Ok(text) = std::str::from_utf8(&data) {
-                for line in text.lines().filter_map(|s| s.strip_prefix("data:")) {
-                    if let Ok(value) = serde_json::from_str::<Value>(line) {
-                        if value["id"] == self.seq {
-                            return mcp_result(value);
-                        }
-                    }
-                }
-            }
-        }
-        Err("未收到匹配的 MCP 响应".into())
+            .map_err(|e| match e {
+                pet_mcp::Error::Timeout(_) => "MCP 请求超时".into(),
+                pet_mcp::Error::Rpc(error) => format!("MCP: {}", string(&error["message"])),
+                e => e.to_string(),
+            })
     }
-
-    async fn list(&mut self, client: &Client) -> Result<Value> {
-        let init=self.request(client,"initialize",json!({"protocolVersion":VERSION,"capabilities":{},"clientInfo":{"name":"bandori-pet","version":env!("CARGO_PKG_VERSION")}})).await?;
-        if let Some(v) = init["protocolVersion"].as_str() {
-            self.protocol = v.into()
-        }
-        self.request(client, "notifications/initialized", json!({}))
-            .await?;
-        self.request(client, "tools/list", json!({})).await
-    }
-}
-
-fn mcp_result(value: Value) -> Result<Value> {
-    if !value["error"].is_null() {
-        return Err(format!("MCP: {}", string(&value["error"]["message"])));
-    }
-    Ok(value["result"].clone())
 }
 
 #[derive(Default)]
@@ -289,7 +121,7 @@ pub(crate) struct Tools {
 }
 
 impl Tools {
-    pub async fn new(cfg: &Value, client: &Client, remote: bool, responses: bool) -> Result<Self> {
+    pub async fn new(cfg: &Value, _client: &Client, remote: bool, responses: bool) -> Result<Self> {
         let mut tools = Self::default();
         if remote {
             return Ok(tools);
@@ -362,14 +194,14 @@ impl Tools {
                 tools.native.push(item);
                 continue;
             }
-            let Ok(mut server) = Server::open(cfg) else {
+            let Ok(server) = Server::open(cfg) else {
                 tools.warnings.push(format!(
                     "MCP 服务 {} 未能启动，已跳过",
                     string(&cfg["label"])
                 ));
                 continue;
             };
-            let Ok(list) = server.list(client).await else {
+            let Ok(list) = server.request("tools/list", json!({})).await else {
                 tools.warnings.push(format!(
                     "MCP 服务 {} 工具发现失败，已跳过",
                     string(&cfg["label"])
@@ -577,7 +409,7 @@ impl Tools {
             return Err("工具授权已更改".into());
         }
         let result = srv
-            .request(client, "tools/call", json!({"name":name,"arguments":args}))
+            .request("tools/call", json!({"name":name,"arguments":args}))
             .await?;
         let text = result["content"]
             .as_array()

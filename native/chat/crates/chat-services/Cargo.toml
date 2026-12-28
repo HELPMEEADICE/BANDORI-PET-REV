@@ -10,6 +10,7 @@ description = "Native conversation, attachment, prompt and streaming services fo
 
 [dependencies]
 pet-llm.workspace = true
+pet-mcp.workspace = true
 pet-db.workspace = true
 pet-config.workspace = true
 pet-memory.workspace = true

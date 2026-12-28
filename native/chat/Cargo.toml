@@ -19,6 +19,7 @@ repository = "https://github.com/HELPMEEADICE/BANDORI-PET-REV"
 
 [workspace.dependencies]
 pet-llm = { path = "../pet_backend/crates/pet-llm" }
+pet-mcp = { path = "../pet_backend/crates/pet-mcp" }
 pet-ipc = { path = "../pet_backend/crates/pet-ipc" }
 pet-process = { path = "../pet_backend/crates/pet-process" }
 pet-assets = { path = "../pet_backend/crates/pet-assets" }
