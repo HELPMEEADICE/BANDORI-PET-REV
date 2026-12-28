@@ -151,10 +151,12 @@ python tools/build_process.py
 python tools/build_update.py
 python tools/build_plugin.py
 python tools/build_llm.py
+python tools/build_mcp.py
 python tools/build_screen.py
 ```
 
 `tools/build_llm.py` 构建对话及辅助模型所需的原生扩展。详见 [Rust LLM 后端](docs/rust-llm-migration.md)。
+`tools/build_mcp.py` 构建工具注册与调用所需的原生客户端。源码启动前需构建这两个模块。参见 [MCP 迁移与兼容范围](docs/rust-mcp-migration.md) 和 [Release 实测](docs/rust-mcp-benchmarks.md)。
 
 `tools/build_plugin.py` 构建 Python、Lua 和 WASM 插件共用的本机后端。升级源码后请同时重建扩展和 WASM Worker。已有插件及授权继续使用原目录。详见 [Rust 插件架构与迁移](docs/rust-plugin-migration.md)。
 

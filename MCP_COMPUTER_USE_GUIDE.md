@@ -153,6 +153,13 @@ DeepSeek、OpenRouter 这类 Chat Completions 兼容接口通常不原生执行 
 - `require_approval`: `always` 会阻止本地代理实际调用；`never` 才允许自动执行。建议先用 `always` 测试工具发现，再改成 `never`。
 - `timeout_seconds`: MCP 请求超时。
 
+本地代理的通信由 Rust 负责。源码运行请先执行 `python tools/build_mcp.py`。安装版的外部 Python 或 Node 服务仍需单独安装解释器和脚本，建议为带空格的路径使用绝对路径和 JSON 参数数组。默认工作目录为应用目录，可通过 `cwd` 指定。
+
+- `max_concurrency` 可选，范围 1 到 128。stdio 默认为 1，HTTP 默认为 16。只有服务支持并发且调用之间没有顺序要求时，才提高并发数。需要严格串行的服务请设为 1。
+- 本地 HTTP 代理可用 `headers` 对象传入自定义请求头。原有 `authorization` 采用 Bearer 格式。服务商原生连接器不接收自定义头。需要自定义头的 HTTP 服务器请关闭服务商原生 MCP。不要将凭据放进 URL 或粘贴到共享配置中。
+- HTTP 地址应是最终 POST 端点，可返回 JSON 或 SSE。不会跟随重定向。旧式先 GET 事件流再协商 POST 地址的服务需要另行适配。
+- 取消只停止当前等待并尝试通知服务。已经发生的操作不会撤销。工具调用遇到断线或会话过期时不会自动重放，重试前请确认服务端的执行结果。
+
 ### 让模型调用 BandoriPet 自己
 
 项目内置了一个 stdio MCP server：`bandori_mcp_server.py`。它可以给外部 Agent 暴露：
