@@ -1,0 +1,18 @@
+{
+  "os": "windows",
+  "arch": "x86_64",
+  "unit": "median_us",
+  "profile": "release",
+  "sample": "examples/plugins/python_managed",
+  "stored_bytes": 3575,
+  "signed_bytes": 4265,
+  "manifest_101": 10.3,
+  "verify_101": 72.9,
+  "discover_5": {
+    "10": 3033.3,
+    "100": 10437.0,
+    "1000": 122980.4
+  },
+  "stage_scan_21": 994.2,
+  "stage_scan_install_21": 2739.7
+}
