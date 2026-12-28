@@ -12,11 +12,50 @@ use std::{
 };
 use tokio::{
     io::AsyncWriteExt,
-    process::{ChildStdin, ChildStdout, Command},
+    process::Command,
     sync::{mpsc, oneshot, OwnedSemaphorePermit, Semaphore},
     time::timeout,
 };
 use tokio_util::sync::CancellationToken;
+
+#[cfg(not(windows))]
+use tokio::process::{ChildStdin, ChildStdout};
+
+#[cfg(windows)]
+use tokio::net::windows::named_pipe::NamedPipeServer;
+#[cfg(windows)]
+type ChildStdin = NamedPipeServer;
+#[cfg(windows)]
+type ChildStdout = NamedPipeServer;
+
+// Windows anonymous pipes require a blocking worker per reader. Create both
+// ends here before spawning. The child's inherited end remains synchronous,
+// and the parent end uses Tokio's I/O completion port. Fail closed on any
+// name collision or unexpected client, never share the name with the child.
+
+#[cfg(windows)]
+async fn overlapped(inbound: bool) -> std::io::Result<(NamedPipeServer, Stdio)> {
+    use std::fs::OpenOptions;
+    use tokio::net::windows::named_pipe::ServerOptions;
+    let mut nonce = [0u8; 16];
+    getrandom::fill(&mut nonce).map_err(|_| std::io::Error::other("Random source unavailable"))?;
+    let name = format!(r"\\.\pipe\pet-mcp-{:032x}", u128::from_le_bytes(nonce));
+    let end = ServerOptions::new()
+        .access_inbound(inbound)
+        .access_outbound(!inbound)
+        .max_instances(1)
+        .first_pipe_instance(true)
+        .reject_remote_clients(true)
+        .in_buffer_size(64 * 1024)
+        .out_buffer_size(64 * 1024)
+        .create(&name)?;
+    let child = OpenOptions::new()
+        .read(!inbound)
+        .write(inbound)
+        .open(&name)?;
+    end.connect().await?;
+    Ok((end, child.into()))
+}
 
 struct Entry {
     reply: oneshot::Sender<Result<Value>>,
@@ -97,7 +136,7 @@ fn encode(value: &Value) -> Result<Vec<u8>> {
 }
 
 impl Pipe {
-    pub fn open(cfg: &Config) -> Result<Self> {
+    pub async fn open(cfg: &Config) -> Result<Self> {
         if cfg.command.trim().is_empty() {
             return Err(Error::Protocol("stdio MCP command is empty"));
         }
@@ -105,17 +144,35 @@ impl Pipe {
         cmd.args(&cfg.args)
             .envs(&cfg.env)
             .kill_on_drop(true)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
             .stderr(Stdio::null());
         if !cfg.cwd.is_empty() {
             cmd.current_dir(&cfg.cwd);
         }
         #[cfg(windows)]
-        cmd.creation_flags(0x08000000);
-        let mut child = cmd.spawn().map_err(|e| Error::Spawn(e.kind()))?;
-        let input = child.stdin.take().ok_or(Error::Closed)?;
-        let output = child.stdout.take().ok_or(Error::Closed)?;
+        let (mut child, input, output) = {
+            let (input, stdin) = overlapped(false)
+                .await
+                .map_err(|e| Error::Spawn(e.kind()))?;
+            let (output, stdout) = overlapped(true).await.map_err(|e| Error::Spawn(e.kind()))?;
+            let child = cmd
+                .creation_flags(0x08000000)
+                .stdin(stdin)
+                .stdout(stdout)
+                .spawn()
+                .map_err(|e| Error::Spawn(e.kind()))?;
+            (child, input, output)
+        };
+        #[cfg(not(windows))]
+        let (mut child, input, output) = {
+            let mut child = cmd
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .map_err(|e| Error::Spawn(e.kind()))?;
+            let input = child.stdin.take().ok_or(Error::Closed)?;
+            let output = child.stdout.take().ok_or(Error::Closed)?;
+            (child, input, output)
+        };
         let (tx, rx) = mpsc::channel(256);
         let pending = Pending::default();
         let stop = CancellationToken::new();
@@ -133,6 +190,12 @@ impl Pipe {
             // that responses already in the pipe can complete before EOF.
             let cause = tokio::select! {
                 _ = stop.cancelled() => Error::Closed,
+                // A descendant may still hold the output handle. Give already
+                // buffered replies a chance to drain, then retire the client.
+                _ = async {
+                    let _ = child.wait().await;
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                } => Error::Closed,
                 err = read(output, &pending) => err.err().unwrap_or(Error::Closed),
                 err = write(input, rx, &pending, wait) => err.err().unwrap_or(Error::Closed),
             };
@@ -231,7 +294,6 @@ async fn write(
     Ok(())
 }
 
-#[cfg(not(windows))]
 async fn read(mut output: ChildStdout, pending: &Pending) -> Result<()> {
     use tokio::io::AsyncReadExt;
     let mut buf = vec![0; 64 * 1024];
@@ -240,30 +302,6 @@ async fn read(mut output: ChildStdout, pending: &Pending) -> Result<()> {
         let n = output.read(&mut buf).await.map_err(|_| Error::Closed)?;
         dispatch(&mut frames, pending, &buf[..n])?;
     }
-}
-
-// Tokio implements Windows anonymous pipes with blocking-pool reads. Keep
-// decoding on that same worker, avoiding a task hop and copy per read.
-// Terminating the owned child closes the writer and wakes the pending read.
-#[cfg(windows)]
-async fn read(output: ChildStdout, pending: &Pending) -> Result<()> {
-    use std::io::Read;
-    let pending = pending.clone();
-    let mut output = std::fs::File::from(output.into_owned_handle().map_err(|_| Error::Closed)?);
-    tokio::task::spawn_blocking(move || {
-        let mut buf = vec![0; 64 * 1024];
-        let mut frames = Decoder::default();
-        loop {
-            let n = match output.read(&mut buf) {
-                Ok(n) => n,
-                Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => 0,
-                Err(_) => return Err(Error::Closed),
-            };
-            dispatch(&mut frames, &pending, &buf[..n])?;
-        }
-    })
-    .await
-    .map_err(|_| Error::Closed)?
 }
 
 fn dispatch(frames: &mut Decoder, pending: &Pending, buf: &[u8]) -> Result<()> {

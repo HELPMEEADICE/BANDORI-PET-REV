@@ -126,7 +126,7 @@ impl Client {
         if !matches!(self.config.transport.as_str(), "" | "stdio") {
             return Err(Error::Protocol("Invalid MCP transport"));
         }
-        let pipe = Pipe::open(&self.config)?;
+        let pipe = Pipe::open(&self.config).await?;
         let handshake = async {
             let id = self.id();
             let init = pipe
