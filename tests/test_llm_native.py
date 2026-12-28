@@ -44,7 +44,10 @@ def endpoint():
                 if not self.connection.recv(1):
                     disconnected.set()
                 return
-            if model == "reject":
+            if model == "oversize":
+                self.send_response(200)
+                data = b"data: " + b"x" * (4 * 1024 * 1024)
+            elif model == "reject":
                 self.send_response(429)
                 data = b'{"error":{"message":"dummy-secret"}}'
             else:
@@ -133,3 +136,15 @@ assert worker.wait(2000) and seen==[('qt', True)], seen
         assert worker.wait(2000)
     assert disconnected.wait(2)
     assert not worker._full_text and worker._active_response is None
+
+def test_size_limit_and_truncated_tools(endpoint):
+    url, *_ = endpoint
+    worker = LLMStreamWorker(url, "oversize", "oversize", [])
+    with pytest.raises(RuntimeError, match="too large"):
+        worker._stream_once([], False)
+    incomplete = {"type": "response.output_item.added", "output_index": 0,
+                  "item": {"type": "function_call", "name": "a", "arguments": "{}"}}
+    partial = {"choices": [{"delta": {"tool_calls": [{"function": {"name": "a", "arguments": "{"}}]}}]}
+    for frame in [incomplete, partial]:
+        with pytest.raises(RuntimeError):
+            _pet_llm.Replay().feed(f"data: {json.dumps(frame)}\n\ndata: [DONE]\n\n".encode(), True)

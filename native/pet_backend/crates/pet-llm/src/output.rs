@@ -129,7 +129,8 @@ impl Output {
     }
 
     fn tool(&mut self, item: &Value, index: &Value, done: bool) -> Result<()> {
-        let chat = item["function"].is_object();
+        let chat =
+            item["function"].is_object() || item["type"] == "function" || item["index"].is_number();
         let id = string(if chat { &item["id"] } else { &item["call_id"] });
         let key = if chat {
             id
@@ -222,8 +223,14 @@ impl Output {
                 tx,
                 false,
             )?;
-            for t in msg["tool_calls"].as_array().into_iter().flatten() {
-                self.tool(t, &t["index"], false)?;
+            let tools = msg["tool_calls"].as_array();
+            for (position, t) in tools.into_iter().flatten().enumerate() {
+                let index = if t["index"].is_null() && tools.is_some_and(|v| v.len() > 1) {
+                    json!(position)
+                } else {
+                    t["index"].clone()
+                };
+                self.tool(t, &index, false)?;
             }
             if msg["function_call"].is_object() {
                 self.tool(&json!({"function":msg["function_call"]}), &json!(0), false)?;

@@ -935,17 +935,22 @@ class _CancelableNetworkWorker(QThread):
             response.close()
 
     def _apply_batch(self, batch):
+        # Join once per native batch, retaining the signal order for action parsing.
+        texts, thoughts, output = [], [], []
         for text, reasoning in batch:
             if self._cancelled:
-                return
+                break
             if reasoning:
-                self._reasoning_text += reasoning
-                self._round_output_text += reasoning
+                thoughts.append(reasoning)
+                output.append(reasoning)
                 self.chunk_received.emit("", reasoning)
             if text and not self._cancelled:
-                self._full_text += text
-                self._round_output_text += text
+                texts.append(text)
+                output.append(text)
                 self.chunk_received.emit(text, "")
+        self._full_text += "".join(texts)
+        self._reasoning_text += "".join(thoughts)
+        self._round_output_text += "".join(output)
 
     def _apply_metadata(self, metadata):
         self._stream_tool_calls = metadata["calls"]

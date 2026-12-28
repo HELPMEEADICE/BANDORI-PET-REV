@@ -50,6 +50,7 @@ def test_stream_contract(server):
     assert worker.token_usage["total_tokens"] == 9
     path, headers, body = requests.pop()
     assert path == "/v1/chat/completions"
+    assert headers.get_all("Content-Type") == ["application/json"]
     assert headers["Authorization"] == "Bearer dummy"
     assert body.pop("tools") and body.pop("tool_choice") == "auto"
     assert body == {"model": "deepseek", "stream": True, "thinking": {"type": "enabled"},

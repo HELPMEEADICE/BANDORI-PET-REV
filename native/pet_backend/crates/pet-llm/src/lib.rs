@@ -14,6 +14,7 @@ pub struct Decoder {
     pub frames: usize,
     pub output: Output,
     error_event: bool,
+    responses: bool,
 }
 impl Decoder {
     pub fn new(tags: bool) -> Self {
@@ -83,7 +84,10 @@ impl Decoder {
                 bytes = &bytes[1..];
                 continue;
             }
-            if bytes.starts_with(b"[DONE]") {
+            if bytes.starts_with(b"[DONE]") && bytes[6..].iter().all(u8::is_ascii_whitespace) {
+                if self.responses && !self.output.complete {
+                    return Err("Missing Responses completion event".into());
+                }
                 self.output.complete = true;
                 self.output.terminal = true;
                 break;
@@ -93,6 +97,9 @@ impl Decoder {
                 .next()
                 .ok_or("Empty JSON")?
                 .map_err(|_| "Invalid JSON in stream")?;
+            self.responses |= item["type"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("response."));
             self.output.frame(&item, out)?;
             self.frames += 1;
             if self.done() {
@@ -117,6 +124,23 @@ impl Decoder {
         self.output.append("", "", &mut events, true)?;
         if !self.output.complete {
             return Err("模型回复不完整 (missing completion marker or completion event)".into());
+        }
+        if !self.output.calls.is_empty() {
+            if matches!(
+                self.output.finish_reason.as_str(),
+                Some("length" | "content_filter")
+            ) {
+                return Err("Truncated tool call".into());
+            }
+            for call in self.output.calls.values() {
+                if call.name.is_empty()
+                    || (!call.arguments.trim().is_empty()
+                        && !serde_json::from_str::<Value>(&call.arguments)
+                            .is_ok_and(|v| v.is_object()))
+                {
+                    return Err("Invalid tool call arguments".into());
+                }
+            }
         }
         if (self.output.tags || self.frames == 0)
             && self.output.text.trim().is_empty()

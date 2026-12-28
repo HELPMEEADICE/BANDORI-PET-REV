@@ -124,7 +124,7 @@ impl Request {
         let mut attempt = 0;
         let mut response = loop {
             let mut req = match &self.body {
-                Some(body) => client.post(self.url.clone()).json(body),
+                Some(_) => client.post(self.url.clone()),
                 None => client.get(self.url.clone()),
             };
             for (key, value) in &self.headers {
@@ -140,6 +140,10 @@ impl Request {
                     return Err("Invalid request header".into());
                 }
                 req = req.header(key, value);
+            }
+            // Apply custom Content-Type before json() adds its default.
+            if let Some(body) = &self.body {
+                req = req.json(body);
             }
             let r = timeout_at(first, req.send())
                 .await
