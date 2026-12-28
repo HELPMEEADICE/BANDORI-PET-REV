@@ -82,7 +82,7 @@ def validate_config_extension(directory, target, arch):
 
 
 def validate_service_extensions(directory, target, arch):
-    for service in ("scheduler", "process", "update", "screen"):
+    for service in ("scheduler", "process", "update", "screen", "plugin"):
         validate_native_extension(directory, target, arch, f"_pet_{service}", service)
 
 

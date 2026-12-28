@@ -149,6 +149,7 @@ python tools/build_config.py
 python tools/build_scheduler.py
 python tools/build_process.py
 python tools/build_update.py
+python tools/build_plugin.py
 python tools/build_screen.py
 ```
 

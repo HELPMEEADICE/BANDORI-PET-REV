@@ -185,6 +185,7 @@ test -x "$APP/Contents/MacOS/chat_process"
 test -x "$APP/Contents/MacOS/bandori-radial"
 test -s "$APP/Contents/MacOS/libpet_assets.dylib"
 find "$APP" -name '*_pet_ipc*.so' -type f | grep -q .
+find "$APP" -name '*_pet_plugin*.so' -type f | grep -q .
 find "$APP" -name '*_pet_screen*.so' -type f | grep -q .
 codesign --verify --deep --strict --verbose=2 "$APP"
 
