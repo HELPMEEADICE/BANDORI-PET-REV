@@ -23,3 +23,8 @@ mod registry;
 pub use registry::{merge_patch, ContributionRegistry, EventRouter, ServiceRegistry};
 mod lifecycle;
 pub use lifecycle::{record_fault, Lifecycle, Sessions};
+mod permissions;
+pub use permissions::{
+    grant_subset, network_allowed, origin_matches, permission_allowed, require_event,
+    require_permission,
+};

@@ -13,3 +13,4 @@ tempfile.workspace = true
 fs2.workspace = true
 url = "2"
 pep440_rs = "0.7"
+regex = "1"
