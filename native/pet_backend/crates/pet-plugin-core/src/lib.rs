@@ -28,3 +28,7 @@ pub use permissions::{
     grant_subset, network_allowed, origin_matches, permission_allowed, require_event,
     require_permission,
 };
+mod paths;
+pub use paths::{resolve_path, storage_path};
+mod storage;
+pub use storage::{load_state, lock_state, read_storage, save_state, storage_call};
