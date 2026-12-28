@@ -9,6 +9,7 @@ rust-version.workspace = true
 description = "Native conversation, attachment, prompt and streaming services for the chat and compact windows"
 
 [dependencies]
+pet-llm.workspace = true
 pet-db.workspace = true
 pet-config.workspace = true
 pet-memory.workspace = true

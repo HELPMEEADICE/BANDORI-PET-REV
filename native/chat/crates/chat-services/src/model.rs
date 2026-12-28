@@ -1,9 +1,6 @@
 use crate::commands::Command;
-use crate::{
-    config::string, stream::Output, tools::Tools, ChatService, Conversation, Message, ReplyEvent,
-    Result,
-};
-use reqwest::{Client, Url};
+use crate::{config::string, tools::Tools, ChatService, Conversation, Message, ReplyEvent, Result};
+use reqwest::Client;
 use serde_json::{json, Value};
 use std::{
     sync::{
@@ -62,147 +59,35 @@ pub(crate) fn network_error(e: reqwest::Error) -> String {
     e.without_url().to_string()
 }
 
-pub(crate) struct Endpoint {
-    url: Url,
-    model: String,
-    key: String,
-    responses: bool,
-    google: bool,
-    thinking: Option<bool>,
+pub(crate) use pet_llm::Endpoint;
+async fn generate_reply(
+    endpoint: &Endpoint,
+    body: &Value,
+    tx: &Sender<ReplyEvent>,
+) -> Result<pet_llm::Output> {
+    use pet_llm::Event;
+    let mut stream = endpoint.request(body.clone())?.start()?;
+    while let Some(event) = stream.recv().await {
+        match event {
+            Event::Deltas(batch) => {
+                for d in batch {
+                    emit(
+                        tx,
+                        ReplyEvent::Delta {
+                            text: d.text,
+                            reasoning: d.reasoning,
+                        },
+                    )?;
+                }
+            }
+            Event::Finished(out) => return Ok(*out),
+            Event::Error(e) => return Err(e),
+            Event::Http(status, _) => return Err(format!("模型请求失败（HTTP {status}）")),
+            _ => break,
+        }
+    }
+    Err("模型请求已中断".into())
 }
-
-impl Endpoint {
-    pub fn new(cfg: &Value, aux: bool) -> Result<Self> {
-        let setting = |field: &str| {
-            let value = string(&cfg[format!("llm_aux_{field}")]);
-            if aux && !value.is_empty() {
-                value.to_owned()
-            } else {
-                string(&cfg[format!("llm_{field}")]).to_owned()
-            }
-        };
-        let mut url =
-            Url::parse(&setting("api_url")).map_err(|_| "请先在设置中配置有效的模型 API 地址")?;
-        if !matches!(url.scheme(), "http" | "https") {
-            return Err("模型地址必须使用 HTTP 或 HTTPS".into());
-        }
-        let google = url.host_str() == Some("generativelanguage.googleapis.com");
-        let responses = !aux && !google && cfg["llm_api_mode"] == "responses";
-        let path = url.path().trim_end_matches('/');
-        let root = path
-            .strip_suffix("/chat/completions")
-            .or_else(|| path.strip_suffix("/responses"))
-            .unwrap_or(path);
-        let root = if google && !root.ends_with("/openai") {
-            "/v1beta/openai"
-        } else {
-            root
-        };
-        url.set_path(&format!(
-            "{root}/{}",
-            if responses {
-                "responses"
-            } else {
-                "chat/completions"
-            }
-        ));
-        let model = setting("model_id");
-        if model.is_empty() {
-            return Err("请先在设置中配置模型 ID".into());
-        }
-        let key = setting("api_key");
-        if key.is_empty() && !matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")) {
-            return Err("请先在设置中配置模型 API 密钥".into());
-        }
-        let thinking = cfg[if aux {
-            "llm_aux_enable_thinking"
-        } else {
-            "llm_enable_thinking"
-        }]
-        .as_bool();
-        Ok(Self {
-            url,
-            model,
-            key,
-            responses,
-            google,
-            thinking,
-        })
-    }
-
-    fn request(&self, client: &Client, body: &Value) -> reqwest::RequestBuilder {
-        let req = client.post(self.url.clone()).json(body);
-        if self.key.is_empty() {
-            req
-        } else {
-            req.bearer_auth(&self.key)
-        }
-    }
-
-    pub async fn generate(&self, client: &Client, messages: Value) -> Result<String> {
-        let mut body = json!({"model":self.model,"messages":messages,"stream":false});
-        if let Some(enable) = self.thinking.filter(|_| !self.google) {
-            if !self.model.to_ascii_lowercase().contains("deepseek") {
-                body["enable_thinking"] = json!(enable);
-            }
-            body["thinking"] = json!({"type":if enable{"enabled"}else{"disabled"}});
-        }
-        let response = self
-            .request(client, &body)
-            .timeout(Duration::from_secs(45))
-            .send()
-            .await
-            .and_then(|r| r.error_for_status())
-            .map_err(network_error)?;
-        let value = response.json::<Value>().await.map_err(network_error)?;
-        let text = string(&value["choices"][0]["message"]["content"]);
-        if text.is_empty() {
-            return Err("辅助模型未返回内容".into());
-        }
-        Ok(text.to_string())
-    }
-
-    fn body(&self, mut messages: Vec<Value>) -> Value {
-        let mut body = json!({"model":self.model,"stream":true});
-        if self.responses {
-            let system = messages.remove(0);
-            body["instructions"] = system["content"].clone();
-            for msg in &mut messages {
-                msg.as_object_mut().unwrap().remove("reasoning_content");
-                if let Some(parts) = msg["content"].as_array_mut() {
-                    for part in parts {
-                        if part["type"] == "image_url" {
-                            *part =
-                                json!({"type":"input_image","image_url":part["image_url"]["url"]})
-                        } else {
-                            part["type"] = json!("input_text")
-                        }
-                    }
-                }
-            }
-            body["input"] = Value::Array(messages);
-            if let Some(enabled) = self.thinking {
-                body["reasoning"] = json!({"effort":if enabled{"medium"}else{"none"}})
-            }
-        } else {
-            body["messages"] = Value::Array(messages);
-            if self.url.host_str() == Some("api.openai.com") {
-                body["stream_options"] = json!({"include_usage":true})
-            }
-            if let Some(enabled) = self.thinking.filter(|_| !self.google) {
-                if !self.model.to_lowercase().contains("deepseek") {
-                    body["enable_thinking"] = json!(enabled)
-                }
-                body["thinking"] = json!({"type":if enabled{"enabled"}else{"disabled"}});
-                if enabled {
-                    body["reasoning_effort"] = json!("medium")
-                }
-            }
-        }
-        body
-    }
-}
-
 type Reply = (CancelToken, Receiver<ReplyEvent>);
 enum Input {
     Send(String, Vec<Value>),
@@ -261,14 +146,22 @@ impl ChatService {
         let cancel = token.clone();
         let service = self.clone();
         let conv = conv.clone();
-        std::thread::spawn(move || {
-            let result=runtime().and_then(|rt|rt.block_on(async {
+        let rt = match pet_llm::runtime() {
+            Ok(rt) => rt,
+            Err(e) => {
+                let _ = tx.send(ReplyEvent::Error(e));
+                return (token, rx);
+            }
+        };
+        // The turn also performs synchronous storage and plugin work.
+        rt.spawn_blocking(move || {
+            let result=rt.block_on(async {
                 tokio::select!{
                     biased;
                     _=cancel.cancelled()=>Ok(ReplyEvent::Cancelled),
                     result=service.run(&conv,input,source,&tx,&cancel)=>if cancel.is_cancelled(){Ok(ReplyEvent::Cancelled)}else{result.map(|_|ReplyEvent::Done)},
                 }
-            }));
+            });
             let _ = tx.send(result.unwrap_or_else(ReplyEvent::Error));
         });
         (token, rx)
@@ -320,12 +213,7 @@ impl ChatService {
         }
     }
 
-    async fn plan_speakers(
-        &self,
-        cfg: &Value,
-        conv: &Conversation,
-        client: &Client,
-    ) -> Result<Vec<String>> {
+    async fn plan_speakers(&self, cfg: &Value, conv: &Conversation) -> Result<Vec<String>> {
         let endpoint = Endpoint::new(cfg, true)?;
         let members = conv
             .members
@@ -337,7 +225,7 @@ impl ChatService {
             .iter()
             .map(|m| json!({"role":m.role,"content":self.stored_content(conv,m)}))
             .collect::<Vec<_>>();
-        let raw=endpoint.generate(client,json!([
+        let raw=endpoint.generate(json!([
             {"role":"system","content":"根据群聊内容安排谁接话，只输出 JSON {\"speakers\":[\"角色key\"]}，最多六次，不生成对话。"},
             {"role":"user","content":json!({"members":members,"history":recent}).to_string()}
         ])).await?;
@@ -473,7 +361,7 @@ impl ChatService {
                     .cloned()
                     .collect()
             } else if conv.is_group() {
-                self.plan_speakers(&cfg, conv, &client)
+                self.plan_speakers(&cfg, conv)
                     .await
                     .unwrap_or_else(|_| conv.members.iter().take(3).cloned().collect())
             } else {
@@ -520,12 +408,7 @@ impl ChatService {
                 let mut out = loop {
                     let result = async {
                         tools.verify_observations(self, cancel)?;
-                        let response = endpoint
-                            .request(&client, &body)
-                            .send()
-                            .await
-                            .map_err(network_error)?;
-                        Output::read(response, tx).await
+                        generate_reply(&endpoint, &body, tx).await
                     }
                     .await;
                     let mut out = result.map_err(|e| {

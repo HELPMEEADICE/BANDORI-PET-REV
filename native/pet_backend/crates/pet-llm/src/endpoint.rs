@@ -1,0 +1,176 @@
+use crate::{Event, Request, Result};
+use reqwest::Url;
+use serde_json::{json, Value};
+use std::time::Duration;
+fn string(v: &Value) -> &str {
+    v.as_str().unwrap_or_default().trim()
+}
+pub struct Endpoint {
+    url: Url,
+    pub model: String,
+    key: String,
+    pub responses: bool,
+    google: bool,
+    thinking: Option<bool>,
+}
+
+impl Endpoint {
+    pub fn new(cfg: &Value, aux: bool) -> Result<Self> {
+        let setting = |field: &str| {
+            let value = string(&cfg[format!("llm_aux_{field}")]);
+            if aux && !value.is_empty() {
+                value.to_owned()
+            } else {
+                string(&cfg[format!("llm_{field}")]).to_owned()
+            }
+        };
+        let mut url =
+            Url::parse(&setting("api_url")).map_err(|_| "请先在设置中配置有效的模型 API 地址")?;
+        if !matches!(url.scheme(), "http" | "https") {
+            return Err("模型地址必须使用 HTTP 或 HTTPS".into());
+        }
+        let google = url.host_str() == Some("generativelanguage.googleapis.com");
+        let responses = !aux && !google && cfg["llm_api_mode"] == "responses";
+        let path = url.path().trim_end_matches('/');
+        let root = path
+            .strip_suffix("/chat/completions")
+            .or_else(|| path.strip_suffix("/responses"))
+            .unwrap_or(path);
+        let root = if google && !root.ends_with("/openai") {
+            "/v1beta/openai"
+        } else {
+            root
+        };
+        url.set_path(&format!(
+            "{root}/{}",
+            if responses {
+                "responses"
+            } else {
+                "chat/completions"
+            }
+        ));
+        let model = setting("model_id");
+        if model.is_empty() {
+            return Err("请先在设置中配置模型 ID".into());
+        }
+        let key = setting("api_key");
+        if key.is_empty() && !matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")) {
+            return Err("请先在设置中配置模型 API 密钥".into());
+        }
+        let thinking = cfg[if aux {
+            "llm_aux_enable_thinking"
+        } else {
+            "llm_enable_thinking"
+        }]
+        .as_bool();
+        Ok(Self {
+            url,
+            model,
+            key,
+            responses,
+            google,
+            thinking,
+        })
+    }
+
+    pub fn request(&self, body: Value) -> Result<Request> {
+        let mut request = Request::new(self.url.as_str(), Some(body))?;
+        if !self.key.is_empty() {
+            request
+                .headers
+                .insert("Authorization".into(), format!("Bearer {}", self.key));
+        }
+        request.tags = true;
+        Ok(request)
+    }
+
+    pub async fn generate(&self, messages: Value) -> Result<String> {
+        let mut body = json!({"model":self.model,"messages":messages,"stream":false});
+        if let Some(enable) = self.thinking.filter(|_| !self.google) {
+            if !self.model.to_ascii_lowercase().contains("deepseek") {
+                body["enable_thinking"] = json!(enable);
+            }
+            body["thinking"] = json!({"type":if enable{"enabled"}else{"disabled"}});
+        }
+        let mut req = self.request(body)?;
+        req.total = Duration::from_secs(45);
+        let value = match req.start()?.recv().await {
+            Some(Event::Json(v)) => v,
+            Some(Event::Error(e)) => return Err(e),
+            Some(Event::Http(code, _)) => return Err(format!("HTTP {code}")),
+            _ => return Err("辅助模型请求取消".into()),
+        };
+        let text = string(&value["choices"][0]["message"]["content"]);
+        if text.is_empty() {
+            return Err("辅助模型未返回内容".into());
+        }
+        Ok(text.to_string())
+    }
+
+    pub fn body(&self, mut messages: Vec<Value>) -> Value {
+        let mut body = json!({"model":self.model,"stream":true});
+        if self.responses {
+            let system = if messages.is_empty() {
+                Value::Null
+            } else {
+                messages.remove(0)
+            };
+            body["instructions"] = system["content"].clone();
+            for msg in &mut messages {
+                if let Some(obj) = msg.as_object_mut() {
+                    obj.remove("reasoning_content");
+                }
+                if let Some(parts) = msg["content"].as_array_mut() {
+                    for part in parts {
+                        if !part.is_object() {
+                            continue;
+                        }
+                        if part["type"] == "image_url" {
+                            *part =
+                                json!({"type":"input_image","image_url":part["image_url"]["url"]})
+                        } else {
+                            part["type"] = json!("input_text")
+                        }
+                    }
+                }
+            }
+            body["input"] = Value::Array(messages);
+            if let Some(enabled) = self.thinking {
+                body["reasoning"] = json!({"effort":if enabled{"medium"}else{"none"}})
+            }
+        } else {
+            body["messages"] = Value::Array(messages);
+            if self.url.host_str() == Some("api.openai.com") {
+                body["stream_options"] = json!({"include_usage":true})
+            }
+            if let Some(enabled) = self.thinking.filter(|_| !self.google) {
+                if !self.model.to_lowercase().contains("deepseek") {
+                    body["enable_thinking"] = json!(enabled)
+                }
+                body["thinking"] = json!({"type":if enabled{"enabled"}else{"disabled"}});
+                if enabled {
+                    body["reasoning_effort"] = json!("medium")
+                }
+            }
+        }
+        body
+    }
+}
+
+#[test]
+fn provider_mapping() {
+    let cfg = json!({"llm_api_url":"https://generativelanguage.googleapis.com/v1","llm_api_key":"dummy","llm_model_id":"test","llm_enable_thinking":true,"llm_api_mode":"responses"});
+    let ep = Endpoint::new(&cfg, false).unwrap();
+    assert_eq!(ep.url.path(), "/v1beta/openai/chat/completions");
+    assert!(ep.body(vec![]).get("thinking").is_none());
+    let mut cfg = cfg;
+    cfg["llm_api_url"] = json!("http://localhost/v1/chat/completions?x=1");
+    let ep = Endpoint::new(&cfg, false).unwrap();
+    assert_eq!(ep.url.as_str(), "http://localhost/v1/responses?x=1");
+    let v = ep.body(vec![
+        json!({"content":"rules"}),
+        json!({"role":"user","content":[{"type":"image_url","image_url":{"url":"data:x"}}]}),
+    ]);
+    assert_eq!(v["input"][0]["content"][0]["image_url"], "data:x");
+    assert_eq!(v["instructions"], "rules");
+}

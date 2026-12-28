@@ -1,6 +1,7 @@
 //! Bind tools to one model request. Only an explicitly approved server may
 //! execute a call, and its settings must still match the discovery snapshot.
-use crate::{config::string, model::network_error, stream::Call, ChatService, Result};
+use crate::{config::string, model::network_error, ChatService, Result};
+use pet_llm::Call;
 use reqwest::Client;
 use serde_json::{json, Value};
 use std::{collections::HashMap, process::Stdio, sync::Arc, time::Duration};

@@ -9,7 +9,6 @@ mod model;
 mod prompt;
 mod realtime;
 mod storage;
-mod stream;
 #[cfg(test)]
 mod tests;
 mod tools;

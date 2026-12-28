@@ -1,8 +1,4 @@
-use crate::{
-    config::string,
-    model::{client, runtime, Endpoint},
-    ChatService, Conversation, Message, Result,
-};
+use crate::{config::string, model::Endpoint, ChatService, Conversation, Message, Result};
 use chrono::Local;
 use serde_json::{json, Value};
 use std::fs;
@@ -93,10 +89,9 @@ impl ChatService {
             {"role":"system","content":catalog()["MEMORY_EXTRACTOR_SYSTEM_PROMPT"]},
             {"role":"user","content":input.to_string()}
         ]);
-        std::thread::spawn(move || {
-            let result = runtime().and_then(|rt| {
-                rt.block_on(async { endpoint.generate(&client()?, messages).await })
-            });
+        let rt = pet_llm::runtime()?;
+        rt.spawn_blocking(move || {
+            let result=rt.block_on(endpoint.generate(messages));
             // A deleted or regenerated turn must not contribute stale memories.
             if service.settings().is_err()
                 || service.message(&conv, reply).is_err()

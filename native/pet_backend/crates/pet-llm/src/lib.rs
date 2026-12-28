@@ -172,3 +172,5 @@ mod tests {
 }
 mod transport;
 pub use transport::*;
+mod endpoint;
+pub use endpoint::Endpoint;

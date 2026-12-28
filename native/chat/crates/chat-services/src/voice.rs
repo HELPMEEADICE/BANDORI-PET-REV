@@ -233,7 +233,7 @@ impl ChatService {
                 let cfg=svc.settings()?;
                 let task=async {
                     let client=client()?;
-                    let text=Self::spoken_text(&client,&cfg,&text).await?;
+                    let text=Self::spoken_text(&cfg,&text).await?;
                     let backend=probe(&client,&cfg,&character).await;
                     let wav=synthesize(&client,&svc.inner.assets,&cfg,&character,&text,backend.as_ref(),None::<fn(PlaybackPacket)->Result<()>>).await?;
                     svc.settings()?;
@@ -246,7 +246,7 @@ impl ChatService {
         (token, rx)
     }
 
-    async fn spoken_text(client: &reqwest::Client, cfg: &Value, text: &str) -> Result<String> {
+    async fn spoken_text(cfg: &Value, text: &str) -> Result<String> {
         let language = field(cfg, "tts_language", "Chinese");
         let mut text = clean_speech(text);
         if text.is_empty() {
@@ -256,7 +256,7 @@ impl ChatService {
             && !matches!(language, "Chinese" | "zh" | "中文")
         {
             let translation=async {
-                crate::model::Endpoint::new(cfg,true)?.generate(client,json!([
+                crate::model::Endpoint::new(cfg,true)?.generate(json!([
                     {"role":"system","content":format!("把用户给出的聊天台词翻译成自然的{language}，只输出译文，不要解释。保留语气，不要输出动作标签。")},
                     {"role":"user","content":text}
                 ])).await
@@ -384,7 +384,7 @@ async fn deliver(
             return streamed;
         }
     }
-    let text = ChatService::spoken_text(&client, cfg, source.full_text().await?).await?;
+    let text = ChatService::spoken_text(cfg, source.full_text().await?).await?;
     synthesize(
         &client,
         assets,

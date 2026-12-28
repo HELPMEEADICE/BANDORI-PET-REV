@@ -18,6 +18,7 @@ authors = ["BANDORI-PET contributors"]
 repository = "https://github.com/HELPMEEADICE/BANDORI-PET-REV"
 
 [workspace.dependencies]
+pet-llm = { path = "../pet_backend/crates/pet-llm" }
 pet-ipc = { path = "../pet_backend/crates/pet-ipc" }
 pet-process = { path = "../pet_backend/crates/pet-process" }
 pet-assets = { path = "../pet_backend/crates/pet-assets" }
