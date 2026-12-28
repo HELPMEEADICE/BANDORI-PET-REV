@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import json
-import struct
 import time
 import uuid
 from dataclasses import dataclass
@@ -11,12 +9,11 @@ from PySide6.QtCore import QCoreApplication, QEventLoop, QObject, QTimer, Signal
 from PySide6.QtNetwork import QLocalSocket
 
 
-PROTOCOL_VERSION = 1
-MAX_MESSAGE_BYTES = 2 * 1024 * 1024
-
-
-class ProtocolError(RuntimeError):
-    pass
+from bandori_core._pet_plugin import (
+    PROTOCOL_VERSION as PROTOCOL_VERSION, MAX_MESSAGE_BYTES as MAX_MESSAGE_BYTES,
+    FrameDecoder as FrameDecoder, ProtocolError as ProtocolError,
+    encode_message as encode_message, PendingRequests,
+)
 
 
 class RpcRemoteError(RuntimeError):
@@ -24,62 +21,6 @@ class RpcRemoteError(RuntimeError):
         super().__init__(message)
         self.code = code
         self.data = data
-
-
-def encode_message(message: dict[str, Any]) -> bytes:
-    payload = json.dumps(
-        message,
-        ensure_ascii=False,
-        separators=(",", ":"),
-        allow_nan=False,
-    ).encode("utf-8")
-    if len(payload) > MAX_MESSAGE_BYTES:
-        raise ProtocolError("Plugin RPC message exceeds 2 MiB")
-    return struct.pack(">I", len(payload)) + payload
-
-
-class FrameDecoder:
-    def __init__(self, max_message_bytes: int = MAX_MESSAGE_BYTES):
-        self.max_message_bytes = int(max_message_bytes)
-        self.buffer = bytearray()
-
-    def feed(self, data: bytes) -> list[dict[str, Any]]:
-        self.buffer.extend(data)
-        messages: list[dict[str, Any]] = []
-        while len(self.buffer) >= 4:
-            size = struct.unpack(">I", self.buffer[:4])[0]
-            if size <= 0 or size > self.max_message_bytes:
-                raise ProtocolError("Plugin RPC frame has an invalid size")
-            if len(self.buffer) < 4 + size:
-                break
-            payload = bytes(self.buffer[4:4 + size])
-            del self.buffer[:4 + size]
-            try:
-                message = json.loads(
-                    payload.decode("utf-8"),
-                    parse_constant=lambda value: (_ for _ in ()).throw(
-                        ValueError(f"Non-standard JSON constant: {value}")
-                    ),
-                )
-            except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
-                raise ProtocolError(f"Plugin RPC frame is not valid JSON: {exc}") from exc
-            if not isinstance(message, dict) or message.get("v") != PROTOCOL_VERSION:
-                raise ProtocolError("Plugin RPC message has an unsupported protocol version")
-            kind = message.get("kind")
-            if kind not in {"request", "response", "event"}:
-                raise ProtocolError("Plugin RPC message has an invalid kind")
-            if kind in {"request", "response"}:
-                request_id = message.get("id")
-                if not isinstance(request_id, str) or not request_id or len(request_id) > 128:
-                    raise ProtocolError("Plugin RPC request/response has an invalid id")
-            if kind in {"request", "event"}:
-                method = message.get("method")
-                if not isinstance(method, str) or not method or len(method) > 256:
-                    raise ProtocolError("Plugin RPC request/event has an invalid method")
-            if kind == "response" and "error" in message and not isinstance(message["error"], dict):
-                raise ProtocolError("Plugin RPC response has an invalid error object")
-            messages.append(message)
-        return messages
 
 
 def request_message(method: str, params: Any = None, request_id: str | None = None) -> dict[str, Any]:
@@ -139,6 +80,7 @@ class RpcPeer(QObject):
         self.socket = socket
         self.decoder = FrameDecoder()
         self.handlers: dict[str, Callable[[Any], Any]] = {}
+        self._requests = PendingRequests()
         self._pending: dict[str, _PendingCall] = {}
         socket.readyRead.connect(self._read_available)
         socket.disconnected.connect(self._on_disconnected)
@@ -168,6 +110,7 @@ class RpcPeer(QObject):
         request_id = message["id"]
         loop = QEventLoop()
         pending = _PendingCall(loop=loop)
+        self._requests.begin(request_id, int(timeout_ms))
         self._pending[request_id] = pending
         timer = QTimer()
         timer.setSingleShot(True)
@@ -188,6 +131,7 @@ class RpcPeer(QObject):
             return pending.result
         finally:
             timer.stop()
+            self._requests.cancel(request_id)
             self._pending.pop(request_id, None)
 
     def _read_available(self) -> None:
@@ -207,7 +151,10 @@ class RpcPeer(QObject):
             self.socket.abort()
 
     def _handle_response(self, message: dict[str, Any]) -> None:
-        pending = self._pending.get(str(message.get("id", "")))
+        request_id = str(message.get("id", ""))
+        if not self._requests.complete(request_id):
+            return
+        pending = self._pending.get(request_id)
         if pending is None:
             return
         pending.result = message.get("result")
@@ -248,7 +195,8 @@ class RpcPeer(QObject):
             handler(message.get("params"))
 
     def _on_disconnected(self) -> None:
-        for pending in self._pending.values():
+        for request_id in self._requests.disconnect():
+            pending = self._pending[request_id]
             pending.error = {"code": "disconnected", "message": "Plugin RPC peer disconnected"}
             pending.finished = True
             pending.loop.quit()
