@@ -1,0 +1,490 @@
+{
+  "sha": "6436a38fc4d86dd086cf594a855ca9f7d5df95d5",
+  "platform": "Windows-10-10.0.19045-SP0",
+  "python": "3.14.6 (tags/v3.14.6:c63aec6, Jun 10 2026, 10:26:10) [MSC v.1944 64 bit (AMD64)]",
+  "qt": "6.11.1",
+  "psutil": "7.2.2",
+  "cpu": "Intel64 Family 6 Model 183 Stepping 1, GenuineIntel",
+  "cores": 24,
+  "ram": 34063773696,
+  "start": {
+    "rss": 42762240,
+    "peak_rss": 42766336,
+    "threads": 9,
+    "handles": 206,
+    "cpu_s": 0.25,
+    "tcp": 0,
+    "children": 0
+  },
+  "startup_cancel_close": {
+    "n": 100,
+    "mean_ms": 89.51081599974714,
+    "max_ms": 91.06289999908768,
+    "p50_ms": 89.41940000659088,
+    "p95_ms": 90.75840000150492,
+    "p99_ms": 90.99159999459516
+  },
+  "after_cycles": {
+    "rss": 41775104,
+    "peak_rss": 42770432,
+    "threads": 9,
+    "handles": 209,
+    "cpu_s": 0.578125,
+    "tcp": 0,
+    "children": 0
+  },
+  "history": [
+    {
+      "seconds": 30.000028000002203,
+      "workers": 1,
+      "stdio": 244512,
+      "http": 15282,
+      "client": {
+        "rss": 51040256,
+        "peak_rss": 51044352,
+        "threads": 13,
+        "handles": 265,
+        "cpu_s": 23.5,
+        "tcp": 1,
+        "children": 2
+      },
+      "accepted_tcp": 131
+    },
+    {
+      "seconds": 60.00250490000326,
+      "workers": 1,
+      "stdio": 478304,
+      "http": 29894,
+      "client": {
+        "rss": 51183616,
+        "peak_rss": 51761152,
+        "threads": 10,
+        "handles": 263,
+        "cpu_s": 46.046875,
+        "tcp": 1,
+        "children": 2
+      },
+      "accepted_tcp": 286
+    },
+    {
+      "seconds": 90.00081789999967,
+      "workers": 1,
+      "stdio": 654352,
+      "http": 40897,
+      "client": {
+        "rss": 51507200,
+        "peak_rss": 52219904,
+        "threads": 10,
+        "handles": 263,
+        "cpu_s": 70.453125,
+        "tcp": 1,
+        "children": 2
+      },
+      "accepted_tcp": 326
+    },
+    {
+      "seconds": 120.0010523000019,
+      "workers": 1,
+      "stdio": 876576,
+      "http": 54786,
+      "client": {
+        "rss": 52260864,
+        "peak_rss": 52772864,
+        "threads": 9,
+        "handles": 259,
+        "cpu_s": 92.78125,
+        "tcp": 1,
+        "children": 2
+      },
+      "accepted_tcp": 449
+    },
+    {
+      "seconds": 120.01329400000395,
+      "workers": 0,
+      "stdio": 876576,
+      "http": 54786,
+      "client": {
+        "rss": 52240384,
+        "peak_rss": 53477376,
+        "threads": 8,
+        "handles": 257,
+        "cpu_s": 92.796875,
+        "tcp": 1,
+        "children": 2
+      },
+      "accepted_tcp": 449,
+      "stdio_server": {
+        "rss": 11489280,
+        "peak_rss": 11542528,
+        "threads": 1,
+        "handles": 63,
+        "cpu_s": 22.96875,
+        "tcp": 0,
+        "children": 1
+      },
+      "http_server": {
+        "rss": 20115456,
+        "peak_rss": 20140032,
+        "threads": 5,
+        "handles": 134,
+        "cpu_s": 10.953125,
+        "tcp": 2,
+        "children": 0
+      }
+    },
+    {
+      "seconds": 150.049645900006,
+      "workers": 5,
+      "stdio": 1173216,
+      "http": 58494,
+      "client": {
+        "rss": 53469184,
+        "peak_rss": 54386688,
+        "threads": 11,
+        "handles": 263,
+        "cpu_s": 116.90625,
+        "tcp": 1,
+        "children": 2
+      },
+      "accepted_tcp": 502
+    },
+    {
+      "seconds": 180.04850219999935,
+      "workers": 5,
+      "stdio": 1480096,
+      "http": 62330,
+      "client": {
+        "rss": 52764672,
+        "peak_rss": 54386688,
+        "threads": 11,
+        "handles": 263,
+        "cpu_s": 141.0625,
+        "tcp": 1,
+        "children": 2
+      },
+      "accepted_tcp": 545
+    },
+    {
+      "seconds": 210.0494500000059,
+      "workers": 5,
+      "stdio": 1881856,
+      "http": 67352,
+      "client": {
+        "rss": 53006336,
+        "peak_rss": 54386688,
+        "threads": 11,
+        "handles": 263,
+        "cpu_s": 163.625,
+        "tcp": 1,
+        "children": 2
+      },
+      "accepted_tcp": 695
+    },
+    {
+      "seconds": 240.00045630000386,
+      "workers": 0,
+      "stdio": 2272896,
+      "http": 72240,
+      "client": {
+        "rss": 53133312,
+        "peak_rss": 54386688,
+        "threads": 6,
+        "handles": 253,
+        "cpu_s": 184.984375,
+        "tcp": 1,
+        "children": 2
+      },
+      "accepted_tcp": 839,
+      "stdio_server": {
+        "rss": 11489280,
+        "peak_rss": 11542528,
+        "threads": 1,
+        "handles": 63,
+        "cpu_s": 55.890625,
+        "tcp": 0,
+        "children": 1
+      },
+      "http_server": {
+        "rss": 20082688,
+        "peak_rss": 20140032,
+        "threads": 3,
+        "handles": 132,
+        "cpu_s": 14.765625,
+        "tcp": 2,
+        "children": 0
+      }
+    },
+    {
+      "seconds": 270.056756900005,
+      "workers": 20,
+      "stdio": 2664256,
+      "http": 73463,
+      "client": {
+        "rss": 54824960,
+        "peak_rss": 55316480,
+        "threads": 26,
+        "handles": 293,
+        "cpu_s": 208.203125,
+        "tcp": 1,
+        "children": 2
+      },
+      "accepted_tcp": 856
+    },
+    {
+      "seconds": 300.05749330000253,
+      "workers": 20,
+      "stdio": 3133696,
+      "http": 74930,
+      "client": {
+        "rss": 54067200,
+        "peak_rss": 55316480,
+        "threads": 27,
+        "handles": 293,
+        "cpu_s": 230.6875,
+        "tcp": 1,
+        "children": 2
+      },
+      "accepted_tcp": 893
+    },
+    {
+      "seconds": 330.0496224000017,
+      "workers": 20,
+      "stdio": 3627136,
+      "http": 76472,
+      "client": {
+        "rss": 55095296,
+        "peak_rss": 56258560,
+        "threads": 27,
+        "handles": 293,
+        "cpu_s": 251.46875,
+        "tcp": 1,
+        "children": 2
+      },
+      "accepted_tcp": 965
+    },
+    {
+      "seconds": 360.0603609000027,
+      "workers": 20,
+      "stdio": 4002496,
+      "http": 77645,
+      "client": {
+        "rss": 55156736,
+        "peak_rss": 56315904,
+        "threads": 27,
+        "handles": 293,
+        "cpu_s": 274.71875,
+        "tcp": 1,
+        "children": 2
+      },
+      "accepted_tcp": 986
+    },
+    {
+      "seconds": 360.0944871000029,
+      "workers": 0,
+      "stdio": 4002496,
+      "http": 77645,
+      "client": {
+        "rss": 53739520,
+        "peak_rss": 56315904,
+        "threads": 7,
+        "handles": 253,
+        "cpu_s": 274.75,
+        "tcp": 1,
+        "children": 2
+      },
+      "accepted_tcp": 986,
+      "stdio_server": {
+        "rss": 11505664,
+        "peak_rss": 11542528,
+        "threads": 2,
+        "handles": 63,
+        "cpu_s": 92.09375,
+        "tcp": 0,
+        "children": 1
+      },
+      "http_server": {
+        "rss": 20103168,
+        "peak_rss": 20140032,
+        "threads": 4,
+        "handles": 132,
+        "cpu_s": 15.859375,
+        "tcp": 2,
+        "children": 0
+      }
+    },
+    {
+      "seconds": 390.26995010000246,
+      "workers": 50,
+      "stdio": 4249696,
+      "http": 77954,
+      "client": {
+        "rss": 55271424,
+        "peak_rss": 56315904,
+        "threads": 56,
+        "handles": 353,
+        "cpu_s": 300.203125,
+        "tcp": 1,
+        "children": 2
+      },
+      "accepted_tcp": 987
+    },
+    {
+      "seconds": 420.2793015000061,
+      "workers": 50,
+      "stdio": 4500096,
+      "http": 78267,
+      "client": {
+        "rss": 56320000,
+        "peak_rss": 57569280,
+        "threads": 56,
+        "handles": 353,
+        "cpu_s": 323.546875,
+        "tcp": 1,
+        "children": 2
+      },
+      "accepted_tcp": 987
+    },
+    {
+      "seconds": 450.28212709999934,
+      "workers": 50,
+      "stdio": 4772896,
+      "http": 78608,
+      "client": {
+        "rss": 56336384,
+        "peak_rss": 57573376,
+        "threads": 56,
+        "handles": 353,
+        "cpu_s": 345.59375,
+        "tcp": 1,
+        "children": 2
+      },
+      "accepted_tcp": 990
+    },
+    {
+      "seconds": 480.05475450000085,
+      "workers": 0,
+      "stdio": 5204096,
+      "http": 79147,
+      "client": {
+        "rss": 55136256,
+        "peak_rss": 57573376,
+        "threads": 6,
+        "handles": 253,
+        "cpu_s": 366.46875,
+        "tcp": 1,
+        "children": 2
+      },
+      "accepted_tcp": 999,
+      "stdio_server": {
+        "rss": 11493376,
+        "peak_rss": 11542528,
+        "threads": 1,
+        "handles": 63,
+        "cpu_s": 128.28125,
+        "tcp": 0,
+        "children": 1
+      },
+      "http_server": {
+        "rss": 20082688,
+        "peak_rss": 20140032,
+        "threads": 3,
+        "handles": 132,
+        "cpu_s": 16.4375,
+        "tcp": 2,
+        "children": 0
+      }
+    },
+    {
+      "seconds": 510.2259825000001,
+      "workers": 100,
+      "stdio": 5677696,
+      "http": 79443,
+      "client": {
+        "rss": 58228736,
+        "peak_rss": 58232832,
+        "threads": 106,
+        "handles": 453,
+        "cpu_s": 388.015625,
+        "tcp": 1,
+        "children": 2
+      },
+      "accepted_tcp": 1007
+    },
+    {
+      "seconds": 540.2279498000062,
+      "workers": 100,
+      "stdio": 5970496,
+      "http": 79626,
+      "client": {
+        "rss": 58331136,
+        "peak_rss": 59580416,
+        "threads": 106,
+        "handles": 453,
+        "cpu_s": 411.921875,
+        "tcp": 1,
+        "children": 2
+      },
+      "accepted_tcp": 1007
+    },
+    {
+      "seconds": 570.1179107999997,
+      "workers": 100,
+      "stdio": 6245696,
+      "http": 79798,
+      "client": {
+        "rss": 58339328,
+        "peak_rss": 59592704,
+        "threads": 106,
+        "handles": 453,
+        "cpu_s": 436.453125,
+        "tcp": 1,
+        "children": 2
+      },
+      "accepted_tcp": 1007
+    },
+    {
+      "seconds": 600.0091421000034,
+      "workers": 0,
+      "stdio": 6503296,
+      "http": 79959,
+      "client": {
+        "rss": 55877632,
+        "peak_rss": 59617280,
+        "threads": 8,
+        "handles": 253,
+        "cpu_s": 461.640625,
+        "tcp": 1,
+        "children": 2
+      },
+      "accepted_tcp": 1007,
+      "stdio_server": {
+        "rss": 11505664,
+        "peak_rss": 11542528,
+        "threads": 2,
+        "handles": 63,
+        "cpu_s": 170.46875,
+        "tcp": 0,
+        "children": 1
+      },
+      "http_server": {
+        "rss": 20094976,
+        "peak_rss": 20140032,
+        "threads": 4,
+        "handles": 132,
+        "cpu_s": 16.640625,
+        "tcp": 2,
+        "children": 0
+      }
+    }
+  ],
+  "elapsed_s": 600.0844304000057,
+  "end": {
+    "rss": 54333440,
+    "peak_rss": 59617280,
+    "threads": 7,
+    "handles": 247,
+    "cpu_s": 461.71875,
+    "tcp": 0,
+    "children": 0
+  }
+}
