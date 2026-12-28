@@ -19,3 +19,5 @@ impl CoreError {
         }
     }
 }
+mod registry;
+pub use registry::{merge_patch, ContributionRegistry, EventRouter, ServiceRegistry};
