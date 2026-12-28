@@ -35,6 +35,21 @@ for line in sys.stdin.buffer:
             continue
         if "exit" in args:
             sys.exit(0)
+        if "inherit" in args:
+            import subprocess
+            # An unrelated helper keeps the pipe open after the server exits.
+            helper = '''
+from pathlib import Path
+import time
+for _ in range(500):
+    if Path("release").exists():
+        break
+    time.sleep(.01)
+Path("released").touch()
+'''
+            subprocess.Popen([sys.executable, "-c", helper], stdin=subprocess.DEVNULL,
+                             stdout=sys.stdout, stderr=subprocess.DEVNULL)
+            sys.exit(0)
         result = {"structuredContent":{"pid":pid, "env":os.getenv("OPT"), "args":args}}
     elif m == "notifications/cancelled":
         with Path("notices").open("a") as out:
@@ -189,6 +204,19 @@ for c in clients:
     pids = [int(i) for i in run.stdout.splitlines()]
     assert len(set(pids)) == 2
     wait_until(lambda: all(not psutil.pid_exists(i) for i in pids))
+
+
+def test_child_exit_detected_when_descendant_keeps_stdout(server, tmp_path):
+    with bridge.StdioMcpClient(server) as client:
+        try:
+            start = time.monotonic()
+            with pytest.raises(RuntimeError):
+                client.call_tool("echo", {"inherit": True})
+            assert time.monotonic() - start < 3
+            assert not client._handle.alive
+        finally:
+            (tmp_path / "release").touch()
+            wait_until((tmp_path / "released").exists)
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="Node.js not installed")
