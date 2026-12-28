@@ -1,4 +1,5 @@
 """Private loopback fixture for benchmark_mcp.py. No project imports."""
+
 import json
 import sys
 
@@ -6,8 +7,11 @@ import sys
 def reply(request):
     method = request["method"]
     if method == "initialize":
-        result = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}},
-                  "serverInfo": {"name": "loopback", "version": "1"}}
+        result = {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "loopback", "version": "1"},
+        }
     elif method == "tools/list":
         result = {"tools": [{"name": "echo", "inputSchema": {"type": "object"}}]}
     elif method == "tools/call":
@@ -16,8 +20,9 @@ def reply(request):
         result = {"content": [{"type": "text", "text": request["params"]["arguments"]["data"]}]}
     else:
         return b""
-    return json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result},
-                      separators=(",", ":")).encode()
+    return json.dumps(
+        {"jsonrpc": "2.0", "id": request["id"], "result": result}, separators=(",", ":")
+    ).encode()
 
 
 def serve():
