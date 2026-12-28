@@ -1,0 +1,135 @@
+"""Loopback lifecycle and Qt integration tests. No model credentials required."""
+import gc
+import json
+import subprocess
+import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+from bandori_core import _pet_llm
+from bandori_llm import native
+from bandori_llm.llm_manager import LLMStreamWorker
+
+
+@pytest.fixture
+def endpoint():
+    started = threading.Event()
+    disconnected = threading.Event()
+    counts = []
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            counts.append("GET")
+            self.send_response(429 if len(counts) == 1 else 200)
+            self.send_header("Retry-After", "0")
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            model = body["model"]
+            counts.append(model)
+            if model == "stall":
+                started.set()
+                self.connection.settimeout(4)
+                if not self.connection.recv(1):
+                    disconnected.set()
+                return
+            if model == "reject":
+                self.send_response(429)
+                data = b'{"error":{"message":"dummy-secret"}}'
+            else:
+                self.send_response(200)
+                assert self.headers.get("Authorization") == "Bearer " + model
+                delta = {"choices": [{"delta": {"content": model}, "finish_reason": "stop"}]}
+                data = f"data: {json.dumps(delta)}\n\ndata: [DONE]\n\n".encode()
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as http:
+        thread = threading.Thread(target=http.serve_forever, args=(0.01,))
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{http.server_port}", counts, started, disconnected
+        finally:
+            http.shutdown()
+            thread.join()
+
+
+def test_isolation_and_configuration(endpoint):
+    assert _pet_llm.BACKEND == "rust-pet-llm"
+    url, counts, *_ = endpoint
+
+    def generate(i):
+        name = f"model-{i}"
+        worker = LLMStreamWorker(url, name, name, [])
+        worker._stream_once([], False)
+        assert worker.finish_reason == "stop"
+        return worker._full_text
+
+    with ThreadPoolExecutor(5) as pool:
+        assert list(pool.map(generate, range(10))) == [f"model-{i}" for i in range(10)]
+    assert len(counts) == 10
+
+
+def test_get_retry_but_no_generation_retry_or_echo(endpoint):
+    url, counts, *_ = endpoint
+    assert native.read_json(_pet_llm.start(url, {}, None, 3)) == {}
+    worker = LLMStreamWorker(url, "dummy-secret", "reject", [])
+    errors = []
+    worker.error.connect(errors.append)
+    worker.run()
+    assert counts == ["GET", "GET", "reject"]
+    assert "429" in errors[0] and "dummy-secret" not in errors[0]
+
+
+def test_drop_releases_stalled_request(endpoint):
+    url, _, started, disconnected = endpoint
+    handle = _pet_llm.start(url, {}, {"model": "stall"}, 5)
+    assert started.wait(3)
+    del handle
+    gc.collect()
+    assert disconnected.wait(2)
+
+
+def test_worker_cancel_and_signal_thread(endpoint):
+    # A separate process avoids installing a QCoreApplication before GUI tests.
+    url, _, started, disconnected = endpoint
+    subprocess.run([sys.executable, "-c", """
+from PySide6.QtCore import QCoreApplication, QObject, Slot, QTimer, QThread
+from bandori_llm.llm_manager import LLMStreamWorker
+import sys
+app = QCoreApplication([])
+seen = []
+class Receiver(QObject):
+    @Slot(str,str)
+    def delta(self, text, reasoning):
+        seen.append((text, QThread.currentThread()==app.thread()))
+receiver=Receiver()
+worker=LLMStreamWorker(sys.argv[1], 'qt', 'qt', [])
+worker.chunk_received.connect(receiver.delta)
+worker.start()
+QTimer.singleShot(5000, app.quit)
+worker.finished.connect(app.quit)
+app.exec()
+assert worker.wait(2000) and seen==[('qt', True)], seen
+""", url], check=True, timeout=12)
+    worker = LLMStreamWorker(url, "stall", "stall", [])
+    worker.start()
+    try:
+        assert started.wait(3)
+    finally:
+        worker.cancel()
+        assert worker.wait(2000)
+    assert disconnected.wait(2)
+    assert not worker._full_text and worker._active_response is None
