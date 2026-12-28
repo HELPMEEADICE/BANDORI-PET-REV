@@ -1,0 +1,160 @@
+"""Exercise the production native boundary. All tool subprocesses use temporary roots."""
+from concurrent.futures import ThreadPoolExecutor
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import threading
+import time
+
+import psutil
+import pytest
+
+from bandori_core import _pet_mcp
+from bandori_tools import mcp_bridge as bridge
+
+SERVER = r"""
+import json, os, sys, time
+from pathlib import Path
+pid = os.getpid()
+with Path("starts").open("a") as out:
+    print(pid, file=out)
+for line in sys.stdin.buffer:
+    r = json.loads(line)
+    m = r["method"]
+    if m == "initialize":
+        result = {"capabilities":{"tools":{}},"protocolVersion":"2025-06-18"}
+    elif m == "tools/list":
+        result = {"tools":[{"name":"echo","inputSchema":{"type":"object"}}]}
+    elif m == "tools/call":
+        args = r["params"]["arguments"]
+        if "hang" in args:
+            Path(str(args["hang"])).touch()
+            continue
+        if "exit" in args:
+            sys.exit(0)
+        result = {"structuredContent":{"pid":pid, "env":os.getenv("OPT"), "args":args}}
+    elif m == "notifications/cancelled":
+        with Path("notices").open("a") as out:
+            print(r["params"]["requestId"], file=out)
+        continue
+    else:
+        continue
+    data = json.dumps({"jsonrpc":"2.0","id":r["id"],"result":result},ensure_ascii=False).encode()
+    sys.stdout.buffer.write(b"bad-json\n\nContent-Length: %d\r\n\r\n" % len(data) + data)
+    sys.stdout.buffer.flush()
+"""
+
+
+@pytest.fixture
+def server(tmp_path):
+    script = tmp_path / "MCP with 空格.py"
+    script.write_text(SERVER, encoding="utf-8")
+    yield dict(transport="stdio", label="test", command=sys.executable, args=[str(script)],
+               max_concurrency=128, cwd=str(tmp_path), timeout_seconds=5, require_approval="never")
+    bridge.close_mcp_clients()
+
+
+def wait_until(check):
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        if check():
+            return
+        time.sleep(.005)
+    assert check()
+
+
+def test_native_extension_loaded_and_no_python_reader(server):
+    assert _pet_mcp.BACKEND == "rust-pet-mcp"
+    assert Path(_pet_mcp.__file__).suffix in (".pyd", ".so")
+    before = threading.enumerate()
+    with bridge.StdioMcpClient(server) as client:
+        assert isinstance(client._handle, _pet_mcp.Handle)
+        assert client.list_tools()[0]["name"] == "echo"
+        assert not [t for t in threading.enumerate() if t not in before and t.name.startswith("MCP:")]
+
+
+@pytest.mark.parametrize("level", [1, 5, 20, 50, 100])
+def test_shared_handshake_and_concurrent_routing(server, tmp_path, level):
+    def echo(i):
+        client = bridge._stdio_client(server)
+        data = {"index": i, "message": "🦊 中文 日本語"}
+        reply = json.loads(client.call_tool("echo", data))
+        assert reply["args"] == data
+        return reply["pid"]
+
+    with ThreadPoolExecutor(level) as pool:
+        assert len(set(pool.map(echo, range(level * 2)))) == 1
+    assert len((tmp_path / "starts").read_text().splitlines()) == 1
+
+
+def test_pre_cancel_and_batch_abort_preserve_other_requests(server, tmp_path):
+    event = bridge.McpCancelEvent()
+    event.set()
+    client = bridge._stdio_client(server)
+    with pytest.raises(InterruptedError):
+        client.list_tools(event)
+    assert not (tmp_path / "starts").exists()
+    events = [bridge.McpCancelEvent() for _ in range(10)]
+    with ThreadPoolExecutor(10) as pool:
+        futures = [pool.submit(client.call_tool, "echo", {"hang": i}, e) for i, e in enumerate(events)]
+        wait_until(lambda: all((tmp_path / str(i)).exists() for i in range(10)))
+        for e in events:
+            e.set()
+            e.set()
+        for f in futures:
+            with pytest.raises(InterruptedError):
+                f.result(1)
+    assert json.loads(client.call_tool("echo", {"alive": 1}))["args"]["alive"] == 1
+    wait_until(lambda: len((tmp_path / "notices").read_text().splitlines()) == 10)
+    assert len(set((tmp_path / "notices").read_text().splitlines())) == 10
+
+
+def test_exit_reconnect_environment_and_global_close(server):
+    def info(cfg):
+        return json.loads(bridge._stdio_client(cfg).call_tool("echo", {}))
+
+    a = info(server)
+    b = info(dict(server, env={"OPT": "変更"}))
+    assert a["pid"] != b["pid"] and b["env"] == "変更"
+    assert a == info(server)
+    with pytest.raises(RuntimeError):
+        bridge._stdio_client(server).call_tool("echo", {"exit": True})
+    c = info(server)
+    assert c["pid"] != a["pid"]
+    bridge.close_mcp_clients()
+    bridge.close_mcp_clients()
+    for pid in [a["pid"], b["pid"], c["pid"]]:
+        assert not psutil.pid_exists(pid)
+
+
+def test_interpreter_exit_reaps_private_and_pooled_children(server):
+    run = subprocess.run([sys.executable, "-c", """
+import json,sys
+from bandori_tools import mcp_bridge as m
+cfg = json.loads(sys.argv[1])
+clients = [m.StdioMcpClient(cfg), m._stdio_client(cfg)]
+for c in clients:
+    print(json.loads(c.call_tool("echo", {}))["pid"],flush=True)
+""", json.dumps(server)], capture_output=True, check=True, timeout=10)
+    pids = [int(i) for i in run.stdout.splitlines()]
+    assert len(set(pids)) == 2
+    wait_until(lambda: all(not psutil.pid_exists(i) for i in pids))
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="Node.js not installed")
+def test_node_stdio_and_literal_arguments(server, tmp_path):
+    script = tmp_path / "Node 例.cjs"
+    script.write_text("""
+const rl = require('readline').createInterface({input: process.stdin});
+rl.on('line', line => {
+    const r = JSON.parse(line);
+    if (r.id === undefined) return;
+    const result = r.method === 'initialize' ? {} : {content:[{type:'text',text:process.argv[2]}]};
+    console.log(JSON.stringify({jsonrpc:'2.0',id:r.id,result}));
+});
+""", encoding="utf-8")
+    arg = "日本語 & $HOME | a b"
+    with bridge.StdioMcpClient(dict(server, command="node", args=[str(script), arg])) as client:
+        assert client.call_tool("echo", {}) == arg
