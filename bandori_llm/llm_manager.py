@@ -3,7 +3,7 @@ from collections import deque
 from copy import deepcopy
 import re
 import threading
-import urllib.request
+from bandori_llm import native
 import urllib.error
 from datetime import datetime
 from functools import lru_cache
@@ -58,15 +58,6 @@ _MOC3_ACTION_TAGS = (
 )
 
 _ACTION_INSTRUCTION_RE = re.compile(r"\n\n【重要指令】：必须在最后加动作标签：.*?(?=\n\n|$)", re.S)
-_MAX_STREAM_ITEM_INDEX = 1024
-
-
-def _coerce_stream_item_index(value) -> int | None:
-    try:
-        index = int(value)
-    except (TypeError, ValueError):
-        return None
-    return index if 0 <= index <= _MAX_STREAM_ITEM_INDEX else None
 
 
 def _make_prompt(intro: str, suffix: str) -> str:
@@ -852,16 +843,12 @@ class _CancelableNetworkWorker(QThread):
 
     def _request_speech_emotion(self, content, responses):
         body = emotion_tool_request(self._model_id, content, responses)
-        req = urllib.request.Request(
-            self._api_url, data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
-            headers=openai_compat_headers(self._api_key), method="POST",
-        )
+        req = native.Request(self._api_url, openai_compat_headers(self._api_key), body)
         resp = self._open_response(req, 20)
         if resp is None:
             return ""
         try:
-            with resp:
-                data = json.loads(resp.read())
+            data = native.read_json(resp)
         finally:
             self._release_response(resp)
         self._usage = merge_token_usage(self._usage, data.get("usage", {}))
@@ -924,10 +911,68 @@ class _CancelableNetworkWorker(QThread):
             if self._active_response is response:
                 self._active_response = None
 
+    def _consume_stream(self, body, timeout):
+        self._round_usage = None
+        self._round_usage_seen = False
+        self._round_output_text = ""
+        self._round_stream_completed = False
+        self.finish_reason = None
+        request = native.Request(self._api_url, openai_compat_headers(self._api_key), body)
+        self._tool_config["_computer_session"].verify_observations(self._tool_config)
+        response = self._open_response(request, timeout)
+        if response is None:
+            return
+        try:
+            for kind, payload in native.events(response):
+                if self._cancelled:
+                    return
+                if kind == "delta":
+                    self._apply_batch(payload)
+                else:
+                    self._apply_metadata(payload)
+        finally:
+            self._release_response(response)
+            response.close()
+
+    def _apply_batch(self, batch):
+        for text, reasoning in batch:
+            if self._cancelled:
+                return
+            if reasoning:
+                self._reasoning_text += reasoning
+                self._round_output_text += reasoning
+                self.chunk_received.emit("", reasoning)
+            if text and not self._cancelled:
+                self._full_text += text
+                self._round_output_text += text
+                self.chunk_received.emit(text, "")
+
+    def _apply_metadata(self, metadata):
+        self._stream_tool_calls = metadata["calls"]
+        self.finish_reason = metadata["finish_reason"]
+        self._round_stream_completed = metadata["complete"]
+        self._response_id = metadata["id"]
+        for call in self._stream_tool_calls:
+            self._round_output_text += call["function"]["name"] + call["function"]["arguments"]
+        if metadata["usage"] is not None:
+            self._round_usage = normalize_token_usage(metadata["usage"])
+            self._round_usage_seen = bool(self._round_usage["total_tokens"])
+            if isinstance(self, ResponsesStreamWorker) and self._round_stream_completed and not self._round_usage_merged:
+                self._usage = merge_token_usage(self._usage, self._round_usage)
+                self._round_usage_merged = True
+
+    def _process_line(self, line):
+        """Compatibility entry point for callers replaying individual provider frames."""
+        if not hasattr(self, "_replay"):
+            self._replay = native._pet_llm.Replay()
+        batch, metadata = self._replay.feed((line + "\n\n").encode(), False)
+        self._apply_batch(batch)
+        self._apply_metadata(metadata)
+
     def _open_response(self, request, timeout: int):
         if self._cancelled:
             return None
-        response = urllib.request.urlopen(request, timeout=timeout)
+        response = native.open_request(request, timeout=timeout)
         if not self._track_response(response):
             return None
         return response
@@ -1159,38 +1204,9 @@ class LLMStreamWorker(_CancelableNetworkWorker):
         sanitize_chat_body_for_url(body, self._api_url)
         if "api.openai.com" in self._api_url.lower():
             body["stream_options"] = {"include_usage": True}
-        data = json.dumps(body).encode("utf-8")
-        self._round_usage_seen = False
-        self._round_usage = None
-        self._round_output_text = ""
-        self._round_stream_completed = False
-
-        headers = openai_compat_headers(self._api_key)
-
-        req = urllib.request.Request(
-            self._api_url, data=data, headers=headers, method="POST"
-        )
-
-        self._tool_config["_computer_session"].verify_observations(self._tool_config)
-        resp = self._open_response(req, 120)
-        if resp is None:
+        self._consume_stream(body, 120)
+        if self._cancelled:
             return
-        try:
-            with resp:
-                buffer = b""
-                for chunk in iter(lambda: resp.read(4096), b""):
-                    if self._cancelled:
-                        break
-                    buffer += chunk
-                    while b"\n" in buffer:
-                        line, buffer = buffer.split(b"\n", 1)
-                        self._process_line(line.decode("utf-8", errors="replace"))
-                if not self._cancelled and buffer.strip():
-                    self._process_line(buffer.decode("utf-8", errors="replace"))
-        finally:
-            self._release_response(resp)
-        if self._stream_tool_calls and not self._round_stream_completed:
-            raise RuntimeError("Tool-call stream ended before a completion marker was received.")
         if self._round_usage_seen:
             self._usage = merge_token_usage(self._usage, self._round_usage or {})
         else:
@@ -1203,111 +1219,8 @@ class LLMStreamWorker(_CancelableNetworkWorker):
             estimated["total_tokens"] = estimated["input_tokens"] + estimated["output_tokens"]
             self._usage = merge_token_usage(self._usage, estimated)
 
-    def _process_line(self, line: str):
-        line = line.strip()
-        if not line.startswith("data:"):
-            return
-        data_str = line[5:].strip()
-        if data_str == "[DONE]":
-            self._round_stream_completed = True
-            return
-        try:
-            data = json.loads(data_str)
-            if isinstance(data.get("usage"), dict):
-                self._round_usage = normalize_token_usage(data["usage"])
-                self._round_usage_seen = bool(self._round_usage["total_tokens"])
-            choices = data.get("choices", [{}])
-            if not choices:
-                return
-            delta = choices[0].get("delta", {})
-            if choices[0].get("finish_reason") is not None:
-                self._round_stream_completed = True
-            self._collect_tool_call_delta(delta)
-            reasoning = _extract_reasoning(delta)
-            if reasoning:
-                self._reasoning_text += reasoning
-                self._round_output_text += reasoning
-                self.chunk_received.emit("", reasoning)
-            content = delta.get("content", "")
-            if content:
-                self._full_text += content
-                self._round_output_text += content
-                self.chunk_received.emit(content, "")
-        except json.JSONDecodeError as exc:
-            raise RuntimeError(
-                f"Invalid JSON in Chat Completions stream at column {exc.colno}."
-            ) from exc
-        except (KeyError, IndexError):
-            return
-
-    def _collect_tool_call_delta(self, delta: dict):
-        for call_delta in delta.get("tool_calls") or []:
-            raw_index = call_delta.get("index")
-            call_id = str(call_delta.get("id", "") or "")
-            matching_index = next(
-                (
-                    item_index
-                    for item_index, item in enumerate(self._stream_tool_calls)
-                    if call_id and item.get("id") == call_id
-                ),
-                None,
-            )
-            if raw_index is None and matching_index is not None:
-                index = matching_index
-            elif raw_index is None and len(self._stream_tool_calls) == 1:
-                index = 0
-            else:
-                index = _coerce_stream_item_index(raw_index)
-                if index is None:
-                    index = (
-                        matching_index
-                        if matching_index is not None
-                        else len(self._stream_tool_calls)
-                    )
-            while len(self._stream_tool_calls) <= index:
-                self._stream_tool_calls.append({
-                    "id": "",
-                    "type": "function",
-                    "function": {"name": "", "arguments": ""},
-                })
-            target = self._stream_tool_calls[index]
-            if call_delta.get("id"):
-                target["id"] = call_delta["id"]
-            if call_delta.get("type"):
-                target["type"] = call_delta["type"]
-            extra_content = call_delta.get("extra_content")
-            if isinstance(extra_content, dict) and extra_content:
-                target["extra_content"] = _merge_nested_dicts(
-                    target.get("extra_content"),
-                    extra_content,
-                )
-            function_delta = call_delta.get("function") or {}
-            if function_delta.get("name"):
-                self._round_output_text += function_delta["name"]
-                if target["function"]["name"]:
-                    target["function"]["name"] += function_delta["name"]
-                else:
-                    target["function"]["name"] = function_delta["name"]
-            if "arguments" in function_delta:
-                arguments_delta = function_delta.get("arguments") or ""
-                self._round_output_text += arguments_delta
-                target["function"]["arguments"] += arguments_delta
-        function_call = delta.get("function_call")
-        if isinstance(function_call, dict):
-            if not self._stream_tool_calls:
-                self._stream_tool_calls.append({
-                    "id": "",
-                    "type": "function",
-                    "function": {"name": "", "arguments": ""},
-                })
-            target = self._stream_tool_calls[0]
-            if function_call.get("name"):
-                self._round_output_text += function_call["name"]
-                target["function"]["name"] = function_call["name"]
-            if "arguments" in function_call:
-                arguments_delta = function_call.get("arguments") or ""
-                self._round_output_text += arguments_delta
-                target["function"]["arguments"] += arguments_delta
+    def _collect_tool_call_delta(self, delta):
+        self._process_line("data: " + json.dumps({"choices": [{"delta": delta}]}))
 
     def _remember_search_sources(self, text: str):
         for source in _extract_search_sources(text):
@@ -1578,45 +1491,10 @@ class ResponsesStreamWorker(_CancelableNetworkWorker):
             body["tools"] = tools
             body["tool_choice"] = "auto"
         _apply_responses_thinking_options(body, self._enable_thinking)
-        data = json.dumps(body).encode("utf-8")
-
-        self._round_usage = None
         self._round_usage_merged = False
-        self._round_output_text = ""
-        self._round_text_seen = False
-        self._round_stream_completed = False
-        headers = openai_compat_headers(self._api_key)
-        req = urllib.request.Request(
-            self._api_url,
-            data=data,
-            headers=headers,
-            method="POST",
-        )
-        self._tool_config["_computer_session"].verify_observations(self._tool_config)
-        resp = self._open_response(req, 180)
-        if resp is None:
-            return
-        try:
-            with resp:
-                buffer = b""
-                for chunk in iter(lambda: resp.read(4096), b""):
-                    if self._cancelled:
-                        break
-                    buffer += chunk
-                    while b"\n" in buffer:
-                        line, buffer = buffer.split(b"\n", 1)
-                        self._process_line(
-                            line.decode("utf-8", errors="replace")
-                        )
-                if not self._cancelled and buffer.strip():
-                    self._process_line(buffer.decode("utf-8", errors="replace"))
-        finally:
-            self._release_response(resp)
-
+        self._consume_stream(body, 180)
         if self._cancelled:
             return
-        if self._stream_tool_calls and not self._round_stream_completed:
-            raise RuntimeError("Tool-call stream ended before a completion event was received.")
         if self._round_usage is not None and not self._round_usage_merged:
             self._usage = merge_token_usage(self._usage, self._round_usage)
             self._round_usage_merged = True
@@ -1632,131 +1510,6 @@ class ResponsesStreamWorker(_CancelableNetworkWorker):
                 estimated["input_tokens"] + estimated["output_tokens"]
             )
             self._usage = merge_token_usage(self._usage, estimated)
-
-    def _process_line(self, line: str):
-        line = line.strip()
-        if not line.startswith("data:"):
-            return
-        data_str = line[5:].strip()
-        if data_str == "[DONE]":
-            return
-        try:
-            data = json.loads(data_str)
-        except json.JSONDecodeError as exc:
-            raise RuntimeError(
-                f"Invalid JSON in Responses API stream at column {exc.colno}."
-            ) from exc
-        event_type = data.get("type", "")
-        if event_type == "error":
-            raise RuntimeError(str(data.get("message", "") or "Responses API stream error"))
-        if event_type in ("response.failed", "response.incomplete"):
-            response = data.get("response", {})
-            error = response.get("error") or response.get("incomplete_details") or {}
-            if isinstance(error, dict):
-                message = error.get("message") or error.get("reason")
-            else:
-                message = str(error or "")
-            raise RuntimeError(message or "Responses API did not complete the response")
-        if event_type in ("response.created", "response.queued", "response.in_progress"):
-            response = data.get("response", {})
-            self._response_id = str(response.get("id", "") or self._response_id)
-            return
-        if event_type in ("response.output_text.delta", "response.text.delta"):
-            content = data.get("delta", "")
-            if content:
-                self._full_text += content
-                self._round_output_text += content
-                self._round_text_seen = True
-                self.chunk_received.emit(content, "")
-            return
-        if event_type in ("response.reasoning_summary_text.delta", "response.reasoning_text.delta"):
-            reasoning = data.get("delta", "")
-            if reasoning:
-                self._reasoning_text += reasoning
-                self._round_output_text += reasoning
-                self.chunk_received.emit("", reasoning)
-            return
-        if event_type in (
-            "response.output_item.added",
-            "response.output_item.done",
-        ):
-            self._collect_function_call_item(
-                data.get("item") or {},
-                data.get("output_index"),
-            )
-            return
-        if event_type == "response.function_call_arguments.delta":
-            target = self._function_call_target(
-                data.get("item_id", ""),
-                data.get("output_index"),
-            )
-            arguments_delta = str(data.get("delta", "") or "")
-            target["function"]["arguments"] += arguments_delta
-            self._round_output_text += arguments_delta
-            return
-        if event_type == "response.function_call_arguments.done":
-            target = self._function_call_target(
-                data.get("item_id", ""),
-                data.get("output_index"),
-            )
-            name = str(data.get("name", "") or "")
-            arguments = str(data.get("arguments", "") or "")
-            if name:
-                target["function"]["name"] = name
-            if arguments:
-                target["function"]["arguments"] = arguments
-            return
-        if event_type in ("response.completed", "response.done"):
-            self._round_stream_completed = True
-            response = data.get("response", {})
-            self._response_id = str(response.get("id", "") or self._response_id)
-            for output_index, item in enumerate(response.get("output", []) or []):
-                self._collect_function_call_item(item, output_index)
-            output_text = _extract_response_output_text(response)
-            if output_text and not self._round_text_seen:
-                self._full_text += output_text
-                self._round_output_text += output_text
-            if isinstance(response.get("usage"), dict):
-                self._round_usage = normalize_token_usage(response["usage"])
-                if not self._round_usage_merged:
-                    self._usage = merge_token_usage(self._usage, self._round_usage)
-                    self._round_usage_merged = True
-
-    def _function_call_target(self, item_id, output_index):
-        item_id = str(item_id or "")
-        for target in self._stream_tool_calls:
-            if item_id and target.get("_item_id") == item_id:
-                return target
-        index = _coerce_stream_item_index(output_index)
-        if index is not None:
-            for target in self._stream_tool_calls:
-                if target.get("_output_index") == index:
-                    return target
-        else:
-            index = len(self._stream_tool_calls)
-        target = {
-            "id": "",
-            "type": "function",
-            "function": {"name": "", "arguments": ""},
-            "_item_id": item_id,
-            "_output_index": index,
-        }
-        self._stream_tool_calls.append(target)
-        return target
-
-    def _collect_function_call_item(self, item: dict, output_index):
-        if not isinstance(item, dict) or item.get("type") != "function_call":
-            return
-        target = self._function_call_target(item.get("id", ""), output_index)
-        call_id = str(item.get("call_id", "") or "")
-        name = str(item.get("name", "") or "")
-        arguments = str(item.get("arguments", "") or "")
-        if call_id:
-            target["id"] = call_id
-        if name:
-            target["function"]["name"] = name
-        if arguments:
-            target["function"]["arguments"] = arguments
 
     def _remember_search_sources(self, text: str):
         for source in _extract_search_sources(text):
@@ -1781,14 +1534,12 @@ def nonstream_reply(api_url, api_key, model_id, messages, enable_thinking, open_
     body = {"model": model_id, "messages": messages, "stream": False}
     _apply_thinking_options(body, enable_thinking)
     sanitize_chat_body_for_url(body, api_url)
-    req = urllib.request.Request(api_url, data=json.dumps(body).encode("utf-8"),
-                                 headers=openai_compat_headers(api_key), method="POST")
+    req = native.Request(api_url, openai_compat_headers(api_key), body)
     resp = open_response(req, timeout=120)
     if resp is None:
         return None
     try:
-        with resp:
-            data = json.loads(resp.read().decode("utf-8"))
+        data = native.read_json(resp)
     finally:
         release_response(resp)
     choices = data.get("choices", [])
@@ -1953,16 +1704,6 @@ def _normalize_stream_tool_calls(
     return normalized
 
 
-def _merge_nested_dicts(existing, update: dict) -> dict:
-    merged = deepcopy(existing) if isinstance(existing, dict) else {}
-    for key, value in update.items():
-        if isinstance(value, dict) and isinstance(merged.get(key), dict):
-            merged[key] = _merge_nested_dicts(merged[key], value)
-        else:
-            merged[key] = deepcopy(value)
-    return merged
-
-
 def _extract_search_sources(text: str) -> list[dict]:
     sources = []
     current_title = ""
@@ -2080,20 +1821,3 @@ def _content_to_text(content) -> str:
         ]
         return "\n".join(p for p in parts if p).strip()
     return str(content or "").strip()
-
-
-def _extract_response_output_text(response: dict) -> str:
-    if not isinstance(response, dict):
-        return ""
-    if isinstance(response.get("output_text"), str):
-        return response["output_text"]
-    texts = []
-    for item in response.get("output", []) or []:
-        if not isinstance(item, dict):
-            continue
-        for part in item.get("content", []) or []:
-            if not isinstance(part, dict):
-                continue
-            if part.get("type") in ("output_text", "text") and isinstance(part.get("text"), str):
-                texts.append(part["text"])
-    return "".join(texts)

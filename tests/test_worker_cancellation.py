@@ -53,7 +53,7 @@ class WorkerCancellationTests(unittest.TestCase):
         worker = NonStreamWorker("https://example.com/v1", "key", "model", [])
         worker.cancel()
 
-        with patch("bandori_llm.llm_manager.urllib.request.urlopen") as urlopen:
+        with patch("bandori_llm.llm_manager.native.open_request") as urlopen:
             self.assertIsNone(worker._open_response(object(), 120))
 
         urlopen.assert_not_called()

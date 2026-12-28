@@ -2,7 +2,7 @@ import ctypes
 import os
 import threading
 import time
-import urllib.request
+from bandori_llm import native
 import weakref
 
 from bandori_platform.capture_safety import check_capture_safety
@@ -283,7 +283,7 @@ class _VisionRequest:
             if worker is None:
                 raise InterruptedError
             return worker._open_response(request, timeout)
-        return urllib.request.urlopen(request, timeout=timeout)
+        return native.open_request(request, timeout=timeout)
 
     def _release_response(self, response):
         if self.session.worker is not None:

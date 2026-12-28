@@ -4,7 +4,7 @@ import re
 import struct
 import threading
 import urllib.error
-import urllib.request
+from bandori_llm import native
 
 from PySide6.QtCore import QObject, QThread, QTimer, Signal
 
@@ -191,20 +191,14 @@ def _translate_to_selected_language(config: dict, text: str, target_language: st
         body["thinking"] = {"type": "enabled" if enable_thinking else "disabled"}
     request_url = chat_completions_api_url(api_url)
     sanitize_chat_body_for_url(body, request_url)
-    req = urllib.request.Request(
-        request_url,
-        data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
-        headers=openai_compat_headers(api_key),
-        method="POST",
-    )
+    req = native.Request(request_url, openai_compat_headers(api_key), body)
     if worker is not None and worker._cancelled.is_set():
         return ""
-    resp = urllib.request.urlopen(req, timeout=60)
+    resp = native.open_request(req, timeout=60)
     if worker is not None and not worker._track_response(resp):
         return ""
     try:
-        with resp:
-            data = json.loads(resp.read().decode("utf-8"))
+        data = native.read_json(resp)
     finally:
         if worker is not None:
             worker._release_response(resp)

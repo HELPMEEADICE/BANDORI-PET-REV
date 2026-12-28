@@ -3,7 +3,6 @@
 import io
 import json
 import urllib.error
-import urllib.request
 from types import SimpleNamespace
 
 import pytest
@@ -64,7 +63,7 @@ def stream(request, monkeypatch):
     monkeypatch.setattr(capture_safety, "check_capture_safety", safe)
     monkeypatch.setattr(computer_tools, "check_capture_safety", safe, raising=False)
     monkeypatch.setattr(computer_tools, "capture_snapshot", grab)
-    monkeypatch.setattr(urllib.request, "urlopen", send)
+    monkeypatch.setattr(llm.native, "open_request", send)
     return state
 
 
@@ -108,14 +107,14 @@ def test_mouse_cannot_use_a_capture_from_the_same_tool_batch(stream, monkeypatch
 
 
 def test_provider_echo_of_an_observation_is_not_shown_as_an_error(stream, monkeypatch):
-    send = urllib.request.urlopen
+    send = llm.native.open_request
 
     def reject_image(request, timeout):
         if IMAGE.encode() in request.data:
             raise urllib.error.HTTPError(request.full_url, 400, "rejected", {}, io.BytesIO(request.data))
         return send(request, timeout)
 
-    monkeypatch.setattr(urllib.request, "urlopen", reject_image)
+    monkeypatch.setattr(llm.native, "open_request", reject_image)
     stream.worker.run()
     assert stream.errors and "400" in stream.errors[0]
     assert IMAGE not in str(stream.errors)

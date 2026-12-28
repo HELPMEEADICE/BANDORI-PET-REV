@@ -48,10 +48,12 @@ class ResponsesToolRuntimeTests(unittest.TestCase):
             "https://example.com/v1/responses", "key", "model", []
         )
 
-        first = worker._function_call_target("fc-first", -1)
-        second = worker._function_call_target("fc-second", -1)
-
-        self.assertIsNot(first, second)
+        for item in ("fc-first", "fc-second"):
+            worker._process_line("data: " + json.dumps({
+                "type": "response.output_item.added", "output_index": -1,
+                "item": {"id": item, "call_id": item, "type": "function_call"},
+            }))
+        self.assertEqual([call["id"] for call in worker._stream_tool_calls], ["fc-first", "fc-second"])
         self.assertEqual(2, len(worker._stream_tool_calls))
 
     def test_missing_tool_call_ids_are_unique_across_calls_and_rounds(self):

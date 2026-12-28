@@ -15,6 +15,7 @@ from bandori_live2d.click_motion_presets import (
     resolve_preset_to_actions,
 )
 from settings_window.images import read_scaled_image
+from bandori_llm import native
 from bandori_llm.llm_api_compat import openai_compat_headers
 from bandori_services.network_worker import CancelableNetworkWorker
 
@@ -366,20 +367,18 @@ class TestConnectionWorker(CancelableNetworkWorker):
 
     def run(self):
         try:
-            ctx = ssl.create_default_context()
-
             headers = openai_compat_headers(self._api_key)
 
             try:
                 if self._api_mode == "responses" and not is_google_generative_language_url(self._api_url):
-                    self._test_responses_request(urllib.request, json, headers, ctx)
+                    self._test_responses_request(headers)
                 else:
-                    self._test_chat_completions_request(urllib.request, json, headers, ctx)
+                    self._test_chat_completions_request(headers)
                 if not self.cancelled():
                     self.succeeded.emit()
             except urllib.error.HTTPError as e:
                 if self._api_mode == "responses" and e.code in (400, 403, 404, 422):
-                    self._test_chat_completions_request(urllib.request, json, headers, ctx)
+                    self._test_chat_completions_request(headers)
                     if not self.cancelled():
                         self.succeeded.emit()
                     return
@@ -399,41 +398,29 @@ class TestConnectionWorker(CancelableNetworkWorker):
             if not self.cancelled():
                 self.error.emit(str(e))
 
-    def _test_responses_request(self, urllib_request, json_module, headers: dict, ctx):
+    def _test_responses_request(self, headers: dict):
         url = responses_api_url(self._api_url)
-        body = json_module.dumps({
+        body = {
             "model": self._model_id,
             "input": [{"role": "user", "content": [{"type": "input_text", "text": "Hi"}]}],
-        }).encode("utf-8")
-        req = urllib_request.Request(url, data=body, headers=headers, method="POST")
-        resp = self.open_url(req, timeout=30, context=ctx)
-        if resp is None:
+        }
+        data = native.request_json(self, native.Request(url, headers, body), 30)
+        if data is None:
             return
-        try:
-            with resp:
-                data = json_module.loads(resp.read().decode("utf-8"))
-        finally:
-            self._release_response(resp)
         if not data.get("id"):
             raise ValueError("Unexpected response format")
 
-    def _test_chat_completions_request(self, urllib_request, json_module, headers: dict, ctx):
+    def _test_chat_completions_request(self, headers: dict):
         url = chat_completions_api_url(self._api_url)
-        body_obj = {
+        body = {
             "model": self._model_id,
             "messages": [{"role": "user", "content": "Hi"}],
         }
-        sanitize_chat_body_for_url(body_obj, url)
-        body = json_module.dumps(body_obj).encode("utf-8")
-        req = urllib_request.Request(url, data=body, headers=headers, method="POST")
-        resp = self.open_url(req, timeout=30, context=ctx)
-        if resp is None:
+        sanitize_chat_body_for_url(body, url)
+
+        data = native.request_json(self, native.Request(url, headers, body), 30)
+        if data is None:
             return
-        try:
-            with resp:
-                data = json_module.loads(resp.read().decode("utf-8"))
-        finally:
-            self._release_response(resp)
         if not data.get("choices", []):
             raise ValueError("Unexpected response format")
 
@@ -449,25 +436,14 @@ class FetchModelsWorker(CancelableNetworkWorker):
 
     def run(self):
         try:
-            ctx = ssl.create_default_context()
-
             headers = openai_compat_headers(
                 self._api_key,
                 include_content_type=False,
             )
 
-            req = urllib.request.Request(
-                self._models_url, headers=headers, method="GET"
-            )
-
-            resp = self.open_url(req, timeout=30, context=ctx)
-            if resp is None:
+            data = native.request_json(self, native.Request(self._models_url, headers), 30)
+            if data is None:
                 return
-            try:
-                with resp:
-                    data = json.loads(resp.read().decode("utf-8"))
-            finally:
-                self._release_response(resp)
             models = data.get("data", [])
             ids = [m.get("id", "") for m in models if m.get("id")]
             if not self.cancelled():

@@ -1,5 +1,4 @@
-import json
-import urllib.request
+from bandori_llm import native
 
 from bandori_llm.llm_api_compat import (
     chat_completions_api_url,
@@ -48,18 +47,12 @@ def analyze_images_with_aux_model(
     request_url = chat_completions_api_url(api_url)
     sanitize_chat_body_for_url(body, request_url)
     headers = openai_compat_headers(api_key)
-    req = urllib.request.Request(
-        request_url,
-        data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
-        headers=headers,
-        method="POST",
-    )
-    resp = worker.open_url(req, timeout=timeout) if worker is not None else urllib.request.urlopen(req, timeout=timeout)
+    req = native.Request(request_url, headers, body)
+    resp = worker.open_url(req, timeout=timeout) if worker is not None else native.open_request(req, timeout=timeout)
     if resp is None:
         return ""
     try:
-        with resp:
-            data = json.loads(resp.read().decode("utf-8"))
+        data = native.read_json(resp)
     finally:
         if worker is not None:
             worker._release_response(resp)

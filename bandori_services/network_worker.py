@@ -67,7 +67,11 @@ class CancelableNetworkWorker(QThread):
     def open_url(self, request, *args, **kwargs):
         if self.cancelled():
             return None
-        response = urllib.request.urlopen(request, *args, **kwargs)
+        from bandori_llm import native
+        if isinstance(request, native.Request):
+            response = native.open_request(request, *args, **kwargs)
+        else:
+            response = urllib.request.urlopen(request, *args, **kwargs)
         if not self._track_response(response):
             return None
         return response

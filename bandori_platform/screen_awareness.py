@@ -143,7 +143,7 @@ class ScreenAwarenessVisionWorker(CancelableNetworkWorker):
         self._main_after_aux = self.stage == "main" and self.attempt_at is not None
         self._check()
         try:
-            return open_screen_request(self, request, min(timeout, self._remaining(dispatch=True)))
+            return open_screen_request(self, request.guarded_request(), min(timeout, self._remaining(dispatch=True)))
         except HTTPError as exc:
             exc.close()
             raise
