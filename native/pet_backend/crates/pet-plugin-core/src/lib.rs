@@ -21,3 +21,5 @@ impl CoreError {
 }
 mod registry;
 pub use registry::{merge_patch, ContributionRegistry, EventRouter, ServiceRegistry};
+mod lifecycle;
+pub use lifecycle::{record_fault, Lifecycle, Sessions};
