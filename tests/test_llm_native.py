@@ -44,7 +44,11 @@ def endpoint():
                 if not self.connection.recv(1):
                     disconnected.set()
                 return
-            if model == "oversize":
+            if model == "plain":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                data = json.dumps({"object": "response", "output_text": "plain", "id": "json"}, indent=2).encode()
+            elif model == "oversize":
                 self.send_response(200)
                 data = b"data: " + b"x" * (4 * 1024 * 1024)
             elif model == "reject":
@@ -164,3 +168,10 @@ def test_endpoint_paths_and_history():
     assert rules == "rules"
     assert items[0]["content"] == [{"type": "output_text", "text": "text"}]
     assert items[1] == {"type": "function_call_output", "call_id": "a", "output": "done"}
+
+
+def test_ordinary_json_instead_of_stream(endpoint):
+    from bandori_llm.llm_manager import ResponsesStreamWorker
+    worker = ResponsesStreamWorker(endpoint[0], "plain", "plain", [])
+    worker._stream_once([], "", [])
+    assert worker._response_id == "json" and worker._full_text == "plain"

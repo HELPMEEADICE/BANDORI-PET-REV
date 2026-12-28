@@ -9,10 +9,10 @@ pub fn responses_input(messages: Vec<Value>) -> (String, Vec<Value>) {
             continue;
         }
         let content = msg.get_mut("content").map(Value::take).unwrap_or_default();
-        let role = match msg["role"].as_str() {
-            Some(role @ ("assistant" | "system" | "tool" | "developer")) => role,
-            _ => "user",
-        };
+        let role = msg["role"]
+            .as_str()
+            .filter(|r| matches!(*r, "assistant" | "system" | "tool" | "developer"))
+            .unwrap_or("user");
         let text_type = if role == "assistant" {
             "output_text"
         } else {

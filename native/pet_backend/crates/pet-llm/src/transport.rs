@@ -94,8 +94,16 @@ impl Request {
     pub fn start(self) -> Result<Stream> {
         static IDS: AtomicU64 = AtomicU64::new(1);
         static LIMITER: Semaphore = Semaphore::const_new(32);
-        let (tx, rx) = mpsc::channel(64);
+        static ADMISSION: Semaphore = Semaphore::const_new(128);
+        let admission = ADMISSION.try_acquire().map_err(|_| "LLM queue full")?;
+        let (tx, rx) = mpsc::channel(65);
+        // Keep one slot available even when a stalled consumer exhausts its deadline.
+        let terminal = tx
+            .clone()
+            .try_reserve_owned()
+            .map_err(|_| "LLM queue closed")?;
         let task = runtime()?.spawn(async move {
+            let _admission = admission;
             let work = async {
                 let _permit = LIMITER.acquire().await.map_err(|_| "LLM unavailable")?;
                 self.execute(&tx).await
@@ -105,7 +113,7 @@ impl Request {
                 Ok(Err(e)) => Event::Error(e),
                 Err(_) => Event::Error("Total timeout".into()),
             };
-            let _ = tx.send(result).await;
+            terminal.send(result);
         });
         Ok(Stream {
             id: IDS.fetch_add(1, Ordering::Relaxed),
@@ -180,6 +188,16 @@ impl Request {
             return Ok(Event::Http(status, hint));
         };
         let mut decoder = Decoder::new(self.tags);
+        let mut plain_json = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| {
+                v.split(';')
+                    .next()
+                    .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("application/json"))
+            });
+        let mut detected = false;
         let mut bytes = vec![];
         let mut deadline = first;
         while let Some(chunk) = timeout_at(deadline, response.chunk())
@@ -193,7 +211,13 @@ impl Request {
             })?
             .map_err(|_| "Response interrupted")?
         {
-            if !self.stream {
+            if self.stream && plain_json && !detected {
+                if let Some(first) = chunk.iter().find(|b| !b.is_ascii_whitespace()) {
+                    detected = true;
+                    plain_json = *first == b'{';
+                }
+            }
+            if !self.stream || plain_json {
                 if bytes.len() + chunk.len() > LIMIT {
                     return Err("Response too large".into());
                 }
@@ -223,13 +247,28 @@ impl Request {
                 return Err("Stream timeout".into());
             }
         }
-        if !self.stream {
-            let value: Value =
+        if !self.stream || plain_json {
+            let mut value: Value =
                 serde_json::from_slice(&bytes).map_err(|_| "Invalid JSON response")?;
             if !value["error"].is_null() {
                 return Err("Model returned an error".into());
             }
-            return Ok(Event::Json(value));
+            if !self.stream {
+                return Ok(Event::Json(value));
+            }
+            if value["type"].is_null()
+                && (value["object"] == "response" || value["output"].is_array())
+            {
+                value["type"] = Value::from("response");
+            }
+            let mut batch = vec![];
+            decoder.output.frame(&value, &mut batch)?;
+            decoder.frames += 1;
+            if !batch.is_empty() {
+                tx.send(Event::Deltas(batch))
+                    .await
+                    .map_err(|_| "Cancelled")?;
+            }
         }
         let last = decoder.finish()?;
         if !last.is_empty() {
