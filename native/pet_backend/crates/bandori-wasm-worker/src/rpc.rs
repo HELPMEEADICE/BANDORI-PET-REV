@@ -1,16 +1,18 @@
 //! Protocol v1, shared with plugin_system/protocol.py. The supervisor provides
 //! QLocalServer::fullServerName (a named pipe on Windows, a socket on Unix).
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
+pub use pet_plugin_rpc::MAX_MESSAGE_BYTES as MAX_MESSAGE;
+use pet_plugin_rpc::{
+    decode, event_message, read_frame, request_message, response_message, write_frame,
+    PendingRequests,
+};
 use serde_json::{json, Value};
 use std::{
     collections::VecDeque,
     env,
-    io::{Read, Write},
-    sync::mpsc::{self, RecvTimeoutError, Sender},
+    sync::mpsc::{self, RecvTimeoutError, SyncSender},
     time::Duration,
 };
-
-pub const MAX_MESSAGE: usize = 2 * 1024 * 1024;
 
 #[cfg(windows)]
 type Stream = std::fs::File;
@@ -21,60 +23,15 @@ pub struct Peer {
     stream: Stream,
     callback_prefix: String,
     next_id: u64,
+    requests: PendingRequests,
     pending: VecDeque<Vec<u8>>,
-    deadline: Sender<Option<Duration>>,
-}
-
-fn read_frame(stream: &mut impl Read) -> Result<Vec<u8>> {
-    let mut header = [0; 4];
-    stream.read_exact(&mut header)?;
-    let size = u32::from_be_bytes(header) as usize;
-    ensure!(
-        (1..=MAX_MESSAGE).contains(&size),
-        "invalid RPC frame length"
-    );
-    let mut bytes = vec![0; size];
-    stream.read_exact(&mut bytes)?;
-    Ok(bytes)
-}
-
-fn decode(bytes: &[u8]) -> Result<Value> {
-    let message: Value = serde_json::from_slice(bytes)?;
-    ensure!(message["v"] == 1, "unsupported plugin protocol");
-    match message["kind"].as_str() {
-        Some("request" | "response") => {
-            let id = message["id"].as_str().context("missing RPC id")?;
-            ensure!(!id.is_empty() && id.len() <= 128, "invalid RPC id");
-        }
-        Some("event") => (),
-        _ => bail!("invalid RPC message kind"),
-    }
-    if message["kind"] != "response" {
-        let method = message["method"].as_str().context("missing RPC method")?;
-        ensure!(
-            !method.is_empty() && method.len() <= 256,
-            "invalid RPC method"
-        );
-    } else if let Some(error) = message.get("error") {
-        ensure!(error.is_object(), "invalid RPC error");
-    }
-    Ok(message)
-}
-
-fn write_frame(stream: &mut impl Write, message: &Value) -> Result<()> {
-    let mut frame = vec![0; 4];
-    serde_json::to_writer(&mut frame, message)?;
-    let size = frame.len() - 4;
-    ensure!(size <= MAX_MESSAGE, "RPC message exceeds 2 MiB");
-    frame[..4].copy_from_slice(&(size as u32).to_be_bytes());
-    stream.write_all(&frame)?;
-    Ok(())
+    deadline: SyncSender<Option<Duration>>,
 }
 
 // Windows synchronous pipe operations have no portable socket timeout.
 // A stalled host call must also be bounded for fire-and-forget notifications.
-fn watchdog() -> Sender<Option<Duration>> {
-    let (tx, rx) = mpsc::channel();
+fn watchdog() -> SyncSender<Option<Duration>> {
+    let (tx, rx) = mpsc::sync_channel(2);
     std::thread::spawn(move || {
         while let Ok(Some(timeout)) = rx.recv() {
             if let Err(RecvTimeoutError::Timeout) = rx.recv_timeout(timeout) {
@@ -108,6 +65,7 @@ impl Peer {
             stream,
             callback_prefix: format!("wasm:{plugin_id}:"),
             next_id: 0,
+            requests: PendingRequests::default(),
             pending: VecDeque::new(),
             deadline: watchdog(),
         };
@@ -130,35 +88,31 @@ impl Peer {
             Some(frame) => frame,
             None => read_frame(&mut self.stream)?,
         };
-        decode(&data)
+        Ok(decode(&data)?)
     }
 
     pub fn notify(&mut self, method: &str, params: &Value) -> Result<()> {
-        write_frame(
+        Ok(write_frame(
             &mut self.stream,
-            &json!({
-                "v":1, "kind":"event", "method":method, "params":params
-            }),
-        )
+            &event_message(method, params.clone()),
+        )?)
     }
 
     pub fn reply(&mut self, id: &Value, result: Value) -> Result<()> {
-        write_frame(
+        let id = id.as_str().context("missing RPC id")?;
+        Ok(write_frame(
             &mut self.stream,
-            &json!({
-                "v":1, "kind":"response", "id":id, "result":result
-            }),
-        )
+            &response_message(id, result, None),
+        )?)
     }
 
     pub fn reject(&mut self, id: &Value, code: &str, message: &str) -> Result<()> {
-        write_frame(
+        let id = id.as_str().context("missing RPC id")?;
+        let error = json!({"code":code, "message":message});
+        Ok(write_frame(
             &mut self.stream,
-            &json!({
-                "v":1, "kind":"response", "id":id,
-                "error":{"code":code, "message":message}
-            }),
-        )
+            &response_message(id, Value::Null, Some(error)),
+        )?)
     }
 
     pub fn callback_id<'a>(&self, id: &'a str) -> Result<&'a str> {
@@ -201,21 +155,24 @@ impl Peer {
     }
 
     fn request(&mut self, method: &str, params: &Value, seconds: u64) -> Result<Value> {
-        self.next_id += 1;
+        self.next_id = self.next_id.checked_add(1).context("RPC ID exhausted")?;
         let id = self.next_id.to_string();
+        self.requests.begin(&id, seconds * 1000)?;
         self.deadline.send(Some(Duration::from_secs(seconds)))?;
         write_frame(
             &mut self.stream,
-            &json!({
-                "v":1, "kind":"request", "id":id, "method":method, "params":params
-            }),
+            &request_message(&id, method, params.clone()),
         )?;
         loop {
             let frame = read_frame(&mut self.stream)?;
             let mut msg = decode(&frame)?;
             match msg["kind"].as_str() {
                 Some("response") => {
-                    ensure!(msg["id"] == id, "unexpected RPC response id");
+                    let response_id = msg["id"].as_str().context("missing RPC id")?;
+                    ensure!(
+                        self.requests.complete(response_id)?,
+                        "unexpected RPC response id"
+                    );
                     self.deadline.send(None)?;
                     return Ok(if msg["error"].is_object() {
                         json!({"error":msg["error"].take()})
