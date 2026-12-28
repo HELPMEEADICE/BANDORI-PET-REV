@@ -5,7 +5,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from PySide6.QtCore import QCoreApplication, QEventLoop, QObject, QTimer, Signal
+from PySide6.QtCore import QCoreApplication, QEventLoop, QObject, Qt, QTimer, Signal
 from PySide6.QtNetwork import QLocalSocket
 
 
@@ -82,7 +82,8 @@ class RpcPeer(QObject):
         self.handlers: dict[str, Callable[[Any], Any]] = {}
         self._requests = PendingRequests()
         self._pending: dict[str, _PendingCall] = {}
-        socket.readyRead.connect(self._read_available)
+        # Leave the readyRead signal before callbacks can enter a nested RPC loop.
+        socket.readyRead.connect(self._read_available, Qt.ConnectionType.QueuedConnection)
         socket.disconnected.connect(self._on_disconnected)
 
     @property
@@ -195,6 +196,8 @@ class RpcPeer(QObject):
             handler(message.get("params"))
 
     def _on_disconnected(self) -> None:
+        if self.socket.bytesAvailable():
+            self._read_available()
         for request_id in self._requests.disconnect():
             pending = self._pending[request_id]
             pending.error = {"code": "disconnected", "message": "Plugin RPC peer disconnected"}

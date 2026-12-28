@@ -102,6 +102,7 @@ fn to_python(py: Python<'_>, v: Value) -> PyResult<Py<PyAny>> {
     })
 }
 
+mod host;
 mod registry;
 mod rpc;
 pyo3::create_exception!(_pet_plugin, PluginError, PyRuntimeError);
@@ -119,5 +120,6 @@ fn _pet_plugin(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("ProtocolError", m.py().get_type::<ProtocolError>())?;
     m.add("HostError", m.py().get_type::<HostError>())?;
     registry::register(m)?;
+    host::register(m)?;
     rpc::register(m)
 }

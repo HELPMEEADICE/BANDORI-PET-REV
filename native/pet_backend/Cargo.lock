@@ -175,6 +175,7 @@ name = "bandori-wasm-worker"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "pet-plugin-rpc",
  "serde_json",
  "wasmi",
  "wat",
@@ -2151,6 +2152,7 @@ version = "0.1.0"
 dependencies = [
  "fs2",
  "pep440_rs",
+ "regex",
  "serde",
  "serde_json",
  "tempfile",

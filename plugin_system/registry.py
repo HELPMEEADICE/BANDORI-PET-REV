@@ -6,32 +6,9 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 
-def permission_allowed(permissions: dict[str, Any], permission: str) -> bool:
-    if not permission:
-        return True
-    if not isinstance(permissions, dict):
-        return False
-    parts = [part for part in str(permission).split(".") if part]
-    current: Any = permissions
-    for index, part in enumerate(parts):
-        if current is True:
-            return True
-        if isinstance(current, list):
-            remainder = ".".join(parts[index:])
-            return part in current or remainder in current or "*" in current
-        if not isinstance(current, dict):
-            return False
-        if "*" in current and current["*"] is True:
-            return True
-        if part not in current:
-            return False
-        current = current[part]
-    return current is True or (isinstance(current, (list, dict)) and bool(current))
-
-
 from bandori_core._pet_plugin import (
     ContributionRegistry as ContributionRegistry, EventRouter, ServiceRegistry,
-    merge_patch as merge_patch,
+    merge_patch as merge_patch, permission_allowed as permission_allowed,
 )
 
 

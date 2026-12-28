@@ -6,17 +6,15 @@ import hmac
 import json
 import os
 import secrets
-import shutil
 import threading
 import time
-import urllib.parse
-import fnmatch
 from pathlib import Path
 from typing import Any, Callable
 
 from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QTimer, Signal
 from PySide6.QtNetwork import QLocalServer
 
+from bandori_core import _pet_plugin as native
 from bandori_core.process_utils import app_base_dir, ipc_server_name, process_program_and_args
 from bandori_services.public_network import open_public_url
 
@@ -58,26 +56,14 @@ def _require_dict(value: Any, label: str = "parameters") -> dict[str, Any]:
     return value
 
 
-def _origin_matches(pattern: str, url: str) -> bool:
-    if str(pattern or "").strip() == "*":
-        return urllib.parse.urlsplit(str(url or "").strip()).scheme.lower() in {"http", "https"}
-    expected = urllib.parse.urlsplit(str(pattern or "").strip())
-    actual = urllib.parse.urlsplit(str(url or "").strip())
-    if expected.scheme.lower() not in {"http", "https"} or actual.scheme.lower() not in {"http", "https"}:
-        return False
-    if expected.scheme.lower() != actual.scheme.lower():
-        return False
-    expected_host = str(expected.hostname or "").lower()
-    actual_host = str(actual.hostname or "").lower()
-    if expected_host.startswith("*."):
-        suffix = expected_host[1:]
-        if not actual_host.endswith(suffix) or actual_host == expected_host[2:]:
-            return False
-    elif expected_host != actual_host:
-        return False
-    expected_port = expected.port or (443 if expected.scheme.lower() == "https" else 80)
-    actual_port = actual.port or (443 if actual.scheme.lower() == "https" else 80)
-    return expected_port == actual_port
+def _host(function: Callable[..., Any], *args: Any) -> Any:
+    try:
+        return function(*args)
+    except native.HostError as exc:
+        code, message, errno = exc.args
+        if code == "storage_write_error":
+            raise OSError(errno, message) from None
+        raise RpcRemoteError(code, message, {"errno": errno} if errno is not None else None) from None
 
 
 class LocalPluginTransport:
@@ -141,9 +127,9 @@ class PluginSupervisor(QObject):
         self._native_transports: dict[str, LocalPluginTransport] = {}
         self._processes: dict[str, QProcess] = {}
         self._startup_timers: dict[str, QTimer] = {}
-        self._ready_plugins: set[str] = set()
+        self._lifecycle = native.Lifecycle()
         self._temporary_files: dict[str, dict[str, tuple[Path, float]]] = {}
-        self._expected_stops: set[str] = set()
+        self._auth = native.Sessions()
         self._app_started_payload: dict[str, Any] | None = None
         self._update_check_running = False
         self._update_check_lock = threading.Lock()
@@ -253,7 +239,6 @@ class PluginSupervisor(QObject):
             ])
             server_name = self.server_name
         token = secrets.token_urlsafe(32)
-        self._plugin_tokens[plugin_id] = token
         process = QProcess(self)
         process.setProgram(program)
         process.setArguments(arguments)
@@ -272,10 +257,17 @@ class PluginSupervisor(QObject):
                 pid, p, exit_code, exit_status
             )
         )
+        if not self._lifecycle.start(plugin_id):
+            process.deleteLater()
+            return
+        self._plugin_tokens[plugin_id] = token
         self._processes[plugin_id] = process
         process.start()
         if not process.waitForStarted(3000):
             self._processes.pop(plugin_id, None)
+            self._lifecycle.finish(plugin_id)
+            self._plugin_tokens.pop(plugin_id, None)
+            process.deleteLater()
             raise PluginError(f"Plugin worker could not start: {process.errorString()}")
         timer = QTimer(self)
         timer.setSingleShot(True)
@@ -290,15 +282,12 @@ class PluginSupervisor(QObject):
         self._cancel_startup_timer(plugin_id)
         peer = self._plugin_peers.get(plugin_id)
         process = self._processes.get(plugin_id)
-        if peer is not None or process is not None:
-            self._expected_stops.add(plugin_id)
-        else:
-            self._expected_stops.discard(plugin_id)
+        self._lifecycle.stop(plugin_id)
         if peer is not None and peer.connected:
             if reason in {"update", "rollback", "reload"}:
                 # Grants have changed. Never give an outgoing worker the
                 # incoming version's authority while it deactivates.
-                self._sessions[peer]["retiring"] = True
+                self._auth.retire(id(peer))
             try:
                 peer.call("plugin.shutdown", {"reason": reason}, timeout_ms=1500)
             except Exception:
@@ -317,7 +306,6 @@ class PluginSupervisor(QObject):
 
     def reload_plugin(self, plugin_id: str) -> None:
         self.stop_plugin(plugin_id, reason="reload")
-        self._expected_stops.discard(str(plugin_id))
         self.start_plugin(plugin_id)
 
     def set_enabled(self, plugin_id: str, enabled: bool) -> dict[str, Any]:
@@ -454,6 +442,7 @@ class PluginSupervisor(QObject):
             raise RpcRemoteError("auth_failed", "Unknown RPC peer role")
         if not expected or not hmac.compare_digest(expected, str(data.get("token", "") or "")):
             raise RpcRemoteError("auth_failed", "Plugin RPC authentication failed")
+        _host(self._auth.register, id(peer), role, identity)
         session.update({"authenticated": True, "role": role, "identity": identity})
         timer = session.pop("auth_timer", None)
         if timer is not None:
@@ -472,20 +461,15 @@ class PluginSupervisor(QObject):
         if not self._sessions.get(peer, {}).get("authenticated"):
             peer.socket.abort()
 
-    def _session(self, peer: RpcPeer, role: str = "") -> dict[str, Any]:
-        session = self._sessions.get(peer, {})
-        if not session.get("authenticated") or (role and session.get("role") != role):
-            raise RpcRemoteError("unauthorized", "Plugin RPC peer is not authorized for this method")
+    def _session(self, peer: RpcPeer, role: str = "", method: str = "") -> dict[str, Any]:
+        identity = _host(self._auth.authorize, id(peer), role, method)
+        session = self._sessions.get(peer)
+        if session is None or identity != session.get("identity"):
+            raise RpcRemoteError("unauthorized", "Plugin RPC session expired")
         return session
 
     def _peer_plugin_call(self, peer: RpcPeer, method: str, params: Any) -> Any:
-        session = self._session(peer, "plugin")
-        if session.get("retiring") and method not in {
-            "storage.get", "storage.set", "storage.keys", "storage.delete",
-            "events.unsubscribe", "services.unregister", "commands.unregister",
-            "tools.unregister", "ui.remove", "temporary.release",
-        }:
-            raise RpcRemoteError("permission_denied", "Plugin version or permissions changed")
+        session = self._session(peer, "plugin", method)
         session["handling_call"] = True
         try:
             return self.handle_plugin_call(str(session["identity"]), method, params, peer=peer)
@@ -498,31 +482,14 @@ class PluginSupervisor(QObject):
         return value if isinstance(value, dict) else {}
 
     def _require_permission(self, plugin_id: str, permission: str) -> None:
-        if self.state.plugin(plugin_id).get("execution") == "native":
-            return
-        if not permission_allowed(self._plugin_permissions(plugin_id), permission):
-            raise RpcRemoteError(
-                "permission_denied",
-                f"Plugin {plugin_id} was not granted permission: {permission}",
-            )
+        item = self.state.plugin(plugin_id)
+        _host(native.require_permission, plugin_id, item.get("execution") == "native",
+              item.get("granted_permissions", {}), permission)
 
     def _require_event_permission(self, plugin_id: str, mode: str, event: str) -> None:
-        self._require_permission(plugin_id, f"events.{mode}")
-        permissions = self._plugin_permissions(plugin_id)
-        value = permissions.get("events", {}) if isinstance(permissions, dict) else {}
-        value = value.get(mode) if isinstance(value, dict) else value
-        if value is True or self.state.plugin(plugin_id).get("execution") == "native":
-            return
-        patterns = (
-            value if isinstance(value, list)
-            else [key for key, allowed in value.items() if allowed] if isinstance(value, dict)
-            else []
-        )
-        if not any(fnmatch.fnmatchcase(str(event), str(pattern)) for pattern in patterns):
-            raise RpcRemoteError(
-                "permission_denied",
-                f"Plugin {plugin_id} was not granted {mode} access to event: {event}",
-            )
+        item = self.state.plugin(plugin_id)
+        _host(native.require_event, plugin_id, item.get("execution") == "native",
+              item.get("granted_permissions", {}), mode, event)
 
     def handle_plugin_call(
         self,
@@ -715,22 +682,12 @@ class PluginSupervisor(QObject):
         self._write_storage(plugin_id, storage)
         return {"ok": True}
 
-    def _network_origins(self, plugin_id: str) -> list[str]:
-        network = self._plugin_permissions(plugin_id).get("network", {})
-        if network is True:
-            return ["*"]
-        if not isinstance(network, dict):
-            return []
-        origins = network.get("origins", [])
-        return [str(item) for item in origins] if isinstance(origins, list) else []
-
     def _network_request(self, plugin_id: str, data: dict[str, Any]) -> dict[str, Any]:
         url = str(data.get("url", "") or "")
         method = str(data.get("method", "GET") or "GET").upper()
         if method not in {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"}:
             raise RpcRemoteError("unsupported_method", "Plugin network method is not supported")
-        origins = self._network_origins(plugin_id)
-        if not any(_origin_matches(pattern, url) for pattern in origins):
+        if not native.network_allowed(self._plugin_permissions(plugin_id), url):
             raise RpcRemoteError("permission_denied", "Plugin URL is outside its approved network origins")
         raw_headers = data.get("headers", {}) if isinstance(data.get("headers"), dict) else {}
         headers: dict[str, str] = {}
@@ -763,9 +720,7 @@ class PluginSupervisor(QObject):
             headers=headers,
             method=method,
             body=body,
-            url_validator=lambda target: any(
-                _origin_matches(pattern, target) for pattern in origins
-            ),
+            url_validator=lambda target: native.network_allowed(self._plugin_permissions(plugin_id), target),
             raise_for_status=False,
         )
         payload = bytearray()
@@ -1055,9 +1010,8 @@ class PluginSupervisor(QObject):
     def _plugin_ready(self, peer: RpcPeer, _params: Any) -> None:
         session = self._session(peer, "plugin")
         plugin_id = str(session["identity"])
-        if plugin_id in self._ready_plugins:
+        if not self._lifecycle.ready(plugin_id):
             return
-        self._ready_plugins.add(plugin_id)
         self._cancel_startup_timer(plugin_id)
         self.plugin_started.emit(plugin_id)
         if self._app_started_payload is not None:
@@ -1116,8 +1070,7 @@ class PluginSupervisor(QObject):
         if is_current:
             self._cancel_startup_timer(plugin_id)
             self._processes.pop(plugin_id, None)
-        expected = plugin_id in self._expected_stops
-        self._expected_stops.discard(plugin_id)
+        expected = is_current and self._lifecycle.finish(plugin_id)
         if is_current:
             self._cleanup_plugin(plugin_id)
         try:
@@ -1153,21 +1106,11 @@ class PluginSupervisor(QObject):
             item = state["plugins"].get(plugin_id)
             if not isinstance(item, dict):
                 return
-            faults = [
-                float(value) for value in item.get("faults", [])
-                if now - float(value) <= FAULT_WINDOW_SECONDS
-            ]
-            # A worker generally reports the exception and then exits. Treat
-            # those two signals as one incident instead of burning two of the
-            # three circuit-breaker attempts.
-            if not faults or now - faults[-1] > 2.0:
-                faults.append(now)
-            item["faults"] = faults
+            item["faults"], disabled = native.record_fault(item.get("faults", []), now)
             item["last_fault"] = str(message)
-            if len(faults) >= FAULT_DISABLE_COUNT:
+            if disabled:
                 item["enabled"] = False
                 item["disabled_reason"] = "circuit_breaker"
-                disabled = True
         self.state.mutate(update)
         if not self._closing:
             self.plugin_faulted.emit(plugin_id, str(message))
@@ -1176,8 +1119,10 @@ class PluginSupervisor(QObject):
 
     def _cleanup_plugin(self, plugin_id: str) -> None:
         self._cancel_startup_timer(plugin_id)
-        self._ready_plugins.discard(str(plugin_id))
+        self._lifecycle.finish(plugin_id)
         peer = self._plugin_peers.pop(plugin_id, None)
+        if peer is not None:
+            self._auth.disconnect(id(peer))
         if peer is not None and peer.connected:
             peer.socket.abort()
         self.events.remove_plugin(plugin_id)
@@ -1190,12 +1135,14 @@ class PluginSupervisor(QObject):
         self._contributions_updated()
 
     def _peer_disconnected(self, peer: RpcPeer) -> None:
+        self._auth.disconnect(id(peer))
         session = self._sessions.pop(peer, {})
         self._peers.discard(peer)
         role = session.get("role")
         identity = str(session.get("identity", "") or "")
         if role == "plugin" and self._plugin_peers.get(identity) is peer:
             self._plugin_peers.pop(identity, None)
+            self.services.unregister_owner(f"plugin:{identity}")
             self.events.remove_plugin(identity)
             self.contributions.remove_plugin(identity)
             self._contributions_updated()

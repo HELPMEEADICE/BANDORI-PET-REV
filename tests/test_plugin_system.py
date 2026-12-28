@@ -16,6 +16,7 @@ from PySide6.QtCore import QEventLoop, QProcess, QTimer
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QLabel
 
+from bandori_core import _pet_plugin as native
 from plugin_system.installer import PluginInstaller
 from plugin_system.models import PluginError, PluginManifest, SignatureInfo
 from plugin_system.paths import PluginStateStore, plugin_paths
@@ -227,6 +228,7 @@ class PluginSystemTest(unittest.TestCase):
                 host_socket = server.nextPendingConnection()
                 host = RpcPeer(host_socket)
                 remote = RpcPeer(client)
+                supervisor._auth.register(id(host), "plugin", "com.example.test")
                 supervisor._sessions[host] = {
                     "authenticated": True, "role": "plugin", "identity": "com.example.test",
                 }
@@ -839,6 +841,7 @@ return p
                 ))
                 preview = supervisor.installer.stage_local(second)
                 component = object()
+                supervisor._auth.register(id(component), "component", "settings")
                 supervisor._sessions[component] = {
                     "authenticated": True,
                     "role": "component",
@@ -878,6 +881,7 @@ return p
             try:
                 for reason in ("update", "rollback", "reload"):
                     peer = Peer()
+                    supervisor._auth.register(id(peer), "plugin", plugin_id)
                     supervisor._sessions[peer] = {"authenticated": True, "role": "plugin", "identity": plugin_id}
                     supervisor._plugin_peers[plugin_id] = peer
                     supervisor.stop_plugin(plugin_id, reason=reason)
@@ -901,7 +905,7 @@ return p
             _cancel_startup_timer=lambda _plugin_id: None,
             _plugin_peers={"com.example.test": peer},
             _processes={},
-            _expected_stops=set(),
+            _lifecycle=native.Lifecycle(),
             _cleanup_plugin=lambda _plugin_id: None,
         )
 
@@ -938,7 +942,7 @@ return p
                     _cancel_startup_timer=lambda _plugin_id: None,
                     _plugin_peers={},
                     _processes={"com.example.test": process},
-                    _expected_stops=set(),
+                    _lifecycle=native.Lifecycle(),
                     _cleanup_plugin=lambda _plugin_id: cleanup_states.append(process.reaped),
                 )
 
