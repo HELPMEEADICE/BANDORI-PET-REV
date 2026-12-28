@@ -56,3 +56,29 @@ python -m pytest -q tests/test_mcp_native.py tests/test_mcp_compatibility.py tes
 ```
 
 构建脚本复用 tools/build_ipc.py 的 Cargo 制品定位和导入验证。发布流程通过 setup.py 构建 abi3-py310 模块并验证冻结目录，installer/package_release.py 校验目标架构，macOS 安装脚本和 CI 同步构建。缺少模块时应按上面步骤构建，安装版应重新安装包含对应原生模块的完整软件包。外部 Python 和 Node 服务仍需可用解释器和正确的脚本路径。
+
+## 迁移验收记录
+
+生产源码对应 `8545460b30e2cd1361ca2ec310f8dfd57683cadb`。后续提交补充测试、基准和文档。测试服务只使用本机回环、临时文件或无副作用的内置工具。协议对照使用上文链接的、与仓库协商版本一致的官方规范。
+
+| 检查 | Windows x64 结果 |
+| --- | --- |
+| 迁移前指定的六个 Python 文件 | 旧源码复核 52 通过，1 跳过，另有 2 个子测试通过 |
+| MCP、LLM、打包和配置专项 | 143 通过，1 跳过，另有 2 个子测试通过。包含内置两个服务、Python 和 Node 路径、权限冲突、原生扩展标识及 LLM 工具往返和聊天中断 |
+| Python 全量 | 临时检出副本，Qt offscreen，开启原生 Chat、GPU Pet 和 Radial 测试，1546 通过，2 跳过，另有 221 个子测试通过。专项为其子集。Ruff 全仓通过 |
+| Rust | pet_backend 375 通过，3 忽略。chat 154 通过，7 忽略。pet-mcp 的 11 个单元、5 个 stdio 和 15 个 HTTP 集成测试全部通过，已计在工作区内 |
+| 原生构建 | 两工作区均通过 fmt、check、Clippy 和工作区测试。MCP 含 PyO3 的 Release 构建、模块导入和冻结后调用通过。pet-db 与 pet-window 原有 Cargo 清单未使用依赖告警仍存在 |
+| 打包 | 隔离副本执行项目发布流程。Windows x64 MSI、Inno EXE、ZIP 的 SHA-256 均与清单一致，ZIP 1779 个条目通过 CRC 检查。读取 MSI 内嵌 CAB 和 ZIP，逐字节比对 MCP 扩展、配置扩展和 chat_process.exe。未执行系统安装 |
+| 冻结运行 | 直接从 lib/library.zip 加载桥接模块，stdio、HTTP JSON 和 HTTP SSE 均完成工具发现、中文日文和 Emoji 回显、审批变更拒绝和关闭 |
+| 交叉构建 | 两个 MCP crate 通过 Linux 与 macOS 各 x86_64、ARM64 和 Windows ARM64 检查。另构建 Linux 两架构 Release 扩展并校验 ELF，链接了 Linux x86_64 测试程序。没有在上述目标系统上运行 |
+
+两处 Python 跳过分别为 Unix resource 模块与实际扬声器播放。Windows 另用 psutil 的 peak_wset 对同一 200 MiB 临时文件执行 100000 字符截断检查，峰值仅增加 385024 字节，低于原测试 100 MiB 限额。Rust 忽略项为原有手工渲染、窗口交互、图形性能及外部 ASR 模型测试。未使用真实模型密钥、第三方生产端点或企业代理。未验证远程 CI 的执行结果。
+
+从仓库根目录运行 Python 全量检查前，应按 README 构建所有依赖扩展。在临时副本为桌面测试设置 BANDORI_CHAT_TEST_EXE、BANDORI_CHAT_GPU_PET_EXE 和 BANDORI_RUST_RADIAL_EXE，指向该副本的原生程序。运行 `python -m pytest tests -q -rs` 和 `ruff check .`。分别在两个工作区运行下列命令，chat 的 Clippy 加 `--no-deps` 只检查本工作区，pet_backend 另行检查。
+
+```sh
+cargo fmt --all -- --check
+cargo check --workspace --all-targets --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked --no-fail-fast
+```
