@@ -39,7 +39,27 @@ enum Transport {
     Stdio(Pipe),
     Http(crate::http::Http),
 }
+
+enum Channel<'a> {
+    Stdio(&'a Pipe),
+    Http(crate::http::Channel<'a>),
+}
+
 impl Transport {
+    async fn close(&self) {
+        match self {
+            Self::Stdio(pipe) => pipe.close().await,
+            Self::Http(http) => http.close(),
+        }
+    }
+
+    async fn channel(&self, client: &Client) -> Result<Channel<'_>> {
+        match self {
+            Self::Stdio(pipe) => Ok(Channel::Stdio(pipe)),
+            Self::Http(http) => Ok(Channel::Http(http.channel(client).await?)),
+        }
+    }
+
     fn alive(&self) -> bool {
         match self {
             Self::Stdio(p) => p.alive(),
@@ -83,19 +103,19 @@ impl Client {
 
     pub async fn close(&self) {
         self.closed.cancel();
-        if let Some(Transport::Stdio(pipe)) = self.transport.get() {
-            pipe.close().await;
+        if let Some(transport) = self.transport.get() {
+            transport.close().await;
         }
     }
 
-    async fn send(&self, pipe: &Transport, method: &str, params: Value) -> Result<Value> {
-        match pipe {
-            Transport::Stdio(p) => {
+    async fn send(&self, channel: &Channel<'_>, method: &str, params: Value) -> Result<Value> {
+        match channel {
+            Channel::Stdio(p) => {
                 let id = self.id();
                 p.send(Some(id.clone()), protocol::request(id, method, params))
                     .await
             }
-            Transport::Http(h) => h.send(self, method, params).await,
+            Channel::Http(h) => h.send(self, method, params).await,
         }
     }
 
@@ -149,26 +169,45 @@ impl Client {
             _ = cancel.cancelled() => Err(Error::Cancelled),
             _ = self.closed.cancelled() => Err(Error::Closed),
             _ = tokio::time::sleep(self.config.timeout()) => Err(Error::Timeout(method)),
-            result = async {
-                let _active = self.slots.acquire().await.map_err(|_| Error::Closed)?;
-                let pipe = self.transport.get_or_try_init(|| self.connect()).await?;
-                if method == "initialize" {
-                    if let Transport::Http(h) = pipe { h.session(self).await?; }
-                    return Ok(Value::Null);
-                }
-                if method == "tools/list" {
-                    return self.list(pipe, params).await;
-                }
-                self.send(pipe, method, params).await
-            } => result,
+            result = self.execute(method, params) => result,
         }
     }
 
-    async fn list(&self, pipe: &Transport, mut params: Value) -> Result<Value> {
+    async fn execute(&self, method: &str, params: Value) -> Result<Value> {
+        let _active = self.slots.acquire().await.map_err(|_| Error::Closed)?;
+        let transport = self.transport.get_or_try_init(|| self.connect()).await?;
+        // close() may have raced publication of the new transport.
+        if self.closed.is_cancelled() {
+            transport.close().await;
+            return Err(Error::Closed);
+        }
+        let channel = transport.channel(self).await?;
+        match method {
+            "initialize" => Ok(Value::Null),
+            "tools/list"
+                if matches!(&channel, Channel::Http(h) if h.stateful())
+                    && params.get("cursor").is_none() =>
+            {
+                // Restart the whole discovery once. Partial results and cursors
+                // belong to the expired session and cannot be carried forward.
+                match self.list(&channel, params.clone()).await {
+                    Err(Error::Http(404)) => {
+                        let fresh = transport.channel(self).await?;
+                        self.list(&fresh, params).await
+                    }
+                    result => result,
+                }
+            }
+            "tools/list" => self.list(&channel, params).await,
+            _ => self.send(&channel, method, params).await,
+        }
+    }
+
+    async fn list(&self, channel: &Channel<'_>, mut params: Value) -> Result<Value> {
         let mut tools = Vec::new();
         let mut budget = crate::codec::MAX_MESSAGE;
         for _ in 0..128 {
-            let mut page = self.send(pipe, "tools/list", params).await?;
+            let mut page = self.send(channel, "tools/list", params).await?;
             let Some(Value::Array(mut items)) = page.get_mut("tools").map(Value::take) else {
                 return Err(Error::Protocol("Invalid MCP tools/list result"));
             };

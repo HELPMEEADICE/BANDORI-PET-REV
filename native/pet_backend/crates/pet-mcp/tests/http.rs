@@ -372,3 +372,134 @@ async fn malformed_tool_page_returns_protocol_error() {
     assert!(matches!(result, Err(Error::Protocol(_))));
     client.close().await;
 }
+
+#[tokio::test]
+async fn close_releases_idle_tcp_connection_even_with_client_still_referenced() {
+    let mut server = Server::bind().await;
+    let client = server.client();
+    let (result, ()) = tokio::join!(list(&client), async {
+        server.handshake("idle").await;
+        server.list_page(json!({"tools":[]})).await;
+    });
+    assert!(result.is_ok());
+    client.close().await;
+    client.close().await;
+    let mut byte = [0; 1];
+    let result = timeout(
+        Duration::from_secs(2),
+        server.socket.as_mut().unwrap().read(&mut byte),
+    )
+    .await
+    .expect("client kept the connection pool alive after close");
+    assert!(
+        matches!(result, Ok(0))
+            || result.is_err_and(|e| e.kind() == std::io::ErrorKind::ConnectionReset)
+    );
+    assert!(matches!(list(&client).await, Err(Error::Closed)));
+}
+
+#[tokio::test]
+async fn stale_cursor_and_partial_results_never_cross_session_boundaries() {
+    let mut server = Server::bind().await;
+    let client = server.client();
+    let (result, ()) = tokio::join!(list(&client), async {
+        server.handshake("old").await;
+        server
+            .list_page(json!({"tools":[{"name":"old"}], "nextCursor":"stale"}))
+            .await;
+        let stale = server.receive("tools/list").await;
+        assert_eq!(stale["params"]["cursor"], "stale");
+        server.send(404, "", "expired").await;
+        server.handshake("new").await;
+        let fresh = server.receive("tools/list").await;
+        assert_eq!(fresh["params"], json!({}));
+        let response =
+            json!({"jsonrpc":"2.0","id":fresh["id"],"result":{"tools":[{"name":"new"}]}});
+        server.send(200, JSON, &response.to_string()).await;
+    });
+    assert_eq!(result.unwrap()["tools"], json!([{"name":"new"}]));
+    client.close().await;
+}
+
+#[tokio::test]
+async fn concurrent_calls_share_one_handshake_and_complete_out_of_order() {
+    let mut server = Server::bind().await;
+    let client = server.client();
+    let cancel = CancellationToken::new();
+    let call = |n: usize| {
+        client.request(
+            "tools/call",
+            json!({"name":"echo","arguments":{"n":n}}),
+            &cancel,
+        )
+    };
+    let (responses, ()) = tokio::join!(
+        async { tokio::join!(call(0), call(1), call(2), call(3), call(4)) },
+        async {
+            server.handshake("shared").await;
+            let mut requests = Vec::new();
+            for _ in 0..5 {
+                let message = server.receive("tools/call").await;
+                assert_eq!(server.header("mcp-session-id"), Some("shared"));
+                requests.push((message, server.socket.take()));
+            }
+            for (message, socket) in requests.into_iter().rev() {
+                server.socket = socket;
+                let response = json!({"jsonrpc":"2.0","id":message["id"],
+                    "result":{"n":message["params"]["arguments"]["n"]}});
+                server.send(200, JSON, &response.to_string()).await;
+            }
+        }
+    );
+    for (i, result) in [
+        responses.0,
+        responses.1,
+        responses.2,
+        responses.3,
+        responses.4,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(result.unwrap()["n"], i);
+    }
+    client.close().await;
+}
+
+#[tokio::test]
+async fn rejects_unsupported_or_credentialed_urls_and_reserved_headers() {
+    let server = Server::bind().await;
+    for mut config in [
+        json!({"url":"file:///tmp/mcp"}),
+        json!({"url":"http://user:dummy-key@127.0.0.1:1/"}),
+        json!({"url":server.url(),"headers":{"HOST":"other.invalid"}}),
+        json!({"url":server.url(),"headers":{"MCP-Session-Id":"dummy-key"}}),
+        json!({"url":server.url(),"headers":{"a":"x","A":"y"}}),
+    ] {
+        config["transport"] = json!("http");
+        config["timeout_seconds"] = json!(1);
+        let client = Client::new(serde_json::from_value(config).unwrap());
+        let err = list(&client).await.unwrap_err();
+        assert!(matches!(err, Error::Protocol(_)));
+        assert!(!err.to_string().contains("dummy"));
+        client.close().await;
+    }
+    assert!(timeout(Duration::from_millis(50), server.listener.accept())
+        .await
+        .is_err());
+}
+
+#[tokio::test]
+async fn repeated_session_expiry_stops_after_one_refresh() {
+    let mut server = Server::bind().await;
+    let client = server.client();
+    let (result, ()) = tokio::join!(list(&client), async {
+        for session in ["first", "second"] {
+            server.handshake(session).await;
+            server.receive("tools/list").await;
+            server.send(404, "", "expired").await;
+        }
+    });
+    assert!(matches!(result, Err(Error::Http(404))));
+    client.close().await;
+}

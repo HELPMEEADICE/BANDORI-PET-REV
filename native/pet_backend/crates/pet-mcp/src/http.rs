@@ -23,12 +23,23 @@ struct Endpoint {
 }
 
 pub(crate) struct Http {
+    current: Mutex<Option<Arc<Generation>>>,
+}
+
+struct Generation {
     endpoint: Endpoint,
-    current: Mutex<Arc<OnceCell<Session>>>,
+    session: OnceCell<Session>,
+}
+
+// Bind all pages of one discovery to the same session. An unrelated 404
+// cannot move an in-flight cursor to a newer generation.
+pub(crate) struct Channel<'a> {
+    owner: &'a Http,
+    generation: Arc<Generation>,
 }
 
 #[derive(Clone)]
-pub(crate) struct Session {
+struct Session {
     id: Option<HeaderValue>,
     version: String,
 }
@@ -105,23 +116,84 @@ impl Http {
         }
         let client = builder.build().map_err(|_| Error::Network)?;
         Ok(Self {
-            endpoint: Endpoint { client, url },
-            current: Mutex::default(),
+            current: Mutex::new(Some(Arc::new(Generation {
+                endpoint: Endpoint { client, url },
+                session: OnceCell::new(),
+            }))),
         })
     }
 
-    fn generation(&self) -> Arc<OnceCell<Session>> {
-        self.current
+    pub fn close(&self) {
+        // Release idle sockets even if the host retains the closed handle.
+        let previous = self
+            .current
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        drop(previous);
+    }
+
+    pub async fn channel(&self, client: &Client) -> Result<Channel<'_>> {
+        let generation = self
+            .current
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+            .ok_or(Error::Closed)?;
+        generation
+            .session
+            .get_or_try_init(|| generation.endpoint.initialize(client))
+            .await?;
+        Ok(Channel {
+            owner: self,
+            generation,
+        })
+    }
+}
+
+impl Channel<'_> {
+    pub fn stateful(&self) -> bool {
+        self.generation
+            .session
+            .get()
+            .is_some_and(|s| s.id.is_some())
     }
 
+    pub async fn send(&self, client: &Client, method: &str, params: Value) -> Result<Value> {
+        let endpoint = &self.generation.endpoint;
+        let session = self.generation.session.get().ok_or(Error::Closed)?;
+        let id = client.id();
+        let request = protocol::request(id.clone(), method, params);
+        let mut cancel = OnCancel(Some((endpoint, session, &id)));
+        let response = endpoint.post(Some(session), &request).await;
+        drop(request);
+        let result = match response {
+            Ok(r) => receive(r, &id).await,
+            Err(e) => Err(e),
+        };
+        cancel.0 = None;
+        if matches!(result, Err(Error::Http(404))) && session.id.is_some() {
+            let mut current = self.owner.current.lock().unwrap_or_else(|e| e.into_inner());
+            if current
+                .as_ref()
+                .is_some_and(|g| Arc::ptr_eq(&self.generation, g))
+            {
+                *current = Some(Arc::new(Generation {
+                    endpoint: endpoint.clone(),
+                    session: OnceCell::new(),
+                }));
+            }
+        }
+        result
+    }
+}
+
+impl Endpoint {
     async fn initialize(&self, client: &Client) -> Result<Session> {
         let id = client.id();
         let request =
             protocol::request(id.clone(), "initialize", protocol::initialize("BandoriPet"));
-        let response = self.endpoint.post(None, &request).await?;
+        let response = self.post(None, &request).await?;
         let mut session_id = response.headers().get("mcp-session-id").cloned();
         if let Some(header) = &mut session_id {
             if header.is_empty()
@@ -143,49 +215,10 @@ impl Http {
         };
         client.id();
         let notification = protocol::notification("notifications/initialized", json!({}));
-        self.endpoint.post(Some(&session), &notification).await?;
+        self.post(Some(&session), &notification).await?;
         Ok(session)
     }
 
-    pub async fn session(&self, client: &Client) -> Result<()> {
-        self.generation()
-            .get_or_try_init(|| self.initialize(client))
-            .await?;
-        Ok(())
-    }
-
-    pub async fn send(&self, client: &Client, method: &str, mut params: Value) -> Result<Value> {
-        for attempt in 0..=1 {
-            let generation = self.generation();
-            let session = generation
-                .get_or_try_init(|| self.initialize(client))
-                .await?;
-            let id = client.id();
-            let mut request = protocol::request(id.clone(), method, params);
-            let mut cancel = OnCancel(Some((&self.endpoint, session, &id)));
-            let response = self.endpoint.post(Some(session), &request).await;
-            params = request["params"].take();
-            let result = match response {
-                Ok(r) => receive(r, &id).await,
-                Err(e) => Err(e),
-            };
-            cancel.0 = None;
-            if matches!(result, Err(Error::Http(404))) && session.id.is_some() {
-                let mut current = self.current.lock().unwrap_or_else(|e| e.into_inner());
-                if Arc::ptr_eq(&generation, &current) {
-                    *current = Arc::default();
-                }
-                if method == "tools/list" && attempt == 0 {
-                    continue;
-                }
-            }
-            return result;
-        }
-        Err(Error::Http(404))
-    }
-}
-
-impl Endpoint {
     async fn post(&self, session: Option<&Session>, payload: &Value) -> Result<Response> {
         let bytes =
             serde_json::to_vec(payload).map_err(|_| Error::Protocol("Invalid MCP request"))?;
