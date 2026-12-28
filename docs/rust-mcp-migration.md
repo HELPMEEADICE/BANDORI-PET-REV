@@ -74,6 +74,8 @@ python -m pytest -q tests/test_mcp_native.py tests/test_mcp_compatibility.py tes
 
 两处 Python 跳过分别为 Unix resource 模块与实际扬声器播放。Windows 另用 psutil 的 peak_wset 对同一 200 MiB 临时文件执行 100000 字符截断检查，峰值仅增加 385024 字节，低于原测试 100 MiB 限额。Rust 忽略项为原有手工渲染、窗口交互、图形性能及外部 ASR 模型测试。未使用真实模型密钥、第三方生产端点或企业代理。未验证远程 CI 的执行结果。
 
+Windows 上插件存储错误测试会在 Lua SDK 路径输出异常诊断 `0xe24c4a02`。在迁移前的 `6436a38` 单独复跑该测试也能复现，旧版和新版均正常返回，pytest 退出码均为 0。
+
 从仓库根目录运行 Python 全量检查前，应按 README 构建所有依赖扩展。在临时副本为桌面测试设置 BANDORI_CHAT_TEST_EXE、BANDORI_CHAT_GPU_PET_EXE 和 BANDORI_RUST_RADIAL_EXE，指向该副本的原生程序。运行 `python -m pytest tests -q -rs` 和 `ruff check .`。分别在两个工作区运行下列命令，chat 的 Clippy 加 `--no-deps` 只检查本工作区，pet_backend 另行检查。
 
 ```sh
