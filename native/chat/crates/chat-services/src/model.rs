@@ -3,6 +3,7 @@ use crate::{config::string, tools::Tools, ChatService, Conversation, Message, Re
 use reqwest::Client;
 use serde_json::{json, Value};
 use std::{
+    borrow::Cow,
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, Sender},
@@ -62,11 +63,11 @@ pub(crate) fn network_error(e: reqwest::Error) -> String {
 pub(crate) use pet_llm::Endpoint;
 async fn generate_reply(
     endpoint: &Endpoint,
-    body: &Value,
+    body: &Arc<Value>,
     tx: &Sender<ReplyEvent>,
 ) -> Result<pet_llm::Output> {
     use pet_llm::Event;
-    let mut stream = endpoint.request(body.clone())?.start()?;
+    let mut stream = endpoint.start_shared(Arc::clone(body))?;
     while let Some(event) = stream.recv().await {
         match event {
             Event::Deltas(batch) => {
@@ -312,16 +313,16 @@ impl ChatService {
         } else {
             Some(user.clone())
         };
-        let mut tool_cfg = cfg.clone();
+        let mut tool_cfg = Cow::Borrowed(&cfg);
         let computer =
             source == Source::Local && auto.is_none() && cfg["computer_use_enabled"] == true;
         if computer {
             // Keep desktop screenshots and observations out of third-party
             // tool calls. Discovery itself can start external MCP programs.
-            tool_cfg["llm_mcp_enabled"] = json!(false);
+            tool_cfg.to_mut()["llm_mcp_enabled"] = json!(false);
         }
         if conv.is_group() {
-            tool_cfg["llm_auto_continue_enabled"] = json!(false);
+            tool_cfg.to_mut()["llm_auto_continue_enabled"] = json!(false);
         }
         let mut tools = Tools::new(
             &tool_cfg,
@@ -392,6 +393,7 @@ impl ChatService {
                 }
                 let mut body = endpoint.body(messages);
                 tools.apply(&mut body, endpoint.responses);
+                let mut body = Arc::new(body);
                 let mut trace = json!({});
                 let mut total = json!({"input_tokens":0,"output_tokens":0,"total_tokens":0});
                 let mut calls = vec![];
@@ -457,6 +459,7 @@ impl ChatService {
                             call.id = format!("call_{}_{index}", calls.len())
                         }
                     }
+                    let body = Arc::make_mut(&mut body);
                     if endpoint.responses {
                         if out.response_id.is_empty() {
                             return Err("模型未返回可关联的回复编号".into());
@@ -513,7 +516,7 @@ impl ChatService {
                             calls.push(json!({"name":call.name,"arguments":call.arguments,"result":content}));
                         }
                         if split {
-                            trace["tool_calls"] = json!(calls);
+                            trace["tool_calls"] = Value::Array(std::mem::take(&mut calls));
                             if !out.actions.is_empty() {
                                 trace["actions"] = json!(out.actions)
                             }
@@ -538,7 +541,6 @@ impl ChatService {
                                     character: character.clone(),
                                 },
                             )?;
-                            calls.clear();
                             trace = json!({});
                             total = json!({"input_tokens":0,"output_tokens":0,"total_tokens":0});
                             out.text.clear();
@@ -551,14 +553,14 @@ impl ChatService {
                             );
                         }
                     }
-                    tools.append_observation(&mut body, endpoint.responses);
-                    tools.apply(&mut body, endpoint.responses);
+                    tools.append_observation(body, endpoint.responses);
+                    tools.apply(body, endpoint.responses);
                 };
                 if cancel.is_cancelled() {
                     return Ok(());
                 }
                 if !calls.is_empty() {
-                    trace["tool_calls"] = json!(calls)
+                    trace["tool_calls"] = Value::Array(calls);
                 }
                 out.sources.append(&mut tools.sources);
                 if !out.sources.is_empty() {

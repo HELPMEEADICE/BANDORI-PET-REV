@@ -92,6 +92,10 @@ impl Request {
         })
     }
     pub fn start(self) -> Result<Stream> {
+        self.start_inner(None)
+    }
+
+    pub(crate) fn start_inner(self, shared: Option<Arc<Value>>) -> Result<Stream> {
         static IDS: AtomicU64 = AtomicU64::new(1);
         static LIMITER: Semaphore = Semaphore::const_new(32);
         static ADMISSION: Semaphore = Semaphore::const_new(128);
@@ -106,7 +110,8 @@ impl Request {
             let _admission = admission;
             let work = async {
                 let _permit = LIMITER.acquire().await.map_err(|_| "LLM unavailable")?;
-                self.execute(&tx).await
+                let body = shared.as_deref().or(self.body.as_ref());
+                self.execute(&tx, body).await
             };
             let result = match timeout(self.total, work).await {
                 Ok(Ok(e)) => e,
@@ -126,12 +131,12 @@ impl Request {
         })
     }
 
-    async fn execute(&self, tx: &mpsc::Sender<Event>) -> Result<Event> {
+    async fn execute(&self, tx: &mpsc::Sender<Event>, body: Option<&Value>) -> Result<Event> {
         let client = client(&self.url)?;
         let first = Instant::now() + self.first;
         let mut attempt = 0;
         let mut response = loop {
-            let mut req = match &self.body {
+            let mut req = match body {
                 Some(_) => client.post(self.url.clone()),
                 None => client.get(self.url.clone()),
             };
@@ -150,7 +155,7 @@ impl Request {
                 req = req.header(key, value);
             }
             // Apply custom Content-Type before json() adds its default.
-            if let Some(body) = &self.body {
+            if let Some(body) = body {
                 req = req.json(body);
             }
             let r = timeout_at(first, req.send())
@@ -168,7 +173,7 @@ impl Request {
                 break r;
             }
             // Only idempotent model discovery can be replayed.
-            if self.body.is_none() {
+            if body.is_none() {
                 if let Some(delay) = backoff(
                     status,
                     attempt,

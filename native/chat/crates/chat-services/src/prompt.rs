@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 use std::fs;
 
 /// Embedded snapshot of the application's role and action catalogs in
-/// bandori_llm/llm_manager.py and bandori_core/relationship_memory.py.
+/// bandori_llm/character_prompts.py and bandori_core/relationship_memory.py.
 fn catalog() -> &'static Value {
     static DATA: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
     DATA.get_or_init(|| {

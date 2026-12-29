@@ -1,7 +1,7 @@
 use crate::{Event, Request, Result};
 use reqwest::Url;
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 fn string(v: &Value) -> &str {
     v.as_str().unwrap_or_default().trim()
 }
@@ -89,7 +89,19 @@ impl Endpoint {
     }
 
     pub fn request(&self, body: Value) -> Result<Request> {
-        let mut request = Request::new(self.url.as_str(), Some(body))?;
+        self.authorized_request(Some(body))
+    }
+
+    /// The chat tool loop retains the request for possible follow-ups. Share
+    /// even large image parts until the transport has finished with them.
+    pub fn start_shared(&self, body: Arc<Value>) -> Result<crate::Stream> {
+        let mut request = self.authorized_request(None)?;
+        request.stream = body["stream"] == true;
+        request.start_inner(Some(body))
+    }
+
+    fn authorized_request(&self, body: Option<Value>) -> Result<Request> {
+        let mut request = Request::new(self.url.as_str(), body)?;
         if !self.key.is_empty() {
             request
                 .headers
@@ -100,7 +112,8 @@ impl Endpoint {
     }
 
     pub async fn generate(&self, messages: Value) -> Result<String> {
-        let mut body = json!({"model":self.model,"messages":messages,"stream":false});
+        let mut body = json!({"model":self.model,"stream":false});
+        body["messages"] = messages;
         if let Some(enable) = self.thinking.filter(|_| !self.google) {
             if !self.model.to_ascii_lowercase().contains("deepseek") {
                 body["enable_thinking"] = json!(enable);
@@ -125,12 +138,15 @@ impl Endpoint {
     pub fn body(&self, mut messages: Vec<Value>) -> Value {
         let mut body = json!({"model":self.model,"stream":true});
         if self.responses {
-            let system = if messages.is_empty() {
+            let mut system = if messages.is_empty() {
                 Value::Null
             } else {
                 messages.remove(0)
             };
-            body["instructions"] = system["content"].clone();
+            body["instructions"] = system
+                .get_mut("content")
+                .map(Value::take)
+                .unwrap_or_default();
             for msg in &mut messages {
                 if let Some(obj) = msg.as_object_mut() {
                     obj.remove("reasoning_content");
@@ -141,8 +157,13 @@ impl Endpoint {
                             continue;
                         }
                         if part["type"] == "image_url" {
-                            *part =
-                                json!({"type":"input_image","image_url":part["image_url"]["url"]})
+                            let url = part
+                                .get_mut("image_url")
+                                .and_then(|v| v.get_mut("url"))
+                                .map(Value::take)
+                                .unwrap_or_default();
+                            *part = json!({"type":"input_image"});
+                            part["image_url"] = url;
                         } else {
                             part["type"] = json!("input_text")
                         }
@@ -188,4 +209,29 @@ fn provider_mapping() {
     ]);
     assert_eq!(v["input"][0]["content"][0]["image_url"], "data:x");
     assert_eq!(v["instructions"], "rules");
+}
+
+#[test]
+fn responses_moves_large_inputs_without_duplicating_their_storage() {
+    let cfg = json!({"llm_api_url":"http://localhost/v1", "llm_api_key":"test", "llm_model_id":"test", "llm_api_mode":"responses"});
+    let ep = Endpoint::new(&cfg, false).unwrap();
+    let messages = vec![
+        json!({"content":"rules".repeat(4096)}),
+        json!({"role":"user","content":[{"type":"image_url","image_url":{"url":"x".repeat(1<<20)}}]}),
+    ];
+    let rules = messages[0]["content"].as_str().unwrap().as_ptr();
+    let image = messages[1]["content"][0]["image_url"]["url"]
+        .as_str()
+        .unwrap()
+        .as_ptr();
+    let body = ep.body(messages);
+    assert_eq!(body["instructions"].as_str().unwrap().as_ptr(), rules);
+    assert_eq!(
+        body["input"][0]["content"][0]["image_url"]
+            .as_str()
+            .unwrap()
+            .as_ptr(),
+        image
+    );
+    assert!(ep.body(vec![])["instructions"].is_null());
 }
