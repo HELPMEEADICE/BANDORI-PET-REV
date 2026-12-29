@@ -121,3 +121,17 @@ def test_native_catalog_handles_loose_models(tmp_path):
         assert manager.get_model_json_path("角色", "春") == str((loose / "model.json").resolve())
         assert ModelManager(scan_models=False).get_costumes("角色") == [{"id": "default", "path": ""}]
     assert not (tmp_path / ARCHIVE_SCAN_CACHE_NAME).exists()
+
+
+def test_failed_rescan_preserves_the_entire_published_catalog(tmp_path):
+    with patch.object(model_manager, "model_search_dirs", return_value=[tmp_path]):
+        manager = ModelManager(discover_models=False)
+        manager._model_paths[("old", "a")] = "original"
+        manager._characters["old"] = {"display": "Original"}
+        manager._bands = [{"id": "old-band"}]
+        with patch.object(model_manager, "_asset_request", side_effect=RuntimeError("catalog failed")):
+            with pytest.raises(RuntimeError, match="catalog failed"):
+                manager.rescan()
+        assert manager.get_model_json_path("old", "a") == "original"
+        assert manager.get_display_name("old") == "Original"
+        assert manager.bands == [{"id": "old-band"}]

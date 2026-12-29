@@ -118,13 +118,10 @@ class ModelManager:
         Mirrors __init__'s full-scan path so newly imported (or deleted)
         characters are picked up without recreating the manager.
         """
-        self._characters = {}
-        self._costume_names = {}
-        self._bands = []
-        self._advanced_roleplay_cache = None
-        self._scan()
-        self._parse_outfit_json()
-        self._parse_band_json()
+        # Build the complete snapshot before publishing it to settings,
+        # reminders, native plugins and the current pet generation.
+        fresh = ModelManager()
+        self.__dict__.update(vars(fresh))
 
     def _scan_model_keys(self):
         self._discover(keys_only=True)
