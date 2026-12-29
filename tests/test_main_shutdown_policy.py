@@ -129,21 +129,60 @@ def test_failed_start_and_already_finished_are_reaped_once(tmp_path, capsys):
     assert f"Cannot start {absent}" in capsys.readouterr().err
 
 
-def test_napcat_reply_overlay_requires_successful_send():
-    source = Path("main.py").read_text(encoding="utf-8")
-    finished = source.split("        def _on_finished(full_text", 1)[1].split("        def _on_error", 1)[0]
-    assert "reply_sent = client.send_reply(" in finished
-    assert "if reply_sent:" in finished
+@pytest.mark.parametrize("case", ["success", "send_failed", "timeout", "reconnected", "cancelled"])
+def test_napcat_reply_is_bound_to_connection_and_thread_lifetime(monkeypatch, case):
+    import threading
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+    from PySide6.QtCore import QCoreApplication, QEvent, QThread, Signal
+    from PySide6.QtWidgets import QApplication
+    from shiboken6 import isValid
+    from bandori_llm import llm_manager
+    from bandori_services.napcat_replies import NapcatReplies
 
+    app = QApplication.instance() or QApplication([])
+    release = threading.Event()
 
-def test_napcat_timeout_suppresses_late_reply_and_has_cleanup_fallback():
-    source = Path("main.py").read_text(encoding="utf-8")
-    reply_flow = source.split("    def _napcat_generate_reply", 1)[1].split("    def read_ipc_messages", 1)[0]
-    assert 'cleanup_state["timed_out"] = True' in reply_flow
-    assert 'if cleanup_state["timed_out"]:' in reply_flow
-    assert "force_cleanup_timer.timeout.connect(_force_timeout_cleanup)" in reply_flow
-    assert "worker.cancel()" in reply_flow
-    assert "worker.terminate()" not in reply_flow
+    class Worker(QThread):
+        finished = Signal(str, str, list)
+        error = Signal(str)
+
+        def run(self):
+            if release.wait(3) and case != "cancelled":
+                self.finished.emit("reply", "", [])
+
+    worker = Worker(app)
+    worker.cancel = Mock()
+    monkeypatch.setattr(llm_manager, "NonStreamWorker", lambda *args: worker)
+    monkeypatch.setattr(llm_manager, "build_system_prompt", lambda *args: "prompt")
+    cfg = {"llm_api_url": "https://example.invalid", "llm_api_key": "fake", "llm_model_id": "model"}
+    local = Mock()
+    local.database.return_value = nullcontext(Mock(external_chat_context_text=lambda **kw: ""))
+    replies = NapcatReplies(app, cfg, {"char": "kasumi"}, local, None)
+    client = replies.client = Mock()
+    client.send_reply.return_value = case == "success"
+    try:
+        replies._napcat_generate_reply({"raw_event": {}, "text": "test"})
+        if case in ("timeout", "cancelled"):
+            timer = replies.workers[worker]
+            timer.start(0)
+            app.processEvents()
+            worker.cancel.assert_called_once()
+        if case == "reconnected":
+            replies.stop()
+            replies.client = Mock()
+            worker.cancel.assert_called_once()
+        assert worker in replies.workers and isValid(worker)
+    finally:
+        release.set()
+        assert worker.wait(3000)
+        app.processEvents()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert not replies.workers and not isValid(worker)
+    assert client.send_reply.call_count == int(case in ("success", "send_failed"))
+    assert local.post.call_count == int(case == "success")
+    if case == "reconnected":
+        replies.client.send_reply.assert_not_called()
 
 
 def test_settings_cleanup_never_force_terminates_workers():

@@ -1,6 +1,4 @@
-import ast
-import threading
-from pathlib import Path
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -71,20 +69,11 @@ def test_desktop_aggregate_context_remains_available(database):
 
 @pytest.mark.parametrize("thread_id", ["shared", ""])
 def test_napcat_auto_reply_passes_only_current_thread_context_to_llm(database, thread_id):
-    # Exercise the actual nested startup callback without launching the desktop.
-    source = Path(__file__).resolve().parents[1] / "main.py"
-    tree = ast.parse(source.read_text(encoding="utf-8"))
-    functions = [node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)
-                 and node.name in {"_napcat_generate_reply", "_napcat_chat_type"}]
+    from bandori_services.napcat_replies import NapcatReplies
+
     config = {"llm_api_url": "https://example.invalid", "llm_api_key": "fake", "llm_model_id": "model"}
-    namespace = {
-        "cfg": SimpleNamespace(get=config.get),
-        "_napcat_reply_character": lambda: "kasumi",
-        "chat_integration_ref": {"lock": threading.Lock()},
-        "chat_integration_db": lambda: database,
-        "app": None,
-    }
-    exec(compile(ast.Module(body=functions, type_ignores=[]), str(source), "exec"), namespace)
+    local = SimpleNamespace(database=lambda: nullcontext(database))
+    replies = NapcatReplies(None, config, {"char": "kasumi"}, local, None)
 
     class PromptCaptured(Exception):
         pass
@@ -95,7 +84,7 @@ def test_napcat_auto_reply_passes_only_current_thread_context_to_llm(database, t
         patch("bandori_llm.llm_manager.NonStreamWorker", worker),
         pytest.raises(PromptCaptured),
     ):
-        namespace["_napcat_generate_reply"]({
+        replies._napcat_generate_reply({
             "platform": "qq", "thread_id": thread_id, "chat_type": "group", "text": "hello",
         })
 

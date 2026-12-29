@@ -83,11 +83,22 @@ def test_shared_http_base_preserves_auth_and_cors_behavior():
         server.stop()
 
 
-def test_chat_overlay_queue_acceptance_does_not_clear_persisted_unread():
-    source = Path("main.py").read_text(encoding="utf-8")
-    handler = source.split("    def handle_chat_integration_message", 1)[1].split(
-        "    def handle_chat_integration_read", 1
-    )[0]
+def test_chat_overlay_queue_acceptance_does_not_clear_persisted_unread(tmp_path):
+    import pytest
+    from bandori_core.database_manager import DatabaseManager
+    from bandori_services.local_integrations import LocalIntegrations
 
-    assert "overlay_delivered = broadcast_chat_overlay(event, stored)" in handler
-    assert "mark_external_chat_read" not in handler
+    local = LocalIntegrations({}, Mock(), Mock(return_value=True))
+    local._db = DatabaseManager(str(tmp_path / "external.db"))
+    try:
+        event = {"platform": "qq", "thread_id": "1", "text": "hello", "message_id": "m"}
+        assert local.handle_chat_integration_message(event)["overlay_delivered"]
+        assert local.handle_chat_integration_message(event)["duplicate"]
+        local.deliver.assert_called_once()
+        assert local._db.get_external_chat_unread_summary()["total_unread"] == 1
+        assert local.handle_chat_integration_read(event)["marked_read"] == 1
+    finally:
+        local.close_database()
+    local.close_database()
+    with pytest.raises(RuntimeError, match="shutting down"):
+        local.handle_chat_integration_message(event)

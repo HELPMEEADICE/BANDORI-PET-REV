@@ -25,7 +25,7 @@ def test_visible_process_starts_before_background_services():
 
     assert "launch_pet(persist_config=False, rescan_models=False)" in startup
     assert source.index("launch_pet(persist_config=False, rescan_models=False)") < source.index(
-        "QTimer.singleShot(750, init_ai_status_server)"
+        "schedule(750, lambda: local.ai_server or local.init_ai_status_server())"
     )
 
 

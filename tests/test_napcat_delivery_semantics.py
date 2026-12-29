@@ -34,15 +34,24 @@ class NapcatDeliverySemanticsTest(unittest.TestCase):
         self.assertTrue(onebot_event_mentions_self(event))
 
     def test_main_does_not_auto_reply_to_duplicate_saved_messages(self):
-        from pathlib import Path
+        from contextlib import nullcontext
+        from bandori_services.napcat_replies import NapcatReplies
 
-        source = Path("main.py").read_text(encoding="utf-8")
-        handler = source.split("    def handle_napcat_message", 1)[1].split(
-            "    def _napcat_generate_reply", 1
-        )[0]
-
-        self.assertIn('duplicate = bool(stored.get("duplicate"))', handler)
-        self.assertIn("if not duplicate and _napcat_should_reply(event):", handler)
+        db = Mock()
+        local = Mock()
+        local.database.return_value = nullcontext(db)
+        local.handle_chat_integration_message.return_value = {"duplicate": True}
+        replies = NapcatReplies(None, {"napcat_auto_reply_enabled": True}, {}, local, None)
+        replies._napcat_generate_reply = Mock()
+        event = {"raw_event": {"message_type": "private"}}
+        replies.handle_napcat_message(event)
+        replies._napcat_generate_reply.assert_not_called()
+        local.handle_chat_integration_message.return_value = {"duplicate": False}
+        replies.handle_napcat_message(event)
+        replies._napcat_generate_reply.assert_called_once_with(event)
+        db.prune_external_group_chat_limit.assert_not_called()
+        replies._napcat_apply_retention(startup=True)
+        db.prune_external_group_chat_limit.assert_called_once()
 
     def test_access_token_is_encoded_as_query_item(self):
         socket = Mock()

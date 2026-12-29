@@ -4,12 +4,10 @@ import logging
 import signal
 import threading
 import os
-import time
 import uuid
 
 from bandori_core.process_utils import (
     bootstrap_app,
-    clamp_int,
     cleanup_stale_runtime_locks,
     ensure_windows_app_user_model_shortcut,
     ipc_server_name,
@@ -37,7 +35,8 @@ from bandori_models.outfit_description_config import (
 from bandori_core.i18n_manager import set_language, detect_system_language, tr as _tr
 from bandori_core.app_theme import apply_app_theme
 from bandori_core.settings_owner import apply_owner_settings
-from bandori_services.onebot_message import onebot_event_mentions_self
+from bandori_services.local_integrations import LocalIntegrations
+from bandori_services.napcat_replies import NapcatReplies
 from bandori_ui.tray_utils import keep_tray_icon_visible, load_tray_icon, tray_can_notify
 from bandori_platform.gpu_acceleration import configure_qt_gpu_acceleration
 from bandori_core.main_ipc import MainIpc, business_topics
@@ -106,13 +105,27 @@ def main():
 
     app = QApplication(sys.argv)
 
+    napcat = None
+    reminder_ref = {"scheduler": None, "restart_generation": 0}
+
     def quit_all():
         if not children.shutting_down:
             scheduler = reminder_ref.get("scheduler")
+
+            def stop_workers():
+                try:
+                    if napcat is not None:
+                        napcat.stop()
+                finally:
+                    if scheduler is not None:
+                        scheduler.stop()
+
             children.shutdown(
                 notify_child_processes_shutdown,
-                lambda: scheduler.stop() if scheduler is not None else None,
-                lambda: scheduler is not None and scheduler.has_running_workers(),
+                stop_workers,
+                lambda: bool(napcat and napcat.workers) or (
+                    scheduler is not None and scheduler.has_running_workers()
+                ),
                 app.quit,
             )
 
@@ -177,10 +190,6 @@ def main():
     mgr = ModelManager()
     pet_window_ref = {"processes": []}
     ipc = MainIpc(app)
-    ai_status_ref = {"server": None}
-    chat_integration_ref = {"server": None, "db": None, "lock": threading.RLock()}
-    napcat_ref = {"client": None, "workers": [], "lock": threading.RLock()}
-    reminder_ref = {"scheduler": None, "restart_generation": 0}
     event_manager_ref = {"manager": None}
     ai_event_bridge = AiEventBridge()
 
@@ -465,421 +474,8 @@ def main():
             manager.stop()
         event_manager_ref["manager"] = None
 
-    def stop_ai_status_server():
-        server = ai_status_ref.get("server")
-        if server is not None:
-            server.stop()
-        ai_status_ref["server"] = None
-
-    def stop_chat_integration_server():
-        server = chat_integration_ref.get("server")
-        if server is not None:
-            server.stop()
-        chat_integration_ref["server"] = None
-
-    def close_chat_integration_db():
-        db = chat_integration_ref.get("db")
-        if db is not None:
-            db.close()
-        chat_integration_ref["db"] = None
-
-    def init_ai_status_server():
-        stop_ai_status_server()
-        if not cfg.get("ai_status_port_enabled", False):
-            return
-        from bandori_services.ai_status_server import AiStatusHttpServer
-        from bandori_services.local_port_security import ensure_local_port_token
-
-        port = clamp_int(cfg.get("ai_status_port", 38472), 1024, 65535, 38472)
-        token = ensure_local_port_token(cfg, "ai_status_token")
-
-        def on_ai_event(event: dict):
-            payload = json.dumps(event, ensure_ascii=False)
-            ai_event_bridge.line_received.emit(f"AI_EVENT\t{payload}")
-
-        try:
-            server = AiStatusHttpServer(port, token, on_ai_event)
-            server.start()
-        except OSError as exc:
-            print(f"AI status port failed to start on 127.0.0.1:{port}: {exc}")
-            return
-        ai_status_ref["server"] = server
-
-    def chat_integration_db():
-        db = chat_integration_ref.get("db")
-        if db is None:
-            from bandori_core.database_manager import DatabaseManager
-
-            db = DatabaseManager()
-            chat_integration_ref["db"] = db
-        return db
-
-    def format_chat_overlay(summary: dict) -> str:
-        threads = summary.get("threads", []) if isinstance(summary, dict) else []
-        lines = []
-        for thread in threads[:5]:
-            label = thread.get("thread_name") or thread.get("thread_id") or "default"
-            platform = thread.get("platform") or "chat"
-            unread = int(thread.get("unread_count") or 0)
-            lines.append(f"[{platform}] {label}（{unread}）")
-            for message in (thread.get("messages") or [])[-3:]:
-                sender = message.get("sender_name") or message.get("sender_id") or "unknown"
-                content = (message.get("content") or "").replace("\r", " ").replace("\n", " ").strip()
-                if len(content) > 80:
-                    content = content[:80] + "..."
-                lines.append(f"{sender}: {content}")
-        return "\n".join(lines)
-
-    def broadcast_chat_overlay(event: dict, stored: dict):
-        summary = stored.get("unread", {}) if isinstance(stored, dict) else {}
-        total = int(summary.get("total_unread") or 0)
-        if total <= 0:
-            return False
-        overlay = {
-            "source": str(event.get("platform") or event.get("source") or "chat"),
-            "state": "stream",
-            "mode": "replace",
-            "title": _tr("ChatIntegration.overlay_title", default="{count} 条未读消息", count=total),
-            "text": format_chat_overlay(summary),
-            "action": str(event.get("action") or "surprised"),
-            "ttl_ms": int(event.get("ttl_ms") or 9000),
-            "anchor_to_pet": True,
-        }
-        character = (event.get("character") or event.get("target_character") or "").strip()
-        if character:
-            overlay["character"] = character
-        line = f"CHAT_EVENT\t{json.dumps(overlay, ensure_ascii=False)}"
-        return deliver_ipc_line(line)
-
-    def handle_chat_integration_message(event: dict) -> dict:
-        with chat_integration_ref["lock"]:
-            stored = chat_integration_db().add_external_chat_message(event)
-        if not stored.get("duplicate"):
-            overlay_delivered = broadcast_chat_overlay(event, stored)
-            # Queue acceptance is not a read acknowledgement: a later burst can
-            # still replace an overlay before a pet consumes it. Only the
-            # explicit /chat-read endpoint clears persisted unread messages.
-            stored["overlay_delivered"] = overlay_delivered
-        return stored
-
-    def handle_chat_integration_read(data: dict) -> dict:
-        with chat_integration_ref["lock"]:
-            result = chat_integration_db().mark_external_chat_read(
-                data.get("platform") or "",
-                data.get("thread_id") or data.get("conversation_id") or "",
-            )
-        overlay = {
-            "source": "chat",
-            "state": "clear",
-            "mode": "replace_raw",
-            "text": "",
-            "ttl_ms": 1,
-        }
-        ai_event_bridge.line_received.emit(f"CHAT_EVENT\t{json.dumps(overlay, ensure_ascii=False)}")
-        return result
-
-    def init_chat_integration_server():
-        stop_chat_integration_server()
-        if not cfg.get("chat_integration_enabled", False):
-            return
-        from bandori_chat.chat_integration_server import ChatIntegrationHttpServer
-        from bandori_services.local_port_security import ensure_local_port_token
-
-        port = clamp_int(cfg.get("chat_integration_port", 38473), 1024, 65535, 38473)
-        token = ensure_local_port_token(cfg, "chat_integration_token")
-        try:
-            server = ChatIntegrationHttpServer(
-                port,
-                token,
-                handle_chat_integration_message,
-                handle_chat_integration_read,
-            )
-            server.start()
-        except OSError as exc:
-            print(f"Chat integration port failed to start on 127.0.0.1:{port}: {exc}")
-            return
-        chat_integration_ref["server"] = server
-
-    def stop_napcat_adapter(force=False):
-        with napcat_ref["lock"]:
-            client = napcat_ref.get("client")
-            workers = list(napcat_ref.get("workers", []))
-            napcat_ref["workers"].clear()
-        if client is not None:
-            client.stop()
-            if isValid(client):
-                client.deleteLater()
-
-        def delete_worker_when_stopped(worker):
-            if not isValid(worker):
-                return
-            if worker.isRunning():
-                QTimer.singleShot(50, lambda w=worker: delete_worker_when_stopped(w))
-                return
-            worker.deleteLater()
-
-        for worker in workers:
-            if isValid(worker) and worker.isRunning():
-                cancel = getattr(worker, "cancel", None)
-                if callable(cancel):
-                    cancel()
-                else:
-                    worker.requestInterruption()
-                if force:
-                    worker.wait(500)
-            if isValid(worker) and worker.isRunning():
-                delete_worker_when_stopped(worker)
-                continue
-            if isValid(worker):
-                worker.deleteLater()
-        with napcat_ref["lock"]:
-            napcat_ref["client"] = None
-
-    def init_napcat_adapter():
-        stop_napcat_adapter()
-        if not cfg.get("napcat_enabled", False):
-            return
-        from bandori_services.napcat_adapter import NapcatClient
-
-        ws_url = str(cfg.get("napcat_ws_url", "") or "").strip()
-        if not ws_url:
-            return
-        token = str(cfg.get("napcat_access_token", "") or "").strip()
-        client = NapcatClient(ws_url, token, handle_napcat_message, parent=app)
-        napcat_ref["client"] = client
-        client.start()
-        _napcat_apply_retention()
-
-    def _napcat_should_reply(event: dict) -> bool:
-        if not cfg.get("napcat_auto_reply_enabled", False):
-            return False
-        raw_event = event.get("raw_event") if isinstance(event, dict) else None
-        if not isinstance(raw_event, dict):
-            return False
-        message_type = str(raw_event.get("message_type") or "").lower()
-        if message_type == "group":
-            if cfg.get("napcat_reply_group_at_only", True):
-                return onebot_event_mentions_self(raw_event)
-            return True
-        return bool(cfg.get("napcat_reply_private", True))
-
-    def _napcat_reply_character() -> str:
-        explicit = str(cfg.get("napcat_reply_character", "") or "").strip()
-        if explicit:
-            return explicit
-        models = cfg.get("models", [])
-        if isinstance(models, list):
-            for item in models:
-                if isinstance(item, dict) and item.get("character"):
-                    return str(item["character"])
-        return char
-
-    def _napcat_chat_type(event: dict) -> str:
-        chat_type = str(event.get("chat_type") or "").lower() if isinstance(event, dict) else ""
-        if chat_type in ("group", "private"):
-            return chat_type
-        raw_event = event.get("raw_event") if isinstance(event, dict) else None
-        if isinstance(raw_event, dict) and str(raw_event.get("message_type") or "").lower() == "group":
-            return "group"
-        return "private"
-
-    def _napcat_should_save(chat_type: str) -> bool:
-        policy = str(cfg.get("napcat_save_policy", "all") or "all").lower()
-        if policy == "overlay_only":
-            return False
-        if policy == "private_only":
-            return chat_type != "group"
-        return True
-
-    def broadcast_napcat_transient_overlay(event: dict):
-        # Notification-only path for messages we are NOT persisting (save policy
-        # = overlay_only, or private_only applied to a group message). Shows the
-        # single incoming message in the floating window without a DB write.
-        content = str(event.get("text") or event.get("content") or "")
-        content = content.replace("\r", " ").replace("\n", " ").strip()
-        if not content:
-            return
-        if len(content) > 80:
-            content = content[:80] + "..."
-        sender = str(event.get("sender_name") or event.get("sender_id") or "").strip()
-        body = f"{sender}: {content}" if sender else content
-        overlay = {
-            "source": str(event.get("platform") or "qq"),
-            "state": "stream",
-            "mode": "replace",
-            "title": str(event.get("thread_name") or "").strip()
-            or _tr("ChatIntegration.overlay_new_message", default="新消息"),
-            "text": body,
-            "action": "surprised",
-            "ttl_ms": 9000,
-            "anchor_to_pet": True,
-        }
-        broadcast_ipc_line(f"CHAT_EVENT\t{json.dumps(overlay, ensure_ascii=False)}")
-
-    def _napcat_apply_retention():
-        # Auto-delete expired records for chat types whose retention mode is "auto".
-        try:
-            with chat_integration_ref["lock"]:
-                db = chat_integration_db()
-                db.prune_external_group_chat_limit()
-                if str(cfg.get("napcat_group_retention_mode", "manual") or "manual").lower() == "auto":
-                    db.purge_external_chat_older_than(cfg.get("napcat_group_retention_days", 7), chat_type="group")
-                if str(cfg.get("napcat_private_retention_mode", "manual") or "manual").lower() == "auto":
-                    db.purge_external_chat_older_than(cfg.get("napcat_private_retention_days", 30), chat_type="private")
-        except Exception as exc:
-            print(f"NapCat retention cleanup failed: {exc}")
-
-    def handle_napcat_message(event: dict):
-        duplicate = False
-        if _napcat_should_save(_napcat_chat_type(event)):
-            try:
-                stored = handle_chat_integration_message(event)
-                duplicate = bool(stored.get("duplicate"))
-            except Exception as exc:
-                print(f"NapCat message handling failed: {exc}")
-                return
-            _napcat_apply_retention()
-        else:
-            broadcast_napcat_transient_overlay(event)
-        if not duplicate and _napcat_should_reply(event):
-            _napcat_generate_reply(event)
-
-    def _napcat_generate_reply(event: dict):
-        from bandori_llm.llm_manager import NonStreamWorker, build_system_prompt, strip_action_tags
-
-        api_url = str(cfg.get("llm_api_url", "") or "").strip()
-        api_key = str(cfg.get("llm_api_key", "") or "").strip()
-        model_id = str(cfg.get("llm_model_id", "") or "").strip()
-        if not api_url or not api_key or not model_id:
-            return
-        character = _napcat_reply_character()
-        system_prompt = build_system_prompt(character, cfg)
-        if not system_prompt:
-            return
-        sender_name = str(event.get("sender_name") or "对方")
-        user_text = f"{sender_name}：{event.get('text') or ''}".strip()
-        try:
-            with chat_integration_ref["lock"]:
-                context = chat_integration_db().external_chat_context_text(
-                    platform=str(event.get("platform") or ""),
-                    thread_id=str(event.get("thread_id") or ""),
-                    chat_type=_napcat_chat_type(event),
-                )
-        except Exception:
-            context = ""
-        if context:
-            user_text += "\n\n【最近外部聊天上下文】\n" + context
-        messages = [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_text},
-        ]
-        enable_thinking = cfg.get("llm_enable_thinking", None)
-        worker = NonStreamWorker(api_url, api_key, model_id, messages, enable_thinking, app)
-        raw_event = event.get("raw_event") if isinstance(event, dict) else None
-        character_for_event = character
-        cleanup_state = {"done": False, "timed_out": False}
-
-        # Bound to the worker's lifetime rather than fired and forgotten: a
-        # reply that finishes early cancels this immediately, so high-frequency
-        # group messages don't pile up timers waiting out the full timeout.
-        timeout_timer = QTimer(app)
-        timeout_timer.setSingleShot(True)
-        timeout_timer.setInterval(130_000)
-        force_cleanup_timer = QTimer(app)
-        force_cleanup_timer.setSingleShot(True)
-        force_cleanup_timer.setInterval(5_000)
-
-        def _stop_timeout_timer():
-            if isValid(timeout_timer):
-                timeout_timer.stop()
-                timeout_timer.deleteLater()
-            if isValid(force_cleanup_timer):
-                force_cleanup_timer.stop()
-                force_cleanup_timer.deleteLater()
-
-        def _cleanup(delete_later=True):
-            _stop_timeout_timer()
-            with napcat_ref["lock"]:
-                if cleanup_state["done"]:
-                    return False
-                cleanup_state["done"] = True
-                if worker in napcat_ref["workers"]:
-                    napcat_ref["workers"].remove(worker)
-            if delete_later and isValid(worker):
-                worker.deleteLater()
-            return True
-
-        def _on_timeout():
-            cleanup_state["timed_out"] = True
-            if isValid(worker) and worker.isRunning():
-                worker.cancel()
-                force_cleanup_timer.start()
-            else:
-                _cleanup()
-
-        def _force_timeout_cleanup():
-            if not isValid(worker):
-                _cleanup(delete_later=False)
-                return
-            if worker.isRunning():
-                force_cleanup_timer.start()
-                return
-            _cleanup()
-
-        def _on_destroyed():
-            _stop_timeout_timer()
-            with napcat_ref["lock"]:
-                cleanup_state["done"] = True
-                if worker in napcat_ref["workers"]:
-                    napcat_ref["workers"].remove(worker)
-
-        def _on_finished(full_text, _reasoning, _actions):
-            if not _cleanup(delete_later=False):
-                return
-            if cleanup_state["timed_out"]:
-                if isValid(worker):
-                    worker.deleteLater()
-                return
-            clean = strip_action_tags(full_text)
-            with napcat_ref["lock"]:
-                client = napcat_ref.get("client")
-            if clean and client is not None and isinstance(raw_event, dict):
-                reply_sent = client.send_reply(
-                    raw_event,
-                    clean,
-                    mention_sender=bool(cfg.get("napcat_reply_mention_sender", True)),
-                )
-                if reply_sent:
-                    overlay = {
-                        "source": "napcat",
-                        "state": "stream",
-                        "mode": "replace",
-                        "title": _tr("ChatIntegration.napcat_reply_title", default="已回复 QQ"),
-                        "text": clean,
-                        "action": "smile",
-                        "ttl_ms": 9000,
-                        "anchor_to_pet": True,
-                        "character": character_for_event,
-                    }
-                    ai_event_bridge.line_received.emit(f"CHAT_EVENT\t{json.dumps(overlay, ensure_ascii=False)}")
-                else:
-                    print("NapCat auto-reply could not be queued: connection is unavailable")
-            if isValid(worker):
-                worker.deleteLater()
-
-        def _on_error(message):
-            print(f"NapCat auto-reply failed: {message}")
-            _cleanup()
-
-        worker.finished.connect(_on_finished)
-        worker.error.connect(_on_error)
-        worker.destroyed.connect(_on_destroyed)
-        timeout_timer.timeout.connect(_on_timeout)
-        force_cleanup_timer.timeout.connect(_force_timeout_cleanup)
-        with napcat_ref["lock"]:
-            napcat_ref["workers"].append(worker)
-        worker.start()
-        timeout_timer.start()
+    local = LocalIntegrations(cfg, ai_event_bridge.line_received.emit, deliver_ipc_line)
+    napcat = NapcatReplies(app, cfg, pet_window_ref, local, broadcast_ipc_line)
 
     def dispatch_business_events():
         events = ipc.drain()
@@ -1017,6 +613,8 @@ def main():
         char, costume = pet_window_ref["char"], pet_window_ref["costume"]
         if data.get("language"):
             set_language(data["language"])
+        if children.shutting_down:
+            return True
         if "revue_theme" in data:
             refresh_tray_brand()
             if len(data) == 1:
@@ -1026,12 +624,12 @@ def main():
         new_napcat = tuple(cfg.get(key) for key in napcat_keys)
         new_attachment_retention = tuple(cfg.get(key) for key in attachment_retention_keys)
         new_reminder = tuple(cfg.get(key) for key in reminder_keys)
-        if old_ai_status != new_ai_status or (cfg.get("ai_status_port_enabled", False) and ai_status_ref.get("server") is None):
-            init_ai_status_server()
-        if old_chat_integration != new_chat_integration or (cfg.get("chat_integration_enabled", False) and chat_integration_ref.get("server") is None):
-            init_chat_integration_server()
-        if old_napcat != new_napcat or (cfg.get("napcat_enabled", False) and napcat_ref.get("client") is None):
-            init_napcat_adapter()
+        if old_ai_status != new_ai_status or (cfg.get("ai_status_port_enabled", False) and local.ai_server is None):
+            local.init_ai_status_server()
+        if old_chat_integration != new_chat_integration or (cfg.get("chat_integration_enabled", False) and local.chat_server is None):
+            local.init_chat_integration_server()
+        if old_napcat != new_napcat or (cfg.get("napcat_enabled", False) and napcat.client is None):
+            napcat.start()
         if old_attachment_retention != new_attachment_retention:
             apply_chat_attachment_retention()
         scheduler = reminder_ref.get("scheduler")
@@ -1492,11 +1090,11 @@ def main():
 
     app.aboutToQuit.connect(native_services_ref["services"].close)
     app.aboutToQuit.connect(save_config)
-    app.aboutToQuit.connect(stop_ai_status_server)
-    app.aboutToQuit.connect(stop_chat_integration_server)
-    app.aboutToQuit.connect(lambda: stop_napcat_adapter(force=True))
+    app.aboutToQuit.connect(local.stop_ai_status_server)
+    app.aboutToQuit.connect(local.stop_chat_integration_server)
     app.aboutToQuit.connect(stop_reminder_scheduler)
-    app.aboutToQuit.connect(close_chat_integration_db)
+    app.aboutToQuit.connect(stop_special_event_manager)
+    app.aboutToQuit.connect(local.close_database)
     app.aboutToQuit.connect(end_usage_session)
     app.aboutToQuit.connect(ipc.close)
 
@@ -1523,16 +1121,23 @@ def main():
     if sys.platform == "win32":
         from bandori_platform.capture_safety import install_resume_filter
         resume_filter = install_resume_filter(app, lambda: reminder_ref.get("scheduler") and reminder_ref["scheduler"].screen_resumed())
-    QTimer.singleShot(750, init_ai_status_server)
-    QTimer.singleShot(850, init_chat_integration_server)
-    QTimer.singleShot(950, init_napcat_adapter)
-    QTimer.singleShot(1050, lambda: reminder_ref.get("scheduler") or init_reminder_scheduler())
-    QTimer.singleShot(1150, init_special_event_manager)
-    QTimer.singleShot(1300, start_usage_session)
-    QTimer.singleShot(1600, repair_windows_startup_command)
-    QTimer.singleShot(2500, apply_chat_attachment_retention)
+    def schedule(delay, callback):
+        def start_if_running():
+            if not children.shutting_down:
+                callback()
+
+        QTimer.singleShot(delay, start_if_running)
+
+    schedule(750, lambda: local.ai_server or local.init_ai_status_server())
+    schedule(850, lambda: local.chat_server or local.init_chat_integration_server())
+    schedule(950, lambda: napcat.client or napcat.start())
+    schedule(1050, lambda: reminder_ref.get("scheduler") or init_reminder_scheduler())
+    schedule(1150, init_special_event_manager)
+    schedule(1300, start_usage_session)
+    schedule(1600, repair_windows_startup_command)
+    schedule(2500, apply_chat_attachment_retention)
     if bool(cfg.get("companion_enabled", False)):
-        QTimer.singleShot(1800, lambda: launch_chat_process(show=False))
+        schedule(1800, lambda: launch_chat_process(show=False))
 
     def start_plugins():
         plugin_supervisor.start_enabled_plugins()
@@ -1541,12 +1146,12 @@ def main():
             "configured_models": len(configured_models()),
         })
 
-    QTimer.singleShot(0, start_plugins)
+    schedule(0, start_plugins)
     plugin_update_timer = QTimer(app)
     plugin_update_timer.setInterval(6 * 60 * 60 * 1000)
     plugin_update_timer.timeout.connect(plugin_supervisor.check_updates_async)
     plugin_update_timer.start()
-    QTimer.singleShot(30_000, plugin_supervisor.check_updates_async)
+    schedule(30_000, plugin_supervisor.check_updates_async)
 
     ret = app.exec()
     return children.exit_code(ret)
