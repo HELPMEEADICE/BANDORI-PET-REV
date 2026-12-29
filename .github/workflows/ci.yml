@@ -223,22 +223,10 @@ jobs:
           rustup target add wasm32-unknown-unknown
           cargo build --manifest-path native/pet_backend/Cargo.toml -p pet-assets -p bandori-wasm-worker --locked
           cargo build --manifest-path examples/plugins/wasm_managed/Cargo.toml --target wasm32-unknown-unknown --release --locked
-          cargo build --manifest-path native/pet_backend/Cargo.toml -p pet-ipc --example ipc_peer --locked
-          cargo build --manifest-path native/pet_backend/Cargo.toml -p pet-ipc --example router_load --locked
-          cargo build --manifest-path native/pet_backend/Cargo.toml -p pet-ipc --example level_peer --locked
+          cargo build --manifest-path native/pet_backend/Cargo.toml -p pet-ipc --example ipc_peer --example router_load --example level_peer --locked
           cargo build --manifest-path native/pet_backend/Cargo.toml -p pet-behavior --example music_trace --locked
-          python tools/build_ipc.py --debug
-          python tools/build_db.py --debug
-          python tools/build_audio.py --debug
-          python tools/build_config.py --debug
-          python tools/build_scheduler.py --debug
-          python tools/build_process.py --debug
-          python tools/build_update.py --debug
-          python tools/build_plugin.py --debug
-          python tools/build_llm.py --debug
-          python tools/build_mcp.py --debug
+          python tools/build_extensions.py --debug
           cargo test --manifest-path native/pet_backend/Cargo.toml -p pet-llm -p pet-mcp --locked
-          python tools/build_screen.py --debug
       - name: Run regression tests
         shell: bash
         run: |
