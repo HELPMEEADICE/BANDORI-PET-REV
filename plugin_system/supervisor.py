@@ -4,6 +4,7 @@ import base64
 import copy
 import hmac
 import json
+import logging
 import os
 import secrets
 import threading
@@ -174,9 +175,21 @@ class PluginSupervisor(QObject):
         self._closing = True
         self.server.close()
         for plugin_id in list(self._processes):
-            self.stop_plugin(plugin_id, reason="application_shutdown")
+            try:
+                self.stop_plugin(plugin_id, reason="application_shutdown")
+            except Exception:
+                logging.exception("Failed to stop managed plugin %s during shutdown", plugin_id)
+                process = self._processes.get(plugin_id)
+                if process is not None:
+                    try:
+                        reap_worker(process)
+                    except RuntimeError:
+                        logging.exception("Failed to reap managed plugin %s", plugin_id)
         for peer in list(self._peers):
-            peer.dispose()
+            try:
+                peer.dispose()
+            except RuntimeError:
+                logging.exception("Failed to dispose plugin RPC connection")
         QLocalServer.removeServer(self.server_name)
         if os.environ.get("BANDORI_PLUGIN_COMPONENT_TOKEN") == self.component_token:
             os.environ.pop("BANDORI_PLUGIN_COMPONENT_TOKEN", None)

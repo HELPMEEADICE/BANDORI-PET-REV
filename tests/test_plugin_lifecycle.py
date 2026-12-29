@@ -126,3 +126,34 @@ def test_close_during_update_stops_follow_up_work(components, monkeypatch):
     assert requested == ["first"]
     assert not published
     assert not host.check_updates_async()
+
+
+def test_close_continues_after_one_managed_worker_fails(components, monkeypatch, caplog):
+    app, host, bridge = components
+    assert bridge.connect()
+    first, second = object(), object()
+    host._processes.update(first=first, second=second)
+    stopped, reaped = [], []
+
+    def stop(plugin_id, *, reason):
+        assert reason == "application_shutdown"
+        stopped.append(plugin_id)
+        if plugin_id == "first":
+            raise OSError("cleanup failed")
+        host._processes.pop(plugin_id)
+
+    def reap(process):
+        reaped.append(process)
+        host._processes.pop("first")
+
+    monkeypatch.setattr(host, "stop_plugin", stop)
+    monkeypatch.setattr("plugin_system.supervisor.reap_worker", reap)
+    host.close()
+    host.close()
+    bridge.close()
+    drain(app, host, bridge)
+    assert stopped == ["first", "second"]
+    assert reaped == [first]
+    assert "Failed to stop managed plugin first" in caplog.text
+    assert "BANDORI_PLUGIN_COMPONENT_TOKEN" not in os.environ
+    assert "BANDORI_PLUGIN_RPC_NAME" not in os.environ
