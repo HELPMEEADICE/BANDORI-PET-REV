@@ -17,9 +17,9 @@ def delete_thread_when_stopped(worker, delay_ms: int = 25):
 
 
 class CancelableNetworkWorker(QThread):
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, cancel_event: threading.Event | None = None):
         super().__init__(parent)
-        self._cancel_event = threading.Event()
+        self._cancel_event = cancel_event if cancel_event is not None else threading.Event()
         self._response_lock = threading.Lock()
         self._active_response = None
 

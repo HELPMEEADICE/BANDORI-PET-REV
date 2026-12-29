@@ -1,14 +1,16 @@
 import json
+import re
+import urllib.error
 from collections import deque
 from copy import deepcopy
-import re
-import threading
-from bandori_llm import native
-from bandori_core._pet_llm import responses_input as _messages_to_responses_input
-import urllib.error
 from datetime import datetime
-from PySide6.QtCore import QThread, Signal
 
+from PySide6.QtCore import Signal
+
+from bandori_core._pet_llm import responses_input as _messages_to_responses_input
+from bandori_core.character_persona_manager import active_character_persona_prompt
+from bandori_core.event_db_manager import EventDbManager
+from bandori_llm import native
 from bandori_llm.character_prompts import (
     CHARACTER_PROMPTS,
     COMMON_RULES,
@@ -18,6 +20,7 @@ from bandori_llm.character_prompts import (
     default_character_persona_prompt as default_character_persona_prompt,
     unknown_character_prompt,
 )
+from bandori_llm.emotion_tool import emotion_tool_request, parse_emotion_call
 from bandori_llm.llm_api_compat import (
     chat_completions_api_url,
     openai_compat_headers,
@@ -25,26 +28,17 @@ from bandori_llm.llm_api_compat import (
     sanitize_chat_body_for_url,
     supports_openai_responses_api,
 )
-from bandori_llm.emotion_tool import emotion_tool_request, parse_emotion_call
 from bandori_llm.llm_thinking import (
     apply_responses_thinking_options as _apply_responses_thinking_options,
     apply_thinking_options as _apply_thinking_options,
     split_thinking_text,
 )
-from bandori_tools.computer_tools import ComputerSession, is_computer_tool_name
-from bandori_tools.mcp_bridge import McpCancelEvent
-from bandori_tools.local_tools import (
-    AUTO_CONTINUE_TOOL_NAME,
-    chat_completion_tools,
-    reminder_tools_enabled,
-    responses_tools,
-    run_local_tool_call,
-    should_prefetch_web_search,
-    with_local_tool_system_hint,
-    with_web_search_system_hint,
-    web_search_prefetch_context,
+from bandori_llm.stream_text import (
+    StreamText,
+    add_sources,
+    extract_inline_search_sources,
+    extract_search_sources,
 )
-from bandori_core.event_db_manager import EventDbManager
 from bandori_llm.token_usage import (
     estimate_messages_tokens,
     estimate_text_tokens,
@@ -52,9 +46,21 @@ from bandori_llm.token_usage import (
     merge_token_usage,
     normalize_token_usage,
 )
-from bandori_core.character_persona_manager import active_character_persona_prompt
 from bandori_models.outfit_description import build_outfit_prompt_context
-
+from bandori_services.network_worker import CancelableNetworkWorker
+from bandori_tools.computer_tools import ComputerSession, is_computer_tool_name
+from bandori_tools.local_tools import (
+    AUTO_CONTINUE_TOOL_NAME,
+    chat_completion_tools,
+    reminder_tools_enabled,
+    responses_tools,
+    run_local_tool_call,
+    should_prefetch_web_search,
+    web_search_prefetch_context,
+    with_local_tool_system_hint,
+    with_web_search_system_hint,
+)
+from bandori_tools.mcp_bridge import McpCancelEvent
 
 _MOC3_ACTION_TAGS = (
     "[mtn_angry01_C]、[mtn_cry01_C]、[mtn_bye01_C]、[mtn_kime01_C]、"
@@ -265,18 +271,8 @@ def estimate_llm_request_tokens(
 ) -> int:
     """Estimate the input tokens for the next request using current settings."""
     config = dict(tool_config or {})
-    prepared = [dict(message) for message in messages]
-    use_tools = (
-        web_search
-        or bool(config.get("llm_web_fetch_enabled", False))
-        or bool(config.get("llm_auto_continue_enabled", False))
-        or reminder_tools_enabled(config)
-        or bool(config.get("llm_mcp_enabled", False))
-        or bool(config.get("computer_use_enabled", False))
-        or bool(config.get("_plugin_tools"))
-    )
-    if use_tools:
-        prepared = with_local_tool_system_hint(prepared, config)
+    use_tools = _tools_enabled(web_search, config)
+    prepared = with_local_tool_system_hint(messages, config) if use_tools else messages
     if use_tools and web_search and not responses_api:
         prepared = with_web_search_system_hint(prepared, show_search_sources)
     total = estimate_messages_tokens(prepared)
@@ -303,6 +299,10 @@ def _tool_support_is_required(web_search: bool, tool_config: dict | None = None)
     )
 
 
+def _tools_enabled(web_search: bool, config: dict) -> bool:
+    return bool(config.get("llm_auto_continue_enabled")) or _tool_support_is_required(web_search, config)
+
+
 def _auto_continue_limit(tool_config: dict) -> int:
     if not tool_config.get("llm_auto_continue_enabled", False):
         return 0
@@ -319,15 +319,22 @@ def _prefetch_web_search_context(tool_config: dict) -> str:
     return web_search_prefetch_context(latest_user_text, tool_config)
 
 
-class _CancelableNetworkWorker(QThread):
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self._cancelled = False
-        self._cancel_event = McpCancelEvent()
-        self._response_lock = threading.Lock()
-        self._active_response = None
+class _LLMWorker(CancelableNetworkWorker):
+    def __init__(self, api_url, api_key, model_id, messages, enable_thinking, parent, *, cancel_event=None):
+        super().__init__(parent, cancel_event=cancel_event)
+        self._api_url = api_url
+        self._api_key = api_key
+        self._model_id = model_id
+        self._messages = messages
+        self._enable_thinking = enable_thinking
         self._tool_trace = []
         self._speech_emotions = deque()
+
+    def _open_response(self, request, timeout: int):
+        if self.cancelled():
+            return None
+        response = native.open_request(request, timeout=timeout)
+        return response if self._track_response(response) else None
 
     @property
     def tool_trace(self) -> list[dict]:
@@ -339,16 +346,64 @@ class _CancelableNetworkWorker(QThread):
             return self._speech_emotions.pop()
         return self._speech_emotions.popleft() if self._speech_emotions else ""
 
+
+_TOOL_LIMIT_HINT = (
+    "The tool-call limit has been reached. Do not call any more "
+    "tools; answer the user now using the information already available."
+)
+
+
+class _StreamWorker(_LLMWorker):
+    chunk_received = Signal(str, str)
+    auto_continue_boundary = Signal(str, str, list)
+    finished = Signal(str, str, list)
+    error = Signal(str)
+    _responses = False
+
+    def __init__(self, api_url, api_key, model_id, messages, enable_thinking, parent,
+                 web_search, show_search_sources, tool_config):
+        super().__init__(api_url, api_key, model_id, messages, enable_thinking, parent, cancel_event=McpCancelEvent())
+        self._web_search = bool(web_search)
+        self._show_search_sources = bool(show_search_sources)
+        self._tool_config = dict(tool_config or {})
+        self._tool_config["_cancel_event"] = self._cancel_event
+        self._tool_config["_computer_session"] = ComputerSession(tool_config if tool_config is not None else {}, self)
+        self._text = StreamText()
+        self._stream_tool_calls = []
+        self._search_sources: dict[str, dict] = {}
+        self._response_id = ""
+        self._usage = normalize_token_usage({})
+        self._round_usage = None
+        self._round_usage_merged = False
+
+    @property
+    def token_usage(self) -> dict:
+        return dict(self._usage)
+
+    @property
+    def _full_text(self) -> str:
+        return self._text.content.getvalue()
+
+    @_full_text.setter
+    def _full_text(self, value: str):
+        self._text.content.seek(0)
+        self._text.content.truncate()
+        self._text.content.write(value)
+
+    @property
+    def _reasoning_text(self) -> str:
+        return self._text.reasoning.getvalue()
+
     def _finish_speech_emotion(self, content: str, *, responses: bool):
         if not self._tool_config.get("tts_enabled") or self._tool_config.get("tts_preset") != "irodori":
             return
         emotion = ""
-        if content.strip() and not self._cancelled:
+        if content.strip() and not self.cancelled():
             try:
                 emotion = self._request_speech_emotion(content, responses)
             except Exception as exc:
                 # An incompatible provider must not discard an already completed reply.
-                if not self._cancelled:
+                if not self.cancelled():
                     self._record_tool_call({"function": {"name": "emotion_text"}}, f"Failed: {type(exc).__name__}")
         self._speech_emotions.append(emotion or "自然で落ち着いた口調で話す")
 
@@ -390,43 +445,9 @@ class _CancelableNetworkWorker(QThread):
             + ". Their effects were not rolled back."
         )
 
-    def cancel(self):
-        self._cancelled = True
-        self._cancel_event.set()
-        self.requestInterruption()
-        with self._response_lock:
-            response = self._active_response
-        if response is not None:
-            try:
-                response.close()
-            except Exception:
-                pass
-
-    def _track_response(self, response) -> bool:
-        with self._response_lock:
-            if self._cancelled:
-                should_close = True
-            else:
-                self._active_response = response
-                should_close = False
-        if should_close:
-            try:
-                response.close()
-            except Exception:
-                pass
-            return False
-        return True
-
-    def _release_response(self, response):
-        with self._response_lock:
-            if self._active_response is response:
-                self._active_response = None
-
     def _consume_stream(self, body, timeout):
         self._round_usage = None
-        self._round_usage_seen = False
-        self._round_output_text = ""
-        self._round_stream_completed = False
+        self._round_usage_merged = False
         self.finish_reason = None
         request = native.Request(self._api_url, openai_compat_headers(self._api_key), body)
         self._tool_config["_computer_session"].verify_observations(self._tool_config)
@@ -435,7 +456,7 @@ class _CancelableNetworkWorker(QThread):
             return
         try:
             for kind, payload in native.events(response):
-                if self._cancelled:
+                if self.cancelled():
                     return
                 if kind == "delta":
                     self._apply_batch(payload)
@@ -446,36 +467,45 @@ class _CancelableNetworkWorker(QThread):
             response.close()
 
     def _apply_batch(self, batch):
-        # Join once per native batch, retaining the signal order for action parsing.
-        texts, thoughts, output = [], [], []
+        if not batch:
+            return
+        cancelled = self._cancel_event.is_set
+        emit = self.chunk_received.emit
+        # A plain text batch only needs one write and one signal per delta.
+        plain_write = self._text.content.write if not self._text.reasoning.tell() else None
         for text, reasoning in batch:
-            if self._cancelled:
+            if cancelled():
                 break
             if reasoning:
-                thoughts.append(reasoning)
-                output.append(reasoning)
-                self.chunk_received.emit("", reasoning)
-            if text and not self._cancelled:
-                texts.append(text)
-                output.append(text)
-                self.chunk_received.emit(text, "")
-        self._full_text += "".join(texts)
-        self._reasoning_text += "".join(thoughts)
-        self._round_output_text += "".join(output)
+                plain_write = None
+                self._text.append(reasoning, reasoning=True)
+                emit("", reasoning)
+                if cancelled():
+                    break
+            if text:
+                if plain_write is not None:
+                    plain_write(text)
+                else:
+                    self._text.append(text, reasoning=False)
+                emit(text, "")
 
     def _apply_metadata(self, metadata):
         self._stream_tool_calls = metadata["calls"]
         self.finish_reason = metadata["finish_reason"]
-        self._round_stream_completed = metadata["complete"]
         self._response_id = metadata["id"]
-        for call in self._stream_tool_calls:
-            self._round_output_text += call["function"]["name"] + call["function"]["arguments"]
         if metadata["usage"] is not None:
             self._round_usage = normalize_token_usage(metadata["usage"])
-            self._round_usage_seen = bool(self._round_usage["total_tokens"])
-            if isinstance(self, ResponsesStreamWorker) and self._round_stream_completed and not self._round_usage_merged:
+            if self._responses and metadata["complete"] and not self._round_usage_merged:
                 self._usage = merge_token_usage(self._usage, self._round_usage)
                 self._round_usage_merged = True
+
+    def _estimate_usage(self, input_tokens: int) -> None:
+        output = self._text.output(self._stream_tool_calls)
+        self._usage = merge_token_usage(self._usage, {
+            "input_tokens": input_tokens,
+            "output_tokens": estimate_text_tokens(output),
+            "estimated": True,
+        })
 
     def _process_line(self, line):
         """Compatibility entry point for callers replaying individual provider frames."""
@@ -485,226 +515,145 @@ class _CancelableNetworkWorker(QThread):
         self._apply_batch(batch)
         self._apply_metadata(metadata)
 
-    def _open_response(self, request, timeout: int):
-        if self._cancelled:
-            return None
-        response = native.open_request(request, timeout=timeout)
-        if not self._track_response(response):
-            return None
-        return response
+    def _emit_segment(self, *, final: bool):
+        if self.cancelled():
+            return
+        if not final and not (self._full_text.strip() or self._reasoning_text.strip()):
+            return
+        content, reasoning = split_thinking_text(self._full_text, self._reasoning_text)
+        if self._show_search_sources:
+            content, inline_sources = extract_inline_search_sources(content)
+            add_sources(self._search_sources, inline_sources)
+        self._finish_speech_emotion(content, responses=self._responses)
+        if not self.cancelled():
+            signal = self.finished if final else self.auto_continue_boundary
+            signal.emit(content, reasoning, list(self._search_sources.values()))
+
+    def _eligible_calls(self, tool_calls: list[dict]) -> tuple[list[dict], bool]:
+        accepted = []
+        previous = self._auto_continue_count
+        for call in tool_calls:
+            if call["function"]["name"] == AUTO_CONTINUE_TOOL_NAME:
+                if self._auto_continue_count >= self._auto_continue_call_limit:
+                    continue
+                self._auto_continue_count += 1
+            accepted.append(call)
+        return accepted, self._auto_continue_count > previous
+
+    def _execute_tool(self, call: dict) -> tuple[str, list[dict]]:
+        function = call["function"]
+        config = dict(self._tool_config)
+        name = function["name"]
+        if name == AUTO_CONTINUE_TOOL_NAME:
+            config["_auto_continue_count"] = self._auto_continue_count
+        result = run_local_tool_call(name, function["arguments"], config)
+        content = str(result.get("content", "") or "")
+        self._record_tool_call(call, content)
+        if not is_computer_tool_name(name):
+            add_sources(self._search_sources, extract_search_sources(content))
+        extras = [item for item in result.get("extra_messages") or () if isinstance(item, dict)]
+        return content, extras
+
+    def run(self):
+        if self.cancelled():
+            return
+        try:
+            config = self._tool_config
+            use_tools = _tools_enabled(self._web_search, config)
+            # The hint helper already clones each message for this request.
+            if use_tools:
+                messages = with_local_tool_system_hint(self._messages, config)
+            else:
+                messages = [dict(message) for message in self._messages]
+            if self._web_search:
+                messages = with_web_search_system_hint(messages, self._show_search_sources)
+                context = _prefetch_web_search_context(config)
+                if context:
+                    add_sources(self._search_sources, extract_search_sources(context))
+                    messages.append({"role": "system", "content": context})
+            limit = _auto_continue_limit(config)
+            self._auto_continue_count = 0
+            self._auto_continue_call_limit = max(0, limit - 1)
+            max_rounds = max(8 if config.get("computer_use_enabled") else 3, limit)
+            if not self.cancelled():
+                self._run_rounds(messages, use_tools, max_rounds)
+                self._emit_segment(final=True)
+        except urllib.error.HTTPError as error:
+            if self.cancelled():
+                error.close()
+            elif self._tool_config["_computer_session"].has_observations:
+                error.close()
+                self.error.emit(f"HTTP {error.code}: Screen request failed.")
+            else:
+                msg = _http_error_message(error)
+                self.error.emit(self._error_with_tool_context(f"HTTP {error.code}: {msg}"))
+        except Exception as exc:
+            if not self.cancelled():
+                self.error.emit(self._error_with_tool_context(str(exc)))
 
 
-class LLMStreamWorker(_CancelableNetworkWorker):
-    chunk_received = Signal(str, str)
-    auto_continue_boundary = Signal(str, str, list)
-    finished = Signal(str, str, list)
-    error = Signal(str)
-
+class LLMStreamWorker(_StreamWorker):
     def __init__(self, api_url: str, api_key: str, model_id: str,
                  messages: list[dict], enable_thinking=None, parent=None,
                  web_search=False, show_search_sources=True, tool_config=None):
-        super().__init__(parent)
-        self._api_url = chat_completions_api_url(api_url)
-        self._api_key = api_key
-        self._model_id = model_id
-        self._messages = messages
-        self._enable_thinking = enable_thinking
-        self._web_search = bool(web_search)
-        self._show_search_sources = bool(show_search_sources)
-        self._tool_config = dict(tool_config or {})
-        self._tool_config["_cancel_event"] = self._cancel_event
-        self._tool_config["_computer_session"] = ComputerSession(tool_config if tool_config is not None else {}, self)
-        self._full_text = ""
-        self._reasoning_text = ""
-        self._stream_tool_calls = []
-        self._search_sources = []
-        self._usage = normalize_token_usage({})
-        self._round_usage_seen = False
-        self._round_usage = None
-        self._round_output_text = ""
-        self._round_stream_completed = False
+        super().__init__(chat_completions_api_url(api_url), api_key, model_id, messages, enable_thinking,
+                         parent, web_search, show_search_sources, tool_config)
 
-    @property
-    def token_usage(self) -> dict:
-        return dict(self._usage)
-
-    def run(self):
-        try:
-            messages = [dict(message) for message in self._messages]
-            use_tools = (
-                self._web_search
-                or bool(self._tool_config.get("llm_web_fetch_enabled", False))
-                or bool(self._tool_config.get("llm_auto_continue_enabled", False))
-                or reminder_tools_enabled(self._tool_config)
-                or bool(self._tool_config.get("llm_mcp_enabled", False))
-                or bool(self._tool_config.get("computer_use_enabled", False))
-                or bool(self._tool_config.get("_plugin_tools"))
-            )
-            if use_tools:
-                messages = with_local_tool_system_hint(messages, self._tool_config)
-            if use_tools and self._web_search:
-                messages = with_web_search_system_hint(messages, self._show_search_sources)
-                prefetch_context = _prefetch_web_search_context(self._tool_config)
-                if prefetch_context:
-                    self._remember_search_sources(prefetch_context)
-                    messages.append({"role": "system", "content": prefetch_context})
-            auto_continue_limit = _auto_continue_limit(self._tool_config)
-            auto_continue_call_limit = max(0, auto_continue_limit - 1)
-            max_tool_rounds = max(8 if self._tool_config.get("computer_use_enabled", False) else 3, auto_continue_limit)
-            auto_continue_count = 0
-            tools_executed = False
-            for round_index in range(max_tool_rounds + 1):
+    def _run_rounds(self, messages: list[dict], use_tools: bool, max_rounds: int) -> None:
+        tools_executed = False
+        for round_index in range(max_rounds + 1):
+            if self.cancelled():
+                return
+            self._stream_tool_calls = []
+            try:
+                self._stream_once(messages, use_tools)
+            except urllib.error.HTTPError as error:
+                if (self.cancelled() or self._tool_config["_computer_session"].has_observations
+                        or not use_tools or tools_executed or error.code not in (400, 404, 422)):
+                    raise
+                msg = _http_error_message(error)
+                if not _http_error_indicates_unsupported_tools(msg):
+                    raise RuntimeError(f"HTTP {error.code}: {msg}") from None
+                if _tool_support_is_required(self._web_search, self._tool_config):
+                    raise RuntimeError(
+                        f"HTTP {error.code}: 当前接口不支持 Chat Completions 工具调用，"
+                        "已启用的联网、提醒、MCP 或电脑操作功能无法使用。"
+                        f"\n服务端详情：{msg}"
+                    ) from None
+                messages = [dict(message) for message in self._messages]
+                self._text = StreamText()
+                self._search_sources.clear()
+                use_tools = False
+                continue
+            if self.cancelled() or not use_tools:
+                return
+            calls = _normalize_stream_tool_calls(self._stream_tool_calls, id_prefix=f"call_{round_index}_")
+            if not calls:
+                return
+            if round_index >= max_rounds:
+                self._text = StreamText()
                 self._stream_tool_calls = []
-                try:
-                    self._stream_once(messages, use_tools)
-                except urllib.error.HTTPError as e:
-                    if self._tool_config["_computer_session"].has_observations:
-                        e.close()
-                        raise RuntimeError(f"HTTP {e.code}: Screen request failed.") from None
-                    err_msg = _http_error_message(e)
-                    if (
-                        use_tools
-                        and not tools_executed
-                        and e.code in (400, 404, 422)
-                        and _http_error_indicates_unsupported_tools(err_msg)
-                    ):
-                        if _tool_support_is_required(self._web_search, self._tool_config):
-                            self.error.emit(
-                                f"HTTP {e.code}: 当前接口不支持 Chat Completions 工具调用，"
-                                "已启用的联网、提醒、MCP 或电脑操作功能无法使用。"
-                                f"\n服务端详情：{err_msg}"
-                            )
-                            return
-                        messages = [dict(message) for message in self._messages]
-                        if self._web_search and not self._tool_config.get("llm_mcp_enabled", False) and not self._tool_config.get("computer_use_enabled", False):
-                            self.error.emit(f"HTTP {e.code}: 当前接口不支持 Chat Completions tool calls，无法让模型自主调用联网搜索。")
-                            return
-                        if self._web_search:
-                            messages = with_web_search_system_hint(
-                                messages,
-                                self._show_search_sources,
-                            )
-                        self._full_text = ""
-                        self._reasoning_text = ""
-                        self._stream_tool_calls = []
-                        self._search_sources = []
-                        use_tools = False
-                        continue
-                    self.error.emit(self._error_with_tool_context(f"HTTP {e.code}: {err_msg}"))
+                messages.append({"role": "system", "content": _TOOL_LIMIT_HINT})
+                self._stream_once(messages, False)
+                return
+
+            calls, continuing = self._eligible_calls(calls)
+            if not calls:
+                return
+            assistant = {"role": "assistant", "content": self._full_text or None, "tool_calls": calls}
+            if self._reasoning_text:
+                assistant["reasoning_content"] = self._reasoning_text
+            messages.append(assistant)
+            if continuing:
+                self._emit_segment(final=False)
+            self._text = StreamText()
+            for call in calls:
+                if self.cancelled():
                     return
-                if self._cancelled:
-                    return
-                tool_calls = _normalize_stream_tool_calls(
-                    self._stream_tool_calls,
-                    id_prefix=f"call_{round_index}_",
-                )
-                if not use_tools or not tool_calls:
-                    break
-                if round_index >= max_tool_rounds:
-                    self._full_text = ""
-                    self._reasoning_text = ""
-                    self._stream_tool_calls = []
-                    messages.append({
-                        "role": "system",
-                        "content": (
-                            "The tool-call limit has been reached. Do not call any more "
-                            "tools; answer the user now using the information already available."
-                        ),
-                    })
-                    self._stream_once(messages, False)
-                    break
-                executable_tool_calls = []
-                for tool_call in tool_calls:
-                    function = tool_call.get("function", {})
-                    if function.get("name") == AUTO_CONTINUE_TOOL_NAME:
-                        if auto_continue_count >= auto_continue_call_limit:
-                            continue
-                        auto_continue_count += 1
-                    executable_tool_calls.append(tool_call)
-                if not executable_tool_calls:
-                    break
-                segment_text = self._full_text
-                segment_reasoning = self._reasoning_text
-                has_auto_continue = any(
-                    (tool_call.get("function") or {}).get("name") == AUTO_CONTINUE_TOOL_NAME
-                    for tool_call in executable_tool_calls
-                )
-                assistant_tool_message = {
-                    "role": "assistant",
-                    "content": segment_text or None,
-                    "tool_calls": executable_tool_calls,
-                }
-                if segment_reasoning:
-                    assistant_tool_message["reasoning_content"] = segment_reasoning
-                messages.append(assistant_tool_message)
-                if has_auto_continue:
-                    if segment_text.strip() or segment_reasoning.strip():
-                        content, reasoning = split_thinking_text(segment_text, segment_reasoning)
-                        parsed_content, inline_sources = extract_inline_search_sources(content)
-                        if self._show_search_sources:
-                            self._remember_search_source_items(inline_sources)
-                            content = parsed_content
-                        self._finish_speech_emotion(content, responses=False)
-                        if self._cancelled:
-                            return
-                        self.auto_continue_boundary.emit(content, reasoning, list(self._search_sources))
-                self._full_text = ""
-                self._reasoning_text = ""
-                for call_index, tool_call in enumerate(executable_tool_calls):
-                    if self._cancelled:
-                        return
-                    function = tool_call.get("function", {})
-                    tool_config = dict(self._tool_config)
-                    tool_config["_cancel_event"] = self._cancel_event
-                    if function.get("name") == AUTO_CONTINUE_TOOL_NAME:
-                        tool_config["_auto_continue_count"] = auto_continue_count
-                    tool_result = run_local_tool_call(
-                        function.get("name", ""),
-                        function.get("arguments", "{}"),
-                        tool_config,
-                    )
-                    tools_executed = True
-                    tool_content = str(tool_result.get("content", "") or "")
-                    self._record_tool_call(tool_call, tool_content)
-                    if not is_computer_tool_name(function.get("name")):
-                        self._remember_search_sources(tool_content)
-                    messages.append({
-                        "role": "tool",
-                        "tool_call_id": (
-                            tool_call.get("id") or f"call_{round_index}_{call_index}"
-                        ),
-                        "content": tool_content,
-                    })
-                    for extra_message in tool_result.get("extra_messages", []) or []:
-                        if isinstance(extra_message, dict):
-                            messages.append(extra_message)
-            if self._cancelled:
-                return
-            content, reasoning = split_thinking_text(
-                self._full_text,
-                self._reasoning_text,
-            )
-            parsed_content, inline_sources = extract_inline_search_sources(content)
-            if self._show_search_sources:
-                self._remember_search_source_items(inline_sources)
-                content = parsed_content
-            self._finish_speech_emotion(content, responses=False)
-            if self._cancelled:
-                return
-            self.finished.emit(content, reasoning, list(self._search_sources))
-        except urllib.error.HTTPError as e:
-            if self._tool_config["_computer_session"].has_observations:
-                e.close()
-                if not self._cancelled:
-                    self.error.emit(f"HTTP {e.code}: Screen request failed.")
-                return
-            if not self._cancelled:
-                self.error.emit(self._error_with_tool_context(
-                    f"HTTP {e.code}: {_http_error_message(e)}"
-                ))
-        except Exception as e:
-            if not self._cancelled:
-                self.error.emit(self._error_with_tool_context(str(e)))
+                content, extras = self._execute_tool(call)
+                tools_executed = True
+                messages.append({"role": "tool", "tool_call_id": call["id"], "content": content})
+                messages.extend(extras)
 
     def _stream_once(self, messages: list[dict], use_tools: bool):
         body = {
@@ -721,271 +670,78 @@ class LLMStreamWorker(_CancelableNetworkWorker):
         if supports_openai_responses_api(self._api_url):
             body["stream_options"] = {"include_usage": True}
         self._consume_stream(body, 120)
-        if self._cancelled:
+        if self.cancelled():
             return
-        if self._round_usage_seen:
-            self._usage = merge_token_usage(self._usage, self._round_usage or {})
+        if self._round_usage and self._round_usage["total_tokens"]:
+            self._usage = merge_token_usage(self._usage, self._round_usage)
         else:
-            estimated = {
-                "input_tokens": estimate_messages_tokens(messages)
-                + estimate_value_tokens(body.get("tools", [])),
-                "output_tokens": estimate_text_tokens(self._round_output_text),
-                "estimated": True,
-            }
-            estimated["total_tokens"] = estimated["input_tokens"] + estimated["output_tokens"]
-            self._usage = merge_token_usage(self._usage, estimated)
+            self._estimate_usage(estimate_messages_tokens(messages) + estimate_value_tokens(body.get("tools", [])))
 
     def _collect_tool_call_delta(self, delta):
         self._process_line("data: " + json.dumps({"choices": [{"delta": delta}]}))
 
-    def _remember_search_sources(self, text: str):
-        for source in _extract_search_sources(text):
-            if source["url"] and all(item["url"] != source["url"] for item in self._search_sources):
-                self._search_sources.append(source)
 
-    def _remember_search_source_items(self, sources: list[dict]):
-        for source in sources or []:
-            if not isinstance(source, dict):
-                continue
-            url = str(source.get("url", "") or "").strip()
-            if url and all(item["url"] != url for item in self._search_sources):
-                title = str(source.get("title", "") or "").strip() or url
-                self._search_sources.append({"title": title, "url": url})
-
-
-class ResponsesStreamWorker(_CancelableNetworkWorker):
-    chunk_received = Signal(str, str)
-    auto_continue_boundary = Signal(str, str, list)
-    finished = Signal(str, str, list)
-    error = Signal(str)
+class ResponsesStreamWorker(_StreamWorker):
+    _responses = True
 
     def __init__(self, api_url: str, api_key: str, model_id: str,
                  messages: list[dict], enable_thinking=None, web_search=False,
                  parent=None, show_search_sources=True, tool_config=None):
-        super().__init__(parent)
-        self._api_url = _responses_api_url(api_url)
-        self._api_key = api_key
-        self._model_id = model_id
-        self._messages = messages
-        self._enable_thinking = enable_thinking
-        self._web_search = bool(web_search)
-        self._show_search_sources = bool(show_search_sources)
-        self._tool_config = dict(tool_config or {})
-        self._tool_config["_cancel_event"] = self._cancel_event
-        self._tool_config["_computer_session"] = ComputerSession(tool_config if tool_config is not None else {}, self)
-        self._full_text = ""
-        self._reasoning_text = ""
-        self._stream_tool_calls = []
-        self._search_sources = []
-        self._response_id = ""
-        self._usage = normalize_token_usage({})
-        self._round_usage = None
-        self._round_usage_merged = False
-        self._round_output_text = ""
-        self._round_text_seen = False
-        self._round_stream_completed = False
+        super().__init__(responses_api_url(api_url), api_key, model_id, messages, enable_thinking,
+                         parent, web_search, show_search_sources, tool_config)
 
-    @property
-    def token_usage(self) -> dict:
-        return dict(self._usage)
-
-    def run(self):
-        try:
-            messages = [dict(message) for message in self._messages]
-            use_tools = (
-                self._web_search
-                or self._tool_config.get("llm_web_fetch_enabled", False)
-                or self._tool_config.get("llm_auto_continue_enabled", False)
-                or reminder_tools_enabled(self._tool_config)
-                or self._tool_config.get("llm_mcp_enabled", False)
-                or self._tool_config.get("computer_use_enabled", False)
-                or self._tool_config.get("_plugin_tools")
-            )
-            if use_tools:
-                messages = with_local_tool_system_hint(messages, self._tool_config)
-            if use_tools and self._web_search:
-                messages = with_web_search_system_hint(messages, self._show_search_sources)
-                prefetch_context = _prefetch_web_search_context(self._tool_config)
-                if prefetch_context:
-                    self._remember_search_sources(prefetch_context)
-                    messages.append({"role": "system", "content": prefetch_context})
-            instructions, input_items = _messages_to_responses_input(messages)
-            tools = responses_tools(
-                self._web_search if use_tools else False,
-                self._tool_config if use_tools else {},
-            )
-            auto_continue_limit = _auto_continue_limit(self._tool_config)
-            auto_continue_call_limit = max(0, auto_continue_limit - 1)
-            max_tool_rounds = max(
-                8 if self._tool_config.get("computer_use_enabled", False) else 3,
-                auto_continue_limit,
-            )
-            auto_continue_count = 0
-            previous_response_id = ""
-
-            for round_index in range(max_tool_rounds + 1):
+    def _run_rounds(self, messages: list[dict], use_tools: bool, max_rounds: int) -> None:
+        instructions, input_items = _messages_to_responses_input(messages)
+        tools = responses_tools(self._web_search if use_tools else False, self._tool_config if use_tools else {})
+        previous_response_id = ""
+        for round_index in range(max_rounds + 1):
+            if self.cancelled():
+                return
+            self._stream_tool_calls = []
+            self._response_id = ""
+            self._stream_once(input_items, instructions, tools, previous_response_id)
+            if self.cancelled() or not use_tools:
+                return
+            calls = _normalize_stream_tool_calls(self._stream_tool_calls, id_prefix=f"call_{round_index}_")
+            if not calls:
+                return
+            if round_index >= max_rounds:
+                self._text = StreamText()
                 self._stream_tool_calls = []
                 self._response_id = ""
-                self._stream_once(
-                    input_items,
-                    instructions,
-                    tools,
-                    previous_response_id,
-                )
-                if self._cancelled:
+                final_instructions = (instructions + "\n\n" + _TOOL_LIMIT_HINT).strip()
+                self._stream_once(input_items, final_instructions, [], previous_response_id)
+                return
+
+            calls, continuing = self._eligible_calls(calls)
+            if not calls:
+                return
+            if continuing:
+                self._emit_segment(final=False)
+            self._text = StreamText()
+            next_input = []
+            for call in calls:
+                if self.cancelled():
                     return
-                tool_calls = _normalize_stream_tool_calls(
-                    self._stream_tool_calls,
-                    id_prefix=f"call_{round_index}_",
-                )
-                if not use_tools or not tool_calls:
-                    break
-                if round_index >= max_tool_rounds:
-                    self._full_text = ""
-                    self._reasoning_text = ""
-                    self._stream_tool_calls = []
-                    final_instructions = (
-                        instructions
-                        + "\n\nThe tool-call limit has been reached. Do not call any more "
-                        "tools; answer the user now using the information already available."
-                    ).strip()
-                    self._response_id = ""
-                    self._stream_once(
-                        input_items,
-                        final_instructions,
-                        [],
-                        previous_response_id,
-                    )
-                    break
+                content, extras = self._execute_tool(call)
+                next_input.append({"type": "function_call_output", "call_id": call["id"], "output": content})
+                if extras:
+                    extra_instructions, extra_input = _messages_to_responses_input(extras)
+                    if extra_instructions:
+                        instructions = (instructions + "\n\n" + extra_instructions).strip()
+                    next_input.extend(extra_input)
 
-                executable_tool_calls = []
-                for tool_call in tool_calls:
-                    function = tool_call.get("function", {})
-                    if function.get("name") == AUTO_CONTINUE_TOOL_NAME:
-                        if auto_continue_count >= auto_continue_call_limit:
-                            continue
-                        auto_continue_count += 1
-                    executable_tool_calls.append(tool_call)
-                if not executable_tool_calls:
-                    break
-
-                segment_text = self._full_text
-                segment_reasoning = self._reasoning_text
-                has_auto_continue = any(
-                    (tool_call.get("function") or {}).get("name")
-                    == AUTO_CONTINUE_TOOL_NAME
-                    for tool_call in executable_tool_calls
-                )
-                if has_auto_continue:
-                    if segment_text.strip() or segment_reasoning.strip():
-                        content, reasoning = split_thinking_text(
-                            segment_text,
-                            segment_reasoning,
-                        )
-                        parsed_content, inline_sources = extract_inline_search_sources(content)
-                        if self._show_search_sources:
-                            self._remember_search_source_items(inline_sources)
-                            content = parsed_content
-                        self._finish_speech_emotion(content, responses=True)
-                        if self._cancelled:
-                            return
-                        self.auto_continue_boundary.emit(
-                            content,
-                            reasoning,
-                            list(self._search_sources),
-                        )
-                self._full_text = ""
-                self._reasoning_text = ""
-
-                next_input = []
-                for call_index, tool_call in enumerate(executable_tool_calls):
-                    if self._cancelled:
-                        return
-                    function = tool_call.get("function", {})
-                    tool_config = dict(self._tool_config)
-                    tool_config["_cancel_event"] = self._cancel_event
-                    if function.get("name") == AUTO_CONTINUE_TOOL_NAME:
-                        tool_config["_auto_continue_count"] = auto_continue_count
-                    tool_result = run_local_tool_call(
-                        function.get("name", ""),
-                        function.get("arguments", "{}"),
-                        tool_config,
-                    )
-                    tool_content = str(tool_result.get("content", "") or "")
-                    self._record_tool_call(tool_call, tool_content)
-                    if not is_computer_tool_name(function.get("name")):
-                        self._remember_search_sources(tool_content)
-                    next_input.append({
-                        "type": "function_call_output",
-                        "call_id": (
-                            tool_call.get("id") or f"call_{round_index}_{call_index}"
-                        ),
-                        "output": tool_content,
-                    })
-                    extra_messages = [
-                        message
-                        for message in tool_result.get("extra_messages", []) or []
-                        if isinstance(message, dict)
-                    ]
-                    if extra_messages:
-                        extra_instructions, extra_input = _messages_to_responses_input(
-                            extra_messages
-                        )
-                        if extra_instructions:
-                            instructions = (
-                                instructions + "\n\n" + extra_instructions
-                            ).strip()
-                        next_input.extend(extra_input)
-
-                if self._response_id:
-                    previous_response_id = self._response_id
-                    input_items = next_input
-                else:
-                    input_items = input_items + [
-                        {
-                            "type": "function_call",
-                            "call_id": (
-                                call.get("id") or f"call_{round_index}_{index}"
-                            ),
-                            "name": (call.get("function") or {}).get("name", ""),
-                            "arguments": (call.get("function") or {}).get(
-                                "arguments", "{}"
-                            ),
-                        }
-                        for index, call in enumerate(executable_tool_calls)
-                    ] + next_input
-
-            if self._cancelled:
-                return
-            content, reasoning = split_thinking_text(
-                self._full_text,
-                self._reasoning_text,
-            )
-            parsed_content, inline_sources = extract_inline_search_sources(content)
-            if self._show_search_sources:
-                self._remember_search_source_items(inline_sources)
-                content = parsed_content
-            self._finish_speech_emotion(content, responses=True)
-            if self._cancelled:
-                return
-            self.finished.emit(content, reasoning, list(self._search_sources))
-        except urllib.error.HTTPError as e:
-            if self._cancelled:
-                return
-            if self._tool_config["_computer_session"].has_observations:
-                e.close()
-                self.error.emit(f"HTTP {e.code}: Screen request failed.")
-                return
-            err_body = e.read().decode("utf-8", errors="replace")
-            try:
-                err_json = json.loads(err_body)
-                msg = err_json.get("error", {}).get("message", str(e))
-            except Exception:
-                msg = err_body[:300] or str(e)
-            self.error.emit(self._error_with_tool_context(f"HTTP {e.code}: {msg}"))
-        except Exception as e:
-            if not self._cancelled:
-                self.error.emit(self._error_with_tool_context(str(e)))
+            if self._response_id:
+                previous_response_id = self._response_id
+                input_items = next_input
+            else:
+                input_items.extend({
+                    "type": "function_call",
+                    "call_id": call["id"],
+                    "name": call["function"]["name"],
+                    "arguments": call["function"]["arguments"],
+                } for call in calls)
+                input_items.extend(next_input)
 
     def _stream_once(
         self,
@@ -1007,43 +763,16 @@ class ResponsesStreamWorker(_CancelableNetworkWorker):
             body["tools"] = tools
             body["tool_choice"] = "auto"
         _apply_responses_thinking_options(body, self._enable_thinking)
-        self._round_usage_merged = False
         self._consume_stream(body, 180)
-        if self._cancelled:
+        if self.cancelled():
             return
         if self._round_usage is not None and not self._round_usage_merged:
             self._usage = merge_token_usage(self._usage, self._round_usage)
             self._round_usage_merged = True
         elif self._round_usage is None:
-            estimated = {
-                "input_tokens": estimate_value_tokens(input_items)
-                + estimate_value_tokens(tools)
-                + estimate_text_tokens(instructions),
-                "output_tokens": estimate_text_tokens(self._round_output_text),
-                "estimated": True,
-            }
-            estimated["total_tokens"] = (
-                estimated["input_tokens"] + estimated["output_tokens"]
+            self._estimate_usage(
+                estimate_value_tokens(input_items) + estimate_value_tokens(tools) + estimate_text_tokens(instructions)
             )
-            self._usage = merge_token_usage(self._usage, estimated)
-
-    def _remember_search_sources(self, text: str):
-        for source in _extract_search_sources(text):
-            if source["url"] and all(
-                item["url"] != source["url"] for item in self._search_sources
-            ):
-                self._search_sources.append(source)
-
-    def _remember_search_source_items(self, sources: list[dict]):
-        for source in sources or []:
-            if not isinstance(source, dict):
-                continue
-            url = str(source.get("url", "") or "").strip()
-            if url and all(
-                item["url"] != url for item in self._search_sources
-            ):
-                title = str(source.get("title", "") or "").strip() or url
-                self._search_sources.append({"title": title, "url": url})
 
 
 def nonstream_reply(api_url, api_key, model_id, messages, enable_thinking, open_response, release_response):
@@ -1065,39 +794,28 @@ def nonstream_reply(api_url, api_key, model_id, messages, enable_thinking, open_
     return split_thinking_text(message.get("content", ""), _extract_reasoning(message))
 
 
-class NonStreamWorker(_CancelableNetworkWorker):
+class NonStreamWorker(_LLMWorker):
     finished = Signal(str, str, list)
     error = Signal(str)
 
     def __init__(self, api_url: str, api_key: str, model_id: str,
                  messages: list[dict], enable_thinking=None, parent=None):
-        super().__init__(parent)
-        self._api_url = chat_completions_api_url(api_url)
-        self._api_key = api_key
-        self._model_id = model_id
-        self._messages = messages
-        self._enable_thinking = enable_thinking
+        super().__init__(chat_completions_api_url(api_url), api_key, model_id, messages, enable_thinking, parent)
 
     def run(self):
         try:
             reply = nonstream_reply(self._api_url, self._api_key, self._model_id, self._messages,
                                     self._enable_thinking, self._open_response, self._release_response)
-            if reply is not None and not self._cancelled:
+            if reply is not None and not self.cancelled():
                 self.finished.emit(*reply, [])
         except urllib.error.HTTPError as e:
-            if self._cancelled:
+            if self.cancelled():
+                e.close()
                 return
-            err_body = e.read().decode("utf-8", errors="replace")
-            try:
-                err_json = json.loads(err_body)
-                msg = err_json.get("error", {}).get("message", str(e))
-            except Exception:
-                msg = err_body[:300] or str(e)
-            self.error.emit(f"HTTP {e.code}: {msg}")
+            self.error.emit(f"HTTP {e.code}: {_http_error_message(e)}")
         except Exception as e:
-            if not self._cancelled:
+            if not self.cancelled():
                 self.error.emit(str(e))
-
 
 
 ACTION_PATTERN = re.compile(r"\[([^\]]+)\]")
@@ -1162,7 +880,8 @@ def _extract_reasoning(data: dict) -> str:
 
 
 def _http_error_message(error: urllib.error.HTTPError) -> str:
-    err_body = error.read().decode("utf-8", errors="replace")
+    with error:
+        err_body = error.read().decode("utf-8", errors="replace")
     try:
         err_json = json.loads(err_body)
         return err_json.get("error", {}).get("message", str(error))
@@ -1218,56 +937,3 @@ def _normalize_stream_tool_calls(
             normalized_call["extra_content"] = deepcopy(extra_content)
         normalized.append(normalized_call)
     return normalized
-
-
-def _extract_search_sources(text: str) -> list[dict]:
-    sources = []
-    current_title = ""
-    for line in str(text or "").splitlines():
-        stripped = line.strip()
-        title_match = re.match(r"^\d+\.\s+(.+)$", stripped)
-        if title_match:
-            current_title = title_match.group(1).strip()
-            continue
-        if stripped.startswith("URL:"):
-            url = stripped[4:].strip()
-            if url:
-                sources.append({"title": current_title or url, "url": url})
-            current_title = ""
-    return sources
-
-
-def extract_inline_search_sources(content: str) -> tuple[str, list[dict]]:
-    text = str(content or "")
-    sources = []
-
-    def collect(value):
-        if not isinstance(value, dict):
-            return
-        raw_sources = value.get("web_search_sources") or value.get("search_sources") or value.get("sources")
-        if not isinstance(raw_sources, list):
-            return
-        for item in raw_sources:
-            if not isinstance(item, dict):
-                continue
-            url = str(item.get("url", "") or "").strip()
-            if not url:
-                continue
-            title = str(item.get("title", "") or "").strip() or url
-            if all(source["url"] != url for source in sources):
-                sources.append({"title": title, "url": url})
-
-    def replace_json(match):
-        try:
-            collect(json.loads(match.group(0)))
-            return ""
-        except (TypeError, ValueError):
-            return match.group(0)
-
-    pattern = re.compile(r"\{\s*\"(?:web_search_sources|search_sources|sources)\"\s*:\s*\[.*?\]\s*\}", re.DOTALL)
-    cleaned = pattern.sub(replace_json, text)
-    return cleaned.rstrip(), sources
-
-
-def _responses_api_url(api_url: str) -> str:
-    return responses_api_url(api_url)
