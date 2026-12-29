@@ -11,6 +11,7 @@ from PySide6.QtCore import QCoreApplication, QEvent, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox
 
+from bandori_companion import companion_security
 from bandori_core.config_manager import ConfigManager
 from bandori_core.i18n_manager import tr
 from bandori_models.model_manager import ModelManager
@@ -24,8 +25,8 @@ def panel(tmp_path, monkeypatch):
     monkeypatch.setattr("settings_window.settings_window.is_startup_supported", lambda: False)
     monkeypatch.setattr(companion, "QThreadPool", Mock())
     monkeypatch.setattr(companion, "_service_state", Mock(return_value="running"))
-    monkeypatch.setattr(companion, "local_host_candidates", lambda: ["192.0.2.5", "2001:db8::1"])
-    monkeypatch.setattr(companion, "CompanionSecurityStore", Mock())
+    monkeypatch.setattr(companion_security, "local_host_candidates", lambda: ["192.0.2.5", "2001:db8::1"])
+    monkeypatch.setattr(companion_security, "CompanionSecurityStore", Mock())
     monkeypatch.setattr(companion, "InfoBar", Mock())
     window = SettingsWindow(
         ModelManager(discover_models=False), config_manager=ConfigManager(tmp_path / "test.json"), show_launch=False,
@@ -91,7 +92,7 @@ def test_pairing_saves_first_preserves_copy_fallback_and_hides_expired_code(pane
     import qrcode
 
     monkeypatch.setattr(companion, "QApplication", Mock())
-    store = companion.CompanionSecurityStore.return_value
+    store = companion_security.CompanionSecurityStore.return_value
     store.issue_pairing.return_value = {
         "uri": "not-a-real-pairing-code", "payload": {"expiresAt": int(time.time() * 1000) + 120000},
     }
@@ -119,7 +120,7 @@ def test_pairing_does_not_enable_service_on_failed_save(panel, monkeypatch):
     panel._companion_pair_button.click()
     assert not panel._companion_enabled.isChecked()
     assert not panel._cfg.get("companion_enabled")
-    companion.CompanionSecurityStore.return_value.issue_pairing.assert_not_called()
+    companion_security.CompanionSecurityStore.return_value.issue_pairing.assert_not_called()
     companion.InfoBar.error.assert_called_once()
 
 
@@ -129,7 +130,7 @@ def test_paired_device_requires_confirmation_and_reloads_after_revoke(panel, mon
     panel._refresh_companion_devices()
     button = panel._companion_devices_widget.findChild(companion.PushButton)
     assert device["name"] in button.accessibleName()
-    revoke = companion.CompanionSecurityStore.return_value.revoke
+    revoke = companion_security.CompanionSecurityStore.return_value.revoke
     monkeypatch.setattr(QMessageBox, "exec", Mock(side_effect=[
         QMessageBox.StandardButton.No, QMessageBox.StandardButton.Yes,
     ]))

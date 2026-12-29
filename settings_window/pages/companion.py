@@ -10,7 +10,6 @@ from datetime import datetime
 from PySide6.QtCore import QObject, QRunnable, QThreadPool
 from qfluentwidgets import TextEdit as FluentTextEdit
 
-from bandori_companion.companion_security import CompanionSecurityStore, local_host_candidates
 from bandori_core.config_manager import DEFAULT_USER_PROFILE_KEY
 from bandori_core.process_utils import clamp_int
 from settings_window.constants import (
@@ -25,6 +24,7 @@ from settings_window.widgets import PageRefreshTimer
 def _service_state(config, port):
     # Only the service and the explicit pairing action may create an identity.
     # Probe the same pinned public key without generating credentials on a timer.
+    from bandori_companion.companion_security import CompanionSecurityStore
     from cryptography import x509
     from cryptography.hazmat.primitives import serialization
 
@@ -61,6 +61,8 @@ class _ServiceProbe(QRunnable):
     def run(self):
         state, addresses, saved = "starting", [], {}
         try:
+            from bandori_companion.companion_security import local_host_candidates
+
             for host in local_host_candidates() or ["127.0.0.1"]:
                 addresses.append(f"[{host}]:{self.port}" if ":" in host else f"{host}:{self.port}")
             state = _service_state(self.config, self.port)
@@ -316,6 +318,8 @@ class CompanionPageMixin:
         self._clear_companion_pairing()
         self._companion_revision += 1
         try:
+            from bandori_companion.companion_security import CompanionSecurityStore, local_host_candidates
+
             profile = self._cfg.active_user_profile() if hasattr(self._cfg, "active_user_profile") else {}
             pairing = CompanionSecurityStore(self._cfg).issue_pairing(
                 profile_key=str(profile.get("key", "") or DEFAULT_USER_PROFILE_KEY),
@@ -413,6 +417,8 @@ class CompanionPageMixin:
         if dialog.exec() != QMessageBox.StandardButton.Yes:
             return
         try:
+            from bandori_companion.companion_security import CompanionSecurityStore
+
             revoked = CompanionSecurityStore(self._cfg).revoke(device_id)
         except Exception:
             revoked = False

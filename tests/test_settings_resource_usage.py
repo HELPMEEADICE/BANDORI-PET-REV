@@ -225,11 +225,50 @@ def test_cancelled_detail_worker_still_completes_and_is_released(app, kind):
     assert not isValid(worker)
 
 
-def test_opening_settings_does_not_import_chart_runtime():
+def test_opening_settings_defers_chart_and_pairing_dependencies():
     subprocess.run([
         sys.executable, "-c",
-        "import sys; import settings_window; assert 'PySide6.QtCharts' not in sys.modules",
+        "import sys; import settings_window; assert 'PySide6.QtCharts' not in sys.modules; "
+        "assert 'bandori_companion.companion_security' not in sys.modules",
     ], check=True, capture_output=True, timeout=30)
+
+
+def test_wizard_reuses_initial_catalog_and_preserves_forms_across_steps(app, tmp_path, monkeypatch):
+    from bandori_core.config_manager import ConfigManager
+    from bandori_models.model_manager import ModelManager
+
+    manager = ModelManager(discover_models=False)
+    character = "test_model"
+    costume = "default"
+    manager._characters[character] = {"costumes": [{"id": costume, "format": "moc"}]}
+    manager._model_paths[character, costume] = str(tmp_path / "model.json")
+    config = ConfigManager(tmp_path / "test.json")
+    config.set("models", [{"character": character, "costume": costume}])
+    scan = Mock(return_value=manager)
+    monkeypatch.setattr("settings_window.settings_window.ModelManager", scan)
+    monkeypatch.setattr("settings_window.settings_window.is_startup_supported", lambda: False)
+    monkeypatch.setattr(SettingsWindow, "_nested_models_entries", lambda _: [])
+    window = SettingsWindow(manager, config_manager=config, first_run_wizard=True)
+    try:
+        scan.assert_not_called()
+        assert window._wizard_step == 1
+        assert window._wizard_ai_page.isHidden()
+        window._wizard_next_step()
+        assert window._wizard_step == 2
+        assert window._pov_page.parent() is window._wizard_stack
+        editor = window._llm_model_id
+        editor.setText("draft")
+        window._wizard_previous_step()
+        window._wizard_next_step()
+        assert window._llm_model_id is editor and editor.text() == "draft"
+        window._wizard_go_to_step(0)
+        window._wizard_next_step()
+        scan.assert_called_once_with()
+        assert window._wizard_step == 1
+    finally:
+        window.close()
+        window.deleteLater()
+        flush_events(app)
 
 
 @pytest.mark.parametrize("explicit_threads", [None, "2"])

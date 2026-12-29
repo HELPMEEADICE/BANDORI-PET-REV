@@ -244,7 +244,8 @@ class SettingsWindow(
         if not first_run_wizard:
             self._style_collection()
             self._connect_theme_changed(self._style_collection)
-        QApplication.instance().installEventFilter(self)
+        # Global Shift handling is needed only while costume previews are visible.
+        self._costume_page.installEventFilter(self)
 
         if self._current_costume:
             self._selected_costume = self._current_costume
@@ -611,6 +612,12 @@ class SettingsWindow(
             self._owns_live2d = False
 
     def eventFilter(self, watched, event):
+        if watched is self._costume_page:
+            if event.type() == QEvent.Type.Show:
+                QApplication.instance().installEventFilter(self)
+            elif event.type() == QEvent.Type.Hide:
+                QApplication.instance().removeEventFilter(self)
+                self._hide_costume_preview()
         if not isinstance(event, QKeyEvent):
             return super().eventFilter(watched, event)
 
@@ -870,6 +877,7 @@ class SettingsWindow(
         self._costume_page.hide()
 
         self._pov_page = self._build_pov_page()
+        self._pov_page.setParent(self._wizard_stack)
         self._pov_page.hide()
         self._llm_page = self._build_llm_page()
         self._tts_page = self._build_tts_page()
@@ -1013,8 +1021,9 @@ class SettingsWindow(
         return page
 
     def _setup_first_run_wizard(self):
-        self._recheck_model_resources(show_message=False)
-        if self._has_available_model_resources():
+        # settings_process has just provided the fully scanned catalog.
+        self._refresh_model_list()
+        if self._update_wizard_model_status():
             if self._selected_list_character:
                 self._show_model_detail()
             else:
@@ -1050,8 +1059,7 @@ class SettingsWindow(
 
     def _wizard_next_step(self):
         if self._wizard_step == 0:
-            self._recheck_model_resources(show_message=False)
-            if not self._has_available_model_resources():
+            if not self._recheck_model_resources(show_message=False):
                 InfoBar.warning(
                     _tr("SettingsWindow.wizard_models_missing_title", default="还没有检测到模型"),
                     _tr("SettingsWindow.wizard_models_missing_content", default="请先点击一键下载模型包，或把角色 .zst 文件放入 models 文件夹。"),
@@ -1126,9 +1134,6 @@ class SettingsWindow(
                     count += 1
         return count
 
-    def _has_available_model_resources(self) -> bool:
-        return self._available_model_count() > 0
-
     def _nested_models_dir(self):
         return MODELS_DIR / "models"
 
@@ -1169,7 +1174,7 @@ class SettingsWindow(
         if nested.exists():
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(nested.resolve())))
 
-    def _recheck_model_resources(self, show_message: bool = True):
+    def _recheck_model_resources(self, show_message: bool = True) -> bool:
         self._model_manager = ModelManager()
         self._configured_models = self._load_configured_models()
         self._invalidate_model_resources()
@@ -1180,28 +1185,28 @@ class SettingsWindow(
             self._selected_list_character = ""
         self._selected_band = self._model_manager.get_character_band(self._current_char)
         self._refresh_model_list()
-        if self._has_available_model_resources():
-            if not self._current_char and self._model_manager.characters:
-                self._enter_model_selection()
-        self._update_wizard_model_status()
+        available = self._update_wizard_model_status()
+        if available and self._wizard_step == 1 and not self._current_char:
+            self._enter_model_selection()
         if show_message:
             title = (
                 _tr("SettingsWindow.wizard_models_ready_title", default="已检测到模型")
-                if self._has_available_model_resources()
+                if available
                 else _tr("SettingsWindow.wizard_models_missing_title", default="还没有检测到模型")
             )
             content = (
                 _tr("SettingsWindow.wizard_models_ready_content", default="可以继续选择角色和服装。")
-                if self._has_available_model_resources()
+                if available
                 else _tr("SettingsWindow.wizard_models_missing_content", default="请先点击一键下载模型包，或把角色 .zst 文件放入 models 文件夹。")
             )
-            bar = InfoBar.success if self._has_available_model_resources() else InfoBar.warning
+            bar = InfoBar.success if available else InfoBar.warning
             bar(title, content, duration=3000, position=InfoBarPosition.TOP, parent=self)
         self._update_wizard_footer()
+        return available
 
-    def _update_wizard_model_status(self):
+    def _update_wizard_model_status(self) -> bool:
         if not hasattr(self, "_wizard_model_status_label"):
-            return
+            return False
         count = self._available_model_count()
         nested_entries = self._nested_models_entries()
         expected_keys = self._expected_model_package_keys()
@@ -1262,6 +1267,8 @@ class SettingsWindow(
                 if self._model_download_running
                 else _tr("SettingsWindow.wizard_models_download", default="一键下载")
             )
+
+        return bool(count)
 
     def _start_download_model_packages(self):
         if self._model_download_running:
