@@ -406,3 +406,37 @@ fn presentation_heartbeats_only_wake_ui_on_change_or_resync() -> Test {
     assert_eq!(r.drain()?, [("p".into(), hidden)]);
     Ok(())
 }
+
+#[test]
+fn coalescing_preserves_order_and_rechecks_sender_after_unregister() -> Test {
+    let (_dir, r, [_, _, mut out, _]) = fixture(&[]);
+    let pet = |line: &str| encode("pet", line, "", "", false);
+    let now = Instant::now();
+    let pos = |x| format!("PEER_POS\t{{\"instance\":\"pet\",\"character\":\"c\",\"x\":{x}}}");
+    r.with(|s| {
+        s.route_batch(vec![pet("REGISTER\tPET\tc")], now, false);
+        s.route_batch(
+            vec![
+                pet(&pos(1)),
+                pet("ACTION\tc\tjump"),
+                pet(&pos(2)),
+                pet("PEER_POS\t{\"instance\":\"other\",\"character\":\"c\"}"),
+                pet("LIP\tc\tNaN"),
+                pet("LIP\tc\t0\t0\t1"),
+            ],
+            now,
+            true,
+        );
+        s.route_batch(vec![pet("UNREGISTER\t"), pet(&pos(3))], now, true);
+    })?;
+    assert_eq!(
+        read(&mut out),
+        [
+            ("".into(), "ACTION\tc\tjump".into()),
+            ("pet".into(), pos(2))
+        ]
+    );
+    assert_eq!(r.stats()?.coalesced, 1);
+    assert_eq!(r.stats()?.rejected, 4);
+    Ok(())
+}

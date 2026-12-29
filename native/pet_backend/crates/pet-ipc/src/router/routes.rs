@@ -23,16 +23,22 @@ fn history(data: &str) -> bool {
     })
 }
 
-fn lip(data: &str) -> Option<&str> {
+fn lip(data: &str) -> Option<(&str, bool)> {
     let mut fields = data.split('\t');
     let character = fields.next()?;
-    let valid = |s: &str| s.parse::<f32>().is_ok_and(f32::is_finite);
-    (!character.is_empty()
-        && character.len() <= MAX_FIELD
-        && valid(fields.next()?)
-        && fields.next().is_none_or(valid)
-        && fields.next().is_none())
-    .then_some(character)
+    if character.is_empty() || character.len() > MAX_FIELD {
+        return None;
+    }
+    let number = |s: &str| s.parse::<f32>().ok().filter(|n| n.is_finite());
+    let first = number(fields.next()?)?;
+    let second = match fields.next() {
+        Some(s) => number(s)?,
+        None => 0.,
+    };
+    fields
+        .next()
+        .is_none()
+        .then_some((character, first == 0. && second == 0.))
 }
 
 impl Session {
@@ -45,40 +51,55 @@ impl Session {
             }
             return;
         }
-        let mut seen = HashSet::new();
-        let mut retained = Vec::with_capacity(batch.len());
-        for raw in batch.into_iter().rev() {
+        let mut frames = Vec::with_capacity(batch.len());
+        for raw in batch {
             let Some(frame) = envelope(&raw) else {
                 self.stats.rejected += 1;
                 continue;
             };
             let (topic, data) = split(&frame.line);
+            let update = if matches!(topic, "PEER_POS" | "PEER_DRAG") {
+                self.pet_update(&frame.sender, data)
+            } else {
+                None
+            };
+            frames.push((frame, update, true));
+        }
+        // Keys borrow frame storage only during this pass. Retained positions
+        // keep the parsed payload, but never cache the peer's authority.
+        let mut seen = HashSet::new();
+        for (frame, update, keep) in frames.iter_mut().rev() {
+            let (topic, data) = split(&frame.line);
             let key = match topic {
-                "LIP" => lip(data).map(|c| (0, frame.sender.clone(), c.to_owned())),
-                "PEER_POS" | "PEER_DRAG" => self
-                    .pet_update(&frame.sender, data)
-                    .and_then(|v| v.stream(topic, &frame.sender)),
+                "LIP" => lip(data).map(|(c, _)| c),
+                "PEER_POS" => update.as_ref().map(|v| v.character.as_str()),
+                "PEER_DRAG" => update
+                    .as_ref()
+                    .and_then(|v| v.drag_id.as_deref())
+                    .filter(|id| !id.is_empty()),
                 _ => None,
             };
-            if key.is_some_and(|k| !seen.insert(k)) {
-                self.stats.coalesced += 1;
-            } else {
-                retained.push(frame);
+            if let Some(id) = key {
+                *keep = seen.insert((topic, frame.sender.as_str(), id));
             }
         }
-        for frame in retained.into_iter().rev() {
-            self.dispatch(frame, now);
+        for (frame, update, keep) in frames {
+            if keep {
+                self.dispatch(frame, now, update);
+            } else {
+                self.stats.coalesced += 1;
+            }
         }
     }
 
     fn decode(&mut self, raw: &str, now: Instant) {
         match envelope(raw) {
-            Some(frame) => self.dispatch(frame, now),
+            Some(frame) => self.dispatch(frame, now, None),
             None => self.stats.rejected += 1,
         }
     }
 
-    fn dispatch(&mut self, mut frame: Envelope, now: Instant) {
+    fn dispatch(&mut self, mut frame: Envelope, now: Instant, update: Option<PetUpdate>) {
         let sender = frame.sender.as_str();
         frame
             .line
@@ -88,19 +109,18 @@ impl Session {
             || sender == self.id
             || self.retired.contains_key(sender)
             || frame.line.is_empty()
-            || !self.route(sender, &frame.line, now)
+            || !self.route(sender, &frame.line, now, update)
         {
             self.stats.rejected += 1;
         }
     }
 
-    fn route(&mut self, sender: &str, line: &str, now: Instant) -> bool {
+    fn route(&mut self, sender: &str, line: &str, now: Instant, update: Option<PetUpdate>) -> bool {
         let (topic, data) = split(line);
-        let peer = self.peers.get_mut(sender);
-        if let Some(peer) = peer {
+        let kind = self.peers.get_mut(sender).map_or("", |peer| {
             peer.seen = Some(now);
-        }
-        let kind = self.peers.get(sender).map_or("", |p| p.kind.as_str());
+            peer.kind.as_str()
+        });
         let tab = line.contains('\t');
         match topic {
             "REGISTER" if tab => return self.register(sender, data, now),
@@ -166,7 +186,7 @@ impl Session {
                 }
             }
             "PEER_POS" | "PEER_DRAG" | "PEER_DRAG_END" => {
-                return self.move_pet(sender, topic, data, line);
+                return self.move_pet(sender, topic, data, line, update);
             }
             "LIP" => {
                 // A reliable unregister can overtake the last lossy poses.
@@ -175,10 +195,10 @@ impl Session {
                 {
                     return false;
                 }
-                let Some(target) = lip(data) else {
+                let Some((target, silent)) = lip(data) else {
                     return false;
                 };
-                if data.split('\t').skip(1).all(|n| n.parse::<f32>() == Ok(0.)) {
+                if silent {
                     if self.mouths.get(target).is_some_and(|(id, _)| id != sender) {
                         return true;
                     }
@@ -221,13 +241,24 @@ impl Session {
             .filter(|v| v.matches(sender, &peer.character))
     }
 
-    fn move_pet(&mut self, sender: &str, topic: &str, data: &str, line: &str) -> bool {
-        let Some(update) = self.pet_update(sender, data) else {
+    fn move_pet(
+        &mut self,
+        sender: &str,
+        topic: &str,
+        data: &str,
+        line: &str,
+        update: Option<PetUpdate>,
+    ) -> bool {
+        let Some(update) = update.or_else(|| self.pet_update(sender, data)) else {
             return false;
         };
         let Some(peer) = self.peers.get_mut(sender) else {
             return false;
         };
+        // REGISTER / UNREGISTER can precede this position in the same batch.
+        if peer.kind != "PET" || !update.matches(sender, &peer.character) {
+            return false;
+        }
         // Only legacy producers omit the instance. Do not reserialize the
         // normal position payload (DPI, output and coordinate space included).
         let patched;
