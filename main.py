@@ -818,40 +818,9 @@ def main():
     attachment_cleanup_timer.timeout.connect(apply_chat_attachment_retention)
     attachment_cleanup_timer.start()
 
-    # ── Usage session tracking ─────────────────────────────────────────
-    usage_session_ref = {"db": None, "session_id": None}
+    from bandori_services.usage_session import UsageSession
 
-    def usage_db():
-        db = usage_session_ref.get("db")
-        if db is None:
-            from bandori_core.database_manager import DatabaseManager
-
-            db = DatabaseManager()
-            usage_session_ref["db"] = db
-        return db
-
-    def start_usage_session():
-        if usage_session_ref["session_id"] is None:
-            usage_session_ref["session_id"] = usage_db().start_usage_session()
-
-    def close_usage_db():
-        db = usage_session_ref.get("db")
-        if db is not None:
-            db.close()
-        usage_session_ref["db"] = None
-
-    def end_usage_session():
-        sid = usage_session_ref.get("session_id")
-        if sid is not None:
-            usage_db().end_usage_session(sid)
-        close_usage_db()
-
-    usage_heartbeat = QTimer(app)
-    usage_heartbeat.setInterval(300_000)
-    usage_heartbeat.timeout.connect(lambda: usage_db().heartbeat_usage_session(
-        usage_session_ref["session_id"]))
-    usage_heartbeat.start()
-
+    usage = UsageSession(app)
     app.aboutToQuit.connect(services.close)
     app.aboutToQuit.connect(save_config)
     app.aboutToQuit.connect(local.stop_ai_status_server)
@@ -859,7 +828,7 @@ def main():
     app.aboutToQuit.connect(stop_reminder_scheduler)
     app.aboutToQuit.connect(stop_special_event_manager)
     app.aboutToQuit.connect(local.close_database)
-    app.aboutToQuit.connect(end_usage_session)
+    app.aboutToQuit.connect(usage.close)
     app.aboutToQuit.connect(ipc.close)
 
     app.aboutToQuit.connect(lambda: shutdown_plugins(plugin_supervisor, native_plugin_loader))
@@ -878,6 +847,8 @@ def main():
     if sys.platform == "win32":
         from bandori_platform.capture_safety import install_resume_filter
         resume_filter = install_resume_filter(app, lambda: reminder_ref.get("scheduler") and reminder_ref["scheduler"].screen_resumed())
+        app.aboutToQuit.connect(lambda: app.removeNativeEventFilter(resume_filter))
+
     def schedule(delay, callback):
         def start_if_running():
             if not children.shutting_down:
@@ -890,7 +861,7 @@ def main():
     schedule(950, lambda: napcat.client or napcat.start())
     schedule(1050, lambda: reminder_ref.get("scheduler") or init_reminder_scheduler())
     schedule(1150, init_special_event_manager)
-    schedule(1300, start_usage_session)
+    schedule(1300, usage.start)
     schedule(1600, repair_windows_startup_command)
     schedule(2500, apply_chat_attachment_retention)
     if bool(cfg.get("companion_enabled", False)):

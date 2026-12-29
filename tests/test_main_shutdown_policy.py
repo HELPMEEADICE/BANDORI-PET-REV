@@ -361,3 +361,53 @@ def test_shutdown_survives_failed_notification_and_output_callbacks(caplog):
         assert sum(r.name == "root" and bool(r.exc_info) for r in caplog.records) == 4
     finally:
         owner.exit_code(0)
+
+@pytest.mark.parametrize("failure", [None, "start", "heartbeat", "end", "early_exit"])
+def test_usage_session_owns_one_database_and_stops_heartbeat(monkeypatch, failure, caplog):
+    from unittest.mock import Mock
+    from PySide6.QtWidgets import QApplication
+    from bandori_services.usage_session import UsageSession
+
+    app = QApplication.instance() or QApplication([])
+    factory = Mock()
+    monkeypatch.setattr("bandori_core.database_manager.DatabaseManager", factory)
+    usage = UsageSession(app)
+    assert not usage._timer.isActive()
+    if failure == "early_exit":
+        usage.close()
+        usage.start()
+        factory.assert_not_called()
+        return
+
+    db = factory.return_value
+    db.start_usage_session.return_value = 15
+    if failure == "start":
+        db.start_usage_session.side_effect = OSError("start")
+        with pytest.raises(OSError, match="start"):
+            usage.start()
+        usage.close()
+        db.close.assert_called_once_with()
+        db.end_usage_session.assert_not_called()
+        assert not usage._timer.isActive()
+        return
+    usage.start()
+    usage.start()
+    assert usage._timer.isActive()
+    if failure == "heartbeat":
+        db.heartbeat_usage_session.side_effect = OSError("busy")
+    usage._timer.timeout.emit()
+    if failure == "heartbeat":
+        assert "Usage heartbeat failed" in caplog.text
+    if failure == "end":
+        db.end_usage_session.side_effect = OSError("end")
+        with pytest.raises(OSError, match="end"):
+            usage.close()
+    usage.close()
+    usage.close()
+    usage.start()
+    usage._timer.timeout.emit()
+    assert not usage._timer.isActive()
+    factory.assert_called_once_with()
+    db.heartbeat_usage_session.assert_called_once_with(15)
+    db.end_usage_session.assert_called_once_with(15)
+    db.close.assert_called_once_with()
