@@ -6,6 +6,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication, QWidget
 
+from settings_window.llm_profiles import displayed_profile, matching_profile, normalized_profiles
 from settings_window.pages.llm import LLMPageMixin, LLM_API_PROFILE_KEYS
 
 
@@ -208,6 +209,24 @@ class LLMApiProfileSaveTests(unittest.TestCase):
         page.close()
         harness.close()
 
+    def test_profile_normalization_skips_invalid_entries_and_preserves_first_name(self):
+        original = _profile(name="  DS ", llm_api_mode="unknown", llm_enable_thinking="false")
+        result = normalized_profiles([None, "", {}, original, _profile(llm_model_id="duplicate")])
+        self.assertEqual([_profile()], result)
+        self.assertEqual("  DS ", original["name"])
+        self.assertEqual([], normalized_profiles("not a list"))
+
+    def test_profile_selection_and_modified_badge_keep_different_priorities(self):
+        profiles = [_profile(name=name) for name in ("first", "active", "selected")]
+        modified = _profile(llm_web_fetch_enabled=False)
+        self.assertEqual("selected", matching_profile(modified, profiles, "selected", "active"))
+        self.assertEqual("active", matching_profile(modified, profiles, "missing", "active"))
+        self.assertEqual(("active", True), displayed_profile(modified, profiles, "active"))
+        self.assertEqual("", matching_profile({**modified, "llm_aux_api_key": "other"}, profiles, "selected", "active"))
+        profiles.append({**modified, "name": "exact"})
+        self.assertEqual("exact", matching_profile(modified, profiles, "selected", "active"))
+        self.assertEqual(("exact", False), displayed_profile(modified, profiles, "active"))
+
     def test_load_config_tolerates_infinite_auto_continue_limit(self):
         harness = _LLMPageHarness()
         page = harness._build_llm_page()
@@ -228,6 +247,7 @@ class LLMApiProfileSaveTests(unittest.TestCase):
         harness._load_llm_config()
 
         self.assertEqual(5, harness._llm_auto_continue_max_turns.value())
+        self.assertEqual(1, harness.profile_label_updates)
         page.close()
         harness.close()
 

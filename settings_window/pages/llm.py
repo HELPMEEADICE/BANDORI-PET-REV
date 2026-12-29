@@ -2,39 +2,20 @@ from settings_window.constants import *
 from settings_window.motion import stagger_in
 from settings_window.setting_cards import SettingsComboBox, SettingsGroup, page_layout, setting_hint
 from settings_window.widgets import *
-from settings_window.workers import *
+from settings_window.workers import FetchModelsWorker, TestConnectionWorker
+from settings_window.llm_profiles import (
+    LLM_API_PROFILE_KEYS, LLM_CONNECTION_KEYS, displayed_profile, matching_profile, normalized_profiles,
+    saved_profile,
+)
 from bandori_core.process_utils import clamp_int
 from bandori_llm.token_usage import (
     HISTORY_MESSAGE_LIMIT_SLIDER_MAX,
     history_message_limit_from_slider,
     history_message_limit_to_slider,
-    normalize_history_message_limit,
 )
 
 
-LLM_API_PROFILE_KEYS = (
-    "llm_api_url",
-    "llm_api_key",
-    "llm_model_id",
-    "llm_aux_api_url",
-    "llm_aux_api_key",
-    "llm_aux_model_id",
-    "llm_aux_enable_thinking",
-    "llm_aux_vision_fallback_enabled",
-    "llm_live2d_outfit_recognition_enabled",
-    "llm_api_mode",
-    "llm_web_search_enabled",
-    "llm_web_search_engine",
-    "llm_web_search_show_sources",
-    "llm_web_fetch_enabled",
-    "llm_auto_continue_enabled",
-    "llm_auto_continue_max_turns",
-    "llm_chat_history_message_limit",
-    "llm_compact_history_message_limit",
-    "llm_cross_chat_history_enabled",
-    "llm_enable_thinking",
-    "llm_show_reasoning",
-)
+_PROFILE_WIDGETS = tuple("_" + name for name in LLM_API_PROFILE_KEYS)
 
 
 class LLMPageMixin:
@@ -42,10 +23,6 @@ class LLMPageMixin:
     @staticmethod
     def _auto_continue_max_turns(value) -> int:
         return clamp_int(value or 5, 1, 20, 5)
-
-    @staticmethod
-    def _history_message_limit(value, default: int) -> int:
-        return normalize_history_message_limit(value, default)
 
     @staticmethod
     def _history_message_limit_slider_value(value, default: int) -> int:
@@ -396,64 +373,18 @@ class LLMPageMixin:
             self._update_current_llm_api_profile_label()
 
     def _llm_api_profile_widgets_ready(self) -> bool:
-        return all(
-            hasattr(self, attr)
-            for attr in (
-                "_llm_profile_group",
-                "_llm_api_url",
-                "_llm_api_key",
-                "_llm_model_id",
-                "_llm_aux_api_url",
-                "_llm_aux_api_key",
-                "_llm_aux_model_id",
-                "_llm_aux_enable_thinking",
-                "_llm_aux_vision_fallback_enabled",
-                "_llm_live2d_outfit_recognition_enabled",
-                "_llm_api_mode",
-                "_llm_web_search_enabled",
-                "_llm_web_search_engine",
-                "_llm_web_search_show_sources",
-                "_llm_web_fetch_enabled",
-                "_llm_auto_continue_enabled",
-                "_llm_auto_continue_max_turns",
-                "_llm_chat_history_message_limit",
-                "_llm_compact_history_message_limit",
-                "_llm_cross_chat_history_enabled",
-                "_llm_enable_thinking",
-                "_llm_show_reasoning",
-            )
-        )
+        return hasattr(self, "_llm_profile_group") and all(hasattr(self, attr) for attr in _PROFILE_WIDGETS)
 
     def _llm_config_widgets_ready(self) -> bool:
         return all(
             hasattr(self, attr)
             for attr in (
-                "_llm_api_url",
+                *_PROFILE_WIDGETS,
                 "_llm_api_url_hint",
-                "_llm_api_key",
-                "_llm_model_id",
-                "_llm_aux_api_url",
-                "_llm_aux_api_key",
-                "_llm_aux_model_id",
-                "_llm_aux_enable_thinking",
-                "_llm_aux_vision_fallback_enabled",
-                "_llm_live2d_outfit_recognition_enabled",
                 "_llm_api_profile_combo",
                 "_llm_api_profile_name",
-                "_llm_api_mode",
-                "_llm_web_search_enabled",
-                "_llm_web_search_engine",
-                "_llm_web_search_show_sources",
-                "_llm_web_fetch_enabled",
-                "_llm_auto_continue_enabled",
-                "_llm_auto_continue_max_turns",
-                "_llm_chat_history_message_limit",
-                "_llm_compact_history_message_limit",
-                "_llm_cross_chat_history_enabled",
                 "_llm_custom_system_prompt_enabled",
                 "_llm_custom_system_prompt",
-                "_llm_enable_thinking",
-                "_llm_show_reasoning",
                 "_user_profile_combo",
                 "_save_user_profile_btn",
                 "_delete_user_profile_btn",
@@ -519,60 +450,12 @@ class LLMPageMixin:
 
     def _load_llm_config(self):
         if self._cfg and self._llm_config_widgets_ready():
-            self._llm_api_url.setText(self._cfg.get("llm_api_url", ""))
-            self._llm_api_key.setText(self._cfg.get("llm_api_key", ""))
-            self._llm_model_id.setText(self._cfg.get("llm_model_id", ""))
-            self._llm_aux_api_url.setText(self._cfg.get("llm_aux_api_url", ""))
-            self._llm_aux_api_key.setText(self._cfg.get("llm_aux_api_key", ""))
-            self._llm_aux_model_id.setText(self._cfg.get("llm_aux_model_id", ""))
-            aux_thinking_val = self._cfg.get("llm_aux_enable_thinking", None)
-            if aux_thinking_val is True:
-                self._llm_aux_enable_thinking.setCurrentIndex(1)
-            elif aux_thinking_val is False:
-                self._llm_aux_enable_thinking.setCurrentIndex(2)
-            else:
-                self._llm_aux_enable_thinking.setCurrentIndex(0)
-            self._llm_aux_vision_fallback_enabled.setChecked(bool(self._cfg.get("llm_aux_vision_fallback_enabled", False)))
-            self._llm_live2d_outfit_recognition_enabled.setChecked(bool(self._cfg.get("llm_live2d_outfit_recognition_enabled", False)))
-            api_mode = self._cfg.get("llm_api_mode", "chat_completions")
-            for i in range(self._llm_api_mode.count()):
-                if self._llm_api_mode.itemData(i) == api_mode:
-                    self._llm_api_mode.setCurrentIndex(i)
-                    break
-            self._llm_web_search_enabled.setChecked(bool(self._cfg.get("llm_web_search_enabled", False)))
-            web_search_engine = self._cfg.get("llm_web_search_engine", "bing_cn")
-            for i in range(self._llm_web_search_engine.count()):
-                if self._llm_web_search_engine.itemData(i) == web_search_engine:
-                    self._llm_web_search_engine.setCurrentIndex(i)
-                    break
-            self._llm_web_search_show_sources.setChecked(bool(self._cfg.get("llm_web_search_show_sources", True)))
-            self._llm_web_fetch_enabled.setChecked(bool(self._cfg.get("llm_web_fetch_enabled", False)))
-            self._llm_auto_continue_enabled.setChecked(bool(self._cfg.get("llm_auto_continue_enabled", False)))
-            self._llm_auto_continue_max_turns.setValue(
-                self._auto_continue_max_turns(
-                    self._cfg.get("llm_auto_continue_max_turns", 5)
-                )
-            )
-            self._llm_chat_history_message_limit.setValue(
-                self._history_message_limit_slider_value(
-                    self._cfg.get("llm_chat_history_message_limit", 40),
-                    40,
-                )
-            )
-            self._llm_compact_history_message_limit.setValue(
-                self._history_message_limit_slider_value(
-                    self._cfg.get("llm_compact_history_message_limit", 12),
-                    12,
-                )
-            )
-            self._llm_cross_chat_history_enabled.setChecked(bool(self._cfg.get("llm_cross_chat_history_enabled", True)))
+            self._apply_llm_api_profile(self._cfg)
             self._llm_custom_system_prompt_enabled.setChecked(bool(self._cfg.get("llm_custom_system_prompt_enabled", True)))
             self._llm_custom_system_prompt.setPlainText(self._cfg.get("llm_custom_system_prompt", ""))
             self._on_llm_custom_system_prompt_enabled_changed(
                 self._llm_custom_system_prompt_enabled.isChecked()
             )
-            self._on_llm_web_search_enabled_changed(self._llm_web_search_enabled.isChecked())
-            self._on_llm_api_mode_changed(self._llm_api_mode.currentIndex())
             profile = self._cfg.active_user_profile() if hasattr(self._cfg, "active_user_profile") else {}
             self._reload_user_profile_combo(profile.get("key", self._cfg.get("active_user_profile", "")))
             if profile:
@@ -585,14 +468,6 @@ class LLMPageMixin:
                 for btn in self._avatar_color_btns:
                     btn.setChecked(btn.property("avatar_color") == saved_color)
                 self._update_user_avatar_preview()
-            thinking_val = self._cfg.get("llm_enable_thinking", None)
-            if thinking_val is True:
-                self._llm_enable_thinking.setCurrentIndex(1)
-            elif thinking_val is False:
-                self._llm_enable_thinking.setCurrentIndex(2)
-            else:
-                self._llm_enable_thinking.setCurrentIndex(0)
-            self._llm_show_reasoning.setChecked(bool(self._cfg.get("llm_show_reasoning", True)))
             mode = self._cfg.get("pov_mode", "off")
             for i in range(self._pov_mode.count()):
                 if self._pov_mode.itemData(i) == mode:
@@ -612,58 +487,7 @@ class LLMPageMixin:
             self._update_current_llm_api_profile_label()
 
     def _normalized_llm_api_profiles(self) -> list[dict]:
-        if not self._cfg:
-            return []
-        profiles = self._cfg.get("llm_api_profiles", [])
-        if not isinstance(profiles, list):
-            return []
-        normalized = []
-        seen = set()
-        for profile in profiles:
-            if not isinstance(profile, dict):
-                continue
-            name = str(profile.get("name", "") or "").strip()
-            if not name or name in seen:
-                continue
-            seen.add(name)
-            api_mode = str(profile.get("llm_api_mode", "chat_completions") or "chat_completions")
-            if api_mode not in ("chat_completions", "responses"):
-                api_mode = "chat_completions"
-            normalized.append({
-                "name": name,
-                "llm_api_url": str(profile.get("llm_api_url", "") or "").strip(),
-                "llm_api_key": str(profile.get("llm_api_key", "") or "").strip(),
-                "llm_model_id": str(profile.get("llm_model_id", "") or "").strip(),
-                "llm_aux_api_url": str(profile.get("llm_aux_api_url", "") or "").strip(),
-                "llm_aux_api_key": str(profile.get("llm_aux_api_key", "") or "").strip(),
-                "llm_aux_model_id": str(profile.get("llm_aux_model_id", "") or "").strip(),
-                "llm_aux_enable_thinking": profile.get("llm_aux_enable_thinking", None)
-                if profile.get("llm_aux_enable_thinking", None) in (True, False, None) else None,
-                "llm_aux_vision_fallback_enabled": bool(profile.get("llm_aux_vision_fallback_enabled", False)),
-                "llm_live2d_outfit_recognition_enabled": bool(profile.get("llm_live2d_outfit_recognition_enabled", False)),
-                "llm_api_mode": api_mode,
-                "llm_web_search_enabled": bool(profile.get("llm_web_search_enabled", False)),
-                "llm_web_search_engine": str(profile.get("llm_web_search_engine", "bing_cn") or "bing_cn"),
-                "llm_web_search_show_sources": bool(profile.get("llm_web_search_show_sources", True)),
-                "llm_web_fetch_enabled": bool(profile.get("llm_web_fetch_enabled", False)),
-                "llm_auto_continue_enabled": bool(profile.get("llm_auto_continue_enabled", False)),
-                "llm_auto_continue_max_turns": self._auto_continue_max_turns(
-                    profile.get("llm_auto_continue_max_turns", 5)
-                ),
-                "llm_chat_history_message_limit": self._history_message_limit(
-                    profile.get("llm_chat_history_message_limit", 40),
-                    40,
-                ),
-                "llm_compact_history_message_limit": self._history_message_limit(
-                    profile.get("llm_compact_history_message_limit", 12),
-                    12,
-                ),
-                "llm_cross_chat_history_enabled": bool(profile.get("llm_cross_chat_history_enabled", True)),
-                "llm_enable_thinking": profile.get("llm_enable_thinking", None)
-                if profile.get("llm_enable_thinking", None) in (True, False, None) else None,
-                "llm_show_reasoning": bool(profile.get("llm_show_reasoning", True)),
-            })
-        return normalized
+        return normalized_profiles(self._cfg.get("llm_api_profiles", [])) if self._cfg else []
 
     def _current_llm_api_profile(self, name: str) -> dict:
         thinking_idx = self._llm_enable_thinking.currentIndex()
@@ -699,89 +523,15 @@ class LLMPageMixin:
             "llm_show_reasoning": self._llm_show_reasoning.isChecked(),
         }
 
-    def _saved_llm_api_profile(self, name: str = "__current__") -> dict:
-        if not self._cfg:
-            return {"name": name}
-        return {
-            "name": name.strip(),
-            "llm_api_url": str(self._cfg.get("llm_api_url", "") or "").strip(),
-            "llm_api_key": str(self._cfg.get("llm_api_key", "") or "").strip(),
-            "llm_model_id": str(self._cfg.get("llm_model_id", "") or "").strip(),
-            "llm_aux_api_url": str(self._cfg.get("llm_aux_api_url", "") or "").strip(),
-            "llm_aux_api_key": str(self._cfg.get("llm_aux_api_key", "") or "").strip(),
-            "llm_aux_model_id": str(self._cfg.get("llm_aux_model_id", "") or "").strip(),
-            "llm_aux_enable_thinking": self._cfg.get("llm_aux_enable_thinking", None)
-            if self._cfg.get("llm_aux_enable_thinking", None) in (True, False, None) else None,
-            "llm_aux_vision_fallback_enabled": bool(self._cfg.get("llm_aux_vision_fallback_enabled", False)),
-            "llm_live2d_outfit_recognition_enabled": bool(self._cfg.get("llm_live2d_outfit_recognition_enabled", False)),
-            "llm_api_mode": self._cfg.get("llm_api_mode", "chat_completions") or "chat_completions",
-            "llm_web_search_enabled": bool(self._cfg.get("llm_web_search_enabled", False)),
-            "llm_web_search_engine": self._cfg.get("llm_web_search_engine", "bing_cn") or "bing_cn",
-            "llm_web_search_show_sources": bool(self._cfg.get("llm_web_search_show_sources", True)),
-            "llm_web_fetch_enabled": bool(self._cfg.get("llm_web_fetch_enabled", False)),
-            "llm_auto_continue_enabled": bool(self._cfg.get("llm_auto_continue_enabled", False)),
-            "llm_auto_continue_max_turns": self._auto_continue_max_turns(
-                self._cfg.get("llm_auto_continue_max_turns", 5)
-            ),
-            "llm_chat_history_message_limit": self._history_message_limit(
-                self._cfg.get("llm_chat_history_message_limit", 40),
-                40,
-            ),
-            "llm_compact_history_message_limit": self._history_message_limit(
-                self._cfg.get("llm_compact_history_message_limit", 12),
-                12,
-            ),
-            "llm_cross_chat_history_enabled": bool(self._cfg.get("llm_cross_chat_history_enabled", True)),
-            "llm_enable_thinking": self._cfg.get("llm_enable_thinking", None)
-            if self._cfg.get("llm_enable_thinking", None) in (True, False, None) else None,
-            "llm_show_reasoning": bool(self._cfg.get("llm_show_reasoning", True)),
-        }
-
-    def _llm_profiles_equal(self, left: dict, right: dict) -> bool:
-        return all(left.get(key) == right.get(key) for key in LLM_API_PROFILE_KEYS)
-
-    def _llm_profile_api_identity_equal(self, left: dict, right: dict) -> bool:
-        keys = (
-            "llm_api_url",
-            "llm_api_key",
-            "llm_model_id",
-            "llm_aux_api_url",
-            "llm_aux_api_key",
-            "llm_aux_model_id",
-            "llm_aux_enable_thinking",
-            "llm_aux_vision_fallback_enabled",
-            "llm_api_mode",
+    def _matching_llm_api_profile_name(self, current: dict | None = None) -> str:
+        combo = self._llm_api_profile_combo
+        index = combo.currentIndex()
+        selected = (combo.itemData(index) or "") if index >= 0 else ""
+        active = str(self._cfg.get("llm_active_api_profile", "") or "").strip() if self._cfg else ""
+        return matching_profile(
+            current or self._current_llm_api_profile("__current__"),
+            self._normalized_llm_api_profiles(), selected, active,
         )
-        return all(left.get(key) == right.get(key) for key in keys)
-
-    def _matching_llm_api_profile_name(self) -> str:
-        current = self._current_llm_api_profile("__current__")
-        profiles = self._normalized_llm_api_profiles()
-        for profile in profiles:
-            if self._llm_profiles_equal(current, profile):
-                return profile["name"]
-
-        preferred_names = []
-        combo_index = self._llm_api_profile_combo.currentIndex()
-        combo_name = ""
-        if combo_index >= 0:
-            combo_name = self._llm_api_profile_combo.itemData(combo_index) or ""
-        if combo_name:
-            preferred_names.append(combo_name)
-        if self._cfg:
-            active_name = str(self._cfg.get("llm_active_api_profile", "") or "").strip()
-            if active_name and active_name not in preferred_names:
-                preferred_names.append(active_name)
-
-        for name in preferred_names:
-            for profile in profiles:
-                if profile["name"] == name and self._llm_profile_api_identity_equal(current, profile):
-                    return profile["name"]
-
-        for profile in profiles:
-            if self._llm_profile_api_identity_equal(current, profile):
-                return profile["name"]
-        return ""
 
     def _applied_llm_api_profile_display_name(self) -> tuple[str, bool]:
         if not self._cfg:
@@ -789,32 +539,10 @@ class LLMPageMixin:
         current = (
             self._current_llm_api_profile("__current__")
             if self._llm_api_profile_widgets_ready()
-            else self._saved_llm_api_profile("__current__")
+            else saved_profile(self._cfg, "__current__")
         )
-        profiles = self._normalized_llm_api_profiles()
-        active_name = str(self._cfg.get("llm_active_api_profile", "") or "").strip()
-        active_profile = next(
-            (profile for profile in profiles if profile["name"] == active_name),
-            None,
-        )
-        if not (
-            current.get("llm_api_url")
-            or current.get("llm_api_key")
-            or current.get("llm_model_id")
-        ):
-            if active_profile:
-                return active_profile["name"], True
-            return "", False
-        for profile in profiles:
-            if self._llm_profiles_equal(current, profile):
-                return profile["name"], False
-
-        if active_profile:
-            return active_profile["name"], True
-        for profile in profiles:
-            if self._llm_profile_api_identity_equal(current, profile):
-                return profile["name"], True
-        return "", True
+        active = str(self._cfg.get("llm_active_api_profile", "") or "").strip()
+        return displayed_profile(current, self._normalized_llm_api_profiles(), active)
 
     def _update_current_llm_api_profile_label(self):
         name, modified = self._applied_llm_api_profile_display_name()
@@ -854,7 +582,16 @@ class LLMPageMixin:
         finally:
             self._loading_llm_profile = False
 
-    def _apply_llm_api_profile(self, profile: dict):
+    def _apply_llm_api_profile(self, profile):
+        # A bulk load must not compare every intermediate field to every profile.
+        previous = getattr(self, "_loading_llm_profile", False)
+        self._loading_llm_profile = True
+        try:
+            self._set_llm_profile_fields(profile)
+        finally:
+            self._loading_llm_profile = previous
+
+    def _set_llm_profile_fields(self, profile):
         self._llm_api_url.setText(profile.get("llm_api_url", ""))
         self._llm_api_key.setText(profile.get("llm_api_key", ""))
         self._llm_model_id.setText(profile.get("llm_model_id", ""))
@@ -912,11 +649,7 @@ class LLMPageMixin:
             return
         for profile in self._normalized_llm_api_profiles():
             if profile["name"] == name:
-                self._loading_llm_profile = True
-                try:
-                    self._apply_llm_api_profile(profile)
-                finally:
-                    self._loading_llm_profile = False
+                self._apply_llm_api_profile(profile)
                 self._update_current_llm_api_profile_label()
                 return
 
@@ -1069,42 +802,10 @@ class LLMPageMixin:
         if not self._cfg or not self._llm_config_widgets_ready():
             return True
         try:
-            if include_receiver:
-                self._cfg.set("llm_api_url", self._llm_api_url.text().strip())
-                self._cfg.set("llm_api_key", self._llm_api_key.text().strip())
-                self._cfg.set("llm_model_id", self._llm_model_id.text().strip())
-                self._cfg.set("llm_aux_api_url", self._llm_aux_api_url.text().strip())
-                self._cfg.set("llm_aux_api_key", self._llm_aux_api_key.text().strip())
-                self._cfg.set("llm_aux_model_id", self._llm_aux_model_id.text().strip())
-            aux_thinking_idx = self._llm_aux_enable_thinking.currentIndex()
-            if aux_thinking_idx == 1:
-                self._cfg.set("llm_aux_enable_thinking", True)
-            elif aux_thinking_idx == 2:
-                self._cfg.set("llm_aux_enable_thinking", False)
-            else:
-                self._cfg.set("llm_aux_enable_thinking", None)
-            self._cfg.set("llm_aux_vision_fallback_enabled", self._llm_aux_vision_fallback_enabled.isChecked())
-            self._cfg.set("llm_live2d_outfit_recognition_enabled", self._llm_live2d_outfit_recognition_enabled.isChecked())
-            self._cfg.set("llm_api_mode", self._llm_api_mode.itemData(self._llm_api_mode.currentIndex()) or "chat_completions")
-            self._cfg.set("llm_web_search_enabled", self._llm_web_search_enabled.isChecked())
-            self._cfg.set("llm_web_search_engine", self._llm_web_search_engine.itemData(self._llm_web_search_engine.currentIndex()) or "bing_cn")
-            self._cfg.set("llm_web_search_show_sources", self._llm_web_search_show_sources.isChecked())
-            self._cfg.set("llm_web_fetch_enabled", self._llm_web_fetch_enabled.isChecked())
-            self._cfg.set("llm_auto_continue_enabled", self._llm_auto_continue_enabled.isChecked())
-            self._cfg.set("llm_auto_continue_max_turns", self._llm_auto_continue_max_turns.value())
-            self._cfg.set(
-                "llm_chat_history_message_limit",
-                self._history_message_limit_config_value(
-                    self._llm_chat_history_message_limit.value()
-                ),
-            )
-            self._cfg.set(
-                "llm_compact_history_message_limit",
-                self._history_message_limit_config_value(
-                    self._llm_compact_history_message_limit.value()
-                ),
-            )
-            self._cfg.set("llm_cross_chat_history_enabled", self._llm_cross_chat_history_enabled.isChecked())
+            profile = self._current_llm_api_profile("__current__")
+            for key in LLM_API_PROFILE_KEYS:
+                if include_receiver or key not in LLM_CONNECTION_KEYS:
+                    self._cfg.set(key, profile[key])
             self._cfg.set("llm_custom_system_prompt_enabled", self._llm_custom_system_prompt_enabled.isChecked())
             self._cfg.set("llm_custom_system_prompt", self._llm_custom_system_prompt.toPlainText().strip())
             pov_mode = self._pov_mode.itemData(self._pov_mode.currentIndex()) or "off"
@@ -1124,17 +825,9 @@ class LLMPageMixin:
             self._cfg.set("pov_role_character", self._pov_role_character.itemData(self._pov_role_character.currentIndex()) or "")
             self._cfg.set("user_avatar_path", self._user_avatar_path_pending)
             self._cfg.set("user_avatar_color", avatar_color)
-            thinking_idx = self._llm_enable_thinking.currentIndex()
-            if thinking_idx == 1:
-                self._cfg.set("llm_enable_thinking", True)
-            elif thinking_idx == 2:
-                self._cfg.set("llm_enable_thinking", False)
-            else:
-                self._cfg.set("llm_enable_thinking", None)
-            self._cfg.set("llm_show_reasoning", self._llm_show_reasoning.isChecked())
             active_profile = self._cfg.get("llm_active_api_profile", "")
             if include_receiver:
-                active_profile = self._matching_llm_api_profile_name()
+                active_profile = self._matching_llm_api_profile_name(profile)
                 self._cfg.set("llm_active_api_profile", active_profile)
             if not self._config_save_deferred():
                 _require_config_saved(self._cfg)
