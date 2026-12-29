@@ -1,6 +1,5 @@
 import asyncio
 import json
-import re
 import struct
 import threading
 import urllib.error

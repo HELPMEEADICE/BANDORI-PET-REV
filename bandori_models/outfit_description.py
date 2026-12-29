@@ -8,14 +8,12 @@ from bandori_llm.vision_fallback import analyze_images_with_aux_model
 from bandori_services.network_worker import CancelableNetworkWorker
 from bandori_models.outfit_description_config import (
     OUTFIT_DESCRIPTIONS_KEY,
-    OUTFIT_DESCRIPTION_MAX_LENGTH,
+    OUTFIT_DESCRIPTION_MAX_LENGTH as OUTFIT_DESCRIPTION_MAX_LENGTH,
     OUTFIT_RECOGNITION_ENABLED_KEY,
     clean_outfit_description as _clean_description,
     normalize_outfit_descriptions,
     outfit_description_key,
 )
-
-_REEXPORTED_CONFIG_NAMES = (OUTFIT_DESCRIPTION_MAX_LENGTH,)
 
 
 def is_outfit_recognition_enabled(config_manager) -> bool:

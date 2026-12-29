@@ -11,29 +11,21 @@ from bandori_platform.capture_safety import check_capture_safety
 from PySide6.QtCore import Signal
 
 from bandori_platform.desktop_state import current_desktop_state
-from bandori_core.i18n_manager import tr as _tr
 from bandori_platform.screen_capture import capture_screenshot_data_url
 from bandori_platform.screen_transport import open_screen_request
 from bandori_llm.vision_fallback import analyze_images_with_aux_model
 from bandori_services.network_worker import CancelableNetworkWorker
 from bandori_platform.screen_awareness_config import (
-    SCREEN_AWARENESS_MAX_INTERVAL_MINUTES,
-    SCREEN_AWARENESS_MIN_INTERVAL_MINUTES,
-    SCREEN_AWARENESS_MODEL_MODE_AUX,
-    SCREEN_AWARENESS_MODEL_MODE_MAIN,
-    clamp_screen_awareness_interval,
+    SCREEN_AWARENESS_MAX_INTERVAL_MINUTES as SCREEN_AWARENESS_MAX_INTERVAL_MINUTES,
+    SCREEN_AWARENESS_MIN_INTERVAL_MINUTES as SCREEN_AWARENESS_MIN_INTERVAL_MINUTES,
+    SCREEN_AWARENESS_MODEL_MODE_AUX as SCREEN_AWARENESS_MODEL_MODE_AUX,
+    SCREEN_AWARENESS_MODEL_MODE_MAIN as SCREEN_AWARENESS_MODEL_MODE_MAIN,
+    clamp_screen_awareness_interval as clamp_screen_awareness_interval,
     clamp_screen_awareness_screenshot_width,
-    normalize_screen_awareness_model_mode,
+    normalize_screen_awareness_model_mode as normalize_screen_awareness_model_mode,
 )
 
 SCREEN_ROUND_TIMEOUT_SECONDS = 50
-
-_REEXPORTED_CONFIG_NAMES = (
-    SCREEN_AWARENESS_MAX_INTERVAL_MINUTES,
-    SCREEN_AWARENESS_MIN_INTERVAL_MINUTES,
-    SCREEN_AWARENESS_MODEL_MODE_AUX,
-    clamp_screen_awareness_interval,
-)
 
 
 def screen_awareness_aux_config(config) -> tuple[str, str, str]:

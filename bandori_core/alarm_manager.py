@@ -19,7 +19,6 @@ from bandori_llm.llm_thinking import split_thinking_text
 from bandori_core.proactive_care_policy import (
     evaluate_proactive_care,
     mark_proactive_care_result,
-    normalize_proactive_care_policy,
 )
 from bandori_core.relationship_memory import build_relationship_context, user_key_from_config
 from bandori_core.reminder_core import (
@@ -31,7 +30,6 @@ from bandori_core.reminder_core import (
     PROACTIVE_CARE_POLICY_CONFIG_KEY,
     PROACTIVE_COMPANION_CONFIG_KEY,
     REMINDER_DISPLAY_MODE_KEY,
-    SCREEN_AWARENESS_DISPLAY_MODE_KEY,
     SHORT_BREAK_SECONDS,
     advance_pomodoro_phase,
     compute_next_alarm_at,
@@ -48,7 +46,6 @@ from bandori_core.reminder_core import (
     repeat_days_label,
 )
 from bandori_core.screen_round import ScreenRoundMixin, user_label
-from bandori_services.network_worker import delete_thread_when_stopped
 from bandori_audio.tts_common import SingleShotTTSCallbacksMixin, strip_tts_action_tags
 from bandori_audio.tts_manager import TTSPlaybackUnavailable, TTSPlayer, TTSRequestWorker, is_tts_enabled
 
