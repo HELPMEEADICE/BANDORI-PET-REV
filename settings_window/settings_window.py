@@ -14,7 +14,7 @@ from bandori_core.process_utils import app_data_dir, clamp_int
 from settings_window.model_detail import ModelDetailMixin, merge_model_entry
 from settings_window.constants import *
 from settings_window.widgets import *
-from settings_window.workers import *
+from settings_window.workers import ModelPackageDownloadWorker, start_settings_worker
 from bandori_models.custom_model_import import (
     CustomModelImportError,
     delete_custom_character,
@@ -159,6 +159,7 @@ class SettingsWindow(
         self._download_manager_scan_worker = None
         self._download_manager_workers: dict[str, QThread] = {}
         self._retired_settings_workers: list[QThread] = []
+        self._settings_threads: set[QThread] = set()
         self._close_waiting_for_workers = False
         self._quality_page = None
         self._about_page = None
@@ -518,6 +519,7 @@ class SettingsWindow(
             event.ignore()
             return
         self._cancel_model_detail_loads()
+        self._cancel_llm_requests()
         if not self._cleanup_workers():
             event.ignore()
             self._close_waiting_for_workers = True
@@ -644,6 +646,7 @@ class SettingsWindow(
             if animation is not None and animation.state() == QPropertyAnimation.State.Running:
                 animation.setCurrentTime(animation.duration())
         self._cancel_model_detail_loads()
+        self._cancel_llm_requests()
         self._detail_image_pixmap_cache.clear()
         self._detail_image.hide()
         self._detail_image.clear()
@@ -663,8 +666,17 @@ class SettingsWindow(
         anim.finished.connect(self._reveal_detail_portrait, Qt.ConnectionType.QueuedConnection)
         anim.start()
 
+    def _on_settings_thread_stopped(self):
+        worker = self.sender()
+        if worker not in self._settings_threads:
+            return
+        self._settings_threads.remove(worker)
+        if worker in self._retired_settings_workers:
+            self._retired_settings_workers.remove(worker)
+        worker.deleteLater()
+
     def _retire_settings_worker(self, worker):
-        if worker is None:
+        if worker is None or not isValid(worker):
             return
         if worker.isRunning():
             cancel = getattr(worker, "cancel", None)
@@ -676,7 +688,7 @@ class SettingsWindow(
                 self._retired_settings_workers.append(worker)
         self._retired_settings_workers = [
             item for item in self._retired_settings_workers
-            if item is not None and item.isRunning()
+            if item is not None and isValid(item) and item.isRunning()
         ]
 
     def _cleanup_workers(self) -> bool:
@@ -691,14 +703,14 @@ class SettingsWindow(
         )
         # A finished ASR worker may have been deleted between close retries.
         retired = [worker for worker in self._retired_settings_workers if isValid(worker)]
-        workers = retired.copy()
+        workers = [*retired, *getattr(self, "_settings_threads", ())]
         for attr in worker_attrs:
             worker = getattr(self, attr, None)
             if worker is not None:
                 workers.append(worker)
         workers.extend(getattr(self, '_download_manager_workers', {}).values())
         workers.extend(getattr(self, '_history_retired_workers', []))
-        workers = list(dict.fromkeys(worker for worker in workers if worker is not None))
+        workers = list(dict.fromkeys(worker for worker in workers if worker is not None and isValid(worker)))
         for worker in workers:
             if worker.isRunning():
                 cancel = getattr(worker, "cancel", None)
@@ -1013,6 +1025,8 @@ class SettingsWindow(
 
     def _wizard_go_to_step(self, step: int):
         self._wizard_step = max(0, min(2, int(step)))
+        if self._wizard_step != 2:
+            self._cancel_llm_requests()
         if self._wizard_step != 1 and self._model_detail_widget.isVisible():
             self._cancel_model_detail_loads()
             self._wizard_resume_detail = True
@@ -1281,7 +1295,7 @@ class SettingsWindow(
         worker.progress.connect(self._on_model_download_progress)
         worker.finished.connect(self._on_model_download_finished)
         worker.error.connect(self._on_model_download_error)
-        worker.start()
+        start_settings_worker(self, worker)
 
     def _on_model_download_progress(self, info: dict):
         total_bytes = int(info.get("total_bytes") or 0)
@@ -1857,6 +1871,8 @@ class SettingsWindow(
         if page is None:
             return
         self._hide_costume_preview()
+        if nav_key != "llm":
+            self._cancel_llm_requests()
 
         for key, btn in self._nav_buttons.items():
             btn.setChecked(key == nav_key)
@@ -1899,6 +1915,7 @@ class SettingsWindow(
         if page is None:
             return
         self._hide_costume_preview()
+        self._cancel_llm_requests()
         for key, btn in self._nav_buttons.items():
             btn.setChecked(key == "characters")
         for stacked_page in self._pages.values():
@@ -2698,6 +2715,7 @@ class SettingsWindow(
         if not char_key:
             return
         self._ensure_page("characters")
+        self._cancel_llm_requests()
         self._hide_costume_preview()
         for stacked_page in self._pages.values():
             stacked_page.hide()

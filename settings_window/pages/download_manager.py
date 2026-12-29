@@ -12,7 +12,7 @@ from settings_window.constants import (
     ProgressBar, PushButton, StrongBodyLabel, _tr, isDarkTheme,
 )
 from settings_window.setting_cards import SettingsComboBox, SettingsGroup, page_layout, setting_hint
-from settings_window.workers import ModelPackageDownloadWorker
+from settings_window.workers import ModelPackageDownloadWorker, start_settings_worker
 from qfluentwidgets import ToolButton
 
 
@@ -650,7 +650,7 @@ class DownloadManagementPageMixin:
         worker.progress.connect(self._on_download_manager_progress)
         worker.finished.connect(self._on_download_manager_finished)
         worker.error.connect(self._on_download_manager_error)
-        worker.start()
+        start_settings_worker(self, worker)
 
     def _download_manager_character_for_worker(self, worker) -> str:
         for character, active_worker in self._download_manager_workers.items():
@@ -731,9 +731,7 @@ class DownloadManagementPageMixin:
         )
 
     def _finish_download_manager_operation(self, character: str):
-        worker = self._download_manager_workers.pop(character, None)
-        if worker is not None:
-            worker.deleteLater()
+        self._download_manager_workers.pop(character, None)
         row = self._download_manager_rows.get(character)
         if row:
             row['progress'].setRange(0, 100)

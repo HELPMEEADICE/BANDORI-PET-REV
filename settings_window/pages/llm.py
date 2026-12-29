@@ -2,7 +2,7 @@ from settings_window.constants import *
 from settings_window.motion import stagger_in
 from settings_window.setting_cards import SettingsComboBox, SettingsGroup, page_layout, setting_hint
 from settings_window.widgets import *
-from settings_window.workers import FetchModelsWorker, TestConnectionWorker
+from settings_window.workers import FetchModelsWorker, TestConnectionWorker, start_settings_worker
 from settings_window.llm_profiles import (
     LLM_API_PROFILE_KEYS, LLM_CONNECTION_KEYS, displayed_profile, matching_profile, normalized_profiles,
     saved_profile,
@@ -340,7 +340,9 @@ class LLMPageMixin:
             self._llm_aux_api_key,
             self._llm_aux_model_id,
         ):
+            widget.textChanged.connect(self._on_llm_connection_field_changed)
             widget.textChanged.connect(self._on_llm_api_profile_field_changed)
+        self._llm_api_mode.currentIndexChanged.connect(self._on_llm_connection_field_changed)
         for widget in (
             self._llm_enable_thinking,
             self._llm_aux_enable_thinking,
@@ -365,6 +367,39 @@ class LLMPageMixin:
             self._llm_compact_history_message_limit,
         ):
             widget.valueChanged.connect(self._on_llm_api_profile_field_changed)
+
+    def _cancel_llm_requests(self, targets=("main", "aux"), *, tests_only=False):
+        attributes = ("_test_worker",) if tests_only else ("_test_worker", "_fetch_worker")
+        for attr in attributes:
+            worker = getattr(self, attr, None)
+            if worker is not None and worker._bandori_target in targets:
+                # Invalidate before cancellation, including results already queued in Qt.
+                setattr(self, attr, None)
+                self._retire_settings_worker(worker)
+
+    def _on_llm_connection_field_changed(self, *_args):
+        source = self.sender()
+        if source is self._llm_api_mode:
+            self._cancel_llm_requests(tests_only=True)
+            return
+        # A blank auxiliary field inherits the matching primary value.
+        for primary, auxiliary in (
+            (self._llm_api_url, self._llm_aux_api_url),
+            (self._llm_api_key, self._llm_aux_api_key),
+            (self._llm_model_id, self._llm_aux_model_id),
+        ):
+            if source is auxiliary:
+                targets = ("aux",)
+            elif source is primary:
+                targets = ("main",) if auxiliary.text().strip() else ("main", "aux")
+            else:
+                continue
+            model_only = primary is self._llm_model_id
+            self._cancel_llm_requests(targets, tests_only=model_only)
+            if not model_only:
+                for target in targets:
+                    self._clear_llm_model_choices(target)
+            break
 
     def _on_llm_api_profile_field_changed(self, *_args):
         if getattr(self, "_loading_llm_profile", False):
@@ -880,21 +915,17 @@ class LLMPageMixin:
             )
             return
 
-        if hasattr(self, '_test_worker') and self._test_worker is not None:
-            if self._test_worker.isRunning():
-                self._retire_settings_worker(self._test_worker)
-
+        self._cancel_llm_requests(tests_only=True)
         api_mode = self._effective_llm_api_mode() if hasattr(self, "_llm_api_mode") else "chat_completions"
-        self._test_connection_target = target
         self._test_worker = TestConnectionWorker(api_url, api_key, model_id, api_mode, parent=self)
         self._test_worker._bandori_target = target
         self._test_worker.succeeded.connect(self._on_test_finished)
         self._test_worker.error.connect(self._on_test_error)
-        self._test_worker.start()
+        start_settings_worker(self, self._test_worker)
 
     def _on_test_finished(self):
         worker = self.sender()
-        if worker is not getattr(self, "_test_worker", None):
+        if worker is None or worker is not getattr(self, "_test_worker", None):
             return
         self._test_worker = None
         target = getattr(worker, "_bandori_target", "main")
@@ -915,6 +946,8 @@ class LLMPageMixin:
 
     def _on_test_error(self, msg: str):
         worker = self.sender()
+        if worker is None:
+            return
         if worker is getattr(self, "_test_worker", None):
             self._test_worker = None
         elif worker is getattr(self, "_fetch_worker", None):
@@ -952,24 +985,43 @@ class LLMPageMixin:
 
         models_url = models_api_url(api_url)
 
-        if hasattr(self, '_fetch_worker') and self._fetch_worker is not None:
-            if self._fetch_worker.isRunning():
-                self._retire_settings_worker(self._fetch_worker)
+        previous = getattr(self, "_fetch_worker", None)
+        if previous is not None:
+            self._fetch_worker = None
+            self._retire_settings_worker(previous)
 
         self._fetch_worker = FetchModelsWorker(models_url, api_key, parent=self)
         self._fetch_worker._bandori_target = "aux" if is_aux_target else "main"
         self._fetch_worker._bandori_target_input = target_input or self._llm_model_id
         self._fetch_worker.finished.connect(self._on_models_fetched)
         self._fetch_worker.error.connect(self._on_test_error)
-        self._fetch_worker.start()
+        start_settings_worker(self, self._fetch_worker)
 
     def _on_models_fetched(self, models: list[str]):
         worker = self.sender()
-        if worker is not getattr(self, "_fetch_worker", None):
+        if worker is None or worker is not getattr(self, "_fetch_worker", None):
             return
         self._fetch_worker = None
         target = getattr(worker, "_bandori_target_input", self._llm_model_id)
-        if target is self._llm_aux_model_id:
+        list_widget, list_layout, label, scroll = self._clear_llm_model_choices(
+            "aux" if target is self._llm_aux_model_id else "main"
+        )
+
+        for model_name in models:
+            btn = QPushButton(model_name, list_widget)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setToolTip(model_name)
+            btn.setFixedHeight(34)
+            btn.clicked.connect(lambda checked, mn=model_name: target.setText(mn))
+            list_layout.addWidget(btn)
+        stagger_in(list_layout.itemAt(i).widget() for i in range(list_layout.count()))
+        list_layout.addStretch()
+        label.setText(_tr("SettingsWindow.llm_available_models" if models else "SettingsWindow.llm_models_empty"))
+        label.show()
+        scroll.setVisible(bool(models))
+
+    def _clear_llm_model_choices(self, target):
+        if target == "aux":
             list_widget = self._llm_aux_model_list
             list_layout = self._llm_aux_model_list_layout
             label = self._llm_aux_model_combo_label
@@ -980,23 +1032,11 @@ class LLMPageMixin:
             label = self._llm_primary_model_combo_label
             scroll = self._llm_primary_model_scroll
 
+        label.hide()
+        scroll.hide()
         while list_layout.count():
             item = list_layout.takeAt(0)
             if item and item.widget():
+                item.widget().setEnabled(False)
                 item.widget().deleteLater()
-
-        for model_name in models:
-            btn = QPushButton(model_name, list_widget)
-            btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.setToolTip(model_name)
-            btn.setFixedHeight(34)
-            # Bind the correct input to each result. Both lists remain usable
-            # for trying another model without repeating the network request.
-            btn.clicked.connect(lambda checked, mn=model_name: target.setText(mn))
-            list_layout.addWidget(btn)
-        stagger_in(list_layout.itemAt(i).widget() for i in range(list_layout.count()))
-        list_layout.addStretch()
-
-        label.setText(_tr("SettingsWindow.llm_available_models" if models else "SettingsWindow.llm_models_empty"))
-        label.show()
-        scroll.setVisible(bool(models))
+        return list_widget, list_layout, label, scroll

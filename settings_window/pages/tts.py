@@ -3,7 +3,7 @@ from PySide6.QtCore import QSignalBlocker
 from settings_window.constants import *
 from settings_window.setting_cards import SettingsComboBox, SettingsGroup, page_layout, setting_hint
 from settings_window.widgets import *
-from settings_window.workers import *
+from settings_window.workers import start_settings_worker
 from qfluentwidgets import SegmentedWidget
 
 
@@ -379,7 +379,7 @@ class TTSPageMixin:
         self._tts_test_worker.audio_ready.connect(self._on_tts_test_audio_ready)
         self._tts_test_worker.error.connect(self._on_tts_test_error)
         self._tts_test_worker.finished.connect(self._on_tts_test_finished)
-        self._tts_test_worker.start()
+        start_settings_worker(self, self._tts_test_worker)
 
     def _set_tts_test_running(self, running: bool):
         self._tts_test_running = running

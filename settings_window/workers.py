@@ -5,6 +5,7 @@ import time
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
+from PySide6.QtCore import QObject, SIGNAL
 from PySide6.QtGui import QImage
 
 from settings_window.constants import *
@@ -18,6 +19,16 @@ from settings_window.model_actions import profile_actions, read_action_names
 from bandori_llm import native
 from bandori_llm.llm_api_compat import openai_compat_headers
 from bandori_services.network_worker import CancelableNetworkWorker
+
+
+def start_settings_worker(window, worker):
+    """Retain a job even when its result slot has cleared the active reference."""
+    if isinstance(worker, QThread):
+        # Several workers expose finished(payload). Select the actual QThread
+        # signal, which fires after run() returns on success, failure or cancel.
+        QObject.connect(worker, SIGNAL("finished()"), window._on_settings_thread_stopped)
+        window._settings_threads.add(worker)
+    worker.start()
 
 
 class UpdateCheckWorker(QThread):
@@ -123,34 +134,31 @@ class ModelPackageDownloadWorker(QThread):
         self._started_at = time.monotonic()
         downloaded = 0
         failed = []
-        executor = ThreadPoolExecutor(max_workers=min(8, len(self._package_keys)))
-        futures = {
-            executor.submit(self._download_one, package_key): package_key
-            for package_key in self._package_keys
-        }
         try:
-            for future in as_completed(futures):
-                if self._cancelled():
-                    break
-                package_key = futures[future]
-                try:
-                    outcome = future.result()
-                    if outcome == "downloaded":
-                        downloaded += 1
-                except Exception as exc:
-                    failed.append(f"{package_key}: {exc}")
-                with self._lock:
-                    self._done += 1
-                self._emit_progress(package_key)
+            # Keep the QThread alive until the pool has released all responses
+            # and partial files, including after cancellation or a submit error.
+            with ThreadPoolExecutor(max_workers=min(8, self._total)) as executor:
+                futures = {
+                    executor.submit(self._download_one, key): key for key in self._package_keys
+                }
+                for future in as_completed(futures):
+                    if self._cancelled():
+                        for pending in futures:
+                            pending.cancel()
+                        return
+                    package_key = futures[future]
+                    try:
+                        if future.result() == "downloaded":
+                            downloaded += 1
+                    except Exception as exc:
+                        failed.append(f"{package_key}: {exc}")
+                    with self._lock:
+                        self._done += 1
+                    self._emit_progress(package_key)
         except Exception as exc:
             if not self._cancelled():
                 self.error.emit(str(exc))
             return
-        finally:
-            if self._cancelled():
-                for future in futures:
-                    future.cancel()
-            executor.shutdown(wait=not self._cancelled(), cancel_futures=True)
         if self._cancelled():
             return
         self.finished.emit({"downloaded": downloaded, "failed": failed})
@@ -177,6 +185,8 @@ class ModelPackageDownloadWorker(QThread):
             with urllib.request.urlopen(req, timeout=60, context=ctx) as resp:
                 with self._lock:
                     self._active_responses.add(resp)
+                if self._cancelled():
+                    return "cancelled"
                 length = int(resp.headers.get("Content-Length") or 0)
                 if length:
                     with self._lock:
@@ -427,7 +437,9 @@ class FetchModelsWorker(CancelableNetworkWorker):
             if data is None:
                 return
             models = data.get("data", [])
-            ids = [m.get("id", "") for m in models if m.get("id")]
+            if not isinstance(models, list):
+                raise ValueError("Unexpected response format")
+            ids = [m["id"] for m in models if isinstance(m, dict) and isinstance(m.get("id"), str) and m["id"]]
             if not self.cancelled():
                 self.finished.emit(sorted(ids))
         except urllib.error.HTTPError as e:

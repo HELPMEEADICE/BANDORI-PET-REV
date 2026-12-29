@@ -108,6 +108,30 @@ class _DownloadPage(DownloadManagementPageMixin):
 
 
 class DownloadManagementTests(unittest.TestCase):
+    def test_cancelled_pool_is_joined_before_the_thread_stops(self):
+        from threading import Event
+
+        worker = ModelPackageDownloadWorker(["slow", "quick"], Path("."))
+        entered, release = Event(), Event()
+
+        def download(key):
+            if key == "slow":
+                entered.set()
+                release.wait(5)
+            else:
+                entered.wait(3)
+                worker._cancel_event.set()
+            return "cancelled"
+
+        worker._download_one = download
+        worker.start()
+        try:
+            self.assertTrue(worker._cancel_event.wait(3))
+            self.assertFalse(worker.wait(100))
+        finally:
+            release.set()
+            self.assertTrue(worker.wait(3000))
+
     def test_cancelled_download_removes_partial_file(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             models_dir = Path(temp_dir)

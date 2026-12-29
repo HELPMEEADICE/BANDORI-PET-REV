@@ -8,7 +8,7 @@ from settings_window.constants import (
     _app_icon_path, _tr, detect_update_channel, isDarkTheme,
 )
 from settings_window.setting_cards import AdaptiveRow, SettingsGroup, page_layout, setting_hint
-from settings_window.workers import UpdateApplyWorker, UpdateCheckWorker
+from settings_window.workers import UpdateApplyWorker, UpdateCheckWorker, start_settings_worker
 
 
 class _UpdateButton(PrimaryPushButton):
@@ -135,7 +135,7 @@ class AboutPageMixin:
         self._update_check_worker = UpdateCheckWorker(parent=self)
         self._update_check_worker.finished.connect(self._on_app_update_checked)
         self._update_check_worker.error.connect(self._on_app_update_check_error)
-        self._update_check_worker.start()
+        start_settings_worker(self, self._update_check_worker)
 
     def _on_app_update_checked(self, info):
         self._update_check_worker = None
@@ -236,7 +236,7 @@ class AboutPageMixin:
         self._update_apply_worker = UpdateApplyWorker(info, parent=self)
         self._update_apply_worker.finished.connect(self._on_app_update_applied)
         self._update_apply_worker.error.connect(self._on_app_update_apply_error)
-        self._update_apply_worker.start()
+        start_settings_worker(self, self._update_apply_worker)
 
     def _on_app_update_applied(self, result):
         self._update_apply_worker = None

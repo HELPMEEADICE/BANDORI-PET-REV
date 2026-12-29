@@ -8,7 +8,7 @@ from settings_window.constants import (
 )
 from settings_window.setting_cards import AdaptiveRow, SettingsGroup, _label_control, page_layout, setting_hint
 from settings_window.widgets import FluentContextLineEdit, JsonCodeEdit
-from settings_window.workers import McpConnectionTestWorker
+from settings_window.workers import McpConnectionTestWorker, start_settings_worker
 
 
 class MCPPageMixin:
@@ -338,7 +338,7 @@ class MCPPageMixin:
         self._mcp_test_worker = McpConnectionTestWorker(config, parent=self)
         self._mcp_test_worker.finished.connect(self._on_mcp_test_finished)
         self._mcp_test_worker.error.connect(self._on_mcp_test_error)
-        self._mcp_test_worker.start()
+        start_settings_worker(self, self._mcp_test_worker)
 
     def _on_mcp_test_finished(self, details: str):
         if self.sender() is not getattr(self, "_mcp_test_worker", None):

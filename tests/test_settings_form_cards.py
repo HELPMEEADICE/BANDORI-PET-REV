@@ -448,6 +448,79 @@ def test_model_lists_can_be_reused_independently_and_empty_response_is_visible(w
     assert main.text() == "second"
 
 
+def test_model_results_follow_main_and_inherited_auxiliary_credentials(window, monkeypatch):
+    from settings_window.workers import FetchModelsWorker
+
+    window._on_nav_selected("llm")
+    window._llm_api_url.setText("https://example.invalid/v1")
+    window._llm_api_key.setText("first")
+    window._llm_aux_api_url.clear()
+    window._llm_aux_api_key.clear()
+    monkeypatch.setattr("settings_window.workers.native.request_json", lambda *_: {
+        "data": [{"id": "test"}, None, {"id": 7}],
+    })
+
+    def fetch(target, before_delivery=None):
+        window._fetch_models(target)
+        worker = window._fetch_worker
+        assert worker.wait(3000)
+        if before_delivery:
+            before_delivery()
+        QApplication.processEvents()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        assert window._fetch_worker is None
+        assert not window.findChildren(FetchModelsWorker)
+
+    fetch(window._llm_aux_model_id, lambda: window._llm_api_key.setText("second"))
+    assert not window._llm_aux_model_list_layout.count()
+    fetch(window._llm_model_id, lambda: window._on_nav_selected("behavior"))
+    assert not window._llm_primary_model_list_layout.count()
+    window._on_nav_selected("llm")
+    window._llm_aux_api_url.setText("https://aux.example.invalid/v1")
+    window._llm_aux_api_key.setText("independent")
+    fetch(window._llm_aux_model_id)
+    for _ in range(3):
+        fetch(window._llm_model_id)
+    window._llm_api_key.setText("third")
+    assert not window._llm_primary_model_list_layout.count()
+    assert window._llm_aux_model_list_layout.itemAt(0).widget().text() == "test"
+    assert window._llm_aux_model_list_layout.count() == 2  # One valid item and a spacer.
+
+
+def test_network_worker_outlives_its_result_and_is_released_only_on_thread_exit(window, monkeypatch):
+    from threading import Event
+    from shiboken6 import isValid
+    from settings_window.workers import FetchModelsWorker
+
+    window._on_nav_selected("llm")
+    window._llm_api_url.setText("https://example.invalid/v1")
+    window._llm_api_key.setText("test")
+    sent, release = Event(), Event()
+
+    def slow_cleanup(worker):
+        worker.finished.emit(["first"])
+        sent.set()
+        release.wait(5)
+
+    monkeypatch.setattr(FetchModelsWorker, "run", slow_cleanup)
+    window._fetch_models()
+    worker = window._fetch_worker
+    try:
+        assert sent.wait(3)
+        QApplication.processEvents()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        assert window._fetch_worker is None
+        assert worker in window._settings_threads and worker.isRunning()
+        assert not window._cleanup_workers() and worker.cancelled()
+    finally:
+        release.set()
+        assert worker.wait(3000)
+        QApplication.processEvents()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert not isValid(worker)
+    assert not window._settings_threads and window._cleanup_workers()
+
+
 def test_profile_deletion_requires_confirmation(window, tmp_path, monkeypatch):
     window._on_nav_selected("llm")
     window._llm_profile_group.setExpanded(True)
