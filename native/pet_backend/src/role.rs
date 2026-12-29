@@ -810,18 +810,17 @@ impl Role {
         }
     }
 
-    /// Remembers that the user interacted (resets idle timers).
-    pub fn note_interaction(&mut self, now: f64) {
-        self.behavior.note_interaction(now);
-    }
-
-    /// Handles a click on `region`, returning the emitted commands.
-    pub fn on_click(
-        &mut self,
-        region: pet_config::ClickRegion,
-        context: &BehaviorContext<'_>,
-    ) -> Vec<Command> {
-        self.behavior.on_click(region, context.now, context)
+    /// Resolve click commands against the current model before applying them.
+    pub fn on_click(&mut self, region: pet_config::ClickRegion, now: f64) {
+        for command in self.behavior.on_model_click(
+            region,
+            now,
+            &self.info.motion_groups,
+            &self.info.expression_names,
+            &self.character,
+        ) {
+            self.apply_command(&command);
+        }
     }
 
     /// Applies a command produced outside `tick` (click feedback).
@@ -1279,19 +1278,11 @@ impl Role {
     }
 
     fn play_random_motion(&mut self) -> bool {
-        let mut candidates = self.info.motion_groups.iter().filter(|name| {
-            !name.get(..4).is_some_and(|prefix| {
-                prefix.eq_ignore_ascii_case("idle") || prefix.eq_ignore_ascii_case("sys-")
-            })
-        });
-        let count = candidates.clone().count();
-        if count == 0 {
-            return false;
-        }
-        let choice = pet_util::Rng::from_entropy().next_u64() % count as u64;
-        candidates
-            .nth(choice as usize)
-            .is_some_and(|name| self.model.play_motion(name))
+        pet_input::matching::random_non_idle_motion(
+            &self.info.motion_groups,
+            &mut pet_util::Rng::from_entropy(),
+        )
+        .is_some_and(|name| self.model.play_motion(name))
     }
 
     /// Plays a random motion from the radial menu.

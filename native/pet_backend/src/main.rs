@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use pet_assets::ModelCache;
-use pet_behavior::{BehaviorContext, WindowMotionKind};
+use pet_behavior::WindowMotionKind;
 use pet_config::{Config, Live2dQuality, ModelEntry, Paths};
 use serde_json::{json, Value};
 use winit::application::ApplicationHandler;
@@ -732,29 +732,7 @@ impl App {
         }
         self.last_click = Instant::now();
         let region = role.region_at(cursor);
-        let motions = role.motion_names().to_vec();
-        let expressions = role.expression_names().to_vec();
-        let character = role.character.clone();
-        let context = BehaviorContext {
-            now,
-            dt: 0.0,
-            cursor_local: Some(cursor),
-            surface: role.size(),
-            idle_seconds: 0.0,
-            hour: pet_util::time_of_day::local_hour(),
-            peer_center: None,
-            own_center: role.center(),
-            screen: role.screen_bounds(),
-            tracking_reference: role.tracking_reference,
-            motion_names: &motions,
-            expression_names: &expressions,
-            character: &character,
-            motion_finished: role.model.is_motion_finished(),
-        };
-        for command in role.on_click(region, &context) {
-            role.apply_external_command(&command);
-        }
-        role.note_interaction(now);
+        role.on_click(region, now);
         self.last_interaction = Instant::now();
         self.emit(
             "clicked",

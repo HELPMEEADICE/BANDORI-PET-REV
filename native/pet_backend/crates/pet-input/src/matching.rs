@@ -86,10 +86,10 @@ pub fn boundary_match(name: &str, tag: &str) -> bool {
 }
 
 fn matches_tag(name_lower: &str, candidate: &str, candidate_prefix: &str) -> bool {
-    if name_lower == candidate || name_lower.starts_with(candidate) {
+    if name_lower.starts_with(candidate) {
         return true;
     }
-    if name_lower == candidate_prefix || name_lower.starts_with(candidate_prefix) {
+    if name_lower.starts_with(candidate_prefix) {
         return true;
     }
     boundary_match(name_lower, candidate)
@@ -211,6 +211,24 @@ fn relive_tags(region: ClickRegion) -> &'static [&'static str] {
     }
 }
 
+/// Exclude idle and system groups without allocating lowercased names.
+pub fn is_non_idle_motion(name: &str) -> bool {
+    !name.get(..4).is_some_and(|prefix| {
+        prefix.eq_ignore_ascii_case("idle") || prefix.eq_ignore_ascii_case("sys-")
+    })
+}
+
+/// Same candidate order and single RNG draw as picking from a filtered list.
+pub fn random_non_idle_motion<'a>(names: &'a [String], rng: &mut Rng) -> Option<&'a str> {
+    let mut candidates = names.iter().filter(|name| is_non_idle_motion(name));
+    let count = candidates.clone().count();
+    if count == 0 {
+        return None;
+    }
+    let choice = rng.next_u64() % count as u64;
+    candidates.nth(choice as usize).map(String::as_str)
+}
+
 /// Picks an automatic motion for a region (two tiers, then random non-idle).
 pub fn choose_auto_motion(
     region: ClickRegion,
@@ -238,16 +256,8 @@ pub fn choose_auto_motion(
             return rng.pick(&available).cloned().unwrap_or_default();
         }
     }
-    let non_idle: Vec<String> = motion_names
-        .iter()
-        .filter(|name| {
-            let lower = name.to_ascii_lowercase();
-            !lower.starts_with("idle") && !lower.starts_with("sys-")
-        })
-        .cloned()
-        .collect();
-    if let Some(name) = rng.pick(&non_idle) {
-        return name.clone();
+    if let Some(name) = random_non_idle_motion(motion_names, rng) {
+        return name.to_owned();
     }
     rng.pick(motion_names).cloned().unwrap_or_default()
 }
@@ -278,7 +288,6 @@ pub fn resolve_click_action(
     };
 
     let motion = match action.motion.as_str() {
-        ClickAction::NONE => return None,
         // `__random__`: play any non-idle motion.
         ClickAction::RANDOM => String::new(),
         ClickAction::AUTO => choose_auto_motion(region, motion_names, char_name, rng),
@@ -345,6 +354,33 @@ mod tests {
 
     fn names(list: &[&str]) -> Vec<String> {
         list.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    #[test]
+    fn non_idle_choice_preserves_order_weight_and_rng_state() {
+        let mut actual = Rng::seeded(123);
+        let mut expected = actual.clone();
+        for source in [
+            names(&[]),
+            names(&["Idle01", "SYS-1"]),
+            names(&["IdLE", "笑顔", "a", "Sys-Idle", "Smile", "笑顔", "äbc"]),
+        ] {
+            let reference: Vec<_> = source
+                .iter()
+                .filter(|name| {
+                    let lower = name.to_ascii_lowercase();
+                    !lower.starts_with("idle") && !lower.starts_with("sys-")
+                })
+                .map(String::as_str)
+                .collect();
+            for _ in 0..64 {
+                assert_eq!(
+                    random_non_idle_motion(&source, &mut actual),
+                    expected.pick(&reference).copied()
+                );
+            }
+            assert_eq!(actual.next_u64(), expected.next_u64());
+        }
     }
 
     #[test]

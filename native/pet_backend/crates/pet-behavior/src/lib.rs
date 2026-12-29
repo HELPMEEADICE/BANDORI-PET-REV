@@ -139,8 +139,6 @@ pub struct RoleBehavior {
     window_motion: WindowMotionPlayer,
     timers: FeedbackTimers,
     last_interaction: f64,
-    started: bool,
-    default_motion_playing: bool,
 }
 
 impl RoleBehavior {
@@ -154,8 +152,6 @@ impl RoleBehavior {
             window_motion: WindowMotionPlayer::default(),
             timers: FeedbackTimers::default(),
             last_interaction: 0.0,
-            started: false,
-            default_motion_playing: false,
         }
     }
 
@@ -187,12 +183,10 @@ impl RoleBehavior {
 
     /// First frame: play the default motion/expression.
     pub fn start(&mut self, now: f64) -> Vec<Command> {
-        self.started = true;
         self.last_interaction = now;
         let mut commands = Vec::new();
         if !self.config.default_motion.is_empty() {
             commands.push(Command::PlayRestMotion(self.config.default_motion.clone()));
-            self.default_motion_playing = true;
         } else if self.config.idle_actions {
             commands.push(Command::PlayRestMotion(String::new()));
         }
@@ -211,26 +205,33 @@ impl RoleBehavior {
         now: f64,
         ctx: &BehaviorContext<'_>,
     ) -> Vec<Command> {
-        self.note_interaction(now);
-        let entry = ctx
-            .motion_names
-            .iter()
-            .position(|_| false)
-            .unwrap_or(usize::MAX);
-        let _ = entry;
-
-        let action = self
-            .config
-            .click_actions
-            .get(region.key())
-            .cloned()
-            .unwrap_or_else(ClickAction::auto);
-        let resolved = resolve_click_action(
+        self.on_model_click(
             region,
-            &action,
+            now,
             ctx.motion_names,
             ctx.expression_names,
             ctx.character,
+        )
+    }
+
+    /// Resolve a click without sampling the monitor, clock or tracking state.
+    pub fn on_model_click(
+        &mut self,
+        region: ClickRegion,
+        now: f64,
+        motion_names: &[String],
+        expression_names: &[String],
+        character: &str,
+    ) -> Vec<Command> {
+        self.note_interaction(now);
+        let auto = ClickAction::auto();
+        let action = self.config.click_actions.get(region.key()).unwrap_or(&auto);
+        let resolved = resolve_click_action(
+            region,
+            action,
+            motion_names,
+            expression_names,
+            character,
             &mut self.rng,
         );
         let Some((motion, expression)) = resolved else {
@@ -291,7 +292,6 @@ impl RoleBehavior {
             self.timers.clear_motion_at = None;
             self.timers.settle_motion_at = None;
             commands.push(Command::PlayRestMotion(self.rest_motion()));
-            self.default_motion_playing = true;
         }
 
         // 3. Ambient random / idle motions.
@@ -384,10 +384,7 @@ impl RoleBehavior {
             let cursor = ctx.cursor_local?;
             return self.head.track_local(ctx, cursor);
         }
-        if !self.config.head_tracking {
-            return self.head.recenter(ctx.dt);
-        }
-        None
+        self.head.recenter(ctx.dt)
     }
 
     /// Seconds since the last user interaction with this role.

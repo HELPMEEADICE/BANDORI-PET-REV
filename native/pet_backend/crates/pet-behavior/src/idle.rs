@@ -203,10 +203,7 @@ impl IdlePlanner {
             }
             ctx.motion_names
                 .iter()
-                .find(|name| {
-                    let lower = name.to_ascii_lowercase();
-                    !lower.starts_with("sys-") && !lower.starts_with("idle")
-                })
+                .find(|name| pet_input::matching::is_non_idle_motion(name))
                 .cloned()
         });
         motion.as_ref()?;
