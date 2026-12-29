@@ -2262,7 +2262,6 @@ version = "0.1.0"
 dependencies = [
  "fs2",
  "rusqlite",
- "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
@@ -2584,7 +2583,6 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "pet-config",
- "pet-util",
  "tracing",
  "windows",
  "winit",

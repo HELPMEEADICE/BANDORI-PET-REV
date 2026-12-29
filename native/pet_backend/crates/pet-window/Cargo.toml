@@ -8,7 +8,6 @@ description = "winit window, wgpu surface, transparency, click-through, DPI, pla
 
 [dependencies]
 pet-config.workspace = true
-pet-util.workspace = true
 neocari.workspace = true
 winit.workspace = true
 tracing.workspace = true

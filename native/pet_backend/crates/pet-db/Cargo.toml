@@ -7,7 +7,6 @@ rust-version.workspace = true
 
 [dependencies]
 rusqlite = { version = "0.43", features = ["bundled", "backup"] }
-serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tempfile.workspace = true
