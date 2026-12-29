@@ -1,6 +1,5 @@
 import sys
 import json
-import logging
 import signal
 import threading
 import os
@@ -27,14 +26,11 @@ from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon,
 
 from bandori_models.model_manager import ModelManager
 from bandori_models.collections_data import revue_theme_enabled
-from bandori_models.outfit_description_config import (
-    OUTFIT_DESCRIPTIONS_KEY,
-    normalize_outfit_descriptions,
-    outfit_description_key,
-)
 from bandori_core.i18n_manager import set_language, detect_system_language, tr as _tr
 from bandori_core.app_theme import apply_app_theme
 from bandori_core.settings_owner import apply_owner_settings
+from bandori_core.pet_processes import PetProcesses
+from bandori_core.main_events import BusinessEvents
 from bandori_services.local_integrations import LocalIntegrations
 from bandori_services.napcat_replies import NapcatReplies
 from bandori_ui.tray_utils import keep_tray_icon_visible, load_tray_icon, tray_can_notify
@@ -188,14 +184,11 @@ def main():
         cfg.save()
 
     mgr = ModelManager()
-    pet_window_ref = {"processes": []}
     ipc = MainIpc(app)
     event_manager_ref = {"manager": None}
     ai_event_bridge = AiEventBridge()
 
-    char = cfg.get("character", "")
-    costume = cfg.get("costume", "")
-    pet_window_ref.update(char=char, costume=costume)
+    selection = {"char": cfg.get("character", ""), "costume": cfg.get("costume", "")}
 
     from bandori_core.i18n_manager import current_language
 
@@ -331,14 +324,13 @@ def main():
             )
             return
 
-    native_services_ref = {}
+    services = None
 
     def broadcast_ipc_line(line: str, exclude_peer_id: str = "", *, replay=False):
         if line.startswith(("SCREEN_SETTINGS_ACK\t", "SCREEN_STATUS\t")):
             child = settings_ingress.process
             if child is not None and isValid(child) and child.state() == QProcess.ProcessState.Running:
                 child.write((line + "\n").encode("ascii"))
-        services = native_services_ref.get("services")
         if services is not None:
             services.handle_line(line)
         if ipc.router is None:
@@ -347,7 +339,7 @@ def main():
             ipc.router.subscribe(business_topics(cfg))
         return ipc.router.publish(line, exclude_peer_id, replay=replay)
 
-    from bandori_core.settings_bus import SettingsIngress, SettingsRelay, settings_stdout_command
+    from bandori_core.settings_bus import SettingsIngress, SettingsRelay
     settings_relay = SettingsRelay(lambda line, **kw: broadcast_ipc_line(line, replay=True, **kw))
 
     ai_event_bridge.line_received.connect(broadcast_ipc_line)
@@ -427,7 +419,7 @@ def main():
             broadcast_reminder_event,
             show_system_notification,
             app,
-            services=native_services_ref["services"], notification_available=notification_available,
+            services=services, notification_available=notification_available,
             chat_busy=chat_busy, publish_status=publish_screen_status,
         )
 
@@ -475,79 +467,12 @@ def main():
         event_manager_ref["manager"] = None
 
     local = LocalIntegrations(cfg, ai_event_bridge.line_received.emit, deliver_ipc_line)
-    napcat = NapcatReplies(app, cfg, pet_window_ref, local, broadcast_ipc_line)
-
-    def dispatch_business_events():
-        events = ipc.drain()
-        for sender, line in events:
-            try:
-                handle_business_event(line, sender)
-            except Exception:
-                # One failing UI handler must not discard an already dequeued
-                # settings commit or first-run launch later in the batch.
-                logging.exception("IPC business handler failed for %s", line.partition("\t")[0][:64])
-        return bool(events)
-
-    def handle_business_event(line: str, source_peer_id: str):
-        services = native_services_ref.get("services")
-        if line.startswith("CHAT_INTERACTION\t"):
-            screen_conditions_changed()
-        elif line.startswith("CONVERSATION_LEFT\t"):
-            if services:
-                services.conversation_left(*json.loads(line.partition("\t")[2]))
-        elif line.startswith("NATIVE_EVENT\t"):
-            if not services or not any(
-                isValid(p) and p.property("pet_instance") == source_peer_id
-                for p in pet_window_ref["processes"]
-            ):
-                return
-            event = json.loads(line.partition("\t")[2])
-            event["instance"] = source_peer_id
-            services.handle_event(event)
-        elif line.startswith("OUTFIT_DESCRIPTION\t"):
-            try:
-                entry = json.loads(line.split("\t", 1)[1])
-            except (json.JSONDecodeError, IndexError):
-                return
-            if not isinstance(entry, dict):
-                return
-            character = str(entry.get("character", "") or "").strip()
-            costume = str(entry.get("costume", "") or "").strip()
-            normalized = normalize_outfit_descriptions({
-                outfit_description_key(character, costume): entry,
-            })
-            if not normalized:
-                return
-            cfg.load()
-            descriptions = normalize_outfit_descriptions(
-                cfg.get(OUTFIT_DESCRIPTIONS_KEY, {})
-            )
-            descriptions.update(normalized)
-            cfg.set(OUTFIT_DESCRIPTIONS_KEY, descriptions)
-            cfg.save()
-        elif line.startswith("OPEN_SETTINGS"):
-            handle_open_settings_request(line)
-        elif line == "SETTINGS_DRAINED":
-            settings_ingress.drained(source_peer_id)
-        elif settings_stdout_command(line):
-            settings_ingress.receive(line, source_peer_id)
-        elif services:
-            # Rust has already delivered any native copies. UI listeners never republish.
-            services.handle_line(line)
+    napcat = NapcatReplies(app, cfg, selection, local, broadcast_ipc_line)
 
     def notify_child_processes_shutdown():
         broadcast_ipc_line("SHUTDOWN")
         if tray_icon is not None:
             tray_icon.hide()
-
-    def configured_models():
-        from bandori_core.config_manager import load_configured_models
-
-        result = load_configured_models(cfg, mgr)
-        char, costume = pet_window_ref["char"], pet_window_ref["costume"]
-        if not result and char and costume and mgr.get_model_json_path(char, costume):
-            result.append({"character": char, "costume": costume, "path": mgr.get_model_json_path(char, costume)})
-        return result
 
     def save_config():
         cfg.load()
@@ -555,29 +480,7 @@ def main():
         cfg.save()
         cfg.flush_save()
 
-    def has_active_pet_processes() -> bool:
-        return any(
-            process
-            and isValid(process)
-            and process.state() != QProcess.ProcessState.NotRunning
-            for process in pet_window_ref.get("processes", [])
-        )
-
-    def on_model_selected(selected_char, selected_costume, relaunch=False):
-        nonlocal char, costume
-        model_changed = (
-            selected_char != pet_window_ref.get("char", char)
-            or selected_costume != pet_window_ref.get("costume", costume)
-        )
-        char = selected_char
-        costume = selected_costume
-        pet_window_ref["char"] = selected_char
-        pet_window_ref["costume"] = selected_costume
-        if relaunch or (model_changed and has_active_pet_processes()):
-            launch_pet()
-
     def on_settings_changed(data, *, importing=False):
-        nonlocal char, costume
         ai_status_keys = ("ai_status_port_enabled", "ai_status_port", "ai_status_token")
         chat_integration_keys = (
             "chat_integration_enabled", "chat_integration_port", "chat_integration_token"
@@ -607,10 +510,9 @@ def main():
         old_napcat = tuple(cfg.get(key) for key in napcat_keys)
         old_attachment_retention = tuple(cfg.get(key) for key in attachment_retention_keys)
         old_reminder = tuple(cfg.get(key) for key in reminder_keys)
-        if not apply_owner_settings(cfg, data, pet_window_ref, active=has_active_pet_processes,
+        if not apply_owner_settings(cfg, data, selection, active=pets.active,
                                     relaunch=launch_pet, importing=importing):
             return False
-        char, costume = pet_window_ref["char"], pet_window_ref["costume"]
         if data.get("language"):
             set_language(data["language"])
         if children.shutting_down:
@@ -639,87 +541,19 @@ def main():
             scheduler.screen_conditions_changed(recovery=old_reminder != new_reminder)
         return True
 
-    def launch_pet(persist_config=True, *, rescan_models=True):
-        nonlocal mgr
+    def launch_pet(persist_config=True):
         if children.shutting_down:
             return
         if persist_config:
             cfg.load()
-        if rescan_models:
-            mgr = ModelManager()
+        mgr.rescan()
         language = cfg.get("language")
         if language:
             set_language(language)
         dark = cfg.get("dark_theme")
         if dark is not None:
             apply_app_theme(dark, include_fluent=False)
-        models = configured_models()
-        selected_char = pet_window_ref.get("char")
-        selected_costume = pet_window_ref.get("costume")
-        if not models and selected_char and selected_costume:
-            path = mgr.get_model_json_path(selected_char, selected_costume)
-            if path:
-                models.append({"character": selected_char, "costume": selected_costume, "path": path})
-        services = native_services_ref.get("services")
-        if services is not None:
-            services.configure_models(models)
-        old_processes = pet_window_ref["processes"]
-        for process in old_processes:
-            if isValid(process) and (instance := process.property("pet_instance")) and ipc.router:
-                # Target only the replaced generation, even when costumes or
-                # multiple processes have the same character name.
-                ipc.router.publish("NATIVE_CONTROL\t" + json.dumps({
-                    "character": process.property("pet_character"),
-                    "instance": instance, "command": "shutdown",
-                }))
-                ipc.router.retire_pet(instance, replacing=True)
-        pet_window_ref["processes"] = []
-        for idx, model in enumerate(models):
-            if children.shutting_down:
-                break
-            from bandori_core.native_pet import native_program_and_args
-            try:
-                program, arguments = native_program_and_args(
-                    BASE_DIR, model["character"], model["costume"], model["path"], index=idx,
-                )
-            except OSError as exc:
-                QMessageBox.critical(None, APP_NAME, str(exc))
-                continue
-            process = QProcess(app)
-            process.setProgram(program)
-            process.setArguments(arguments)
-            process.setProcessChannelMode(QProcess.ProcessChannelMode.SeparateChannels)
-            pet_window_ref["processes"].append(process)
-            process.setWorkingDirectory(BASE_DIR)
-            process.setProperty("pet_character", model["character"])
-
-            def started(p=process, character=model["character"], costume=model["costume"]):
-                instance = f"native-pet-{p.processId()}"
-                p.setProperty("pet_instance", instance)
-                if ipc.router:
-                    ipc.router.own_pet(instance, character, costume)
-                    if p not in pet_window_ref["processes"]:
-                        ipc.router.retire_pet(instance, replacing=True)
-
-            process.started.connect(started)
-            children.start(process, clear_pet_process)
-        for process in old_processes:
-            children.retire(process)
-
-    def clear_pet_process(process):
-        if not isValid(process):
-            return
-        processes = pet_window_ref.get("processes", [])
-        if process in processes:
-            # Placement is a final reliable event. Consume the last snapshot
-            # while the current QProcess still establishes its authority.
-            ipc.sync()
-            settings_ingress.poll()
-            if process in processes:
-                processes.remove(process)
-        instance = process.property("pet_instance")
-        if instance and ipc.router:
-            ipc.router.retire_pet(instance)
+        pets.replace(pets.configured_models())
 
     def chat_launch_failed(message):
         title = _tr("MainTray.chat")
@@ -733,31 +567,32 @@ def main():
     def launch_chat_process(show=True):
         if children.shutting_down:
             return
-        rust_chat = native_services_ref["services"].rust_chat
+        rust_chat = services.rust_chat
         if rust_chat.chat and not rust_chat.chat.retired:
             if show:
                 rust_chat.open_chat([])
             return
 
         cfg.load()
-        current_char = cfg.get("character", char)
-        current_costume = cfg.get("costume", costume)
+        current_char = cfg.get("character", selection["char"])
+        models = None
         if not (current_char and current_char in mgr.characters):
-            models = configured_models()
+            models = pets.configured_models()
             if models:
                 current_char = models[0].get("character", "")
-                current_costume = models[0].get("costume", current_costume)
         if not current_char:
             launch_settings_process(show_launch=False)
             return
 
-        if show and pet_window_ref.get("processes") and ipc.router and ipc.router.has_pet():
+        if show and pets.active() and ipc.router and ipc.router.has_pet():
             broadcast_ipc_line(f"OPEN_CHAT\t{current_char}")
             return
 
         group_characters = []
         seen_group_characters = set()
-        for model in configured_models():
+        if models is None:
+            models = pets.configured_models()
+        for model in models:
             model_char = model.get("character", "")
             if model_char and model_char not in seen_group_characters:
                 group_characters.append(model_char)
@@ -801,10 +636,11 @@ def main():
                     if len(parts) >= 4
                     else not settings_ingress.first_run
                 )
-                suppressed = pet_window_ref.pop("suppress_next_model_relaunch", None)
+                suppressed = selection.pop("suppress_next_model_relaunch", None)
                 if suppressed == (character, costume):
                     relaunch = False
-                on_model_selected(character, costume, relaunch=relaunch)
+                if pets.select(character, costume, relaunch=relaunch):
+                    launch_pet()
         elif line.startswith("SETTINGS\t"):
             try:
                 payload = json.loads(line.split("\t", 1)[1])
@@ -832,8 +668,8 @@ def main():
             quit_all()
 
     settings_ingress = SettingsIngress(
-        handle_settings_line, dispatch_business_events, quit_all,
-        notify_exit=lambda peer: ipc.router.settings_exited(peer),
+        handle_settings_line, lambda: business.dispatch(), quit_all,
+        notify_exit=lambda peer: ipc.router.settings_exited(peer) if ipc.router else settings_ingress.drained(peer),
     )
 
     def handle_open_settings_request(line: str):
@@ -857,8 +693,8 @@ def main():
                 broadcast_ipc_line("FOCUS_SETTINGS")
             return
         cfg.load()
-        current_char = costume_character if start_on_costumes and costume_character else cfg.get("character", char)
-        current_costume = cfg.get("costume", costume)
+        current_char = costume_character if start_on_costumes and costume_character else cfg.get("character", selection["char"])
+        current_costume = cfg.get("costume", selection["costume"])
         # ``show_launch`` is used only by the startup no-model path. Avoid a
         # second synchronous model scan here; the settings process performs its
         # own authoritative scan before constructing the model UI.
@@ -883,20 +719,18 @@ def main():
         children.start(process, settings_ingress.finished, stdout=settings_ingress.read_stdout)
 
     from bandori_ui.native_pet_services import NativePetServices
-    native_services_ref["services"] = NativePetServices(
+    services = NativePetServices(
         app, cfg, mgr, broadcast_ipc_line, handle_open_settings_request, children, plugins=plugin_supervisor,
         position_lookup=ipc.position,
     )
-    native_services_ref["services"].screen_conditions_changed.connect(screen_conditions_changed)
-    native_services_ref["services"].rust_chat.launch_failed.connect(chat_launch_failed)
-    native_services_ref["services"].rust_radial.launch_failed.connect(radial_launch_failed)
+    services.screen_conditions_changed.connect(screen_conditions_changed)
+    services.rust_chat.launch_failed.connect(chat_launch_failed)
+    services.rust_radial.launch_failed.connect(radial_launch_failed)
 
-    model_valid = bool(
-        char and costume
-        and char in mgr.characters
-        and mgr.get_model_json_path(char, costume)
+    pets = PetProcesses(BASE_DIR, children, ipc, settings_ingress, services, mgr, cfg, selection)
+    business = BusinessEvents(
+        ipc, settings_ingress, services, pets, cfg, screen_conditions_changed, handle_open_settings_request,
     )
-    has_configured_models = bool(configured_models())
 
     try:
         cleanup_stale_runtime_locks(BASE_DIR)
@@ -940,7 +774,7 @@ def main():
         open_settings=lambda: launch_settings_process(show_launch=False),
         reload_pets=lambda: launch_pet(persist_config=False),
         broadcast_ipc=broadcast_ipc_line,
-        configured_models=configured_models,
+        configured_models=pets.configured_models,
     )
     plugin_supervisor.register_service("app.info", lambda _payload: {
         "name": APP_NAME,
@@ -963,7 +797,7 @@ def main():
         "pet.reload", lambda _payload: launch_pet(persist_config=False), permission="pet.control"
     )
     plugin_supervisor.register_service(
-        "models.list", lambda _payload: configured_models(), permission="models.read"
+        "models.list", lambda _payload: pets.configured_models(), permission="models.read"
     )
     plugin_supervisor.register_service(
         "ipc.broadcast",
@@ -1005,11 +839,9 @@ def main():
     # Start the visible UI as soon as the tray and IPC queues are ready. The
     # manager above has already performed the authoritative startup scan, so a
     # second scan and config rewrite only delay process creation.
-    if has_configured_models or model_valid:
-        pet_window_ref["char"] = char
-        pet_window_ref["costume"] = costume
-        pet_window_ref["vsync"] = cfg.get("vsync", True)
-        launch_pet(persist_config=False, rescan_models=False)
+    startup_models = pets.configured_models()
+    if startup_models:
+        pets.replace(startup_models)
     else:
         launch_settings_process(show_launch=True)
 
@@ -1088,7 +920,7 @@ def main():
         usage_session_ref["session_id"]))
     usage_heartbeat.start()
 
-    app.aboutToQuit.connect(native_services_ref["services"].close)
+    app.aboutToQuit.connect(services.close)
     app.aboutToQuit.connect(save_config)
     app.aboutToQuit.connect(local.stop_ai_status_server)
     app.aboutToQuit.connect(local.stop_chat_integration_server)
@@ -1143,7 +975,7 @@ def main():
         plugin_supervisor.start_enabled_plugins()
         plugin_supervisor.mark_app_started({
             "safe_mode": safe_mode,
-            "configured_models": len(configured_models()),
+            "configured_models": len(pets.configured_models()),
         })
 
     schedule(0, start_plugins)

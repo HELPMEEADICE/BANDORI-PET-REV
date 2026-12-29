@@ -524,12 +524,18 @@ def test_stdout_only_replies_queries_and_reconnection_do_not_replay_paid_test(ca
 
 
 def test_main_relaunches_active_pet_when_model_message_changes_selection():
-    from pathlib import Path
+    from unittest.mock import Mock
+    from bandori_core.pet_processes import PetProcesses
 
-    source = Path("main.py").read_text(encoding="utf-8")
-
-    assert "def has_active_pet_processes()" in source
-    assert "model_changed and has_active_pet_processes()" in source
+    selection = {"char": "a", "costume": "summer"}
+    pets = PetProcesses(".", None, None, None, None, None, {}, selection)
+    pets.active = Mock(return_value=True)
+    assert not pets.select("a", "summer", relaunch=False)
+    assert pets.select("a", "winter", relaunch=False)
+    assert selection == {"char": "a", "costume": "winter"}
+    pets.active.return_value = False
+    assert not pets.select("b", "summer", relaunch=False)
+    assert pets.select("b", "summer", relaunch=True)
 
 
 def test_create_reclaims_stale_segment_left_by_killed_owner():

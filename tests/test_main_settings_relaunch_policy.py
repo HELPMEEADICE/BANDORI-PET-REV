@@ -172,10 +172,11 @@ def test_import_restart_keeps_both_generations_until_actual_exit(tmp_path, quit_
 def test_opening_settings_does_not_rescan_models_in_the_main_process():
     source = _main_source()
     launch_block = source.split("    def launch_settings_process(", 1)[1].split(
-        "    model_valid = bool(", 1
+        "    from bandori_ui.native_pet_services import", 1
     )[0]
 
     assert "mgr = ModelManager()" not in launch_block
+    assert "mgr.rescan()" not in launch_block
     assert "first_run_wizard = bool(show_launch)" in launch_block
 
 

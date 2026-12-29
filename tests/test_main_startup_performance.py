@@ -23,8 +23,9 @@ def test_visible_process_starts_before_background_services():
         "    def _handle_signal", 1
     )[0]
 
-    assert "launch_pet(persist_config=False, rescan_models=False)" in startup
-    assert source.index("launch_pet(persist_config=False, rescan_models=False)") < source.index(
+    assert "pets.replace(startup_models)" in startup
+    assert "rescan(" not in startup
+    assert source.index("pets.replace(startup_models)") < source.index(
         "schedule(750, lambda: local.ai_server or local.init_ai_status_server())"
     )
 
@@ -48,7 +49,9 @@ def test_non_fluent_processes_skip_the_fluent_theme_graph():
 def test_controller_passes_the_known_model_format_to_pet_processes():
     source = _source("main.py")
 
-    assert "native_program_and_args(" in source
+    launch = _source("bandori_core/pet_processes.py")
+    assert "native_program_and_args(" in launch
+    assert '"pet_process.py"' not in launch
     assert '"pet_process.py"' not in source
 
 
