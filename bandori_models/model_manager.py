@@ -397,16 +397,14 @@ class ModelManager:
             return ""
         return self._model_format_from_path(path)
 
-    def get_motion_names(self, character: str, costume: str) -> list[str]:
+    def get_action_names(self, character: str, costume: str) -> tuple[list[str], list[str]]:
+        """Read motions and expressions from one native manifest snapshot."""
         path = self.get_model_json_path(character, costume)
-        if not path:
-            return []
-        metadata = self._native_metadata(path)
-        return metadata["motions"] if metadata else []
+        metadata = self._native_metadata(path) if path else None
+        return (metadata["motions"], metadata["expressions"]) if metadata else ([], [])
+
+    def get_motion_names(self, character: str, costume: str) -> list[str]:
+        return self.get_action_names(character, costume)[0]
 
     def get_expression_names(self, character: str, costume: str) -> list[str]:
-        path = self.get_model_json_path(character, costume)
-        if not path:
-            return []
-        metadata = self._native_metadata(path)
-        return metadata["expressions"] if metadata else []
+        return self.get_action_names(character, costume)[1]

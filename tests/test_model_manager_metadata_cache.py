@@ -5,6 +5,28 @@ from bandori_models.model_manager import ModelManager
 
 
 class ModelManagerMetadataCacheTest(unittest.TestCase):
+    def test_detail_reads_one_snapshot_per_costume_without_retaining_stale_actions(self):
+        from settings_window.workers import ModelDetailMetadataWorker
+
+        manager = ModelManager(discover_models=False)
+        manager._model_paths[("kasumi", "live_default")] = "kasumi/model.json"
+        item = {"character": "kasumi", "costume": "live_default", "click_motion_profile_name": "auto"}
+        snapshots = [
+            {"motions": ["tap"], "expressions": ["smile"]},
+            {"motions": ["wave"], "expressions": []},
+        ]
+        results = []
+        with mock.patch("bandori_models.model_manager._asset_request", side_effect=snapshots) as request:
+            for _ in snapshots:
+                worker = ModelDetailMetadataWorker(manager, item)
+                worker.metadata_loaded.connect(results.append)
+                worker.run()
+        self.assertEqual(request.call_count, 2)
+        self.assertEqual(
+            [{"motions": data["motions"], "expressions": data["expressions"]} for data in results],
+            snapshots,
+        )
+
     def test_native_summary_bypasses_python_json_reader(self):
         manager = ModelManager(scan_models=False)
         manager._model_paths[("kasumi", "live_default")] = "kasumi/model.json"

@@ -1,7 +1,7 @@
 from settings_window.constants import *
 from settings_window.setting_cards import SettingsComboBox, SettingsGroup, page_layout, setting_hint
 from settings_window.widgets import *
-from settings_window.workers import *
+from settings_window.model_actions import profile_actions, read_action_names
 from bandori_live2d.click_motion_presets import (
     BUILTIN_PROFILE_NAMES,
     builtin_click_motion_profiles,
@@ -328,8 +328,7 @@ class BehaviorPageMixin:
 
     def _populate_poke_feedback_combos(self):
         item = self._poke_feedback_model_item()
-        motions = self._model_manager.get_motion_names(item["character"], item["costume"]) if item else []
-        expressions = self._model_manager.get_expression_names(item["character"], item["costume"]) if item else []
+        motions, expressions = read_action_names(self._model_manager, item) if item else ([], [])
 
         motion = self._poke_motion if self._poke_motion in CLICK_MOTION_SPECIAL_VALUES or self._poke_motion in motions else ""
         expression = self._poke_expression if self._poke_expression in expressions else ""
@@ -476,8 +475,7 @@ class BehaviorPageMixin:
         self._save_configured_models()
 
     def _populate_click_motion_combos(self, item: dict):
-        motions = self._model_manager.get_motion_names(item["character"], item["costume"])
-        expressions = self._model_manager.get_expression_names(item["character"], item["costume"])
+        motions, expressions = read_action_names(self._model_manager, item)
         self._populate_click_motion_combos_with_names(item, motions, expressions)
 
     def _populate_click_motion_combos_with_names(self, item: dict, motions: list[str], expressions: list[str]):
@@ -516,71 +514,10 @@ class BehaviorPageMixin:
                     break
             expression_combo.blockSignals(False)
 
-    def _click_motion_actions_for_item(self, item: dict) -> dict:
-        motions = self._model_manager.get_motion_names(item["character"], item["costume"])
-        expressions = self._model_manager.get_expression_names(item["character"], item["costume"])
-        return normalize_click_motion_actions(
-            item.get("click_motion_actions", {}),
-            motions,
-            expressions,
-        )
-
-    def _click_motion_profile_actions(self, name: str, item: dict) -> dict | None:
-        name = str(name or "").strip()
-        if not name:
-            return None
-
-        motions = self._model_manager.get_motion_names(item["character"], item["costume"])
-        expressions = self._model_manager.get_expression_names(item["character"], item["costume"])
-        if name in BUILTIN_PROFILE_NAMES:
-            return normalize_click_motion_actions(
-                resolve_preset_to_actions(name, motions, expressions, item["character"]),
-                motions,
-                expressions,
-            )
-
-        profiles = self._cfg.get_click_motion_profiles() if self._cfg else []
-        profile = next((p for p in profiles if p.get("name") == name), None)
-        if not profile:
-            return None
-        return normalize_click_motion_actions(
-            profile.get("click_motion_actions", {}),
-            motions,
-            expressions,
-        )
-
-    def _click_motion_profile_matches_item(self, name: str, item: dict, current_actions: dict | None = None) -> bool:
-        profile_actions = self._click_motion_profile_actions(name, item)
-        if profile_actions is None:
-            return False
-        if current_actions is None:
-            current_actions = self._click_motion_actions_for_item(item)
-        return profile_actions == current_actions
-
-    def _matching_click_motion_profile_name(self, item: dict) -> str:
-        if not item:
-            return ""
-
-        current_actions = self._click_motion_actions_for_item(item)
-        stored_name = str(item.get("click_motion_profile_name", "") or "").strip()
-        if stored_name:
-            if stored_name in BUILTIN_PROFILE_NAMES:
-                return stored_name
-            if self._click_motion_profile_matches_item(stored_name, item, current_actions):
-                return stored_name
-
-        for preset in builtin_click_motion_profiles():
-            name = preset.get("name", "")
-            if name and self._click_motion_profile_matches_item(name, item, current_actions):
-                return name
-
-        profiles = self._cfg.get_click_motion_profiles() if self._cfg else []
-        for profile in profiles:
-            name = str(profile.get("name", "") or "").strip()
-            if name and name not in BUILTIN_PROFILE_NAMES and self._click_motion_profile_matches_item(name, item, current_actions):
-                return name
-
-        return ""
+    def _click_motion_profile_actions(self, name: str, item: dict, *, names=None) -> dict | None:
+        motions, expressions = names if names is not None else read_action_names(self._model_manager, item)
+        profiles = self._cfg.get_click_motion_profiles() if name not in BUILTIN_PROFILE_NAMES and self._cfg else []
+        return profile_actions(name, item["character"], motions, expressions, profiles)
 
     def _reload_click_motion_profiles(self, select_name: str | None = None):
         if not hasattr(self, "_click_motion_profile_combo"):
@@ -651,31 +588,16 @@ class BehaviorPageMixin:
             self._save_configured_models()
             return
 
-        motions = self._model_manager.get_motion_names(item["character"], item["costume"])
-        expressions = self._model_manager.get_expression_names(item["character"], item["costume"])
+        motions, expressions = read_action_names(self._model_manager, item)
 
-        if name in BUILTIN_PROFILE_NAMES:
-            item["click_motion_actions"] = resolve_preset_to_actions(name, motions, expressions, item["character"])
-            item["click_motion_profile_name"] = name
-            self._click_motion_profile_name.clear()
-        elif name:
-            self._click_motion_profile_name.setText(name)
-            profiles = self._cfg.get_click_motion_profiles() if self._cfg else []
-            profile = next((p for p in profiles if p.get("name") == name), None)
-            if profile:
-                actions = profile.get("click_motion_actions", {})
-                item["click_motion_actions"] = normalize_click_motion_actions(actions, motions, expressions)
-                item["click_motion_profile_name"] = name
-            else:
-                return
-        else:
-            self._click_motion_profile_name.clear()
+        actions = self._click_motion_profile_actions(name, item, names=(motions, expressions))
+        if actions is None:
             return
-
-        self._populate_click_motion_combos(item)
+        item["click_motion_actions"] = actions
+        item["click_motion_profile_name"] = name
+        self._populate_click_motion_combos_with_names(item, motions, expressions)
         self._save_configured_models()
-        if hasattr(self, "_click_motion_profile_name"):
-            self._click_motion_profile_name.setText(name if name not in BUILTIN_PROFILE_NAMES else "")
+        self._click_motion_profile_name.setText(name if name not in BUILTIN_PROFILE_NAMES else "")
 
     def _save_click_motion_profile(self):
         if not self._cfg:
@@ -710,8 +632,7 @@ class BehaviorPageMixin:
         if not item:
             return
 
-        motions = self._model_manager.get_motion_names(item["character"], item["costume"])
-        expressions = self._model_manager.get_expression_names(item["character"], item["costume"])
+        motions, expressions = read_action_names(self._model_manager, item)
         actions = normalize_click_motion_actions(
             item.get("click_motion_actions", {}),
             motions,
@@ -724,7 +645,6 @@ class BehaviorPageMixin:
         try:
             if self._save_configured_models() is False:
                 return False
-            _require_config_saved(self._cfg)
             self._click_motion_profile_name.setText(name)
             self._reload_click_motion_profiles(select_name=name)
             InfoBar.success(
@@ -761,7 +681,6 @@ class BehaviorPageMixin:
                     item["click_motion_profile_name"] = ""
             if self._save_configured_models() is False:
                 return False
-            _require_config_saved(self._cfg)
             self._click_motion_profile_name.clear()
             self._reload_click_motion_profiles()
             InfoBar.success(
@@ -788,8 +707,7 @@ class BehaviorPageMixin:
         if not item:
             return
 
-        motions = self._model_manager.get_motion_names(item["character"], item["costume"])
-        expressions = self._model_manager.get_expression_names(item["character"], item["costume"])
+        motions, expressions = read_action_names(self._model_manager, item)
         actions = normalize_click_motion_actions(
             item.get("click_motion_actions", {}),
             motions,
@@ -805,7 +723,9 @@ class BehaviorPageMixin:
             if selected_profile_name
             and (
                 selected_profile_name == stored_profile_name
-                or self._click_motion_profile_matches_item(selected_profile_name, item, actions)
+                or self._click_motion_profile_actions(
+                    selected_profile_name, item, names=(motions, expressions),
+                ) == actions
             )
             else ""
         )
@@ -817,8 +737,10 @@ class BehaviorPageMixin:
                 if not char or not cost:
                     continue
                 if profile_name in BUILTIN_PROFILE_NAMES:
-                    char_motions = self._model_manager.get_motion_names(char, cost)
-                    char_exprs = self._model_manager.get_expression_names(char, cost)
+                    char_motions, char_exprs = (
+                        (motions, expressions) if model_item is item
+                        else read_action_names(self._model_manager, model_item)
+                    )
                     model_item["click_motion_actions"] = resolve_preset_to_actions(profile_name, char_motions, char_exprs, char)
                     model_item["click_motion_profile_name"] = profile_name
                 else:
@@ -834,7 +756,8 @@ class BehaviorPageMixin:
             item["click_motion_actions"] = dict(actions)
             item["click_motion_profile_name"] = profile_name
 
-        self._save_configured_models()
+        if not self._save_configured_models():
+            return False
         InfoBar.success(
             _tr("SettingsWindow.click_motion_applied_title", default="已应用"),
             _tr("SettingsWindow.click_motion_applied_content", default="动作反馈配置已应用。"),

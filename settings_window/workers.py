@@ -12,9 +12,9 @@ from bandori_models.collections_data import is_revue, model_package_path
 from bandori_live2d.click_motion_presets import (
     BUILTIN_PROFILE_NAMES,
     builtin_click_motion_profiles,
-    resolve_preset_to_actions,
 )
 from settings_window.images import read_scaled_image
+from settings_window.model_actions import profile_actions, read_action_names
 from bandori_llm import native
 from bandori_llm.llm_api_compat import openai_compat_headers
 from bandori_services.network_worker import CancelableNetworkWorker
@@ -281,10 +281,9 @@ class ModelDetailMetadataWorker(QThread):
         try:
             character = self._item.get("character", "")
             costume = self._item.get("costume", "")
-            motions = self._model_manager.get_motion_names(character, costume)
-            if self.isInterruptionRequested():
-                return
-            expressions = self._model_manager.get_expression_names(character, costume)
+            motions, expressions = read_action_names(
+                self._model_manager, self._item, cancelled=self.isInterruptionRequested,
+            )
             if self.isInterruptionRequested():
                 return
             actions = normalize_click_motion_actions(
@@ -311,24 +310,7 @@ class ModelDetailMetadataWorker(QThread):
             self.error.emit(str(exc))
 
     def _profile_actions(self, name: str, motions: list[str], expressions: list[str]) -> dict | None:
-        name = str(name or "").strip()
-        if not name:
-            return None
-        character = self._item.get("character", "")
-        if name in BUILTIN_PROFILE_NAMES:
-            return normalize_click_motion_actions(
-                resolve_preset_to_actions(name, motions, expressions, character),
-                motions,
-                expressions,
-            )
-        profile = next((p for p in self._custom_profiles if p.get("name") == name), None)
-        if not profile:
-            return None
-        return normalize_click_motion_actions(
-            profile.get("click_motion_actions", {}),
-            motions,
-            expressions,
-        )
+        return profile_actions(name, self._item["character"], motions, expressions, self._custom_profiles)
 
     def _profile_matches(self, name: str, motions: list[str], expressions: list[str], actions: dict) -> bool:
         profile_actions = self._profile_actions(name, motions, expressions)

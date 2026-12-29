@@ -62,8 +62,7 @@ def test_behavior_dependencies_and_automatic_save(panel, tmp_path):
 def test_poke_choices_keep_full_names_and_preview_selected_model(panel, monkeypatch, tmp_path):
     motion = "LongMotionName" * 6
     monkeypatch.setattr(panel, "_selected_model_item", lambda: {"character": "arisa", "costume": "test"})
-    monkeypatch.setattr(panel._model_manager, "get_motion_names", lambda *_: [motion])
-    monkeypatch.setattr(panel._model_manager, "get_expression_names", lambda *_: ["smile"])
+    monkeypatch.setattr(panel._model_manager, "get_action_names", lambda *_: ([motion], ["smile"]))
     previews = []
     panel._ipc_output = previews.append
     panel._populate_poke_feedback_combos()
