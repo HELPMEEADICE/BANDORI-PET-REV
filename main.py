@@ -13,7 +13,7 @@ from bandori_core.process_utils import (
     process_program_and_args,
     set_windows_app_user_model_id,
 )
-from bandori_core.app_info import APP_NAME, APP_VERSION
+from bandori_core.app_info import APP_NAME
 
 BASE_DIR, _STARTUP_CONFIG = bootstrap_app()
 APP_AUMID = APP_NAME
@@ -144,6 +144,7 @@ def main():
     app.setOrganizationName(APP_NAME)
     app.setQuitOnLastWindowClosed(False)
 
+    from plugin_system.main_services import register_main_services, shutdown_plugins
     from plugin_system.native import NativePluginLoader
     from plugin_system.supervisor import PluginSupervisor
 
@@ -737,37 +738,6 @@ def main():
     except Exception as exc:
         print(f"Stale runtime lock cleanup failed: {exc}")
 
-    def plugin_config_get(payload):
-        data = payload if isinstance(payload, dict) else {}
-        cfg.load()
-        key = str(data.get("key", "") or "")
-        return cfg.get(key, data.get("default"))
-
-    def plugin_config_set(payload):
-        from plugin_system.redaction import is_sensitive_key
-        data = payload if isinstance(payload, dict) else {}
-        key = str(data.get("key", "") or "")
-        if not key:
-            raise ValueError("config.set requires a key")
-        sensitive = is_sensitive_key(key)
-        before = plugin_supervisor.dispatch_event("config.write.before", {
-            "key": key,
-            "value": {"__bandoripet_secret_value__": True} if sensitive else data.get("value"),
-        })
-        if before.get("cancelled"):
-            return {"ok": False, "cancelled": True, "reason": before.get("reason", "")}
-        patched = before.get("payload", {})
-        candidate_key = str(patched.get("key", key))
-        patched_key = key if sensitive or is_sensitive_key(candidate_key) else candidate_key
-        patched_value = data.get("value") if sensitive else patched.get("value")
-        cfg.load()
-        cfg.set(patched_key, patched_value)
-        saved = cfg.save()
-        plugin_supervisor.notify_event(
-            "config.written", {"key": patched_key, "saved": bool(saved)}
-        )
-        return {"ok": bool(saved)}
-
     runtime_controller.bind(
         quit=quit_all,
         open_chat=launch_chat_process,
@@ -776,45 +746,7 @@ def main():
         broadcast_ipc=broadcast_ipc_line,
         configured_models=pets.configured_models,
     )
-    plugin_supervisor.register_service("app.info", lambda _payload: {
-        "name": APP_NAME,
-        "version": APP_VERSION,
-        "safe_mode": safe_mode,
-        "component": "main",
-        "plugin_api": "1.0",
-    })
-    plugin_supervisor.register_service("config.get", plugin_config_get, permission="config.read")
-    plugin_supervisor.register_service("config.set", plugin_config_set, permission="config.write")
-    plugin_supervisor.register_service(
-        "windows.open_chat", lambda _payload: launch_chat_process(), permission="chat.window"
-    )
-    plugin_supervisor.register_service(
-        "windows.open_settings",
-        lambda _payload: launch_settings_process(show_launch=False),
-        permission="ui.settings",
-    )
-    plugin_supervisor.register_service(
-        "pet.reload", lambda _payload: launch_pet(persist_config=False), permission="pet.control"
-    )
-    plugin_supervisor.register_service(
-        "models.list", lambda _payload: pets.configured_models(), permission="models.read"
-    )
-    plugin_supervisor.register_service(
-        "ipc.broadcast",
-        lambda payload: broadcast_ipc_line(str((payload or {}).get("line", "") or "")[:65535]),
-        permission="ipc.raw",
-    )
-    plugin_supervisor.register_service(
-        "reminders.reload",
-        lambda _payload: (
-            reminder_ref.get("scheduler").reload()
-            if reminder_ref.get("scheduler") is not None else False
-        ),
-        permission="reminders.write",
-    )
-    plugin_supervisor.register_service(
-        "app.quit", lambda _payload: QTimer.singleShot(0, quit_all), permission="app.quit"
-    )
+    register_main_services(plugin_supervisor, cfg, runtime_controller, reminder_ref, safe_mode=safe_mode)
 
     native_plugin_loader = NativePluginLoader(
         "main",
@@ -930,14 +862,7 @@ def main():
     app.aboutToQuit.connect(end_usage_session)
     app.aboutToQuit.connect(ipc.close)
 
-    def shutdown_plugins():
-        try:
-            plugin_supervisor.notify_event("app.shutdown", {"reason": "application_shutdown"})
-        finally:
-            native_plugin_loader.close()
-            plugin_supervisor.close()
-
-    app.aboutToQuit.connect(shutdown_plugins)
+    app.aboutToQuit.connect(lambda: shutdown_plugins(plugin_supervisor, native_plugin_loader))
 
     def repair_windows_startup_command():
         try:
