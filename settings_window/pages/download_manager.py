@@ -782,5 +782,6 @@ class DownloadManagementPageMixin:
 
     def _rescan_download_manager_models(self):
         self._model_manager = ModelManager()
+        self._invalidate_model_resources()
         self._update_wizard_model_status()
         self._update_wizard_footer()

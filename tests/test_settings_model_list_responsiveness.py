@@ -3,8 +3,10 @@ import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QThread, Signal
+from PySide6.QtWidgets import QApplication, QLabel, QWidget
 
+from settings_window.model_detail import ModelDetailMixin, merge_model_entry
 from settings_window.settings_window import SettingsWindow
 
 
@@ -118,7 +120,6 @@ class SettingsModelListResponsivenessTest(unittest.TestCase):
         window._populate_default_motion_combo = lambda item: window._model_manager.get_motion_names(item["character"], item["costume"])
         window._populate_default_expression_combo = lambda _item: None
         window._populate_click_motion_combos = lambda _item: None
-        window._matching_click_motion_profile_name = lambda _item: ""
         window._reload_click_motion_profiles = lambda select_name="": None
 
         window._show_model_detail()
@@ -232,6 +233,89 @@ class SettingsModelListResponsivenessTest(unittest.TestCase):
         window._selected_costume = "live_default"
 
         self.assertTrue(window._should_emit_model_selection_on_apply())
+
+
+class _DetailPanel(ModelDetailMixin, QWidget):
+    def __init__(self):
+        super().__init__()
+        self._init_model_detail_loads()
+        self._model_detail_widget = self
+        self._detail_image = QLabel(self)
+        self._model_manager = self._cfg = None
+        self._retired_settings_workers = []
+
+
+class _ManualWorker(QThread):
+    image_loaded = Signal(dict)
+    metadata_loaded = Signal(dict)
+    error = Signal(str)
+
+    def __init__(self, _manager, selection, *args, parent, **kwargs):
+        super().__init__(parent)
+        self.selection = selection
+
+    def start(self):
+        # Complete on demand to reproduce a slow archive read deterministically.
+        pass
+
+
+def test_slow_detail_workers_only_start_latest_selection_and_reject_retired_signals(monkeypatch):
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr("settings_window.model_detail.ModelDetailImageWorker", _ManualWorker)
+    monkeypatch.setattr("settings_window.model_detail.ModelDetailMetadataWorker", _ManualWorker)
+    panel = _DetailPanel()
+    panel.show()
+    app.processEvents()
+
+    def select(character, costume):
+        item = {"character": character, "costume": costume}
+        panel._selected_list_character = character
+        panel._configured_models = [item]
+        panel._queue_model_detail_image_load(character)
+        panel._queue_model_detail_metadata_load(item)
+        panel._model_detail_metadata_timer.stop()
+        panel._flush_queued_model_detail_metadata_load()
+
+    try:
+        select("a", "winter")
+        image = panel._model_detail_image_worker
+        metadata = panel._model_detail_metadata_worker
+        select("b", "spring")
+        select("c", "summer")
+        select("a", "winter")
+        assert len(panel.findChildren(_ManualWorker)) == 2
+        # Even an old signal carrying the same character and costume is stale.
+        metadata.metadata_loaded.emit({"character": "a", "costume": "winter", "motions": [], "expressions": []})
+        assert "click_motion_actions" not in panel._selected_model_item()
+        select("d", "autumn")
+        image.finished.emit()
+        metadata.finished.emit()
+        assert panel._model_detail_image_worker.selection == "d"
+        assert panel._model_detail_metadata_worker.selection == {"character": "d", "costume": "autumn"}
+        select("e", "spring")
+        panel._cancel_model_detail_loads()
+        panel._model_detail_image_worker.finished.emit()
+        panel._model_detail_metadata_worker.finished.emit()
+        assert panel._model_detail_image_worker is panel._model_detail_metadata_worker is None
+        assert not panel._model_detail_metadata_timer.isActive()
+    finally:
+        panel.close()
+        panel.deleteLater()
+
+
+def test_model_replacement_preserves_only_applicable_actions():
+    previous = {
+        "character": "a", "costume": "live", "window_x": 23, "pixel_window_placement": {"x": 9},
+        "pet_mode": "pixel", "default_motion": "wave", "click_motion_actions": {"head": {}}, "extension": 1,
+    }
+    new = dict(character="a", costume="live", pet_mode="live2d", default_motion="", click_motion_actions={})
+    assert merge_model_entry(previous, new) == previous
+    for update in ({"costume": "school"}, {"character": "b"}):
+        merged = merge_model_entry(previous, {**new, **update})
+        assert merged["window_x"] == 23 and merged["pixel_window_placement"] == {"x": 9}
+        assert merged["pet_mode"] == "pixel" and merged["extension"] == 1
+        assert not merged["default_motion"] and not merged["click_motion_actions"]
+    assert previous["default_motion"] == "wave"
 
 
 if __name__ == "__main__":

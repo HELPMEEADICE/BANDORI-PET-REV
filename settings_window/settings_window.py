@@ -10,11 +10,8 @@ from settings_window.setting_cards import (
 from settings_window.motion import can_animate, fade_in, stagger_in
 from bandori_ui.collection_icon import collection_icon
 
-
-_DETAIL_IMAGE_PIXMAP_CACHE_LIMIT = 8
-
 from bandori_core.process_utils import app_data_dir, clamp_int
-from bandori_services.network_worker import delete_thread_when_stopped
+from settings_window.model_detail import ModelDetailMixin, merge_model_entry
 from settings_window.constants import *
 from settings_window.widgets import *
 from settings_window.workers import *
@@ -50,6 +47,7 @@ from settings_window.pages.plugins import PluginManagementPageMixin
 
 
 class SettingsWindow(
+    ModelDetailMixin,
     LLMPageMixin,
     TTSPageMixin,
     ASRPageMixin,
@@ -118,7 +116,6 @@ class SettingsWindow(
         self._preview_pinned_key = ""
         self._preview_pinned_anchor = None
         self._preview_hover_key = ""
-        self._detail_image_pixmap_cache = {}
         self._owns_live2d = False
         self._live2d_error_shown = False
         self._show_launch = show_launch
@@ -131,14 +128,7 @@ class SettingsWindow(
         self._wizard_step = 0
         self._wizard_step_labels: list[BodyLabel] = []
         self._model_download_worker = None
-        self._model_detail_image_worker = None
-        self._model_detail_image_request_id = 0
-        self._model_detail_metadata_worker = None
-        self._model_detail_metadata_request_id = 0
-        self._pending_model_detail_metadata_item = None
-        self._model_detail_metadata_timer = QTimer(self)
-        self._model_detail_metadata_timer.setSingleShot(True)
-        self._model_detail_metadata_timer.timeout.connect(self._flush_queued_model_detail_metadata_load)
+        self._init_model_detail_loads()
         self._model_download_running = False
         self._theme_widgets: list[QWidget] = []
         self._theme_connections = []
@@ -279,7 +269,6 @@ class SettingsWindow(
                 self._show_model_detail()
             else:
                 self._enter_model_selection()
-        self._refresh_model_list()
 
     def _load_configured_models(self) -> list[dict]:
         from bandori_core.config_manager import load_configured_models
@@ -528,6 +517,7 @@ class SettingsWindow(
         if self._close_waiting_for_workers:
             event.ignore()
             return
+        self._cancel_model_detail_loads()
         if not self._cleanup_workers():
             event.ignore()
             self._close_waiting_for_workers = True
@@ -636,10 +626,10 @@ class SettingsWindow(
 
     def showEvent(self, event):
         super().showEvent(event)
-        if getattr(self, "_model_detail_suspended", False):
-            self._model_detail_suspended = False
-            if self._current_page == "characters" and not self._selecting_model:
-                self._show_model_detail()
+        if (self._current_page == "characters" and not self._selecting_model
+                and not self._model_detail_widget.isHidden()
+                and self._pending_model_detail_metadata_item is None):
+            self._show_model_detail()
         # Wait until the first Show has settled before loading/applying a
         # portrait, so it uses the visible window's layout and screen DPR.
         QTimer.singleShot(0, self, self._refresh_visible_model_detail_image)
@@ -653,14 +643,7 @@ class SettingsWindow(
         for animation in (getattr(self, "_indicator_anim", None), getattr(self, "_entrance_anim", None)):
             if animation is not None and animation.state() == QPropertyAnimation.State.Running:
                 animation.setCurrentTime(animation.duration())
-        self._model_detail_suspended = True
-        self._model_detail_image_request_id += 1
-        self._model_detail_metadata_request_id += 1
-        self._model_detail_metadata_timer.stop()
-        self._pending_model_detail_metadata_item = None
-        for attr in ("_model_detail_image_worker", "_model_detail_metadata_worker"):
-            self._retire_settings_worker(getattr(self, attr, None))
-            setattr(self, attr, None)
+        self._cancel_model_detail_loads()
         self._detail_image_pixmap_cache.clear()
         self._detail_image.hide()
         self._detail_image.clear()
@@ -1030,6 +1013,9 @@ class SettingsWindow(
 
     def _wizard_go_to_step(self, step: int):
         self._wizard_step = max(0, min(2, int(step)))
+        if self._wizard_step != 1 and self._model_detail_widget.isVisible():
+            self._cancel_model_detail_loads()
+            self._wizard_resume_detail = True
         self._wizard_scroll.verticalScrollBar().setValue(0)
         for page in (self._wizard_model_page, self._char_page, self._costume_page, self._wizard_ai_page):
             page.hide()
@@ -1040,6 +1026,9 @@ class SettingsWindow(
                 self._costume_page.show()
             else:
                 self._char_page.show()
+                if getattr(self, "_wizard_resume_detail", False) and not self._selecting_model:
+                    self._show_model_detail()
+                self._wizard_resume_detail = False
         else:
             self._wizard_ai_page.show()
         self._update_wizard_footer()
@@ -1169,6 +1158,7 @@ class SettingsWindow(
     def _recheck_model_resources(self, show_message: bool = True):
         self._model_manager = ModelManager()
         self._configured_models = self._load_configured_models()
+        self._invalidate_model_resources()
         if self._current_char not in self._model_manager.characters:
             self._current_char = ""
             self._current_costume = ""
@@ -1882,6 +1872,7 @@ class SettingsWindow(
             else:
                 self._enter_model_selection()
         else:
+            self._cancel_model_detail_loads()
             self._costume_page.hide()
             page.show()
             if nav_key == "memory":
@@ -2333,261 +2324,8 @@ class SettingsWindow(
             }}
         """)
 
-    def _show_model_detail(self):
-        item = self._selected_model_item()
-        if not item:
-            self._enter_model_selection()
-            return
-        self._selecting_model = False
-        self._set_character_tools_visible(False)
-        self._clear_selection_cards()
-        self._selection_scroll.hide()
-        self._selection_grid_widget.hide()
-        self._selection_back_btn.hide()
-        self._selection_title.setText(_tr("SettingsWindow.model_detail_title"))
-        self._selection_subtitle.setText(_tr("SettingsWindow.model_detail_subtitle"))
-        self._model_detail_widget.show()
-
-        character = item["character"]
-        costume = item["costume"]
-        self._current_char = character
-        self._current_costume = costume
-        self._selected_costume = costume
-        self._selected_band = self._model_manager.get_character_band(character)
-
-        display = self._model_manager.get_display_name(character)
-        costume_name = self._model_manager.get_costume_display_name(character, costume)
-        band_name = self._model_manager.get_band_display_name(self._selected_band) if self._selected_band else ""
-        get_model_format = getattr(self._model_manager, "get_model_format", None)
-        model_format = item.get("format") or (get_model_format(character, costume) if get_model_format else "")
-        if hasattr(self, "_detail_format_badge"):
-            self._detail_format_badge.setText("VRM" if str(model_format).lower() == "vrm" else "MOC3")
-            self._detail_format_badge.setVisible(str(model_format or "").lower() in {"moc3", "vrm"})
-            self._detail_format_badge.raise_()
-        self._detail_name.setText(display)
-        self._detail_costume.setText(_tr("SettingsWindow.detail_costume", costume=costume_name))
-        if band_name and not is_revue(character):
-            band_name = _tr("SettingsWindow.detail_band", band=band_name)
-        self._detail_band.setText(band_name)
-        self._set_model_detail_metadata_loading()
-        self._queue_model_detail_metadata_load(item)
-
-        self._portrait_retry_available = True
-        self._queue_model_detail_image_load(character)
-
-    def _load_detail_character_pixmap(self, character: str):
-        cache = getattr(self, "_detail_image_pixmap_cache", None)
-        if cache is None:
-            cache = {}
-            self._detail_image_pixmap_cache = cache
-        if character in cache:
-            pixmap = cache.pop(character)
-            cache[character] = pixmap
-            return pixmap
-
-        pixmap = QPixmap.fromImage(read_scaled_image(
-            self._model_manager.get_character_image_path(character),
-            self._model_manager.get_character_image_data(character),
-            self._detail_image_decode_size(),
-        ))
-        result = pixmap if not pixmap.isNull() else None
-        self._cache_detail_character_pixmap(character, result)
-        return result
-
-    def _detail_image_decode_size(self):
-        label = getattr(self, "_detail_image", None)
-        if label is None:
-            return QSize(400, 260)
-        size = label.size()
-        dpr = self.devicePixelRatioF()
-        return QSize(round(size.width() * dpr), round(size.height() * dpr))
-
-    def _cache_detail_character_pixmap(self, character: str, pixmap):
-        cache = self._detail_image_pixmap_cache
-        cache.pop(character, None)
-        if pixmap is None:
-            # A transient read/decode failure must be retried on next selection.
-            return
-        cache[character] = pixmap
-        while len(cache) > _DETAIL_IMAGE_PIXMAP_CACHE_LIMIT:
-            cache.pop(next(iter(cache)))
-
-    def _queue_model_detail_image_load(self, character: str):
-        if not self.isVisible():
-            # Construction prepares the selected model, but the first Show
-            # starts its image request once the native window is ready.
-            return
-        self._model_detail_image_request_id = getattr(self, "_model_detail_image_request_id", 0) + 1
-        request_id = self._model_detail_image_request_id
-        previous_worker = getattr(self, "_model_detail_image_worker", None)
-        if previous_worker is not None:
-            self._retire_settings_worker(previous_worker)
-
-        cache = getattr(self, "_detail_image_pixmap_cache", {})
-        if character in cache:
-            pixmap = cache.pop(character)
-            cache[character] = pixmap
-            self._show_model_detail_pixmap(character, pixmap)
-            return
-
-        self._detail_image.hide()
-        self._detail_image.clear()
-        worker = ModelDetailImageWorker(
-            self._model_manager, character, parent=self,
-            image_size=self._detail_image_decode_size(),
-        )
-        self._model_detail_image_worker = worker
-        worker.image_loaded.connect(
-            lambda result, rid=request_id, w=worker: self._on_model_detail_image_loaded(rid, w, result)
-        )
-        worker.finished.connect(lambda w=worker: self._on_model_detail_worker_completed(w))
-        worker.start()
-
-    def _refresh_visible_model_detail_image(self):
-        if not self._model_detail_widget.isVisible():
-            return
-        item = self._selected_model_item()
-        if not item:
-            return
-        character = item["character"]
-        if self._model_detail_image_worker is None and self._detail_image.pixmap().isNull():
-            self._queue_model_detail_image_load(character)
-
-    def _on_model_detail_image_loaded(self, request_id: int, worker, result: dict):
-        if request_id != getattr(self, "_model_detail_image_request_id", 0):
-            return
-        character = str(result.get("character", "") or "")
-        item = self._selected_model_item()
-        if not item or item.get("character") != character:
-            return
-
-        pixmap = QPixmap.fromImage(result["image"])
-        pixmap = pixmap if not pixmap.isNull() else None
-        if pixmap is None and self._portrait_retry_available:
-            self._portrait_retry_available = False
-            QTimer.singleShot(180, self, lambda: self._refresh_visible_model_detail_image()
-                              if request_id == self._model_detail_image_request_id else None)
-            return
-        self._cache_detail_character_pixmap(character, pixmap)
-        self._show_model_detail_pixmap(character, pixmap)
-
-    def _on_model_detail_worker_completed(self, worker):
-        for attr in ("_model_detail_image_worker", "_model_detail_metadata_worker"):
-            if getattr(self, attr, None) is worker:
-                setattr(self, attr, None)
-        self._retired_settings_workers = [
-            item for item in self._retired_settings_workers if item is not worker
-        ]
-        delete_thread_when_stopped(worker)
-
-    def _show_model_detail_pixmap(self, character: str, pixmap):
-        item = self._selected_model_item()
-        if not item or item.get("character") != character:
-            return
-        if pixmap is not None and not pixmap.isNull():
-            scaled = pixmap.scaled(
-                self._detail_image_decode_size(),
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
-            )
-            scaled.setDevicePixelRatio(self.devicePixelRatioF())
-            self._detail_image.setPixmap(scaled)
-        else:
-            self._detail_image.setText(self._model_manager.get_display_name(character))
-        self._reveal_detail_portrait()
-
-    def _reveal_detail_portrait(self):
-        # Decode and entrance can finish in either order. Show the populated
-        # child once, so its first paint invalidates the card at full opacity.
-        if not self._model_detail_widget.isVisible() or self.windowOpacity() < 1.0:
-            return
-        if self._detail_image.pixmap().isNull() and not self._detail_image.text():
-            return
-        self._detail_image.show()
-
-    def _set_model_detail_metadata_loading(self):
-        loading_text = _tr("SettingsWindow.loading", default="加载中...")
-        for combo in (
-            self._default_motion_combo,
-            self._default_expression_combo,
-            self._click_motion_profile_combo,
-            *self._click_motion_combos.values(),
-            *self._click_expression_combos.values(),
-        ):
-            combo.blockSignals(True)
-            combo.clear()
-            combo.addItem(loading_text, userData="")
-            combo.setCurrentIndex(0)
-            combo.blockSignals(False)
-        if hasattr(self, "_click_motion_profile_name"):
-            self._click_motion_profile_name.clear()
-
-    def _queue_model_detail_metadata_load(self, item: dict):
-        self._model_detail_metadata_request_id += 1
-        self._pending_model_detail_metadata_item = dict(item)
-        timer = getattr(self, "_model_detail_metadata_timer", None)
-        if timer is not None:
-            timer.start(120)
-
-    def _flush_queued_model_detail_metadata_load(self):
-        item = getattr(self, "_pending_model_detail_metadata_item", None)
-        if not item:
-            return
-        self._pending_model_detail_metadata_item = None
-        self._start_model_detail_metadata_load(item)
-
-    def _start_model_detail_metadata_load(self, item: dict):
-        request_id = getattr(self, "_model_detail_metadata_request_id", 0)
-        previous_worker = getattr(self, "_model_detail_metadata_worker", None)
-        if previous_worker is not None:
-            self._retire_settings_worker(previous_worker)
-        custom_profiles = self._cfg.get_click_motion_profiles() if self._cfg else []
-        worker = ModelDetailMetadataWorker(
-            self._model_manager,
-            dict(item),
-            custom_profiles,
-            parent=self,
-        )
-        self._model_detail_metadata_worker = worker
-        worker.metadata_loaded.connect(
-            lambda metadata, rid=request_id, w=worker: self._on_model_detail_metadata_loaded(rid, w, metadata)
-        )
-        worker.error.connect(
-            lambda error, rid=request_id, w=worker: self._on_model_detail_metadata_failed(rid, w, error)
-        )
-        worker.finished.connect(lambda w=worker: self._on_model_detail_worker_completed(w))
-        worker.start()
-
-    def _on_model_detail_metadata_loaded(self, request_id: int, worker, metadata: dict):
-        if request_id != self._model_detail_metadata_request_id:
-            return
-        item = self._selected_model_item()
-        if not item:
-            return
-        if item.get("character") != metadata.get("character") or item.get("costume") != metadata.get("costume"):
-            return
-        motions = list(metadata.get("motions", []))
-        expressions = list(metadata.get("expressions", []))
-        item["click_motion_actions"] = metadata.get("click_motion_actions", {})
-        self._populate_default_motion_combo_with_names(item, motions)
-        self._populate_default_expression_combo_with_names(item, expressions)
-        self._populate_click_motion_combos_with_names(item, motions, expressions)
-        self._reload_click_motion_profiles(
-            select_name=str(metadata.get("click_motion_profile_name", "") or "")
-        )
-
-    def _on_model_detail_metadata_failed(self, request_id: int, worker, error: str):
-        if request_id != self._model_detail_metadata_request_id:
-            return
-        print(f"Failed to load model detail metadata: {error}")
-
-    def _selected_model_item(self):
-        for item in self._configured_models:
-            if item["character"] == self._selected_list_character:
-                return item
-        return None
-
     def _enter_model_selection(self):
+        self._cancel_model_detail_loads()
         self._selecting_model = True
         self._set_character_tools_visible(True)
         self._model_detail_widget.hide()
@@ -2721,6 +2459,7 @@ class SettingsWindow(
 
     def _refresh_after_custom_models_changed(self):
         """Rebuild the currently visible band/character grid after import/delete."""
+        self._invalidate_model_resources()
         if getattr(self, "_selection_grid_widget", None) is None:
             return
         if self._selected_band:
@@ -2935,6 +2674,7 @@ class SettingsWindow(
     def _on_char_selected(self, char_key: str):
         if is_revue(char_key) != self._revue:
             return
+        self._cancel_model_detail_loads()
         self._selecting_model = True
         self._current_char = char_key
         self._remember_character(char_key)
@@ -3080,6 +2820,7 @@ class SettingsWindow(
         self._hide_costume_preview()
         self._costume_page.hide()
         self._char_page.show()
+        self._current_page = "characters"
         self._show_model_detail()
         if self._first_run_wizard:
             self._wizard_go_to_step(1)
@@ -3697,10 +3438,9 @@ class SettingsWindow(
         self._editing_model_index = None
         self._adding_model = False
         if self._selected_list_character == character:
-            if self._configured_models:
-                self._select_model_list_item(self._configured_models[0]["character"])
-            else:
-                self._selected_list_character = ""
+            self._select_model_list_item(self._configured_models[0]["character"])
+            self._refresh_model_list()
+            return
         self._refresh_model_list()
         if self._selected_list_character:
             self._show_model_detail()
@@ -3744,64 +3484,17 @@ class SettingsWindow(
                 if item["character"] == replace_character:
                     replace_index = idx
                     break
-        if replace_index is not None and 0 <= replace_index < len(self._configured_models):
+        if replace_index is None or not 0 <= replace_index < len(self._configured_models):
+            replace_index = next(
+                (idx for idx, item in enumerate(self._configured_models) if item["character"] == character),
+                None,
+            )
+        if replace_index is None:
+            self._configured_models.append(entry)
+        else:
             previous = self._configured_models[replace_index]
             self._archive_model_action_profile(previous)
-            preserved = dict(self._configured_models[replace_index])
-            preserved.update(entry)
-            preserve_keys = (
-                "window_x",
-                "window_y",
-                "window_width",
-                "window_height",
-                "pixel_window_x",
-                "pixel_window_y",
-                "pixel_window_placement",
-                "pet_mode",
-            )
-            if previous.get("character") == character and previous.get("costume") == costume:
-                preserve_keys += (
-                    "default_motion",
-                    "default_expression",
-                    "click_motion_profile_name",
-                    "click_motion_actions",
-                )
-            for key in preserve_keys:
-                if key in self._configured_models[replace_index]:
-                    preserved[key] = self._configured_models[replace_index][key]
-            entry = preserved
-            self._configured_models[replace_index] = entry
-        else:
-            for idx, item in enumerate(self._configured_models):
-                if item["character"] == character:
-                    self._archive_model_action_profile(item)
-                    preserved = dict(item)
-                    preserved.update(entry)
-                    preserve_keys = (
-                        "window_x",
-                        "window_y",
-                        "window_width",
-                        "window_height",
-                        "pixel_window_x",
-                        "pixel_window_y",
-                        "pixel_window_placement",
-                        "pet_mode",
-                    )
-                    if item.get("costume") == costume:
-                        preserve_keys += (
-                            "default_motion",
-                            "default_expression",
-                            "click_motion_profile_name",
-                            "click_motion_actions",
-                        )
-                    for key in preserve_keys:
-                        if key in item:
-                            preserved[key] = item[key]
-                    entry = preserved
-                    self._configured_models[idx] = entry
-                    break
-            else:
-                self._configured_models.append(entry)
+            self._configured_models[replace_index] = merge_model_entry(previous, entry)
         self._selected_list_character = character
         self._editing_list_character = ""
         self._editing_model_index = None
