@@ -12,7 +12,7 @@ from bandori_core.character_persona_manager import (
     now_iso,
     persona_title_from_prompt,
 )
-from bandori_llm.llm_manager import default_character_persona_prompt
+from bandori_llm.character_prompts import default_character_persona_prompt
 from bandori_models.collections_data import is_revue
 from settings_window.constants import (
     BodyLabel, QFileDialog, FluentContextTextEdit, FluentIcon, InfoBar, InfoBarPosition,
