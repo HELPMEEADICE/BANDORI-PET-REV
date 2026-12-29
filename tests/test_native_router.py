@@ -216,3 +216,23 @@ def _qt_main():
         assert not any(path.exists() for path in ipc_bus.main_queue_paths())
         assert not any(t.name == "IPC business events" for t in threading.enumerate())
     print("restarted")
+
+
+def test_listener_start_failure_releases_session_and_allows_retry(tmp_path, monkeypatch):
+    from unittest.mock import patch
+    from PySide6.QtWidgets import QApplication
+    from bandori_core import main_ipc
+
+    app = QApplication.instance() or QApplication([])
+    ipc = main_ipc.MainIpc(app)
+    paths = [tmp_path / name for name in ("in", "reliable", "out", "control")]
+    monkeypatch.setattr(main_ipc, "main_queue_paths", lambda: paths)
+    with patch.object(threading.Thread, "start", side_effect=RuntimeError("listener unavailable")):
+        with pytest.raises(RuntimeError, match="listener unavailable"):
+            ipc.start(lambda: None, {})
+    assert ipc.router is None and not any(path.exists() for path in paths)
+    ipc.start(lambda: None, {})
+    ipc.close()
+    ipc.close()
+    assert not any(path.exists() for path in paths)
+    assert not any(t.name == "IPC business events" for t in threading.enumerate())

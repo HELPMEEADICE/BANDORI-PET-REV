@@ -278,3 +278,37 @@ def test_only_current_visible_apply_can_finish(tmp_path, monkeypatch, old_first,
     error.assert_not_called()
     w.hide()
     app.processEvents()
+
+
+def test_shutdown_survives_failed_notification_and_output_callbacks(caplog):
+    import sys
+    from PySide6.QtCore import QProcess
+    from PySide6.QtWidgets import QApplication
+    from bandori_core.owned_processes import OwnedProcesses
+
+    app = QApplication.instance() or QApplication([])
+    owner = OwnedProcesses(app)
+    child = QProcess()
+    child.setProgram(sys.executable)
+    child.setArguments(["-I", "-c", "input()"])
+    seen = []
+
+    def fail(*args):
+        raise RuntimeError("consumer unavailable")
+
+    def stop():
+        child.write(b"quit\n")
+        fail()
+
+    owner.start(child, lambda _: seen.append("reaped"), stderr=fail,
+                stdout=lambda _: seen.append("stdout"), request_stop=stop)
+    assert child.waitForStarted(2000)
+    owner.shutdown(fail, fail, lambda: False, lambda: seen.append("done"))
+    try:
+        assert child.waitForFinished(1000)
+        owner._check_drained()
+        assert seen == ["stdout", "reaped", "done"]
+        assert not owner._children
+        assert sum(r.name == "root" and bool(r.exc_info) for r in caplog.records) == 4
+    finally:
+        owner.exit_code(0)

@@ -65,8 +65,11 @@ class PluginIpcView(Mapping):
 
     def close(self):
         with self.lock:
-            for queue in self._queues.values():
-                queue.close()
+            for name, queue in self._queues.items():
+                try:
+                    queue.close()
+                except Exception:
+                    logging.exception("Failed to close plugin IPC queue %s", name)
             self._queues.clear()
 
 
@@ -78,6 +81,7 @@ class MainIpc(QObject):
         self.router = None
         self.plugins = PluginIpcView(self)
         self._listener = None
+        self._connection = None
 
     def start(self, on_available, config):
         if self.router is not None:
@@ -89,17 +93,23 @@ class MainIpc(QObject):
             if self.router is router:  # Discard queued notices from the previous generation.
                 on_available()
 
-        self._connection = self.available.connect(dispatch, Qt.ConnectionType.QueuedConnection)
-
         def listen():
             # Rust releases the GIL and latches one notification until drain().
             # The UI always takes its own snapshot, including on child exit.
             while router.wait_ready():
                 self.available.emit()
 
-        self._listener = threading.Thread(name="IPC business events", target=listen, daemon=True)
-        self._listener.start()
-        atexit.register(self.close)
+        try:
+            self._connection = self.available.connect(dispatch, Qt.ConnectionType.QueuedConnection)
+            listener = threading.Thread(name="IPC business events", target=listen, daemon=True)
+            listener.start()
+            self._listener = listener
+            atexit.register(self.close)
+        except Exception:
+            # main retries with a fresh session name. Release the old mappings
+            # and queued connection even if the thread never started.
+            self.close()
+            raise
 
     def close(self):
         if self.router is None:
@@ -109,9 +119,12 @@ class MainIpc(QObject):
             router, self.router = self.router, None
             self.plugins.close()
         router.close()
-        self._listener.join()
-        self.available.disconnect(self._connection)
-        self._listener = None
+        if self._listener is not None:
+            self._listener.join()
+            self._listener = None
+        if self._connection is not None:
+            self.available.disconnect(self._connection)
+            self._connection = None
         close_ipc_sender()
 
     def position(self, instance):

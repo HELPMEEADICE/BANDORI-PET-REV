@@ -1,4 +1,5 @@
 """Lifetime of main's QProcesses, independent of which generation receives commands."""
+import logging
 import os
 import sys
 import threading
@@ -107,10 +108,15 @@ class OwnedProcesses(QObject):
         if not self._lifecycle.begin_reap(id(p)):
             return
         try:
-            child.stderr(p)
-            if child.stdout is not None:
-                child.stdout(p)
-            child.finished(p)
+            # A broken output consumer must not suppress the final settings
+            # drain or leave a dead pet registered with the router.
+            for name, callback in (("stderr", child.stderr), ("stdout", child.stdout),
+                                   ("finished", child.finished)):
+                if callback is not None:
+                    try:
+                        callback(p)
+                    except Exception:
+                        logging.exception("Owned child %s callback failed for %s", name, p.program())
         finally:
             self._lifecycle.release(id(p))
             del self._children[p]
@@ -158,10 +164,19 @@ class OwnedProcesses(QObject):
         self._watchdog = threading.Timer(self.WATCHDOG_SECONDS, self._hard_exit)
         self._watchdog.daemon = True
         self._watchdog.start()
-        notify()
+        try:
+            notify()
+        except Exception:
+            logging.exception("Child shutdown notification failed")
         for p in tuple(self._children):
-            self._request_stop(p, terminate=False)  # Allow the SHUTDOWN IPC to actually run.
-        stop_workers()
+            try:
+                self._request_stop(p, terminate=False)  # Give SHUTDOWN a chance to run.
+            except Exception:
+                logging.exception("Failed to request child shutdown for %s", p.program())
+        try:
+            stop_workers()
+        except Exception:
+            logging.exception("Failed to stop background workers")
         self._poll.start()
 
     @Slot()
