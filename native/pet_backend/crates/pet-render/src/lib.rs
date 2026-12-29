@@ -16,7 +16,7 @@ mod pixel;
 pub use pixel::render_pixel_preview;
 mod vrm;
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use neocari::assets::DecodedTexture;
@@ -372,17 +372,23 @@ fn choose_present_mode(modes: &[wgpu::PresentMode], vsync: bool) -> wgpu::Presen
     }
 }
 
-/// GPU state for one loaded model.
-pub struct ModelGpu {
-    pixel: Option<pixel::PixelGpu>,
-    vrm: Option<vrm::VrmGpu>,
+/// GPU state for one loaded model. Switching models drops the entire old
+/// backend, including its format-specific resources.
+pub struct ModelGpu(Backend);
+
+enum Backend {
+    Live2d(Box<Live2dGpu>),
+    Pixel(Box<pixel::PixelGpu>),
+    Vrm(Box<vrm::VrmGpu>),
+}
+
+struct Live2dGpu {
     mesh_buffers: WgpuMeshBuffers,
     textures: Vec<WgpuTexture>,
     clipping_plan: WgpuClippingPlan,
     clipping: WgpuClippingResources,
-    mask_target: WgpuMaskRenderTarget,
+    mask_target: Option<WgpuMaskRenderTarget>,
     transform: WgpuTransform,
-    drawable_count: usize,
 }
 
 impl ModelGpu {
@@ -413,26 +419,97 @@ impl ModelGpu {
         let clipping = renderer
             .create_clipping_resources(&gpu.device, &clipping_plan)
             .map_err(|error| RenderError::Clipping(format!("{error:?}")))?;
-        let mask_target = renderer
-            .create_mask_render_target(&gpu.device, MASK_TEXTURE_SIZE)
-            .map_err(|error| RenderError::Texture(error.to_string()))?;
-        let transform = renderer.create_transform(&gpu.device, &matrix);
-        let drawable_count = mesh_buffers.drawables().len();
-        Ok(Self {
-            pixel: None,
-            vrm: None,
+        let mut live = Live2dGpu {
             mesh_buffers,
             textures: uploaded,
             clipping_plan,
             clipping,
-            mask_target,
-            transform,
-            drawable_count,
-        })
+            mask_target: None,
+            transform: renderer.create_transform(&gpu.device, &matrix),
+        };
+        live.ensure_mask_target(gpu, renderer)?;
+        Ok(Self(Backend::Live2d(Box::new(live))))
     }
 
     /// Re-uploads mesh vertices from a new frame.
     pub fn update_meshes(
+        &mut self,
+        gpu: &Gpu,
+        renderer: &WgpuLive2dRenderer,
+        meshes: &[Moc3DrawableMesh],
+    ) -> Result<(), RenderError> {
+        let Backend::Live2d(live) = &mut self.0 else {
+            return Err(RenderError::MeshUpload);
+        };
+        live.update_meshes(gpu, renderer, meshes)
+    }
+
+    /// Updates the model → clip transform.
+    pub fn set_matrix(&mut self, gpu: &Gpu, renderer: &WgpuLive2dRenderer, matrix: Matrix44) {
+        match &mut self.0 {
+            Backend::Vrm(vrm) => vrm.set_matrix(gpu, matrix),
+            Backend::Live2d(live) => {
+                if !live.transform.update_matrix(&gpu.queue, &matrix) {
+                    live.transform = renderer.create_transform(&gpu.device, &matrix);
+                }
+            }
+            Backend::Pixel(_) => {}
+        }
+    }
+
+    /// Number of drawables currently uploaded.
+    pub fn drawable_count(&self) -> usize {
+        match &self.0 {
+            Backend::Live2d(live) => live.mesh_buffers.drawables().len(),
+            Backend::Pixel(_) => 1,
+            Backend::Vrm(vrm) => vrm.count(),
+        }
+    }
+
+    /// Number of 2D textures (VRM uses material bind groups).
+    pub fn texture_count(&self) -> usize {
+        match &self.0 {
+            Backend::Live2d(live) => live.textures.len(),
+            Backend::Pixel(_) => 1,
+            Backend::Vrm(_) => 0,
+        }
+    }
+
+    /// Reads the uploaded model into straight-alpha RGBA pixels without a window.
+    pub fn capture_rgba(&self, gpu: &Gpu, width: u32, height: u32) -> Result<Vec<u8>, RenderError> {
+        self.capture_rgba_with_smaa(gpu, width, height, false)
+    }
+
+    fn capture_rgba_with_smaa(
+        &self,
+        gpu: &Gpu,
+        width: u32,
+        height: u32,
+        use_smaa: bool,
+    ) -> Result<Vec<u8>, RenderError> {
+        render_model_offscreen(gpu, None, self, width, height, use_smaa)
+    }
+
+    /// Upload a VRM using depth-tested 3D buffers.
+    pub fn new_vrm(
+        gpu: &Gpu,
+        model: &pet_vrm::VrmModel,
+        matrix: Matrix44,
+        format: wgpu::TextureFormat,
+    ) -> Result<Self, RenderError> {
+        Ok(Self(Backend::Vrm(Box::new(vrm::VrmGpu::new(
+            gpu, model, matrix, format,
+        )))))
+    }
+    pub fn update_vrm(&mut self, gpu: &Gpu, model: &pet_vrm::VrmModel) {
+        if let Backend::Vrm(vrm) = &mut self.0 {
+            vrm.update(gpu, model);
+        }
+    }
+}
+
+impl Live2dGpu {
+    fn update_meshes(
         &mut self,
         gpu: &Gpu,
         renderer: &WgpuLive2dRenderer,
@@ -448,20 +525,8 @@ impl ModelGpu {
             Err(_) => {
                 self.mesh_buffers = WgpuMeshBuffers::from_drawables(&gpu.device, meshes)
                     .ok_or(RenderError::MeshUpload)?;
-                self.drawable_count = self.mesh_buffers.drawables().len();
                 self.update_clipping(gpu, renderer, true)
             }
-        }
-    }
-
-    /// Updates the model → clip transform.
-    pub fn set_matrix(&mut self, gpu: &Gpu, renderer: &WgpuLive2dRenderer, matrix: Matrix44) {
-        if let Some(vrm) = &self.vrm {
-            vrm.set_matrix(gpu, matrix);
-            return;
-        }
-        if !self.transform.update_matrix(&gpu.queue, &matrix) {
-            self.transform = renderer.create_transform(&gpu.device, &matrix);
         }
     }
 
@@ -488,57 +553,73 @@ impl ModelGpu {
                 .create_clipping_resources(&gpu.device, &self.clipping_plan)
                 .map_err(|error| RenderError::Clipping(format!("{error:?}")))?;
         }
+        self.ensure_mask_target(gpu, renderer)
+    }
+
+    fn ensure_mask_target(
+        &mut self,
+        gpu: &Gpu,
+        renderer: &WgpuLive2dRenderer,
+    ) -> Result<(), RenderError> {
+        // Keep an allocated atlas across visibility changes to avoid churn.
+        if self.mask_target.is_none() && !self.clipping.contexts().is_empty() {
+            self.mask_target = Some(
+                renderer
+                    .create_mask_render_target(&gpu.device, MASK_TEXTURE_SIZE)
+                    .map_err(|error| RenderError::Texture(error.to_string()))?,
+            );
+        }
         Ok(())
     }
 
-    /// Number of drawables currently uploaded.
-    pub fn drawable_count(&self) -> usize {
-        if let Some(vrm) = &self.vrm {
-            return vrm.count();
-        }
-        self.drawable_count
-    }
-
-    /// Number of uploaded textures.
-    pub fn texture_count(&self) -> usize {
-        self.textures.len() + usize::from(self.pixel.is_some())
-    }
-
-    /// Reads the uploaded model into straight-alpha RGBA pixels without a window.
-    pub fn capture_rgba(&self, gpu: &Gpu, width: u32, height: u32) -> Result<Vec<u8>, RenderError> {
-        self.capture_rgba_with_smaa(gpu, width, height, false)
-    }
-
-    fn capture_rgba_with_smaa(
+    fn encode_masks(
         &self,
-        gpu: &Gpu,
-        width: u32,
-        height: u32,
-        use_smaa: bool,
-    ) -> Result<Vec<u8>, RenderError> {
-        let renderer = WgpuLive2dRenderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
-        render_model_offscreen(gpu, &renderer, self, width, height, use_smaa)
-    }
-}
-
-impl ModelGpu {
-    /// Upload a VRM using depth-tested 3D buffers. Empty Live2D resources keep
-    /// the window/IPC interface common without uploading projected hit meshes.
-    pub fn new_vrm(
-        gpu: &Gpu,
-        model: &pet_vrm::VrmModel,
-        matrix: Matrix44,
-        format: wgpu::TextureFormat,
-    ) -> Result<Self, RenderError> {
-        let renderer = WgpuLive2dRenderer::new(&gpu.device, format);
-        let mut uploaded = Self::new(gpu, &renderer, &[], &[], matrix)?;
-        uploaded.vrm = Some(vrm::VrmGpu::new(gpu, model, matrix, format));
-        Ok(uploaded)
-    }
-    pub fn update_vrm(&mut self, gpu: &Gpu, model: &pet_vrm::VrmModel) {
-        if let Some(vrm) = &mut self.vrm {
-            vrm.update(gpu, model);
+        encoder: &mut wgpu::CommandEncoder,
+        renderer: &WgpuLive2dRenderer,
+    ) -> Result<(), RenderError> {
+        if self.clipping.contexts().is_empty() {
+            return Ok(());
         }
+        let mask = self
+            .mask_target
+            .as_ref()
+            .ok_or_else(|| RenderError::Clipping("missing mask atlas".into()))?;
+        let mut pass = begin_color_pass(encoder, "bandori-pet.mask_pass", mask.view());
+        renderer
+            .draw_masks_with_textures(
+                &mut pass,
+                &self.mesh_buffers,
+                &self.clipping,
+                &self.textures,
+            )
+            .map_err(|e| RenderError::Draw(e.to_string()))?;
+        Ok(())
+    }
+
+    fn draw(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        renderer: &WgpuLive2dRenderer,
+    ) -> Result<(), RenderError> {
+        if let Some(mask) = &self.mask_target {
+            renderer.draw_with_textures_clipping_and_transform(
+                pass,
+                &self.mesh_buffers,
+                &self.textures,
+                &self.clipping,
+                mask,
+                &self.transform,
+            )
+        } else {
+            renderer.draw_with_textures_and_transform(
+                pass,
+                &self.mesh_buffers,
+                &self.textures,
+                &self.transform,
+            )
+        }
+        .map_err(|e| RenderError::Draw(e.to_string()))?;
+        Ok(())
     }
 }
 
@@ -606,7 +687,7 @@ pub fn render_preview_with_quality(
     let model = ModelGpu::new(&gpu, &renderer, meshes, textures, matrix)?;
     render_model_offscreen(
         &gpu,
-        &renderer,
+        Some(&renderer),
         &model,
         width,
         height,
@@ -616,7 +697,7 @@ pub fn render_preview_with_quality(
 
 fn render_model_offscreen(
     gpu: &Gpu,
-    renderer: &WgpuLive2dRenderer,
+    renderer: Option<&WgpuLive2dRenderer>,
     model: &ModelGpu,
     width: u32,
     height: u32,
@@ -648,51 +729,23 @@ fn render_model_offscreen(
         mapped_at_creation: false,
     });
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
-    if let Some(pixel) = &model.pixel {
-        let mut pass = begin_color_pass(&mut encoder, "bandori-pet.pixel.capture", &view);
-        pixel.draw(gpu, &mut pass, &view);
-    } else if let Some(vrm) = &model.vrm {
-        vrm.encode(gpu, &mut encoder, &view, width, height, true);
-    } else {
-        for mask in [true, false] {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("bandori-picker.preview-pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: if mask {
-                        model.mask_target.view()
-                    } else {
-                        &view
-                    },
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            if mask {
-                renderer.draw_masks_with_textures(
-                    &mut pass,
-                    &model.mesh_buffers,
-                    &model.clipping,
-                    &model.textures,
-                )
+    match &model.0 {
+        Backend::Pixel(pixel) => {
+            let mut pass = begin_color_pass(&mut encoder, "bandori-pet.pixel.capture", &view);
+            pixel.draw(gpu, &mut pass, &view);
+        }
+        Backend::Vrm(vrm) => vrm.encode(gpu, &mut encoder, &view, width, height, true),
+        Backend::Live2d(live) => {
+            let capture;
+            let renderer = if let Some(renderer) = renderer {
+                renderer
             } else {
-                renderer.draw_with_textures_clipping_and_transform(
-                    &mut pass,
-                    &model.mesh_buffers,
-                    &model.textures,
-                    &model.clipping,
-                    &model.mask_target,
-                    &model.transform,
-                )
-            }
-            .map_err(|error| RenderError::Draw(error.to_string()))?;
+                capture = WgpuLive2dRenderer::new(&gpu.device, format);
+                &capture
+            };
+            live.encode_masks(&mut encoder, renderer)?;
+            let mut pass = begin_color_pass(&mut encoder, "bandori-picker.preview-pass", &view);
+            live.draw(&mut pass, renderer)?;
         }
     }
     if use_smaa {
@@ -1006,7 +1059,7 @@ impl FpsOverlay {
 pub struct SceneRenderer {
     gpu: Arc<Gpu>,
     /// Neocari pipelines for this surface's format.
-    renderer: WgpuLive2dRenderer,
+    renderer: OnceLock<WgpuLive2dRenderer>,
     /// Surface format the pipelines were built for.
     format: wgpu::TextureFormat,
     surface: Surface,
@@ -1068,7 +1121,7 @@ impl SceneRenderer {
     fn with_surface(gpu: Arc<Gpu>, surface: Surface, quality: Live2dQuality, opacity: f32) -> Self {
         // Pipelines are format specific; every role builds its own for its surface.
         let format = surface.format();
-        let renderer = WgpuLive2dRenderer::new(&gpu.device, format);
+        let renderer = OnceLock::new();
         let blit = Blit::new(&gpu.device, format, "fs_blit");
         blit.set_opacity(&gpu.queue, opacity, quality.resolution_scale() == 1.);
         let (width, height) = surface.size();
@@ -1107,7 +1160,8 @@ impl SceneRenderer {
 
     /// The Live2D pipelines used by this surface.
     pub fn renderer(&self) -> &WgpuLive2dRenderer {
-        &self.renderer
+        self.renderer
+            .get_or_init(|| WgpuLive2dRenderer::new(&self.gpu.device, self.format))
     }
 
     /// GPU info for the About page.
@@ -1220,7 +1274,7 @@ impl SceneRenderer {
         textures: &[DecodedTexture],
         matrix: Matrix44,
     ) -> Result<ModelGpu, RenderError> {
-        ModelGpu::new(&self.gpu, &self.renderer, meshes, textures, matrix)
+        ModelGpu::new(&self.gpu, self.renderer(), meshes, textures, matrix)
     }
 
     /// Renders one frame of `model` into the swapchain. Returns `false` when
@@ -1249,7 +1303,7 @@ impl SceneRenderer {
             {
                 self.fps_overlay = Some(FpsOverlay::new(
                     &self.gpu,
-                    &self.renderer,
+                    self.renderer(),
                     size,
                     dpr,
                     &meter.text,
@@ -1331,36 +1385,12 @@ impl SceneRenderer {
                 label: Some("bandori-pet.encoder"),
             });
 
-        // Pass 0: clipping masks into the offscreen atlas (Live2D only).
-        if model.vrm.is_none() && model.pixel.is_none() {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("bandori-pet.mask_pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: model.mask_target.view(),
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            self.renderer
-                .draw_masks_with_textures(
-                    &mut pass,
-                    &model.mesh_buffers,
-                    &model.clipping,
-                    &model.textures,
-                )
-                .map_err(|error| RenderError::Draw(error.to_string()))?;
+        if let Backend::Live2d(live) = &model.0 {
+            live.encode_masks(&mut encoder, self.renderer())?;
         }
 
         // Pass 1: 3D depth pass or Live2D, into the shared intermediate target.
-        if let Some(vrm) = &model.vrm {
+        if let Backend::Vrm(vrm) = &model.0 {
             let (width, height) = self.render_size();
             vrm.encode(
                 &self.gpu,
@@ -1371,7 +1401,9 @@ impl SceneRenderer {
                 false,
             );
         }
-        if model.vrm.is_none() || (self.smaa.is_none() && self.fps_overlay.is_some()) {
+        if !matches!(model.0, Backend::Vrm(_))
+            || (self.smaa.is_none() && self.fps_overlay.is_some())
+        {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("bandori-pet.main_pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1379,7 +1411,7 @@ impl SceneRenderer {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: if model.vrm.is_some() {
+                        load: if matches!(model.0, Backend::Vrm(_)) {
                             wgpu::LoadOp::Load
                         } else {
                             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
@@ -1392,19 +1424,10 @@ impl SceneRenderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            if let Some(pixel) = &model.pixel {
-                pixel.draw(&self.gpu, &mut pass, &self.intermediate.view);
-            } else if model.vrm.is_none() {
-                self.renderer
-                    .draw_with_textures_clipping_and_transform(
-                        &mut pass,
-                        &model.mesh_buffers,
-                        &model.textures,
-                        &model.clipping,
-                        &model.mask_target,
-                        &model.transform,
-                    )
-                    .map_err(|error| RenderError::Draw(error.to_string()))?;
+            match &model.0 {
+                Backend::Pixel(pixel) => pixel.draw(&self.gpu, &mut pass, &self.intermediate.view),
+                Backend::Live2d(live) => live.draw(&mut pass, self.renderer())?,
+                Backend::Vrm(_) => {}
             }
             if self.smaa.is_none() {
                 self.draw_fps(&mut pass)?;
@@ -1437,7 +1460,7 @@ impl SceneRenderer {
 
     fn draw_fps(&self, pass: &mut wgpu::RenderPass<'_>) -> Result<(), RenderError> {
         if let Some(overlay) = &self.fps_overlay {
-            self.renderer
+            self.renderer()
                 .draw_with_textures_and_transform(
                     pass,
                     &overlay.buffers,
@@ -1505,8 +1528,7 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn cached_clipping_matches_rebuilt_plans_through_visibility_and_topology_changes() {
+    fn noop_gpu() -> Gpu {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::NOOP,
             backend_options: wgpu::BackendOptions {
@@ -1518,7 +1540,28 @@ mod tests {
             },
             ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
-        let gpu = Gpu::new_from(instance, true, None).unwrap();
+        Gpu::new_from(instance, true, None).unwrap()
+    }
+
+    #[test]
+    fn unmasked_models_allocate_an_atlas_only_when_clipping_becomes_active() {
+        let gpu = noop_gpu();
+        let renderer = WgpuLive2dRenderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+        let mut model = ModelGpu::new(&gpu, &renderer, &[], &[], Matrix44::identity()).unwrap();
+        let has_mask = |model: &ModelGpu| matches!(&model.0, Backend::Live2d(live) if live.mask_target.is_some());
+        assert!(!has_mask(&model));
+        let meshes = clipping_scene(0);
+        model.update_meshes(&gpu, &renderer, &meshes[1..2]).unwrap();
+        assert!(!has_mask(&model));
+        model.update_meshes(&gpu, &renderer, &meshes).unwrap();
+        assert!(has_mask(&model));
+        model.update_meshes(&gpu, &renderer, &meshes[1..2]).unwrap();
+        assert!(has_mask(&model));
+    }
+
+    #[test]
+    fn cached_clipping_matches_rebuilt_plans_through_visibility_and_topology_changes() {
+        let gpu = noop_gpu();
         let renderer = WgpuLive2dRenderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
         let mut model = ModelGpu::new(
             &gpu,
@@ -1542,6 +1585,9 @@ mod tests {
                 );
             }
             model.update_meshes(&gpu, &renderer, &meshes).unwrap();
+            let Backend::Live2d(model) = &model.0 else {
+                panic!("expected a Live2D model")
+            };
             let rebuilt = prepare_clipping_plan(&model.mesh_buffers).unwrap();
             assert_eq!(model.clipping_plan, rebuilt, "frame {frame}");
             for context in rebuilt.contexts() {
@@ -1624,9 +1670,11 @@ mod tests {
                 renderer.alpha_mode(),
                 wgpu::CompositeAlphaMode::PreMultiplied
             );
+            assert!(renderer.renderer.get().is_none());
             let model = renderer
                 .upload_model(&[], &[], Matrix44::identity())
                 .unwrap();
+            assert!(renderer.renderer.get().is_some());
             assert!(renderer.render(&model).unwrap());
             renderer.resize(PhysicalSize::new(96, 80), 1.0);
             assert!(renderer.render(&model).unwrap());
@@ -1704,8 +1752,9 @@ mod tests {
             Matrix44::identity(),
         )
         .unwrap();
-        let balanced = render_model_offscreen(&gpu, &renderer, &model, 64, 64, false).unwrap();
-        let ultra = render_model_offscreen(&gpu, &renderer, &model, 64, 64, true).unwrap();
+        let balanced =
+            render_model_offscreen(&gpu, Some(&renderer), &model, 64, 64, false).unwrap();
+        let ultra = render_model_offscreen(&gpu, Some(&renderer), &model, 64, 64, true).unwrap();
         assert!(balanced
             .chunks_exact(4)
             .all(|pixel| matches!(pixel[3], 0 | 255)));

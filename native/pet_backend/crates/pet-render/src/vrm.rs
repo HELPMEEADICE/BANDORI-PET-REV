@@ -14,12 +14,109 @@ struct Draw {
 }
 struct Material {
     group: wgpu::BindGroup,
-    transparent: bool,
-    cull: u32,
-    depth_write: bool,
-    outline: bool,
     queue: i32,
+    main_pipeline: usize,
+    outline_pipeline: Option<usize>,
 }
+
+/// Material uniforms and blend state are shared by all variants. Only these
+/// three attributes can change the pipeline for a given target format.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PipelineKey {
+    outline: bool,
+    cull: Option<wgpu::Face>,
+    depth_write: bool,
+}
+
+impl PipelineKey {
+    fn main(material: &pet_vrm::Material) -> Self {
+        Self {
+            outline: false,
+            cull: match material.cull.min(2) {
+                1 => Some(wgpu::Face::Front),
+                2 => Some(wgpu::Face::Back),
+                _ => None,
+            },
+            depth_write: !material.transparent || material.depth_write,
+        }
+    }
+
+    fn outline(material: &pet_vrm::Material) -> Option<Self> {
+        (material.outline_mode > 0 && material.outline_width > 0.).then_some(Self {
+            outline: true,
+            cull: Some(wgpu::Face::Front),
+            depth_write: material.depth_write,
+        })
+    }
+
+    // At most six main and two outline variants, resolved once at load.
+    fn index(self, keys: &mut Vec<Self>) -> usize {
+        if let Some(i) = keys.iter().position(|key| *key == self) {
+            return i;
+        }
+        keys.push(self);
+        keys.len() - 1
+    }
+
+    fn build(
+        self,
+        device: &wgpu::Device,
+        layout: &wgpu::PipelineLayout,
+        shader: &wgpu::ShaderModule,
+        format: wgpu::TextureFormat,
+    ) -> wgpu::RenderPipeline {
+        let vertex = if self.outline {
+            "vs_outline"
+        } else {
+            "vs_main"
+        };
+        let fragment = match (self.outline, format.is_srgb()) {
+            (false, false) => "fs_main",
+            (false, true) => "fs_main_linear",
+            (true, false) => "fs_outline",
+            (true, true) => "fs_outline_linear",
+        };
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("vrm.mtoon-pipeline"),
+            layout: Some(layout),
+            vertex: wgpu::VertexState {
+                module: shader,
+                entry_point: Some(vertex),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: size_of::<pet_vrm::Vertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x2],
+                })],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: shader,
+                entry_point: Some(fragment),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                cull_mode: self.cull,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(self.depth_write),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        })
+    }
+}
+
 pub(crate) struct VrmGpu {
     draws: Vec<Draw>,
     draw_order: Vec<usize>,
@@ -27,7 +124,7 @@ pub(crate) struct VrmGpu {
     camera: wgpu::Buffer,
     camera_group: wgpu::BindGroup,
     pipelines: Vec<wgpu::RenderPipeline>,
-    capture_pipelines: Vec<wgpu::RenderPipeline>,
+    capture_pipelines: Option<Vec<wgpu::RenderPipeline>>,
     depth: RefCell<Option<(u32, u32, wgpu::TextureView)>>,
 }
 impl VrmGpu {
@@ -106,6 +203,7 @@ impl VrmGpu {
             address_mode_v: wgpu::AddressMode::Repeat,
             ..Default::default()
         });
+        let mut keys = Vec::new();
         let materials: Vec<_> = model
             .materials
             .iter()
@@ -153,10 +251,8 @@ impl VrmGpu {
                 });
                 Material {
                     group,
-                    transparent: m.transparent,
-                    cull: m.cull.min(2),
-                    depth_write: m.depth_write,
-                    outline: m.outline_mode > 0 && m.outline_width > 0.,
+                    main_pipeline: PipelineKey::main(m).index(&mut keys),
+                    outline_pipeline: PipelineKey::outline(m).map(|key| key.index(&mut keys)),
                     queue: m.queue,
                 }
             })
@@ -170,20 +266,10 @@ impl VrmGpu {
             label: Some("vrm.toon"),
             source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/vrm.wgsl").into()),
         });
-        let make_pipelines = |format: wgpu::TextureFormat| {
-            (0..11).map(|i| {
-                let outline=i>=9;
-                let vertex=if outline {"vs_outline"} else {"vs_main"};
-                let fragment=match (outline,format.is_srgb()) {(false,false)=>"fs_main",(false,true)=>"fs_main_linear",(true,false)=>"fs_outline",(true,true)=>"fs_outline_linear"};
-                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label:Some("vrm.mtoon-pipeline"),layout:Some(&layout),
-                    vertex:wgpu::VertexState{module:&shader,entry_point:Some(vertex),compilation_options:Default::default(),buffers:&[Some(wgpu::VertexBufferLayout{array_stride:32,step_mode:wgpu::VertexStepMode::Vertex,attributes:&wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x2]})]},
-                    fragment:Some(wgpu::FragmentState{module:&shader,entry_point:Some(fragment),compilation_options:Default::default(),targets:&[Some(wgpu::ColorTargetState{format,blend:Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),write_mask:wgpu::ColorWrites::ALL})]}),
-                    primitive:wgpu::PrimitiveState{cull_mode:if outline{Some(wgpu::Face::Front)}else{match i%3{1=>Some(wgpu::Face::Front),2=>Some(wgpu::Face::Back),_=>None}},..Default::default()},
-                    depth_stencil:Some(wgpu::DepthStencilState{format:wgpu::TextureFormat::Depth32Float,depth_write_enabled:Some(i<6 || i==9),depth_compare:Some(wgpu::CompareFunction::LessEqual),stencil:Default::default(),bias:Default::default()}),
-                    multisample:Default::default(),multiview_mask:None,cache:None,
-                })
-            }).collect()
+        let make_pipelines = |format| {
+            keys.iter()
+                .map(|key| key.build(device, &layout, &shader, format))
+                .collect()
         };
         let draws: Vec<_> = model
             .primitives
@@ -215,7 +301,8 @@ impl VrmGpu {
             camera,
             camera_group,
             pipelines: make_pipelines(format),
-            capture_pipelines: make_pipelines(wgpu::TextureFormat::Rgba8Unorm),
+            capture_pipelines: (format != wgpu::TextureFormat::Rgba8Unorm)
+                .then(|| make_pipelines(wgpu::TextureFormat::Rgba8Unorm)),
             depth: RefCell::new(None),
         }
     }
@@ -248,13 +335,13 @@ impl VrmGpu {
         height: u32,
         capture: bool,
     ) {
-        gpu.queue.write_buffer(
-            &self.camera,
-            68,
-            bytemuck::cast_slice(&[width as f32, height as f32]),
-        );
         let mut depth = self.depth.borrow_mut();
         if depth.as_ref().is_none_or(|d| d.0 != width || d.1 != height) {
+            gpu.queue.write_buffer(
+                &self.camera,
+                68,
+                bytemuck::cast_slice(&[width as f32, height as f32]),
+            );
             let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("vrm.depth"),
                 size: wgpu::Extent3d {
@@ -286,7 +373,7 @@ impl VrmGpu {
                 view: &depth.as_ref().unwrap().2,
                 depth_ops: Some(wgpu::Operations {
                     load: wgpu::LoadOp::Clear(1.),
-                    store: wgpu::StoreOp::Store,
+                    store: wgpu::StoreOp::Discard,
                 }),
                 stencil_ops: None,
             }),
@@ -295,7 +382,7 @@ impl VrmGpu {
             multiview_mask: None,
         });
         let pipelines = if capture {
-            &self.capture_pipelines
+            self.capture_pipelines.as_ref().unwrap_or(&self.pipelines)
         } else {
             &self.pipelines
         };
@@ -306,18 +393,11 @@ impl VrmGpu {
             pass.set_bind_group(1, &material.group, &[]);
             pass.set_vertex_buffer(0, draw.vertex.slice(..));
             pass.set_index_buffer(draw.index.slice(..), wgpu::IndexFormat::Uint32);
-            if material.outline {
-                pass.set_pipeline(&pipelines[if material.depth_write { 9 } else { 10 }]);
+            if let Some(outline) = material.outline_pipeline {
+                pass.set_pipeline(&pipelines[outline]);
                 pass.draw_indexed(0..draw.count, 0, 0..1);
             }
-            let kind = if !material.transparent {
-                0
-            } else if material.depth_write {
-                1
-            } else {
-                2
-            };
-            pass.set_pipeline(&pipelines[kind * 3 + material.cull as usize]);
+            pass.set_pipeline(&pipelines[material.main_pipeline]);
             pass.draw_indexed(0..draw.count, 0, 0..1);
         }
     }
@@ -370,7 +450,32 @@ fn upload_texture(gpu: &Gpu, width: u32, height: u32, rgba: &[u8]) -> wgpu::Text
 
 #[cfg(test)]
 mod tests {
-    use super::sort_draw_order;
+    use super::{sort_draw_order, PipelineKey};
+
+    #[test]
+    fn pipeline_keys_share_identical_state_and_preserve_outline_culling() {
+        let mut keys = Vec::new();
+        let mut material = pet_vrm::Material::default();
+        assert!(PipelineKey::outline(&material).is_none());
+        material.outline_mode = 1;
+        material.outline_width = 0.1;
+        for cull in 0..3 {
+            material.cull = cull;
+            for depth_write in [true, false] {
+                material.depth_write = depth_write;
+                material.transparent = false;
+                let opaque = PipelineKey::main(&material).index(&mut keys);
+                material.transparent = true;
+                let alpha = PipelineKey::main(&material).index(&mut keys);
+                assert_eq!(opaque == alpha, depth_write);
+                let outline = PipelineKey::outline(&material).unwrap();
+                assert_eq!(outline.cull, Some(wgpu::Face::Front));
+                assert_eq!(outline.depth_write, depth_write);
+                assert_ne!(outline.index(&mut keys), alpha);
+            }
+        }
+        assert_eq!(keys.len(), 8);
+    }
 
     #[test]
     fn reused_draw_order_matches_stable_sort_after_depth_changes() {

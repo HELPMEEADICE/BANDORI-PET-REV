@@ -1522,9 +1522,8 @@ fn upload(
     matrix: neocari::core::Matrix44,
 ) -> Result<ModelGpu, RenderError> {
     if let ModelHandle::Sprite(sprite) = model {
-        ModelGpu::new_pixel(
+        ModelGpu::new_pixel_atlas(
             renderer.gpu(),
-            renderer.renderer(),
             renderer.format(),
             &sprite.textures()[0],
             sprite.displayed,

@@ -1,7 +1,6 @@
 //! Single atlas upload, shared fullscreen pipeline for presentation and readback.
-use super::{Blit, Gpu, ModelGpu, RenderError, WgpuLive2dRenderer};
+use super::{Backend, Blit, Gpu, ModelGpu, RenderError, WgpuLive2dRenderer};
 use neocari::assets::DecodedTexture;
-use neocari::core::Matrix44;
 use pet_pixel::Frame;
 
 pub(super) struct PixelGpu {
@@ -51,9 +50,19 @@ impl PixelGpu {
 }
 
 impl ModelGpu {
+    /// Retained for callers that already have a Neocari renderer.
     pub fn new_pixel(
         gpu: &Gpu,
-        renderer: &WgpuLive2dRenderer,
+        _renderer: &WgpuLive2dRenderer,
+        format: wgpu::TextureFormat,
+        atlas: &DecodedTexture,
+        frame: Frame,
+    ) -> Result<ModelGpu, RenderError> {
+        Self::new_pixel_atlas(gpu, format, atlas, frame)
+    }
+
+    pub fn new_pixel_atlas(
+        gpu: &Gpu,
         format: wgpu::TextureFormat,
         atlas: &DecodedTexture,
         frame: Frame,
@@ -92,21 +101,18 @@ impl ModelGpu {
         let atlas = texture.create_view(&Default::default());
         let pipeline = Blit::new(device, format, "fs_pixel");
         let binding = pipeline.bind_group(device, &atlas);
-        let mut model = ModelGpu::new(gpu, renderer, &[], &[], Matrix44::identity())?;
-        model.pixel = Some(PixelGpu {
+        Ok(ModelGpu(Backend::Pixel(Box::new(PixelGpu {
             atlas,
             pipeline,
             binding,
             format,
             frame,
             scale: 1.,
-        });
-        model.drawable_count = 1;
-        Ok(model)
+        }))))
     }
 
     pub fn update_pixel(&mut self, frame: Frame, scale: f32) {
-        if let Some(pixel) = &mut self.pixel {
+        if let Backend::Pixel(pixel) = &mut self.0 {
             pixel.frame = frame;
             pixel.scale = scale;
         }
@@ -121,7 +127,6 @@ pub fn render_pixel_preview(
 ) -> Result<Vec<u8>, RenderError> {
     let gpu = Gpu::new(true, None)?;
     let format = wgpu::TextureFormat::Rgba8Unorm;
-    let renderer = WgpuLive2dRenderer::new(&gpu.device, format);
-    let model = ModelGpu::new_pixel(&gpu, &renderer, format, atlas, frame)?;
-    super::render_model_offscreen(&gpu, &renderer, &model, width, height, false)
+    let model = ModelGpu::new_pixel_atlas(&gpu, format, atlas, frame)?;
+    model.capture_rgba(&gpu, width, height)
 }
