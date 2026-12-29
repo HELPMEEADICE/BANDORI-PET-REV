@@ -157,18 +157,19 @@ def test_wizard_exit_waits_for_locked_reliable_batch_without_blocking_ui(tmp_pat
         assert applied == batch and ingress.process is None and not exits
 
 
-def test_native_session_qt_delivery_reentrancy_shutdown_and_restart(monkeypatch):
-    # Use an isolated QCoreApplication so the test needs no desktop or widgets.
-    monkeypatch.setenv("BANDORI_PET_IPC_SERVER_NAME", "subscriber-" + uuid.uuid4().hex)
-    result = subprocess.run([sys.executable, "-c", _qt_case()], cwd=ROOT, capture_output=True,
-                            timeout=20, text=True, encoding="utf-8")
+def _run_qt_case(case, *args):
+    # A QCoreApplication needs no desktop and must not outlive its test
+    # in the same interpreter as tests that subsequently create widgets.
+    code = f"import sys; from tests.test_native_router import {case.__name__}; {case.__name__}(*sys.argv[1:])"
+    env = dict(os.environ, BANDORI_PET_IPC_SERVER_NAME="subscriber-" + uuid.uuid4().hex)
+    result = subprocess.run([sys.executable, "-c", code, *args], cwd=ROOT, env=env,
+                            capture_output=True, timeout=20, text=True, encoding="utf-8")
     assert result.returncode == 0, (result.stdout, result.stderr)
-    assert result.stdout.strip().endswith("restarted")
+    return result.stdout.strip()
 
 
-def _qt_case():
-    import inspect
-    return inspect.getsource(_qt_main) + "\n_qt_main()"
+def test_native_session_qt_delivery_reentrancy_shutdown_and_restart():
+    assert _run_qt_case(_qt_main).endswith("restarted")
 
 
 def _qt_main():
@@ -218,21 +219,26 @@ def _qt_main():
     print("restarted")
 
 
-def test_listener_start_failure_releases_session_and_allows_retry(tmp_path, monkeypatch):
+def test_listener_start_failure_releases_session_and_allows_retry(tmp_path):
+    assert _run_qt_case(_qt_listener_failure, tmp_path).endswith("released")
+
+
+def _qt_listener_failure(directory):
     from unittest.mock import patch
-    from PySide6.QtWidgets import QApplication
+    from PySide6.QtCore import QCoreApplication
     from bandori_core import main_ipc
 
-    app = QApplication.instance() or QApplication([])
+    app = QCoreApplication([])
     ipc = main_ipc.MainIpc(app)
-    paths = [tmp_path / name for name in ("in", "reliable", "out", "control")]
-    monkeypatch.setattr(main_ipc, "main_queue_paths", lambda: paths)
-    with patch.object(threading.Thread, "start", side_effect=RuntimeError("listener unavailable")):
-        with pytest.raises(RuntimeError, match="listener unavailable"):
-            ipc.start(lambda: None, {})
-    assert ipc.router is None and not any(path.exists() for path in paths)
-    ipc.start(lambda: None, {})
-    ipc.close()
-    ipc.close()
+    paths = [Path(directory) / name for name in ("in", "reliable", "out", "control")]
+    with patch.object(main_ipc, "main_queue_paths", return_value=paths):
+        with patch.object(threading.Thread, "start", side_effect=RuntimeError("listener unavailable")):
+            with pytest.raises(RuntimeError, match="listener unavailable"):
+                ipc.start(lambda: None, {})
+        assert ipc.router is None and not any(path.exists() for path in paths)
+        ipc.start(lambda: None, {})
+        ipc.close()
+        ipc.close()
     assert not any(path.exists() for path in paths)
     assert not any(t.name == "IPC business events" for t in threading.enumerate())
+    print("released")
