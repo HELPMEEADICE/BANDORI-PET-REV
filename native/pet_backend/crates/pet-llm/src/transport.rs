@@ -118,6 +118,9 @@ impl Request {
                 Ok(Err(e)) => Event::Error(e),
                 Err(_) => Event::Error("Total timeout".into()),
             };
+            // The receiver may immediately mutate its request for a tool round.
+            // Release our share before waking it on another runtime thread.
+            drop(shared);
             terminal.send(result);
         });
         Ok(Stream {
