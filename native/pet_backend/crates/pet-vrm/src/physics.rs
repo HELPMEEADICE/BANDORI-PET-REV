@@ -1,5 +1,5 @@
 //! Fixed-step Verlet springs with length constraints and sphere/capsule collision.
-use super::{idx, invalid, number, update_world, vec3, Node, Result, VrmModel};
+use super::{idx, invalid, number, update_subtree, vec3, Node, Result, VrmModel};
 use glam::{Mat4, Quat, Vec3};
 use serde_json::Value;
 
@@ -50,7 +50,6 @@ impl Spring {
 pub(crate) fn load(
     json: &Value,
     nodes: &[Node],
-    order: &[usize],
     colliders: &mut Vec<Collider>,
     legacy: bool,
 ) -> Result<Vec<Spring>> {
@@ -130,7 +129,7 @@ pub(crate) fn load(
         if center.is_some_and(|i| i >= nodes.len()) {
             return Err(invalid("invalid spring center"));
         }
-        let mut joints = Vec::<(usize, Value)>::new();
+        let mut joints = Vec::<(usize, &Value)>::new();
         if legacy {
             let mut pending: Vec<_> = group["bones"]
                 .as_array()
@@ -140,7 +139,7 @@ pub(crate) fn load(
                 .collect();
             while let Some(i) = pending.pop() {
                 let n = nodes.get(i).ok_or_else(|| invalid("invalid spring root"))?;
-                joints.push((i, group.clone()));
+                joints.push((i, group));
                 pending.extend_from_slice(&n.children);
             }
         } else {
@@ -149,7 +148,7 @@ pub(crate) fn load(
                 if i >= nodes.len() {
                     return Err(invalid("invalid spring joint"));
                 }
-                joints.push((i, j.clone()));
+                joints.push((i, j));
             }
         }
         for (index, (node, settings)) in joints.iter().enumerate() {
@@ -190,11 +189,7 @@ pub(crate) fn load(
             });
         }
     }
-    let mut rank = vec![0; nodes.len()];
-    for (i, &n) in order.iter().enumerate() {
-        rank[n] = i;
-    }
-    springs.sort_by_key(|s| rank[s.node]);
+    springs.sort_by_key(|s| nodes[s.node].subtree.start);
     springs.dedup_by_key(|s| s.node);
     Ok(springs)
 }
@@ -245,7 +240,7 @@ pub(crate) fn step(model: &mut VrmModel, dt: f32) {
             model.nodes[s.node].pose.r = (model.nodes[s.node].pose.r * delta).normalize();
             // Update descendants immediately, so later joints and colliders see
             // their animated parent during this same simulation step.
-            update_world(&mut model.nodes, &model.order);
+            update_subtree(&mut model.nodes, &model.order, s.node);
         }
     }
 }

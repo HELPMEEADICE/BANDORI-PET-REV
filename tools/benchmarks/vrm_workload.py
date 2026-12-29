@@ -11,9 +11,11 @@ import struct
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def generate(side=100, morph_targets=48):
+def generate(side=100, morph_targets=48, spring_chains=0):
     if not 1 <= side <= 250 or not 1 <= morph_targets <= 256:
         raise ValueError("side must be 1..250 and morph_targets must be 1..256")
+    if not 0 <= spring_chains <= 256:
+        raise ValueError("spring_chains must be 0..256")
     source = (ROOT / "native/pet_backend/crates/pet-vrm/tests/fixtures/minimal-vrm1.vrm").read_bytes()
     length = struct.unpack_from("<I", source, 12)[0]
     manifest = json.loads(source[20:20 + length])
@@ -60,6 +62,19 @@ def generate(side=100, morph_targets=48):
     target = accessor([(0., .01, 0.)] * count, "3f", "VEC3", 5126)
     primitive["targets"] = [{"POSITION": target} for _ in range(morph_targets)]
     manifest["meshes"][0]["weights"] = [0.] * morph_targets
+    # Add independent hair chains below the tracked head. Keep the original
+    # skin, collider and mesh untouched to isolate the spring solver's cost.
+    nodes = manifest["nodes"]
+    springs = manifest["extensions"]["VRMC_springBone"]["springs"]
+    for chain in range(spring_chains):
+        root = len(nodes)
+        nodes[1]["children"].append(root)
+        nodes.extend([
+            {"translation": [chain * .002, .1, 0.], "children": [root + 1]},
+            {"translation": [0., -.08, 0.], "children": [root + 2]},
+            {"translation": [0., -.08, 0.]},
+        ])
+        springs.append({"joints": [{"node": root + i} for i in range(3)], "colliderGroups": [0]})
     manifest["buffers"][0]["byteLength"] = len(blob)
     encoded = json.dumps(manifest, separators=(",", ":")).encode()
     encoded += b" " * (-len(encoded) % 4)
@@ -74,8 +89,10 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--side", type=int, default=100)
     parser.add_argument("--morph-targets", type=int, default=48)
+    parser.add_argument("--spring-chains", type=int, default=0,
+                        help="Additional three-joint VRM1 hair chains (0..256)")
     args = parser.parse_args()
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_bytes(generate(args.side, args.morph_targets))
+    args.output.write_bytes(generate(args.side, args.morph_targets, args.spring_chains))
     print(f"Synthetic VRM: {(args.side + 1) ** 2} vertices, "
           f"{args.side ** 2 * 2} triangles, {args.morph_targets} morph targets")

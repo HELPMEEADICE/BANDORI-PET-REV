@@ -62,6 +62,34 @@ fn morph_accessors_share_storage_without_aliasing_other_streams_or_documents() {
 }
 
 #[test]
+fn tracking_and_spring_subtrees_match_full_world_updates() {
+    for legacy in [false, true] {
+        let mut model = fixture(legacy);
+        let mut reference = fixture(legacy);
+        for node in &mut reference.nodes {
+            node.subtree = 0..reference.order.len();
+        }
+        // Exercise siblings, separate roots, head tracking and chained springs.
+        let head = model.humanoid["head"];
+        assert_eq!(&model.order[model.nodes[head].subtree.clone()], &[1, 3, 6]);
+        for frame in 0..240 {
+            for avatar in [&mut model, &mut reference] {
+                if frame == 90 {
+                    avatar.play_motion("Wave");
+                }
+                avatar.set_desktop_position((frame / 5) * 3, frame % 3, 0.001);
+                avatar.set_drag((frame as f32 * 0.03).sin(), 0.2);
+                avatar.update(1. / 60.);
+            }
+            for (actual, expected) in model.nodes.iter().zip(&reference.nodes) {
+                assert_eq!(actual.world, expected.world, "frame {frame}");
+            }
+            assert_eq!(model.projected, reference.projected);
+        }
+    }
+}
+
+#[test]
 fn pointer_tracking_corrects_inverted_screen_direction_during_motion_fades() {
     for legacy in [true, false] {
         for (x, y) in [(1., 0.), (-1., 0.), (0., 1.), (0., -1.)] {

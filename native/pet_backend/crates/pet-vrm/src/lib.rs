@@ -51,6 +51,8 @@ impl Transform {
 pub(crate) struct Node {
     pub parent: Option<usize>,
     pub children: Vec<usize>,
+    /// This node and all descendants in the model's depth-first update order.
+    subtree: std::ops::Range<usize>,
     pub rest: Transform,
     pub pose: Transform,
     pub world: Mat4,
@@ -76,6 +78,29 @@ struct Skin {
     joints: Vec<usize>,
     inverse: Vec<Mat4>,
     palette: Vec<Mat4>,
+}
+
+impl Skin {
+    fn transform(&self, bind: &BindVertex, fallback: Mat4) -> Mat4 {
+        // Rigid vertices (e.g. hair and accessories) already have a normalized
+        // transform. Preserve the original summation order for blended weights.
+        if bind.weights == [1., 0., 0., 0.] {
+            return self.palette[bind.joints[0] as usize];
+        }
+        let mut mat = Mat4::ZERO;
+        let mut total = 0.;
+        for (&j, &w) in bind.joints.iter().zip(&bind.weights) {
+            if w > 0. {
+                mat += self.palette[j as usize] * w;
+                total += w;
+            }
+        }
+        if total > 1e-6 {
+            mat * (1. / total)
+        } else {
+            fallback
+        }
+    }
 }
 
 /// Shared position and normal deltas for one morph target, in that order.
@@ -204,6 +229,7 @@ pub(crate) fn nodes(gltf: &gltf::Gltf) -> Result<(Vec<Node>, Vec<usize>)> {
             Node {
                 parent: None,
                 children: n.children().map(|n| n.index()).collect(),
+                subtree: 0..0,
                 rest,
                 pose: rest,
                 world: Mat4::IDENTITY,
@@ -212,22 +238,31 @@ pub(crate) fn nodes(gltf: &gltf::Gltf) -> Result<(Vec<Node>, Vec<usize>)> {
         })
         .collect();
     for i in 0..nodes.len() {
-        for child in nodes[i].children.clone() {
+        for slot in 0..nodes[i].children.len() {
+            let child = nodes[i].children[slot];
             if nodes[child].parent.replace(i).is_some() {
                 return Err(invalid("node has multiple parents"));
             }
         }
     }
-    let mut order = Vec::new();
+    let mut order = Vec::with_capacity(nodes.len());
     let mut pending: Vec<_> = (0..nodes.len())
         .filter(|&i| nodes[i].parent.is_none())
         .collect();
     while let Some(i) = pending.pop() {
+        nodes[i].subtree = order.len()..order.len() + 1;
         order.push(i);
         pending.extend_from_slice(&nodes[i].children);
     }
     if order.len() != nodes.len() {
         return Err(invalid("cyclic node hierarchy"));
+    }
+    // Depth-first traversal keeps each subtree contiguous. Propagate the
+    // exclusive end up the tree once, including branches not driven by springs.
+    for &i in order.iter().rev() {
+        if let Some(parent) = nodes[i].parent {
+            nodes[parent].subtree.end = nodes[parent].subtree.end.max(nodes[i].subtree.end);
+        }
     }
     update_world(&mut nodes, &order);
     for node in &mut nodes {
@@ -243,6 +278,11 @@ pub(crate) fn update_world(nodes: &mut [Node], order: &[usize]) {
             .unwrap_or(Mat4::IDENTITY)
             * nodes[i].pose.matrix();
     }
+}
+
+fn update_subtree(nodes: &mut [Node], order: &[usize], root: usize) {
+    let subtree = &order[nodes[root].subtree.clone()];
+    update_world(nodes, subtree);
 }
 
 fn load_textures(gltf: &gltf::Gltf, blob: &[u8]) -> Result<Vec<DecodedTexture>> {
@@ -426,7 +466,7 @@ impl VrmModel {
                         if joints.iter().zip(&weights).any(|(js, ws)| {
                             js.iter()
                                 .zip(ws)
-                                .any(|(&j, &w)| w > 0. && j as usize >= skins[s].joints.len())
+                                .any(|(&j, &w)| w > 0. && j as usize >= skins[s].palette.len())
                         }) {
                             return Err(invalid("invalid skin joint"));
                         }
@@ -594,13 +634,7 @@ impl VrmModel {
             mouth: 0.,
             desktop_position: None,
         };
-        model.springs = physics::load(
-            &json,
-            &model.nodes,
-            &model.order,
-            &mut model.colliders,
-            legacy,
-        )?;
+        model.springs = physics::load(&json, &model.nodes, &mut model.colliders, legacy)?;
         model.evaluate_pose();
         model.prepare_hit_projections();
         model.skin();
@@ -819,7 +853,10 @@ impl VrmModel {
     }
     /// Screen translation excites the same simulated hair/clothing chains.
     pub fn set_desktop_position(&mut self, x: i32, y: i32, units_per_pixel: f32) {
-        if let Some((old_x, old_y)) = self.desktop_position {
+        if let Some((old_x, old_y)) = self.desktop_position.replace((x, y)) {
+            if (old_x, old_y) == (x, y) {
+                return;
+            }
             let delta = Vec3::new(
                 (x as f32 - old_x as f32) * units_per_pixel,
                 -(y as f32 - old_y as f32) * units_per_pixel,
@@ -831,7 +868,6 @@ impl VrmModel {
                 spring.translate_inertia(delta, &self.nodes);
             }
         }
-        self.desktop_position = Some((x, y));
     }
     pub fn update(&mut self, dt: f32) -> bool {
         if !dt.is_finite() || dt < 0. {
@@ -957,7 +993,7 @@ impl VrmModel {
                 .unwrap_or(Quat::IDENTITY);
             self.nodes[head].pose.r =
                 (parent.inverse() * world_delta * parent * self.nodes[head].pose.r).normalize();
-            update_world(&mut self.nodes, &self.order);
+            update_subtree(&mut self.nodes, &self.order, head);
         }
     }
     fn skin(&mut self) {
@@ -989,6 +1025,8 @@ impl VrmModel {
                     self.active_morphs.push((m, weight));
                 }
             }
+            let skin = p.skin.map(|i| &self.skins[i]);
+            let world = self.nodes[p.node].world;
             p.vertices.clear();
             for (i, b) in p.bind.iter().enumerate() {
                 let mut position = b.position;
@@ -1002,23 +1040,7 @@ impl VrmModel {
                         normal += *dn * weight;
                     }
                 }
-                let transform = if let Some(s) = p.skin {
-                    let mut mat = Mat4::ZERO;
-                    let mut total = 0.;
-                    for (&j, &w) in b.joints.iter().zip(&b.weights) {
-                        if w > 0. {
-                            mat += self.skins[s].palette[j as usize] * w;
-                            total += w;
-                        }
-                    }
-                    if total > 1e-6 {
-                        mat * (1. / total)
-                    } else {
-                        self.nodes[p.node].world
-                    }
-                } else {
-                    self.nodes[p.node].world
-                };
+                let transform = skin.map_or(world, |s| s.transform(b, world));
                 let position = self
                     .view
                     .transform_point3(transform.transform_point3(position));
