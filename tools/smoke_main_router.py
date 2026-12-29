@@ -2,6 +2,7 @@
 
     python tools/smoke_main_router.py
     python tools/smoke_main_router.py --steady-seconds 300
+    python tools/smoke_main_router.py --startup-only --project ../baseline
 
 Two separate interpreters run the real main.main(), including tray, Qt loop,
 process ownership, IPC and shutdown. Only the test driver polls assertions.
@@ -26,9 +27,9 @@ PIXEL = dict(character="arisa", costume="casual", pet_mode="pixel")
 LIVE = dict(character="anon", costume="casual-2023", pet_mode="live2d")
 
 
-def stage(folder):
-    pet = ROOT / "native/pet_backend/target/release"
-    chat = ROOT / "native/chat/target/release"
+def stage(folder, project=ROOT):
+    pet = project / "native/pet_backend/target/release"
+    chat = project / "native/chat/target/release"
     suffix = ".exe" if sys.platform == "win32" else ""
     assets = {"win32": "pet_assets.dll", "darwin": "libpet_assets.dylib"}.get(sys.platform, "libpet_assets.so")
     binaries = {
@@ -47,12 +48,12 @@ def stage(folder):
     env.update(BANDORI_PET_IPC_SERVER_NAME="probe-" + uuid.uuid4().hex, BANDORI_PLUGIN_SAFE_MODE="1",
                PYTHONNOUSERSITE="1", PYTHONUTF8="1", NO_PROXY="localhost,127.0.0.1,::1",
                HTTP_PROXY="http://127.0.0.1:1", HTTPS_PROXY="http://127.0.0.1:1")
-    packages = [p for p in ROOT.glob("bandori_*") if p.is_dir()]
-    packages.extend(ROOT / p for p in ("plugin_system", "settings_window", "wayland"))
+    packages = [p for p in project.glob("bandori_*") if p.is_dir()]
+    packages.extend(project / p for p in ("plugin_system", "settings_window", "wayland"))
     for package in packages:
         for src in package.rglob("*"):
             if src.suffix in (".py", ".pyd", ".so") and src.is_file():
-                dest = folder / src.relative_to(ROOT)
+                dest = folder / src.relative_to(project)
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(src, dest)
     for name in ("main.py", "settings_process.py", "plugin_worker.py", "logo.ico", "chat.ico",
@@ -60,8 +61,10 @@ def stage(folder):
                  "models/arisa.zst", "models/anon.zst", "pixels/arisa.webp", "pixels/frames.json",
                  "events/birthday_db.json", "events/festival_db.json"):
         (folder / name).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(ROOT / name, folder / name)
-    shutil.copytree(ROOT / "lang", folder / "lang")
+        # Worktrees can share the same untracked test models and pixel assets.
+        source = ROOT if name.startswith(("models/", "pixels/")) else project
+        shutil.copyfile(source / name, folder / name)
+    shutil.copytree(project / "lang", folder / "lang")
     config = dict(
         **PIXEL, models=[PIXEL], language="zh", fps=45, live2d_scale=40, drag_locked=True,
         companion_enabled=False, napcat_enabled=False, ai_status_port_enabled=False,
@@ -75,7 +78,7 @@ def stage(folder):
     return env
 
 
-def scenario(controller, ui, ipc, owner, restart, steady_seconds):
+def scenario(controller, ui, ipc, owner, restart, steady_seconds, started_at=None):
     from bandori_core.ipc_bus import send_ipc_message
     from bandori_core.settings_bus import publish_settings
 
@@ -94,6 +97,10 @@ def scenario(controller, ui, ipc, owner, restart, steady_seconds):
         return
 
     yield "single pixel pet", lambda: ready(PIXEL)
+    if started_at is not None:
+        elapsed = (time.monotonic_ns() - started_at) / 1_000_000
+        print("startup", json.dumps({"pixel_ready_ms": elapsed}))
+        return
     first = ui.screen_instance("arisa")
     assert publish_settings({"models": [PIXEL, LIVE], "fps": 47})
     yield "pixel and Live2D together", lambda: first not in peers("PET") and ready(PIXEL, LIVE)
@@ -175,7 +182,7 @@ def scenario(controller, ui, ipc, owner, restart, steady_seconds):
     yield "settings process", lambda: peers("SETTINGS")
 
 
-def exercise(restart, steady_seconds):
+def exercise(restart, steady_seconds, started_at=None):
     folder = Path.cwd().resolve()
     if folder == ROOT or (folder / ".smoke").read_text("ascii") != os.environ["BANDORI_PET_IPC_SERVER_NAME"]:
         raise RuntimeError("Refusing to run outside the disposable installation")
@@ -202,7 +209,7 @@ def exercise(restart, steady_seconds):
         owner = app.findChild(main.OwnedProcesses)
         ui = app.findChild(NativePetServices)
         ipc = app.findChild(main.MainIpc)
-        steps = scenario(controller, ui, ipc, owner, restart, steady_seconds)
+        steps = scenario(controller, ui, ipc, owner, restart, steady_seconds, started_at)
         timer = main.QTimer(app)
         check = None
         deadline = 0
@@ -240,7 +247,7 @@ def exercise(restart, steady_seconds):
                 failed.append(str(stats))
 
         timer.timeout.connect(tick)
-        timer.start(40)
+        timer.start(10 if started_at is not None else 40)
 
     main.MainRuntimeController.bind = drive
     sys.excepthook = lambda *args: failed.extend(traceback.format_exception(*args))
@@ -257,16 +264,21 @@ def exercise(restart, steady_seconds):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--steady-seconds", type=int, default=0, help="Observe a pair of active pets before switching")
+    parser.add_argument("--project", type=Path, default=ROOT, help="Checkout containing built Python extensions")
+    parser.add_argument("--startup-only", action="store_true", help="Measure child launch to first pixel position")
+    parser.add_argument("--started-at", type=int, help=argparse.SUPPRESS)
     parser.add_argument("--case", choices=("startup", "restart"), help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.steady_seconds < 0:
         parser.error("steady time must be nonnegative")
     if args.case:
-        exercise(args.case == "restart", args.steady_seconds)
+        exercise(args.case == "restart", args.steady_seconds, args.started_at)
     else:
         with tempfile.TemporaryDirectory(prefix="bandori-smoke-") as tmp:
-            environment = stage(Path(tmp))
-            for case in ("startup", "restart"):
+            environment = stage(Path(tmp), args.project.resolve(strict=True))
+            cases = ("startup",) if args.startup_only else ("startup", "restart")
+            for case in cases:
+                start = ["--started-at", str(time.monotonic_ns())] if args.startup_only else []
                 subprocess.run([sys.executable, "-I", "-u", "-X", "utf8", str(Path(__file__).resolve()),
-                                "--case", case, "--steady-seconds", str(args.steady_seconds)],
+                                "--case", case, "--steady-seconds", str(args.steady_seconds), *start],
                                cwd=tmp, env=environment, timeout=120 + args.steady_seconds, check=True)
