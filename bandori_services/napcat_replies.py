@@ -24,6 +24,9 @@ class NapcatReplies:
         if client is not None:
             client.stop()
             client.deleteLater()
+        self._cancel_replies()
+
+    def _cancel_replies(self):
         # Keep cancelled workers owned until QThread reports actual exit.
         for worker, timer in tuple(self.workers.items()):
             if timer.isActive():
@@ -45,7 +48,13 @@ class NapcatReplies:
             if client is self.client:
                 self.handle_napcat_message(event)
 
+        def status_changed(status):
+            # Automatic WebSocket reconnects reuse the same client object.
+            if self.client is client and status in ("error", "disconnected"):
+                self._cancel_replies()
+
         client = NapcatClient(ws_url, token, receive, parent=self.app)
+        client.status_changed.connect(status_changed)
         self.client = client
         try:
             client.start()

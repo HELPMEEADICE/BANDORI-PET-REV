@@ -129,7 +129,7 @@ def test_failed_start_and_already_finished_are_reaped_once(tmp_path, capsys):
     assert f"Cannot start {absent}" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("case", ["success", "send_failed", "timeout", "reconnected", "cancelled"])
+@pytest.mark.parametrize("case", ["success", "send_failed", "timeout", "reconnected", "socket_error", "cancelled"])
 def test_napcat_reply_is_bound_to_connection_and_thread_lifetime(monkeypatch, case):
     import threading
     from contextlib import nullcontext
@@ -161,12 +161,22 @@ def test_napcat_reply_is_bound_to_connection_and_thread_lifetime(monkeypatch, ca
     replies = NapcatReplies(app, cfg, {"char": "kasumi"}, local, None)
     client = replies.client = Mock()
     client.send_reply.return_value = case == "success"
+    if case == "socket_error":
+        replies.client = None
+        cfg.update(napcat_enabled=True, napcat_ws_url="ws://localhost")
+        monkeypatch.setattr("bandori_services.napcat_adapter.NapcatClient", lambda *a, **kw: client)
+        replies.start()
     try:
         replies._napcat_generate_reply({"raw_event": {}, "text": "test"})
         if case in ("timeout", "cancelled"):
             timer = replies.workers[worker]
             timer.start(0)
             app.processEvents()
+            worker.cancel.assert_called_once()
+        if case == "socket_error":
+            changed = client.status_changed.connect.call_args.args[0]
+            for status in ("error", "disconnected", "connecting", "connected"):
+                changed(status)
             worker.cancel.assert_called_once()
         if case == "reconnected":
             replies.stop()
