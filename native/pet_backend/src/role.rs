@@ -59,6 +59,38 @@ struct DragState {
     total: (f32, f32),
 }
 
+/// Coalesce animation ticks while presentation is paused. The CPU model and
+/// hit geometry still advance every tick. A screenshot is also a GPU consumer.
+#[derive(Default)]
+struct PendingUpload {
+    geometry: bool,
+    matrix: bool,
+}
+
+impl PendingUpload {
+    fn flush<'a>(
+        &mut self,
+        renderer: &SceneRenderer,
+        model_gpu: &'a mut ModelGpu,
+        model: &ModelHandle,
+        matrix: neocari::core::Matrix44,
+    ) -> &'a ModelGpu {
+        if std::mem::take(&mut self.matrix) {
+            model_gpu.set_matrix(renderer.gpu(), renderer.renderer(), matrix);
+        }
+        if std::mem::take(&mut self.geometry) {
+            if let Some(vrm) = model.vrm() {
+                model_gpu.update_vrm(renderer.gpu(), vrm);
+            } else if let Err(error) =
+                model_gpu.update_meshes(renderer.gpu(), renderer.renderer(), model.meshes())
+            {
+                warn!(%error, "mesh upload failed");
+            }
+        }
+        model_gpu
+    }
+}
+
 /// One role window and everything it owns.
 pub struct Role {
     #[cfg(target_os = "linux")]
@@ -73,6 +105,7 @@ pub struct Role {
     pub model: ModelHandle,
     /// GPU copies of meshes, textures and clipping.
     pub model_gpu: ModelGpu,
+    pending_upload: PendingUpload,
     /// Behavior state machine.
     pub behavior: RoleBehavior,
     /// Model-space content bounds.
@@ -105,8 +138,6 @@ pub struct Role {
     hover_change: Option<bool>,
     /// Last passthrough poll timestamp.
     last_passthrough_poll: Instant,
-    /// Last time the model was advanced.
-    last_update: Instant,
     /// Window hidden by the user (tray / radial menu).
     pub hidden: bool,
     /// Global display setting, independent of hiding a role via the tray/menu.
@@ -171,8 +202,7 @@ impl Role {
             self.model_gpu.update_pixel(sprite.displayed, scale);
             return;
         }
-        self.model_gpu
-            .set_matrix(self.renderer.gpu(), self.renderer.renderer(), self.matrix);
+        self.pending_upload.matrix = true;
     }
     /// Builds a role window for `entry`.
     ///
@@ -355,6 +385,10 @@ impl Role {
 
         let matrix = layout.matrix(model.flips_y());
         let model_gpu = upload(&renderer, &model, matrix)?;
+        if config.hide_live2d_model {
+            // Static texture uploads also own staging buffers until submit.
+            renderer.gpu().queue.submit([]);
+        }
         if let Ok(output) = std::env::var("BANDORI_PET_SNAPSHOT") {
             let rgba = if matches!(model, ModelHandle::Sprite(_)) {
                 renderer.capture_rgba(&model_gpu, width, height)?
@@ -398,6 +432,7 @@ impl Role {
             renderer,
             model,
             model_gpu,
+            pending_upload: PendingUpload::default(),
             behavior,
             bounds,
             layout,
@@ -414,7 +449,6 @@ impl Role {
             hover: HoverState::default(),
             hover_change: None,
             last_passthrough_poll: Instant::now(),
-            last_update: Instant::now(),
             hidden: false,
             hide_live2d_model: config.hide_live2d_model,
             first_frame_done: false,
@@ -423,7 +457,6 @@ impl Role {
             character: entry.character.clone(),
             costume: entry.costume.clone(),
         };
-        role.set_hit_alpha_threshold(config.live2d_hit_alpha_threshold);
         role.apply_display_settings(config);
         #[cfg(target_os = "macos")]
         role.record_placement();
@@ -449,11 +482,6 @@ impl Role {
             role.window.request_redraw();
         }
         Ok(role)
-    }
-
-    fn set_hit_alpha_threshold(&mut self, _threshold: u8) {
-        // The threshold is passed to `hit_test` at call time; kept as a method so
-        // the config wiring is obvious.
     }
 
     /// Model capabilities for the settings window.
@@ -648,7 +676,7 @@ impl Role {
         }
     }
 
-    /// Advances the model by `dt` and uploads the resulting meshes.
+    /// Advances the CPU model by `dt` independently of presentation.
     pub fn advance_model(&mut self, dt: f32) {
         if let ModelHandle::Sprite(sprite) = &mut self.model {
             if !self.hidden && !self.hide_live2d_model {
@@ -658,9 +686,10 @@ impl Role {
             }
             return;
         }
-        if let Some((x, y, width, _)) = self.window_rect() {
-            let units_per_pixel = self.layout.viewport.width() / width.max(1) as f32;
-            if let Some(vrm) = self.model.vrm_mut() {
+        if matches!(self.model, ModelHandle::Vrm(_)) {
+            if let (Some((x, y, width, _)), Some(vrm)) = (self.window_rect(), self.model.vrm_mut())
+            {
+                let units_per_pixel = self.layout.viewport.width() / width.max(1) as f32;
                 vrm.set_desktop_position(x, y, units_per_pixel);
             }
         }
@@ -668,20 +697,33 @@ impl Role {
             warn!("model update failed");
             return;
         }
-        if let Some(vrm) = self.model.vrm() {
-            self.model_gpu.update_vrm(self.renderer.gpu(), vrm);
-        } else if let Err(error) = self.model_gpu.update_meshes(
-            self.renderer.gpu(),
-            self.renderer.renderer(),
-            self.model.meshes(),
-        ) {
-            warn!(%error, "mesh upload failed");
-        }
+        self.pending_upload.geometry = true;
+    }
+
+    pub fn capture_rgba(&mut self, width: u32, height: u32) -> Result<Vec<u8>, RenderError> {
+        let model = self.pending_upload.flush(
+            &self.renderer,
+            &mut self.model_gpu,
+            &self.model,
+            self.matrix,
+        );
+        self.renderer.capture_rgba(model, width, height)
     }
 
     /// Schedules a frame, retrying startup directly while a hidden window may
     /// not yet receive redraw events (including an initially hidden role).
     pub fn request_redraw(&mut self) {
+        if self.hidden || self.hide_live2d_model {
+            #[cfg(target_os = "linux")]
+            if self
+                .wayland
+                .as_ref()
+                .is_some_and(|desktop| !desktop.cleared)
+            {
+                self.render();
+            }
+            return;
+        }
         if !self.first_frame_done {
             self.render();
         }
@@ -703,7 +745,10 @@ impl Role {
         if self.hidden || self.hide_live2d_model || self.renderer.is_fused() {
             return false;
         }
-        match self.renderer.render(&self.model_gpu) {
+        match self.renderer.render_with_upload(|renderer| {
+            self.pending_upload
+                .flush(renderer, &mut self.model_gpu, &self.model, self.matrix)
+        }) {
             Ok(true) => {
                 if !self.first_frame_done {
                     self.first_frame_done = true;
@@ -1066,20 +1111,7 @@ impl Role {
                 }
             }
             Command::PlayRandomMotion => {
-                let mut rng = pet_util::Rng::from_entropy();
-                let names: Vec<String> = self
-                    .info
-                    .motion_groups
-                    .iter()
-                    .filter(|name| {
-                        let lower = name.to_ascii_lowercase();
-                        !lower.starts_with("idle") && !lower.starts_with("sys-")
-                    })
-                    .cloned()
-                    .collect();
-                if let Some(name) = rng.pick(&names).cloned() {
-                    self.model.play_motion(&name);
-                }
+                self.play_random_motion();
             }
             Command::SetDrag(x, y) => {
                 tracing::trace!(x, y, "model gaze target");
@@ -1246,25 +1278,27 @@ impl Role {
         self.window.set_skip_taskbar(true);
     }
 
+    fn play_random_motion(&mut self) -> bool {
+        let mut candidates = self.info.motion_groups.iter().filter(|name| {
+            !name.get(..4).is_some_and(|prefix| {
+                prefix.eq_ignore_ascii_case("idle") || prefix.eq_ignore_ascii_case("sys-")
+            })
+        });
+        let count = candidates.clone().count();
+        if count == 0 {
+            return false;
+        }
+        let choice = pet_util::Rng::from_entropy().next_u64() % count as u64;
+        candidates
+            .nth(choice as usize)
+            .is_some_and(|name| self.model.play_motion(name))
+    }
+
     /// Plays a random motion from the radial menu.
     pub fn play_menu_motion(&mut self, now: f64) {
-        let mut rng = pet_util::Rng::from_entropy();
-        let names: Vec<String> = self
-            .info
-            .motion_groups
-            .iter()
-            .filter(|name| {
-                let lower = name.to_ascii_lowercase();
-                !lower.starts_with("idle") && !lower.starts_with("sys-")
-            })
-            .cloned()
-            .collect();
-        if let Some(name) = rng.pick(&names).cloned() {
-            if self.model.play_motion(&name) {
-                // Same bookkeeping as a click, so the pet settles back into its
-                // resting motion once the clip is over instead of holding a pose.
-                self.behavior.note_triggered_motion(now);
-            }
+        if self.play_random_motion() {
+            // Menu-triggered clips need the same rest transition as clicks.
+            self.behavior.note_triggered_motion(now);
         }
     }
 
@@ -1279,16 +1313,6 @@ impl Role {
     /// Model path of this role for the About page.
     pub fn model_path(&self) -> &Path {
         Path::new(&self.entry.path)
-    }
-
-    /// Current FPS estimate helper: last update timestamp.
-    pub fn mark_updated(&mut self) {
-        self.last_update = Instant::now();
-    }
-
-    /// Milliseconds since the last model advance.
-    pub fn since_update_ms(&self) -> u128 {
-        self.last_update.elapsed().as_millis()
     }
 
     /// Model entry snapshot with the latest placement.
@@ -1324,10 +1348,14 @@ impl Role {
         let (width, height) = layout.window_size(scale, dpr);
         let matrix = layout.matrix(model.flips_y());
         let model_gpu = upload(&self.renderer, &model, matrix)?;
+        if self.hidden || self.hide_live2d_model || config.hide_live2d_model {
+            self.renderer.gpu().queue.submit([]);
+        }
         let textures = Self::take_hit_textures(&mut model);
 
         self.model = model;
         self.model_gpu = model_gpu;
+        self.pending_upload = PendingUpload::default();
         self.textures = textures;
         self.bounds = bounds;
         self.layout = layout;

@@ -1226,6 +1226,16 @@ impl SceneRenderer {
     /// Renders one frame of `model` into the swapchain. Returns `false` when
     /// no frame was presented (occlusion, a temporary timeout, or a fused renderer).
     pub fn render(&mut self, model: &ModelGpu) -> Result<bool, RenderError> {
+        self.render_with_upload(|_| model)
+    }
+
+    /// Prepare the latest simulation state only once a surface frame exists.
+    /// Queue writes hold staging memory until submit, which can be indefinitely
+    /// delayed when a window is hidden, occluded or temporarily unavailable.
+    pub fn render_with_upload<'a>(
+        &mut self,
+        upload: impl FnOnce(&Self) -> &'a ModelGpu,
+    ) -> Result<bool, RenderError> {
         if self.fused {
             return Ok(false);
         }
@@ -1246,7 +1256,7 @@ impl SceneRenderer {
                 )?);
             }
         }
-        let result = self.render_inner(model);
+        let result = self.render_inner(upload);
         match &result {
             Ok(true) => {
                 self.consecutive_failures = 0;
@@ -1303,10 +1313,14 @@ impl SceneRenderer {
         Ok(true)
     }
 
-    fn render_inner(&mut self, model: &ModelGpu) -> Result<bool, RenderError> {
+    fn render_inner<'a>(
+        &mut self,
+        upload: impl FnOnce(&Self) -> &'a ModelGpu,
+    ) -> Result<bool, RenderError> {
         let Some(frame) = self.surface.acquire()? else {
             return Ok(false);
         };
+        let model = upload(self);
         let frame_view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
@@ -1627,6 +1641,18 @@ mod tests {
                 window.set_cursor_hittest(hittest).unwrap();
                 assert!(renderer.render(&model).unwrap());
             }
+            let mut uploads = 0;
+            assert!(renderer
+                .render_with_upload(|_| {
+                    uploads += 1;
+                    &model
+                })
+                .unwrap());
+            assert_eq!(uploads, 1);
+            renderer.fused = true;
+            assert!(!renderer
+                .render_with_upload(|_| panic!("upload without presentation"))
+                .unwrap());
             assert_eq!(
                 renderer.alpha_mode(),
                 wgpu::CompositeAlphaMode::PreMultiplied

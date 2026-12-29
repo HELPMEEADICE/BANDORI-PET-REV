@@ -651,11 +651,11 @@ impl App {
                         "music_scale":self.role.as_ref().map_or(1.0, role::Role::music_scale),
                         "music_active":self.role.as_ref().is_some_and(|r| r.music_active(&self.config))})),
                     "snapshot" => {
-                        if let (Some(role), Some(path)) = (self.role.as_ref(), payload["path"].as_str()) {
+                        if let (Some(role), Some(path)) = (self.role.as_mut(), payload["path"].as_str()) {
                             let (width, height) = role.size();
                             let factor = (1024.0 / width.max(height) as f32).min(1.0);
                             let (width, height) = ((width as f32 * factor).max(1.0) as u32, (height as f32 * factor).max(1.0) as u32);
-                            match role.renderer.capture_rgba(&role.model_gpu, width, height)
+                            match role.capture_rgba(width, height)
                                 .map_err(|e| e.to_string()).and_then(|rgba| image::save_buffer(path, &rgba, width, height, image::ColorType::Rgba8).map_err(|e| e.to_string())) {
                                 Ok(()) => self.emit("snapshot", json!({"path":path})),
                                 Err(error) => eprintln!("frame capture failed: {error}"),
