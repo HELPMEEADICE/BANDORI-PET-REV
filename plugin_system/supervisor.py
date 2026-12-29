@@ -11,11 +11,11 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from PySide6.QtCore import QEventLoop, QThread, Qt, QObject, QProcess, QProcessEnvironment, QTimer, Signal
+from PySide6.QtCore import QEventLoop, QThread, Qt, QObject, QProcess, QTimer, Signal, Slot
 from PySide6.QtNetwork import QLocalServer
 
 from bandori_core import _pet_plugin as native
-from bandori_core.process_utils import app_base_dir, ipc_server_name, process_program_and_args
+from bandori_core.process_utils import ipc_server_name
 from bandori_services.public_network import open_public_url
 
 from .installer import PluginInstaller
@@ -23,7 +23,7 @@ from .models import PluginError, PluginManifest
 from .paths import PluginPaths, PluginStateStore, plugin_paths
 from .protocol import RpcPeer, RpcRemoteError
 from .redaction import is_sensitive_key, redact_secrets
-from .wasm_worker import worker_path
+from .worker_process import PluginWorkerProcess, reap_worker
 from .registry import (
     ContributionRegistry,
     PluginEventBus,
@@ -38,8 +38,6 @@ MAX_NETWORK_INLINE_BYTES = 1024 * 1024
 MAX_NETWORK_REQUEST_BYTES = 1024 * 1024
 MAX_NETWORK_RESPONSE_BYTES = 16 * 1024 * 1024
 MAX_FILESYSTEM_TEXT_BYTES = 2 * 1024 * 1024
-FAULT_WINDOW_SECONDS = 10 * 60
-FAULT_DISABLE_COUNT = 3
 WORKER_STARTUP_TIMEOUT_MS = 10_000
 UI_LOCATIONS = frozenset({
     "settings_page", "tray", "radial_menu", "chat_action", "pet_overlay",
@@ -153,13 +151,12 @@ class PluginSupervisor(QObject):
         self._plugin_peers: dict[str, RpcPeer] = {}
         self._component_peers: dict[str, set[RpcPeer]] = {}
         self._native_transports: dict[str, LocalPluginTransport] = {}
-        self._processes: dict[str, QProcess] = {}
-        self._startup_timers: dict[str, QTimer] = {}
+        self._processes: dict[str, PluginWorkerProcess] = {}
         self._lifecycle = native.Lifecycle()
         self._temporary_files = native.TemporaryFiles()
         self._auth = native.Sessions()
         self._app_started_payload: dict[str, Any] | None = None
-        self._update_check_running = False
+        self._update_thread: threading.Thread | None = None
         self._update_check_lock = threading.Lock()
         self._closing = False
         self._admin_running = False
@@ -175,12 +172,15 @@ class PluginSupervisor(QObject):
         if self._closing:
             return
         self._closing = True
+        self.server.close()
         for plugin_id in list(self._processes):
             self.stop_plugin(plugin_id, reason="application_shutdown")
         for peer in list(self._peers):
-            peer.socket.abort()
-        self.server.close()
+            peer.dispose()
         QLocalServer.removeServer(self.server_name)
+        if os.environ.get("BANDORI_PLUGIN_COMPONENT_TOKEN") == self.component_token:
+            os.environ.pop("BANDORI_PLUGIN_COMPONENT_TOKEN", None)
+            os.environ.pop("BANDORI_PLUGIN_RPC_NAME", None)
 
     def local_transport(self, plugin_id: str) -> LocalPluginTransport:
         transport = LocalPluginTransport(self, plugin_id)
@@ -200,7 +200,7 @@ class PluginSupervisor(QObject):
         )
 
     def start_enabled_plugins(self) -> None:
-        if self.safe_mode:
+        if self._closing or self.safe_mode:
             return
         for item in self.installer.list_installed():
             if item.get("enabled") and item.get("execution") == "managed":
@@ -211,35 +211,37 @@ class PluginSupervisor(QObject):
 
     def check_updates_async(self) -> bool:
         with self._update_check_lock:
-            if self._update_check_running:
+            if self._closing or (self._update_thread is not None and self._update_thread.is_alive()):
                 return False
-            self._update_check_running = True
-
-        def run():
-            try:
-                for item in self.installer.list_installed():
-                    plugin_id = str(item.get("id", "") or "")
-                    manifest = item.get("active", {}).get("manifest", {})
-                    if not plugin_id or not isinstance(manifest, dict) or not manifest.get("update_url"):
-                        continue
-                    try:
-                        update = self.installer.check_update(plugin_id)
-                    except Exception as exc:
-                        self._write_log(plugin_id, {"level": "warning", "message": f"Update check failed: {exc}"})
-                        continue
-                    if update.get("update_available"):
-                        version = str(update.get("latest_version", "") or "")
-                        self._write_log(plugin_id, {"level": "info", "message": f"Plugin update available: {version}"})
-                        self.plugin_update_available.emit(plugin_id, version)
-            finally:
-                with self._update_check_lock:
-                    self._update_check_running = False
-
-        threading.Thread(target=run, name="plugin-update-check", daemon=True).start()
+            self._update_thread = threading.Thread(
+                target=self._check_updates, name="plugin-update-check", daemon=True
+            )
+            self._update_thread.start()
         return True
+
+    def _check_updates(self) -> None:
+        for item in self.installer.list_installed():
+            if self._closing:
+                return
+            plugin_id = str(item.get("id", "") or "")
+            manifest = item.get("active", {}).get("manifest", {})
+            if not plugin_id or not isinstance(manifest, dict) or not manifest.get("update_url"):
+                continue
+            try:
+                update = self.installer.check_update(plugin_id)
+            except Exception as exc:
+                if not self._closing:
+                    self._write_log(plugin_id, {"level": "warning", "message": f"Update check failed: {exc}"})
+                continue
+            if not self._closing and update.get("update_available"):
+                version = str(update.get("latest_version", "") or "")
+                self._write_log(plugin_id, {"level": "info", "message": f"Plugin update available: {version}"})
+                self.plugin_update_available.emit(plugin_id, version)
 
     def start_plugin(self, plugin_id: str) -> None:
         plugin_id = str(plugin_id)
+        if self._closing:
+            raise PluginError("Plugin supervisor is shutting down")
         if self.safe_mode:
             raise PluginError("Third-party plugins cannot start while safe mode is active")
         existing = self._processes.get(plugin_id)
@@ -257,35 +259,11 @@ class PluginSupervisor(QObject):
         if not root.is_dir() or manifest.id != plugin_id or manifest.execution != "managed":
             raise PluginError("Installed plugin files are missing or inconsistent")
 
-        if manifest.language == "wasm":
-            program = str(worker_path())
-            arguments = ["--run", str(root), manifest.entrypoints["worker"], plugin_id]
-            server_name = self.server.fullServerName()
-        else:
-            program, arguments = process_program_and_args(str(app_base_dir()), "plugin_worker.py", [
-                "--plugin-id", plugin_id,
-                "--plugin-root", str(root),
-            ])
-            server_name = self.server_name
         token = secrets.token_urlsafe(32)
-        process = QProcess(self)
-        process.setProgram(program)
-        process.setArguments(arguments)
-        process.setWorkingDirectory(str(app_base_dir() if manifest.language == "wasm" else root))
-        environment = QProcessEnvironment.systemEnvironment()
-        environment.insert("BANDORI_PLUGIN_RPC_NAME", server_name)
-        environment.insert("BANDORI_PLUGIN_RPC_TOKEN", token)
-        environment.remove("BANDORI_PLUGIN_COMPONENT_TOKEN")
-        process.setProcessEnvironment(environment)
-        process.setProcessChannelMode(QProcess.ProcessChannelMode.SeparateChannels)
-        process.readyReadStandardError.connect(
-            lambda p=process, pid=plugin_id: self._read_process_error(pid, p)
-        )
-        process.finished.connect(
-            lambda exit_code, exit_status, pid=plugin_id, p=process: self._process_finished(
-                pid, p, exit_code, exit_status
-            )
-        )
+        process = PluginWorkerProcess(self, root, manifest, self.server, token)
+        process.readyReadStandardError.connect(self._read_process_error)
+        process.finished.connect(self._process_finished)
+        process.startup_timer.timeout.connect(self._startup_timeout)
         if not self._lifecycle.start(plugin_id):
             process.deleteLater()
             return
@@ -293,18 +271,16 @@ class PluginSupervisor(QObject):
         self._processes[plugin_id] = process
         process.start()
         if not process.waitForStarted(3000):
-            self._processes.pop(plugin_id, None)
-            self._lifecycle.finish(plugin_id)
-            self._plugin_tokens.pop(plugin_id, None)
-            process.deleteLater()
-            raise PluginError(f"Plugin worker could not start: {process.errorString()}")
-        timer = QTimer(self)
-        timer.setSingleShot(True)
-        timer.timeout.connect(
-            lambda pid=plugin_id, p=process: self._startup_timeout(pid, p)
-        )
-        self._startup_timers[plugin_id] = timer
-        timer.start(WORKER_STARTUP_TIMEOUT_MS)
+            error = process.errorString()
+            if self._processes.get(plugin_id) is process:
+                self._processes.pop(plugin_id)
+                self._lifecycle.finish(plugin_id)
+                self._plugin_tokens.pop(plugin_id, None)
+                reap_worker(process)
+                process.deleteLater()
+            raise PluginError(f"Plugin worker could not start: {error}")
+        if self._processes.get(plugin_id) is process:
+            process.startup_timer.start(WORKER_STARTUP_TIMEOUT_MS)
 
     def stop_plugin(self, plugin_id: str, *, reason: str = "disabled") -> None:
         plugin_id = str(plugin_id)
@@ -323,16 +299,12 @@ class PluginSupervisor(QObject):
             except Exception:
                 # Unblock any nested worker RPC before waiting for it to exit.
                 peer.socket.abort()
-        if process is not None and process.state() != QProcess.ProcessState.NotRunning:
-            # Let the shutdown RPC finish exiting the worker before forcing it
-            # down; Windows virtualenv launchers can otherwise leave a child
-            # interpreter holding the plugin directory open.
-            if not process.waitForFinished(1000):
-                process.terminate()
-                if not process.waitForFinished(1000):
-                    process.kill()
-                    process.waitForFinished(1000)
-        self._cleanup_plugin(plugin_id)
+        # Both the nested shutdown RPC and waitForFinished can deliver
+        # finished and even start a replacement via plugin_stopped.
+        if process is not None and self._processes.get(plugin_id) is process:
+            reap_worker(process)
+        if self._processes.get(plugin_id) is process:
+            self._cleanup_plugin(plugin_id)
 
     def reload_plugin(self, plugin_id: str) -> None:
         self.stop_plugin(plugin_id, reason="reload")
@@ -363,10 +335,12 @@ class PluginSupervisor(QObject):
         try:
             peer = self._plugin_peers.get(subscription.plugin_id)
             if peer is not None and peer.connected:
+                # RpcPeer serializes synchronously. Only in-process callbacks
+                # need a private copy to isolate mutations.
                 peer.notify("callback.notify", {
                     "plugin_id": subscription.plugin_id,
                     "callback_id": subscription.subscription_id,
-                    "payload": copy.deepcopy(payload or {}),
+                    "payload": payload or {},
                 })
             else:
                 subscription.invoke(copy.deepcopy(payload or {}))
@@ -448,10 +422,10 @@ class PluginSupervisor(QObject):
             peer.register_handler("plugin.ready", lambda params, p=peer: self._plugin_ready(p, params))
             peer.register_handler("plugin.fault", lambda params, p=peer: self._plugin_fault(p, params))
             peer.register_handler("log.write", lambda params, p=peer: self._peer_log(p, params))
-            peer.disconnected.connect(lambda p=peer: self._peer_disconnected(p))
+            peer.disconnected.connect(self._peer_disconnected)
             timer = QTimer(peer)
             timer.setSingleShot(True)
-            timer.timeout.connect(lambda p=peer: self._abort_unauthenticated(p))
+            timer.timeout.connect(self._abort_unauthenticated)
             timer.start(5000)
             self._sessions[peer]["auth_timer"] = timer
 
@@ -477,6 +451,7 @@ class PluginSupervisor(QObject):
         timer = session.pop("auth_timer", None)
         if timer is not None:
             timer.stop()
+            timer.deleteLater()
         if role == "plugin":
             previous = self._plugin_peers.get(identity)
             if previous is not None and previous is not peer:
@@ -487,7 +462,9 @@ class PluginSupervisor(QObject):
             session["service_owner"] = f"component:{identity}:{id(peer)}"
         return {"ok": True, "protocol": 1, "identity": identity}
 
-    def _abort_unauthenticated(self, peer: RpcPeer) -> None:
+    @Slot()
+    def _abort_unauthenticated(self) -> None:
+        peer = self.sender().parent()
         if not self._sessions.get(peer, {}).get("authenticated"):
             peer.socket.abort()
 
@@ -502,11 +479,11 @@ class PluginSupervisor(QObject):
         session = self._session(peer, "plugin", method)
         if session["identity"] == self._publishing:
             raise RpcRemoteError("plugin_busy", "Plugin version is changing")
-        session["handling_call"] = True
+        session["handling_call"] = session.get("handling_call", 0) + 1
         try:
             return self.handle_plugin_call(str(session["identity"]), method, params, peer=peer)
         finally:
-            session.pop("handling_call", None)
+            session["handling_call"] -= 1
 
     def _plugin_permissions(self, plugin_id: str) -> dict[str, Any]:
         item = self.state.plugin(plugin_id)
@@ -1033,12 +1010,18 @@ class PluginSupervisor(QObject):
                     except Exception:
                         pass
 
-    def _read_process_error(self, plugin_id: str, process: QProcess) -> None:
+    @Slot()
+    def _read_process_error(self) -> None:
+        process = self.sender()
+        plugin_id = process.plugin_id
         text = bytes(process.readAllStandardError()).decode("utf-8", errors="replace").strip()
         if text:
             self._write_log(plugin_id, {"level": "error", "message": text})
 
-    def _process_finished(self, plugin_id: str, process: QProcess, exit_code: int, _status) -> None:
+    @Slot(int, QProcess.ExitStatus)
+    def _process_finished(self, exit_code: int, _status: QProcess.ExitStatus) -> None:
+        process = self.sender()
+        plugin_id = process.plugin_id
         is_current = self._processes.get(plugin_id) is process
         if is_current:
             self._cancel_startup_timer(plugin_id)
@@ -1058,14 +1041,15 @@ class PluginSupervisor(QObject):
             self.plugin_stopped.emit(plugin_id)
 
     def _cancel_startup_timer(self, plugin_id: str) -> None:
-        timer = self._startup_timers.pop(str(plugin_id), None)
-        if timer is not None:
-            timer.stop()
-            timer.deleteLater()
+        process = self._processes.get(str(plugin_id))
+        if process is not None:
+            process.startup_timer.stop()
 
-    def _startup_timeout(self, plugin_id: str, process: QProcess) -> None:
-        self._startup_timers.pop(str(plugin_id), None)
-        if self._processes.get(str(plugin_id)) is not process:
+    @Slot()
+    def _startup_timeout(self) -> None:
+        process = self.sender().parent()
+        plugin_id = process.plugin_id
+        if self._processes.get(plugin_id) is not process:
             return
         if process.state() != QProcess.ProcessState.NotRunning:
             process.kill()
@@ -1106,10 +1090,13 @@ class PluginSupervisor(QObject):
         self._temporary_files.remove_plugin(plugin_id)
         self._contributions_updated()
 
-    def _peer_disconnected(self, peer: RpcPeer) -> None:
+    @Slot()
+    def _peer_disconnected(self) -> None:
+        peer = self.sender()
         self._auth.disconnect(id(peer))
         session = self._sessions.pop(peer, {})
         self._peers.discard(peer)
+        peer.dispose()
         role = session.get("role")
         identity = str(session.get("identity", "") or "")
         if role == "plugin" and self._plugin_peers.get(identity) is peer:

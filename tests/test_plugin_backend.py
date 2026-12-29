@@ -137,6 +137,30 @@ def test_real_host_with_versioned_permissions(tmp_path, monkeypatch):
     assert not host._processes and not host._plugin_peers
 
 
+def test_stop_cannot_revoke_replacement_started_by_stopped_slot(tmp_path, monkeypatch):
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setenv("BANDORI_PET_IPC_SERVER_NAME", "restart-" + uuid4().hex)
+    monkeypatch.setenv("BANDORI_PLUGIN_RPC_NAME", "")
+    monkeypatch.setenv("BANDORI_PLUGIN_COMPONENT_TOKEN", "")
+    host = PluginSupervisor(paths=plugin_paths(tmp_path / "home"))
+    try:
+        preview = host.installer.stage_local(package(tmp_path / "source"))
+        host.installer.commit(preview.token, enable=True)
+        ready = QSignalSpy(host.plugin_started)
+        host.start_plugin(ID)
+        assert ready.count() or ready.wait(8000)
+        host.plugin_stopped.connect(host.start_plugin)
+        host.stop_plugin(ID)
+        assert ready.count() >= 2 or ready.wait(8000)
+        assert host._lifecycle.is_ready(ID)
+        assert host.services.resolve("test.echo").handler({"data": 1}) == {"data": 1}
+        assert host._read_storage(ID)["runs"] == 2
+    finally:
+        host.close()
+        app.processEvents()
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Windows open file without FILE_SHARE_DELETE")
 def test_locked_storage_replacement_preserves_file(tmp_path):
     paths = plugin_paths(tmp_path)

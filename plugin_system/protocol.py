@@ -1,11 +1,10 @@
 from __future__ import annotations
 
-import time
 import uuid
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from PySide6.QtCore import QCoreApplication, QEventLoop, QObject, Qt, QTimer, Signal
+from PySide6.QtCore import QEventLoop, QObject, Qt, QTimer, Signal
 from PySide6.QtNetwork import QLocalSocket
 
 
@@ -78,6 +77,7 @@ class RpcPeer(QObject):
     def __init__(self, socket: QLocalSocket, parent: QObject | None = None):
         super().__init__(parent)
         self.socket = socket
+        self._disposed = False
         socket.setReadBufferSize(MAX_MESSAGE_BYTES + 4)
         self.decoder = FrameDecoder()
         self.handlers: dict[str, Callable[[Any], Any]] = {}
@@ -89,7 +89,17 @@ class RpcPeer(QObject):
 
     @property
     def connected(self) -> bool:
-        return self.socket.state() == QLocalSocket.LocalSocketState.ConnectedState
+        return not self._disposed and self.socket.state() == QLocalSocket.LocalSocketState.ConnectedState
+
+    def dispose(self) -> None:
+        """Release an owned connection, including handlers capturing its owner."""
+        if self._disposed:
+            return
+        self._disposed = True
+        self.handlers.clear()
+        self.socket.abort()
+        self.socket.deleteLater()
+        self.deleteLater()
 
     def register_handler(self, method: str, handler: Callable[[Any], Any]) -> None:
         self.handlers[str(method)] = handler
@@ -139,9 +149,13 @@ class RpcPeer(QObject):
             self._pending.pop(request_id, None)
 
     def _read_available(self) -> None:
+        if self._disposed:
+            return
         try:
             messages = self.decoder.feed(bytes(self.socket.readAll()))
             for message in messages:
+                if self._disposed:
+                    return
                 self.message_received.emit(message)
                 kind = message.get("kind")
                 if kind == "response":
@@ -151,8 +165,9 @@ class RpcPeer(QObject):
                 else:
                     self._handle_event(message)
         except Exception as exc:
-            self.protocol_failed.emit(str(exc))
-            self.socket.abort()
+            if not self._disposed:
+                self.protocol_failed.emit(str(exc))
+                self.socket.abort()
 
     def _handle_response(self, message: dict[str, Any]) -> None:
         request_id = str(message.get("id", ""))
@@ -215,8 +230,11 @@ def connect_local_peer(
     timeout_ms: int = 5000,
     parent: QObject | None = None,
 ) -> RpcPeer:
-    socket = QLocalSocket(parent)
+    # A failed attempt must not leave a socket parented to a long-lived bridge.
+    socket = QLocalSocket()
     socket.connectToServer(server_name)
     if not socket.waitForConnected(timeout_ms):
         raise ProtocolError(f"Could not connect to plugin RPC server: {socket.errorString()}")
-    return RpcPeer(socket, parent)
+    peer = RpcPeer(socket, parent)
+    socket.setParent(peer)
+    return peer

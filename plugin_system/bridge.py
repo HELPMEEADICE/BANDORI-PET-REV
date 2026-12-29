@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 from typing import Any, Callable
 
-from PySide6.QtCore import QObject, QTimer, Signal
+from PySide6.QtCore import QObject, QTimer, Signal, Slot
 
 from .protocol import RpcPeer, connect_local_peer
 
@@ -18,6 +18,7 @@ class PluginComponentBridge(QObject):
         super().__init__(parent)
         self.component = str(component)
         self.peer: RpcPeer | None = None
+        self._connecting: RpcPeer | None = None
         self._services: dict[str, tuple[Callable[[Any], Any], str, int]] = {}
         self._native_contexts: dict[str, Any] = {}
         self._connect_timer = QTimer(self)
@@ -31,12 +32,19 @@ class PluginComponentBridge(QObject):
     def connect(self) -> bool:
         if self.available:
             return True
+        # Both handshake RPCs enter a nested event loop. Never expose a peer
+        # to other calls until authentication and service registration finish.
+        if self._connecting is not None:
+            return False
+        self._connect_timer.stop()
         server_name = os.environ.get("BANDORI_PLUGIN_RPC_NAME", "").strip()
         token = os.environ.get("BANDORI_PLUGIN_COMPONENT_TOKEN", "").strip()
         if not server_name or not token:
             return False
+        peer = None
         try:
             peer = connect_local_peer(server_name, timeout_ms=1000, parent=self)
+            self._connecting = peer
             peer.register_handler("component.service.invoke", self._invoke_service)
             peer.register_handler("callback.invoke", self._invoke_native_callback)
             peer.register_handler(
@@ -49,21 +57,30 @@ class PluginComponentBridge(QObject):
                 "component": self.component,
                 "token": token,
             }, timeout_ms=2000)
-            self.peer = peer
-            self._sync_services()
-            self.connected_changed.emit(True)
-            return True
+            self._sync_services(peer)
         except Exception:
-            self.peer = None
-            if not self._connect_timer.isActive():
+            if peer is None or self._connecting is peer:
+                self._connecting = None
                 self._connect_timer.start(2000)
+            if peer is not None:
+                peer.dispose()
             return False
+        if self._connecting is not peer or not peer.connected:
+            return False
+        self._connecting = None
+        self.peer = peer
+        self.connected_changed.emit(True)
+        return self.available
 
     def close(self) -> None:
         self._connect_timer.stop()
-        if self.peer is not None:
-            self.peer.socket.abort()
-        self.peer = None
+        connecting, self._connecting = self._connecting, None
+        peer, self.peer = self.peer, None
+        if connecting is not None:
+            connecting.dispose()
+        if peer is not None:
+            peer.dispose()
+            self.connected_changed.emit(False)
 
     def register_service(
         self,
@@ -75,7 +92,7 @@ class PluginComponentBridge(QObject):
     ) -> None:
         self._services[str(name)] = (handler, str(permission), int(priority))
         if self.available:
-            self._sync_services()
+            self._sync_services(self.peer)
 
     def dispatch_event(self, event: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         if not self.connect() or self.peer is None:
@@ -136,10 +153,8 @@ class PluginComponentBridge(QObject):
             timeout_ms=timeout_ms,
         )
 
-    def _sync_services(self) -> None:
-        if self.peer is None:
-            return
-        self.peer.call("component.services.register", {
+    def _sync_services(self, peer: RpcPeer) -> None:
+        peer.call("component.services.register", {
             "services": [
                 {"name": name, "permission": permission, "priority": priority}
                 for name, (_handler, permission, priority) in self._services.items()
@@ -164,11 +179,19 @@ class PluginComponentBridge(QObject):
             raise KeyError(f"Native plugin context is unavailable: {plugin_id}")
         return context.invoke(str(params.get("callback_id", "")), params.get("payload"))
 
+    @Slot()
     def _disconnected(self) -> None:
-        self.peer = None
-        self.connected_changed.emit(False)
-        if not self._connect_timer.isActive():
+        peer = self.sender()
+        peer.dispose()
+        if self._connecting is peer:
+            self._connecting = None
             self._connect_timer.start(2000)
+            return
+        if self.peer is not peer:
+            return
+        self.peer = None
+        self._connect_timer.start(2000)
+        self.connected_changed.emit(False)
 
 
 class NativeComponentTransport:

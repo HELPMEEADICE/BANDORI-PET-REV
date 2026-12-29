@@ -13,7 +13,7 @@ configure_debug_logging()
 from PySide6.QtCore import QCoreApplication, QTimer
 
 from plugin_system.models import PluginManifest
-from plugin_system.protocol import RpcRemoteError, connect_local_peer
+from plugin_system.protocol import connect_local_peer
 from plugin_system.worker_runtime import ManagedPluginRuntime
 
 
@@ -73,18 +73,22 @@ def main() -> int:
     peer.register_handler("plugin.ping", lambda _params: {"ok": True})
     peer.disconnected.connect(app.quit)
 
-    failures = {"rss": 0}
+    process = None
+    rss_failures = 0
     monitor = QTimer(app)
     monitor.setInterval(2000)
 
     def monitor_resources():
+        nonlocal process, rss_failures
         try:
-            import psutil
-            rss = psutil.Process(os.getpid()).memory_info().rss
+            if process is None:
+                import psutil
+                process = psutil.Process()
+            rss = process.memory_info().rss
         except Exception:
             return
-        failures["rss"] = failures["rss"] + 1 if rss > MAX_WORKER_RSS else 0
-        if failures["rss"] >= 3:
+        rss_failures = rss_failures + 1 if rss > MAX_WORKER_RSS else 0
+        if rss_failures >= 3:
             peer.notify("plugin.fault", {
                 "kind": "resource_limit",
                 "message": f"Worker RSS exceeded {MAX_WORKER_RSS} bytes",
