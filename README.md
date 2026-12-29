@@ -142,18 +142,10 @@ python -m venv venv
 
 ```bash
 pip install -r requirements.txt
-python tools/build_ipc.py
-python tools/build_db.py
-python tools/build_audio.py
-python tools/build_config.py
-python tools/build_scheduler.py
-python tools/build_process.py
-python tools/build_update.py
-python tools/build_plugin.py
-python tools/build_llm.py
-python tools/build_mcp.py
-python tools/build_screen.py
+python tools/build_extensions.py
 ```
+
+`tools/build_extensions.py` 默认一次构建全部 11 个原生扩展，并在安装后逐个校验。开发调试可运行 `python tools/build_extensions.py --debug`，也可指定子集，例如 `python tools/build_extensions.py --debug ipc db config`。单项构建命令继续可用。详见[运行时架构与所有权](docs/ARCHITECTURE.md)和[性能对照及验证方法](docs/PERFORMANCE_OPTIMIZATION.md)。
 
 `tools/build_llm.py` 构建对话及辅助模型所需的原生扩展。详见 [Rust LLM 后端](docs/rust-llm-migration.md)。
 `tools/build_mcp.py` 构建工具注册与调用所需的原生客户端。源码启动前需构建这两个模块。参见 [MCP 迁移与兼容范围](docs/rust-mcp-migration.md) 和 [Release 实测](docs/rust-mcp-benchmarks.md)。
