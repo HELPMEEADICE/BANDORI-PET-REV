@@ -1,6 +1,5 @@
 """Commit an owner settings command and update the running pet only after persistence."""
 from bandori_core.config_manager import DEFAULTS
-from bandori_core.data_package import commit_import_patch
 from bandori_core.process_utils import clamp_int
 from bandori_core.proactive_care_policy import editable_care_policy, RUNTIME_FIELDS
 from bandori_core.settings_bus import commit_settings_patch
@@ -157,7 +156,12 @@ def apply_owner_settings(cfg, data, pet_window_ref, *, active, relaunch, importi
     if selected_char and selected_costume:
         patch.update(character=selected_char, costume=selected_costume)
         refs.update(char=selected_char, costume=selected_costume)
-    commit = commit_import_patch if importing else commit_settings_patch
+    if importing:
+        # Package validation pulls in the native updater. Ordinary settings
+        # and the first pet launch have no dependency on that extension.
+        from bandori_core.data_package import commit_import_patch as commit
+    else:
+        commit = commit_settings_patch
     if not commit(cfg, patch):
         return False
     data.update(patch)

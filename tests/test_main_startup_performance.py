@@ -61,3 +61,18 @@ def test_controller_limits_duplicated_qt_pixmap_cache():
     source = _source("main.py")
 
     assert "QPixmapCache.setCacheLimit(1024)" in source
+
+
+def test_settings_owner_defers_the_import_package_backend(tmp_path):
+    import subprocess
+    import sys
+
+    root = str(Path(__file__).resolve().parents[1])
+    subprocess.run([
+        sys.executable, "-I", "-c",
+        "import sys; sys.path.insert(0, sys.argv[1]); "
+        "from bandori_core.settings_owner import apply_owner_settings; "
+        "assert 'bandori_core.data_package' not in sys.modules; "
+        "assert 'bandori_core._pet_update' not in sys.modules",
+        root,
+    ], cwd=tmp_path, check=True, timeout=30)
