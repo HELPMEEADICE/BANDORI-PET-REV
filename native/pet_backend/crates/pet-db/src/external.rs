@@ -76,13 +76,24 @@ pub fn unread(c: &Connection, a: &Value) -> Result<Value> {
         &[],
     )?;
     let mut threads=query(c,&format!("SELECT {THREAD} FROM external_chat_threads WHERE unread_count>0 ORDER BY last_message_at DESC,updated_at DESC LIMIT ?"),&[json!(clamp(&a["limit_threads"],1,20,5))])?;
+    let recent = format!(
+        "SELECT {MESSAGE} FROM external_chat_messages
+         WHERE platform=? AND thread_id=? AND unread=1 ORDER BY id DESC LIMIT ?"
+    );
+    let limit = clamp(&a["limit_messages"], 1, 10, 3);
     for t in &mut threads {
-        *t = thread_row(t.clone());
-        let mut rows=query(c,&format!("SELECT {MESSAGE} FROM external_chat_messages WHERE platform=? AND thread_id=? AND unread=1 ORDER BY id DESC LIMIT ?"),&[t["platform"].clone(),t["thread_id"].clone(),json!(clamp(&a["limit_messages"],1,10,3))])?;
+        *t = thread_row(t.take());
+        let mut rows = query(
+            c,
+            &recent,
+            &[t["platform"].clone(), t["thread_id"].clone(), json!(limit)],
+        )?;
         rows.reverse();
-        t["messages"] = json!(rows.into_iter().map(row).collect::<Vec<_>>());
+        t["messages"] = Value::Array(rows.into_iter().map(row).collect());
     }
-    Ok(json!({"total_unread":integer(&total).unwrap_or(0),"threads":threads}))
+    let mut summary = json!({"total_unread":integer(&total).unwrap_or(0)});
+    summary["threads"] = Value::Array(threads);
+    Ok(summary)
 }
 fn resync(c: &Connection) -> Result<()> {
     exec(c,"DELETE FROM external_chat_threads WHERE NOT EXISTS(SELECT 1 FROM external_chat_messages m WHERE m.platform=external_chat_threads.platform AND m.thread_id=external_chat_threads.thread_id)",&[])?;
@@ -90,7 +101,16 @@ fn resync(c: &Connection) -> Result<()> {
     Ok(())
 }
 fn prune(c: &Connection, platform: &Value, id: &Value) -> Result<usize> {
-    exec(c,"DELETE FROM external_chat_messages WHERE platform=? AND thread_id=? AND chat_type='group' AND id NOT IN(SELECT id FROM external_chat_messages WHERE platform=? AND thread_id=? AND chat_type='group' ORDER BY id DESC LIMIT 50)",&[platform.clone(),id.clone(),platform.clone(),id.clone()])
+    exec(
+        c,
+        "DELETE FROM external_chat_messages
+         WHERE platform=?1 AND thread_id=?2 AND chat_type='group' AND id <= (
+             SELECT id FROM external_chat_messages
+             WHERE platform=?1 AND thread_id=?2 AND chat_type='group'
+             ORDER BY id DESC LIMIT 1 OFFSET 50
+         )",
+        &[platform.clone(), id.clone()],
+    )
 }
 fn add(c: &Connection, a: &Value) -> Result<Value> {
     let e = &a["event"];
@@ -169,7 +189,17 @@ fn add(c: &Connection, a: &Value) -> Result<Value> {
         0
     };
     if pruned > 0 {
-        resync(c)?;
+        // The upsert already points at the newest message, which prune keeps.
+        // Recount only this conversation, including any non-group rows with
+        // the same key. Other threads must retain their timestamps and order.
+        exec(
+            c,
+            "UPDATE external_chat_threads SET unread_count=(
+                 SELECT COUNT(*) FROM external_chat_messages
+                 WHERE platform=?1 AND thread_id=?2 AND unread=1
+             ) WHERE platform=?1 AND thread_id=?2",
+            &[json!(platform), json!(id)],
+        )?;
     }
     Ok(
         json!({"duplicate":false,"message_id":mid,"pruned_messages":pruned,"thread":thread(c,&platform,&id)?,"unread":unread(c,&json!({}))?}),
@@ -260,7 +290,15 @@ pub fn call(c: &Connection, op: &str, a: &Value) -> Result<Value> {
         }
         "prune_external_group_chat_limit" => {
             let mut n = 0;
-            for t in query(c,"SELECT platform,thread_id FROM external_chat_threads WHERE chat_type='group' UNION SELECT platform,thread_id FROM external_chat_messages WHERE chat_type='group'",&[])?{n+=prune(c,&t["platform"],&t["thread_id"])?;}
+            let oversized = query(
+                c,
+                "SELECT platform,thread_id FROM external_chat_messages
+                 WHERE chat_type='group' GROUP BY platform,thread_id HAVING count(*) > 50",
+                &[],
+            )?;
+            for t in oversized {
+                n += prune(c, &t["platform"], &t["thread_id"])?;
+            }
             if n > 0 {
                 resync(c)?;
             }

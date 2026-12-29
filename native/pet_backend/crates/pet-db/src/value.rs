@@ -151,11 +151,13 @@ pub fn one(c: &Connection, q: &str, p: &[Value]) -> Result<Value> {
     Ok(query(c, q, p)?.into_iter().next().unwrap_or(Value::Null))
 }
 pub fn scalar(c: &Connection, q: &str, p: &[Value]) -> Result<Value> {
-    Ok(one(c, q, p)?
-        .as_object()
-        .and_then(|o| o.values().next())
-        .cloned()
-        .unwrap_or(Value::Null))
+    let values = p.iter().map(sql).collect::<Result<Vec<_>>>()?;
+    let mut stmt = c.prepare_cached(q)?;
+    let mut rows = stmt.query(params_from_iter(values))?;
+    Ok(match rows.next()? {
+        Some(row) => cell(row.get_ref(0)?),
+        None => Value::Null,
+    })
 }
 pub fn exec(c: &Connection, q: &str, p: &[Value]) -> Result<usize> {
     let values = p.iter().map(sql).collect::<Result<Vec<_>>>()?;
