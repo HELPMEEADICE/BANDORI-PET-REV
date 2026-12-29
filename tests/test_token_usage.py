@@ -7,6 +7,7 @@ from bandori_core.database_manager import DatabaseManager
 from bandori_llm.llm_manager import LLMStreamWorker, ResponsesStreamWorker
 from bandori_llm.token_usage import (
     estimate_messages_tokens,
+    estimate_text_tokens,
     estimate_untracked_history_usage,
     history_message_limit_from_slider,
     history_message_limit_to_slider,
@@ -18,6 +19,28 @@ from bandori_llm.token_usage import (
 
 
 class TokenUsageTests(unittest.TestCase):
+    def test_mixed_text_preserves_estimation_categories(self):
+        for text, expected in (
+            ("", 0),
+            ("    ", 1),
+            ("A_Bd 1234-", 3),
+            ("猫猫か・ᄀ", 5),
+            ("a🙂?!宇", 5),
+            ("猫" * 4096, 4096),
+            ("é。", 2),
+        ):
+            with self.subTest(text=text[:20]):
+                self.assertEqual(estimate_text_tokens(text), expected)
+
+    def test_legacy_non_object_tool_traces_are_untracked(self):
+        messages = [
+            {"role": "assistant", "content": "猫", "tool_trace_json": value}
+            for value in ("null", "[]", "42", "bad", "", '{"llm_usage": {}}')
+        ]
+        result = estimate_untracked_history_usage(messages, input_overhead=0, history_limit=0)
+        self.assertEqual(result["request_count"], 5)
+        self.assertEqual(result["output_tokens"], 5)
+
     def test_history_message_limit_is_clamped(self):
         self.assertEqual(normalize_history_message_limit(None, 40), 40)
         self.assertEqual(normalize_history_message_limit(1, 40), 2)

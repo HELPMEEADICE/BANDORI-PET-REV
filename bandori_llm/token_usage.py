@@ -8,9 +8,10 @@ import re
 
 
 _CJK_RE = re.compile(
-    r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]"
+    r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]+"
 )
-_ASCII_RUN_RE = re.compile(r"[A-Za-z0-9_]+|[^\x00-\x7f]")
+_ASCII_WORD_RE = re.compile(r"[A-Za-z0-9_]+")
+_PUNCTUATION_RE = re.compile(r"[^\s\w]+")
 HISTORY_MESSAGE_LIMIT_UNLIMITED = 0
 HISTORY_MESSAGE_LIMIT_SLIDER_MAX = 101
 
@@ -95,20 +96,17 @@ def estimate_text_tokens(value) -> int:
     text = str(value or "")
     if not text:
         return 0
-    cjk_count = len(_CJK_RE.findall(text))
-    remaining = _CJK_RE.sub(" ", text)
-    ascii_chars = 0
-    other_chars = 0
-    for token in _ASCII_RUN_RE.findall(remaining):
-        if token.isascii():
-            ascii_chars += len(token)
-        else:
-            other_chars += len(token)
-    punctuation = sum(
-        1
-        for char in remaining
-        if not char.isspace() and not char.isalnum() and char != "_"
-    )
+    # Count runs by the number of characters removed. In particular, avoid
+    # allocating a list of one Python string per CJK character.
+    remaining = _CJK_RE.sub("", text)
+    cjk_count = len(text) - len(remaining)
+    if not remaining:
+        return cjk_count
+    rest = _ASCII_WORD_RE.sub("", remaining)
+    ascii_chars = len(remaining) - len(rest)
+    # Non-ASCII punctuation contributes to both counts in the original estimate.
+    other_chars = len(rest) - len(rest.encode("ascii", errors="ignore"))
+    punctuation = len(rest) - len(_PUNCTUATION_RE.sub("", rest))
     return max(
         1,
         cjk_count
@@ -177,22 +175,19 @@ def estimate_untracked_history_usage(
     # slice and a full rescan for every historical assistant response.  The
     # previous implementation became quadratic on long conversations.
     token_prefix = [0]
-    for message in prepared:
-        message_tokens = 3
-        message_tokens += estimate_text_tokens(message.get("role", ""))
-        message_tokens += estimate_value_tokens(message.get("content", ""))
-        token_prefix.append(token_prefix[-1] + message_tokens)
-
     for index, message in enumerate(prepared):
+        content_tokens = estimate_value_tokens(message.get("content", ""))
+        message_tokens = 3 + estimate_text_tokens(message.get("role", "")) + content_tokens
+        token_prefix.append(token_prefix[-1] + message_tokens)
         if message.get("role") != "assistant":
             continue
         trace = message.get("tool_trace")
-        if not isinstance(trace, dict):
+        if not isinstance(trace, dict) and message.get("tool_trace_json"):
             try:
-                trace = json.loads(str(message.get("tool_trace_json", "") or ""))
+                trace = json.loads(str(message["tool_trace_json"]))
             except (TypeError, ValueError):
-                trace = {}
-        if isinstance(trace.get("llm_usage"), dict):
+                trace = None
+        if isinstance(trace, dict) and isinstance(trace.get("llm_usage"), dict):
             continue
 
         start = (
@@ -202,7 +197,7 @@ def estimate_untracked_history_usage(
         )
         preceding_tokens = 3 + token_prefix[index] - token_prefix[start]
         input_tokens += input_overhead + preceding_tokens
-        output_tokens += estimate_value_tokens(message.get("content", ""))
+        output_tokens += content_tokens
         output_tokens += estimate_text_tokens(message.get("reasoning_content", ""))
         request_count += 1
 
