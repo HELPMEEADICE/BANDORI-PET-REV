@@ -49,7 +49,7 @@ async fn successful_send_posts_overlay_only_after_frame() {
     let ctx = host.ctx.clone();
     let task = tokio::spawn(async move {
         let cfg = ctx.cfg();
-        session(&ctx, &cfg, request(&cfg).unwrap()).await;
+        session(&ctx, &Route::current(&ctx), request(&cfg).unwrap()).await;
     });
     let mut ws = accept(&listener).await;
     ws.send(Message::Text(message(1).into())).await.unwrap();
@@ -80,15 +80,16 @@ async fn successful_send_posts_overlay_only_after_frame() {
 #[tokio::test]
 async fn storage_deduplicates_before_issuing_jobs() {
     let cfg = json!({"napcat_auto_reply_enabled":true});
-    let host = Host::new(cfg.clone(), Value::Null);
-    retention(&host.ctx, true).await.unwrap();
+    let host = Host::new(cfg, Value::Null);
+    let route = Route::current(&host.ctx);
+    retention(&host.ctx, &route, true).await.unwrap();
     let (input, incoming) = mpsc::channel(4);
     let (jobs, mut received) = mpsc::channel(4);
     for id in [1, 1, 2] {
         input.send(from_wire(&message(id)).unwrap()).await.unwrap();
     }
     drop(input);
-    ingest(&host.ctx, &cfg, incoming, jobs).await;
+    ingest(&host.ctx, &route, incoming, jobs).await;
     let first = received.recv().await.unwrap();
     let second = received.recv().await.unwrap();
     assert_eq!(first["raw_event"]["message_id"], 1);
@@ -116,6 +117,7 @@ async fn external_model_never_observes_unscoped_or_other_thread_history() {
             &host.ctx,
             json!({"platform":platform,"thread_id":thread,"chat_type":kind,
             "text":body,"sender_name":"sender"}),
+            &host.ctx.routes.napcat.issue(),
         )
         .await
         .unwrap();
@@ -124,7 +126,7 @@ async fn external_model_never_observes_unscoped_or_other_thread_history() {
         let event = json!({"platform":"qq","thread_id":thread,"chat_type":"group","text":"hello",
             "raw_event":{"message_type":"group","group_id":7,"user_id":11}});
         let ctx = host.ctx.clone();
-        let job = tokio::spawn(async move { prepare(&ctx, &ctx.cfg(), event).await });
+        let job = tokio::spawn(async move { prepare(&ctx, &Route::current(&ctx), event).await });
         let request = model.request().await;
         assert_eq!(
             request.data.contains("CURRENT_GROUP_MESSAGE"),
@@ -170,7 +172,7 @@ async fn rejected_socket_write_never_posts_success() {
         text: "reply".into(),
         character: "one".into(),
     };
-    assert!(!deliver(&host.ctx, &host.ctx.cfg(), &mut ws, outbound).await);
+    assert!(!deliver(&host.ctx, &Route::current(&host.ctx), &mut ws, outbound).await);
     assert!(host.events.try_recv().is_err());
 }
 
@@ -185,7 +187,7 @@ async fn timeout_cancels_model_socket_without_reply() {
     let worker = tokio::spawn(async move {
         generate(
             &ctx,
-            &ctx.cfg(),
+            &Route::current(&ctx),
             incoming,
             result,
             Duration::from_millis(750),
@@ -201,7 +203,13 @@ async fn timeout_cancels_model_socket_without_reply() {
 
 #[tokio::test]
 async fn error_cancellation_and_reconnect_discard_pending_generation() {
-    for case in ["socket_error", "cancelled", "reconnected"] {
+    for case in [
+        "socket_error",
+        "cancelled",
+        "reconnected",
+        "re_enabled",
+        "retention",
+    ] {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let second = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let model = Model::bind().await;
@@ -216,6 +224,20 @@ async fn error_cancellation_and_reconnect_discard_pending_generation() {
         } else if case == "cancelled" {
             host.settings
                 .send_modify(|cfg| Arc::make_mut(cfg)["napcat_enabled"] = json!(false));
+        } else if matches!(case, "re_enabled" | "retention") {
+            let old = host.ctx.cfg();
+            let mut interim = (*old).clone();
+            if case == "retention" {
+                interim["napcat_private_retention_days"] = json!(4);
+            } else {
+                interim["napcat_enabled"] = json!(false);
+            }
+            host.ctx.routes.reload(&host.settings, interim);
+            host.ctx.routes.reload(&host.settings, (*old).clone());
+            let mut replacement = accept(&listener).await;
+            assert!(timeout(Duration::from_millis(80), replacement.next())
+                .await
+                .is_err());
         } else {
             host.settings
                 .send_replace(Arc::new(config(&second, &model)));

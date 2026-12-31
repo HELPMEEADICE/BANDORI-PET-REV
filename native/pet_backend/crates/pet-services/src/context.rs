@@ -67,17 +67,28 @@ impl Store {
         &self,
         f: impl FnOnce(&Database) -> Result<T> + Send + 'static,
     ) -> Result<T> {
+        self.with_if(None, f).await
+    }
+
+    pub async fn with_if<T: Send + 'static>(
+        &self,
+        authorization: Option<crate::Permit>,
+        f: impl FnOnce(&Database) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
         let permit = self
             .serial
             .clone()
             .acquire_owned()
             .await
             .map_err(|_| Error::Closed)?;
+        if authorization.as_ref().is_some_and(|p| !p.valid()) {
+            return Err(Error::Closed);
+        }
         let db = self.database().await?;
         let stopping = self.stopping.clone();
         spawn_blocking(move || {
             let _permit = permit;
-            if stopping.load(Ordering::Acquire) {
+            if stopping.load(Ordering::Acquire) || authorization.is_some_and(|p| !p.valid()) {
                 return Err(Error::Closed);
             }
             f(&db)
@@ -86,8 +97,21 @@ impl Store {
         .map_err(|_| Error::Closed)?
     }
 
+    #[cfg(test)]
     pub async fn call(&self, op: &'static str, args: Value) -> Result<Value> {
         self.with(move |db| db.call(op, &args)).await
+    }
+
+    /// A blocking job queued behind another database user can start after
+    /// its requester has been cancelled. Revalidate inside the worker.
+    pub async fn call_if(
+        &self,
+        permit: &crate::Permit,
+        op: &'static str,
+        args: Value,
+    ) -> Result<Value> {
+        self.with_if(Some(permit.clone()), move |db| db.call(op, &args))
+            .await
     }
 }
 
@@ -263,5 +287,34 @@ pub(crate) fn language(v: &Value) -> &'static str {
         Some("tw") => "zh_TW",
         Some("zh" | "cn") if tags.any(|t| matches!(t, "tw" | "hk" | "mo" | "hant")) => "zh_TW",
         _ => "zh_CN",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{external, test_support::Host};
+
+    #[tokio::test]
+    async fn waiting_external_write_cannot_reopen_a_store_after_revocation() {
+        let cfg = json!({"chat_integration_enabled":true,"chat_integration_token":"test"});
+        let mut host = Host::new(cfg.clone(), Value::Null);
+        let permit = host.ctx.routes.http_chat.issue();
+        let guard = host.ctx.store.serial.acquire().await.unwrap();
+        let op = external::store(&host.ctx, json!({"text":"synthetic"}), &permit);
+        tokio::pin!(op);
+        tokio::select! {
+            biased;
+            _ = &mut op => panic!("store semaphore bypassed"),
+            _ = tokio::task::yield_now() => (),
+        }
+        let mut off = cfg.clone();
+        off["chat_integration_enabled"] = json!(false);
+        host.ctx.routes.reload(&host.settings, off);
+        host.ctx.routes.reload(&host.settings, cfg);
+        drop(guard);
+        assert!(matches!(op.await, Err(Error::Closed)));
+        assert!(!host.ctx.store.path.exists());
+        assert!(host.events.try_recv().is_err());
     }
 }

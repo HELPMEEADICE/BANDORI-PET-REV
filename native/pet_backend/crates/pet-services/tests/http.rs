@@ -192,6 +192,55 @@ fn stalled_request_body_times_out_on_both_endpoints() {
 }
 
 #[test]
+fn coalesced_revocation_closes_the_authenticated_body_reader_on_both_endpoints() {
+    for (enabled, token, port, path) in [
+        (
+            "ai_status_port_enabled",
+            "ai_status_token",
+            "ai_status_port",
+            "/ai-events",
+        ),
+        (
+            "chat_integration_enabled",
+            "chat_integration_token",
+            "chat_integration_port",
+            "/chat-events",
+        ),
+    ] {
+        let endpoint = Endpoint::new(json!({(enabled):true,(token):"fixture"}), port);
+        let mut stream = endpoint.socket();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        // The 100 response proves the service already accepted, authenticated,
+        // and began reading the body before revocation.
+        write!(stream,"POST {path} HTTP/1.1\r\nHost: localhost\r\nX-Bandori-Token: fixture\r\nContent-Length: 16\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n").unwrap();
+        let mut head = [0; 25];
+        stream.read_exact(&mut head).unwrap();
+        assert_eq!(&head, b"HTTP/1.1 100 Continue\r\n\r\n");
+        let mut intermediate = endpoint.cfg.clone();
+        intermediate[enabled] = json!(false);
+        endpoint.service.reload(intermediate);
+        endpoint.service.reload(endpoint.cfg.clone());
+        let mut buffer = [0u8; 1];
+        match stream.read(&mut buffer) {
+            Ok(0) => (),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
+                ) => {}
+            other => panic!("stale reader survived: {other:?}"),
+        }
+        assert!(endpoint.events.try_recv().is_err());
+        let payload = r#"{"text":"fresh"}"#;
+        endpoint.request("POST", path, "X-Bandori-Token: fixture\r\n", payload, 200);
+        let line = endpoint.broadcast();
+        assert!(line.contains("fresh"));
+    }
+}
+
+#[test]
 fn generated_token_must_be_persisted_and_rotation_revokes_readers() {
     let mut server = Endpoint::new(json!({"ai_status_port_enabled":true}), "ai_status_port");
     let Event::Patch {

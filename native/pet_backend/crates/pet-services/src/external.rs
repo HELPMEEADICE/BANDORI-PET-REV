@@ -60,25 +60,29 @@ fn broadcast(ctx: &Context, event: &Value, summary: &Value) -> bool {
     ctx.broadcast("CHAT_EVENT", &overlay)
 }
 
-pub(crate) async fn store(ctx: &Context, event: Value) -> Result<Value> {
+pub(crate) async fn store(ctx: &Context, event: Value, permit: &crate::Permit) -> Result<Value> {
     // Return the event from the worker rather than retaining a second copy
     // of a potentially large OneBot payload over the SQLite operation.
     let (event, mut result) = ctx
         .store
-        .with(move |db| {
+        .with_if(Some(permit.clone()), move |db| {
             let mut args = json!({});
             args["event"] = event;
             let result = db.call("add_external_chat_message", &args)?;
             Ok((args["event"].take(), result))
         })
         .await?;
-    if result["duplicate"] != true {
+    if permit.valid() && result["duplicate"] != true {
         result["overlay_delivered"] = json!(broadcast(ctx, &event, &result["unread"]));
     }
     Ok(result)
 }
 
-pub(crate) async fn mark_read(ctx: &Context, data: &Value) -> Result<Value> {
+pub(crate) async fn mark_read(
+    ctx: &Context,
+    data: &Value,
+    permit: &crate::Permit,
+) -> Result<Value> {
     let thread = if data["thread_id"].is_null() || data["thread_id"] == "" {
         &data["conversation_id"]
     } else {
@@ -86,13 +90,17 @@ pub(crate) async fn mark_read(ctx: &Context, data: &Value) -> Result<Value> {
     };
     let result = ctx
         .store
-        .call(
+        .call_if(
+            permit,
             "mark_external_chat_read",
             json!({
                 "platform":data["platform"], "thread_id":thread,
             }),
         )
         .await?;
+    if !permit.valid() {
+        return Err(pet_db::Error::Closed);
+    }
     ctx.broadcast(
         "CHAT_EVENT",
         &json!({

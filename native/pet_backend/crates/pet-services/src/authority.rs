@@ -46,6 +46,10 @@ impl Authority {
 pub(crate) struct Routes {
     pub screen: Authority,
     pub outfit: Authority,
+    pub speech: Authority,
+    pub napcat: Authority,
+    pub http_ai: Authority,
+    pub http_chat: Authority,
 }
 
 impl Routes {
@@ -54,16 +58,54 @@ impl Routes {
             if old.as_ref() == &cfg {
                 return false;
             }
-            if !crate::screen::same_route(old, &cfg)
-                || pet_agent::user_key(old) != pet_agent::user_key(&cfg)
-            {
+            let profile = pet_agent::user_key(old) != pet_agent::user_key(&cfg);
+            if !crate::screen::same_route(old, &cfg) || profile {
                 self.screen.revoke();
             }
             if !crate::outfit::same_route(old, &cfg) {
                 self.outfit.revoke();
             }
+            if !crate::voice::same_route(old, &cfg) || profile {
+                self.speech.revoke();
+            }
+            if crate::napcat::changed(old, &cfg) {
+                self.napcat.revoke();
+            }
+            for endpoint in [crate::http::Endpoint::Ai, crate::http::Endpoint::Chat] {
+                if endpoint.changed(old, &cfg) {
+                    endpoint.authority(self).revoke();
+                }
+            }
             *old = Arc::new(cfg);
             true
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn rotating_one_http_token_preserves_unrelated_work() {
+        let cfg = json!({"ai_status_port_enabled":true,"chat_integration_enabled":true,
+            "ai_status_token":"test","chat_integration_token":"other"});
+        let (settings, _rx) = watch::channel(Arc::new(cfg.clone()));
+        let routes = Routes::default();
+        let ai = routes.http_ai.issue();
+        let other = [
+            routes.screen.issue(),
+            routes.outfit.issue(),
+            routes.speech.issue(),
+            routes.napcat.issue(),
+            routes.http_chat.issue(),
+        ];
+        let mut rotated = cfg.clone();
+        rotated["ai_status_token"] = json!("new");
+        routes.reload(&settings, rotated);
+        routes.reload(&settings, cfg);
+        assert!(!ai.valid());
+        assert!(other.iter().all(Permit::valid));
     }
 }

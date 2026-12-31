@@ -36,11 +36,11 @@ pub(crate) enum Endpoint {
     Chat,
 }
 
-#[derive(PartialEq, Eq)]
 struct Binding {
     kind: Endpoint,
     port: u16,
     token: String,
+    permit: crate::Permit,
 }
 
 impl Endpoint {
@@ -51,7 +51,7 @@ impl Endpoint {
         }
     }
 
-    fn binding(self, cfg: &Value) -> Option<Binding> {
+    fn endpoint(self, cfg: &Value) -> Option<(u16, &str)> {
         let (enabled, key, default) = match self {
             Self::Ai => ("ai_status_port_enabled", "ai_status_port", 38472),
             Self::Chat => ("chat_integration_enabled", "chat_integration_port", 38473),
@@ -59,10 +59,31 @@ impl Endpoint {
         if cfg[enabled] != true {
             return None;
         }
+        Some((
+            number(&cfg[key], default).clamp(1024, 65535) as u16,
+            text(&cfg[self.token_key()]),
+        ))
+    }
+
+    pub(crate) fn authority(self, routes: &crate::authority::Routes) -> &crate::Authority {
+        match self {
+            Self::Ai => &routes.http_ai,
+            Self::Chat => &routes.http_chat,
+        }
+    }
+
+    pub(crate) fn changed(self, before: &Value, after: &Value) -> bool {
+        self.endpoint(before) != self.endpoint(after)
+    }
+
+    fn binding(self, ctx: &Context) -> Option<Binding> {
+        let cfg = ctx.settings.borrow();
+        let (port, token) = self.endpoint(&cfg)?;
         Some(Binding {
             kind: self,
-            port: number(&cfg[key], default).clamp(1024, 65535) as u16,
-            token: text(&cfg[self.token_key()]).to_owned(),
+            port,
+            token: token.to_owned(),
+            permit: self.authority(&ctx.routes).issue(),
         })
     }
 
@@ -80,9 +101,13 @@ impl Endpoint {
 
 pub(crate) async fn supervise(mut ctx: Context, endpoint: Endpoint) {
     loop {
-        let cfg = ctx.settings.borrow_and_update().clone();
-        if let Some(bind) = endpoint.binding(&cfg) {
+        ctx.settings.borrow_and_update();
+        if let Some(bind) = endpoint.binding(&ctx) {
             if bind.token.is_empty() {
+                let cfg = ctx.cfg();
+                if !bind.permit.valid() {
+                    continue;
+                }
                 // Never expose a temporary unauthenticated listener, even when
                 // opening the configuration transaction fails.
                 let mut bytes = [0u8; 18];
@@ -126,13 +151,13 @@ async fn serve(mut ctx: Context, mut bind: Arc<Binding>) -> io::Result<()> {
         tokio::select! {
             biased;
             changed = ctx.settings.changed() => {
-                let next=bind.kind.binding(&ctx.cfg());
+                let next=bind.kind.binding(&ctx);
                 let Some(next)=next.filter(|new|changed.is_ok()&&new.port==bind.port&&!new.token.is_empty())else{
                     drop(listener);
                     tasks.shutdown().await;
                     return Ok(());
                 };
-                if next!=*bind {
+                if !bind.permit.valid() || next.token != bind.token {
                     // Keep the listener and its OS accept queue. Dropping it
                     // after aborting the old readers could reset a new caller
                     // that connected as soon as its previous reader closed.
@@ -334,10 +359,10 @@ async fn chat_events(ctx: &Context, data: Value, binding: &Binding) -> Reply {
     let mut remaining = RESPONSE_LIMIT;
     for (i, event) in prepared.into_iter().enumerate() {
         let result = if let Some(event) = event {
-            if ctx.stopped() || binding.kind.binding(&ctx.cfg()).as_ref() != Some(binding) {
+            if ctx.stopped() || !binding.permit.valid() {
                 return error(StatusCode::SERVICE_UNAVAILABLE, "listener closed");
             }
-            match external::store(ctx, event).await {
+            match external::store(ctx, event, &binding.permit).await {
                 Err(err) => return db_error(err, Some(i)),
                 Ok(value) => value,
             }
@@ -367,6 +392,9 @@ async fn chat_events(ctx: &Context, data: Value, binding: &Binding) -> Reply {
 }
 
 async fn dispatch(ctx: Context, binding: &Binding, request: Request<Incoming>) -> Reply {
+    if ctx.stopped() || !binding.permit.valid() {
+        return error(StatusCode::SERVICE_UNAVAILABLE, "listener closed");
+    }
     let kind = binding.kind;
     let method = request.method();
     if *method == Method::OPTIONS {
@@ -416,7 +444,7 @@ async fn dispatch(ctx: Context, binding: &Binding, request: Request<Incoming>) -
             Err(err) => return err,
         },
     };
-    if ctx.stopped() || kind.binding(&ctx.cfg()).as_ref() != Some(binding) {
+    if ctx.stopped() || !binding.permit.valid() {
         return error(StatusCode::SERVICE_UNAVAILABLE, "listener closed");
     }
     if kind == Endpoint::Chat && !read {
@@ -426,7 +454,7 @@ async fn dispatch(ctx: Context, binding: &Binding, request: Request<Incoming>) -
         return error(StatusCode::BAD_REQUEST, "json body must be an object");
     }
     if read {
-        match external::mark_read(&ctx, &data).await {
+        match external::mark_read(&ctx, &data, &binding.permit).await {
             Ok(result) => success(json!({"ok":true,"result":result})),
             Err(err) => db_error(err, None),
         }

@@ -37,6 +37,7 @@ const ROUTE: &[&str] = &[
 
 struct Utterance {
     character: String,
+    permit: crate::Permit,
     profile: String,
     body: String,
     config: Value,
@@ -77,7 +78,10 @@ impl Voice {
             || self.latest.lock().map(|v| v.is_some()).unwrap_or(true)
     }
     pub fn speak(&self, ctx: &Context, character: &str, raw: &str) {
-        let cfg = ctx.cfg();
+        let (cfg, permit) = {
+            let cfg = ctx.settings.borrow();
+            (cfg.clone(), ctx.routes.speech.issue())
+        };
         if cfg["tts_enabled"] != true || ctx.stopped() || character.contains(['\t', '\r', '\n']) {
             return;
         }
@@ -91,6 +95,7 @@ impl Voice {
         }
         let next = Utterance {
             character: character.into(),
+            permit,
             profile: pet_agent::user_key(&cfg),
             body,
             config,
@@ -104,8 +109,16 @@ impl Voice {
     }
 }
 
-fn route_matches(profile: &str, snapshot: &Value, cfg: &Value) -> bool {
-    pet_agent::user_key(cfg) == profile && ROUTE.iter().all(|&k| cfg[k] == snapshot[k])
+pub(crate) fn same_route(snapshot: &Value, cfg: &Value) -> bool {
+    ROUTE.iter().all(|&k| cfg[k] == snapshot[k])
+}
+
+impl Utterance {
+    fn authorized(&self, cfg: &Value) -> bool {
+        self.permit.valid()
+            && pet_agent::user_key(cfg) == self.profile
+            && same_route(&self.config, cfg)
+    }
 }
 
 fn lip(ctx: &Context, character: &str) -> impl FnMut(f32, f32) + Send + 'static {
@@ -137,7 +150,7 @@ fn lip(ctx: &Context, character: &str) -> impl FnMut(f32, f32) + Send + 'static 
 pub(crate) async fn run(ctx: Context, mut stop: oneshot::Receiver<()>) {
     loop {
         let next = ctx.voice.latest.lock().ok().and_then(|mut v| v.take());
-        let Some(next) = next else {
+        let Some(mut next) = next else {
             tokio::select! {
                 biased;
                 _=&mut stop=>return,
@@ -147,15 +160,15 @@ pub(crate) async fn run(ctx: Context, mut stop: oneshot::Receiver<()>) {
         if ctx.stopped() {
             return;
         }
-        if !route_matches(&next.profile, &next.config, &ctx.cfg()) {
+        if !next.authorized(&ctx.cfg()) {
             continue;
         }
         let pose = lip(&ctx, &next.character);
         let Ok(mut job) = pet_speech::speak(
             (*ctx.assets).clone(),
             next.config.clone(),
-            next.character,
-            next.body,
+            std::mem::take(&mut next.character),
+            std::mem::take(&mut next.body),
             pose,
         ) else {
             tracing::warn!("could not start speech");
@@ -163,7 +176,7 @@ pub(crate) async fn run(ctx: Context, mut stop: oneshot::Receiver<()>) {
         };
         ctx.voice.playing.store(true, Ordering::Release);
         let mut settings = ctx.settings.clone();
-        let revoke = settings.wait_for(|cfg| !route_matches(&next.profile, &next.config, cfg));
+        let revoke = settings.wait_for(|cfg| !next.authorized(cfg));
         let mut quit = false;
         let completed = tokio::select! {
             biased;
@@ -194,6 +207,51 @@ pub(crate) async fn run(ctx: Context, mut stop: oneshot::Receiver<()>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn queued_and_active_speech_are_both_revoked_before_new_generation() {
+        use crate::test_support::{Host, Model};
+        let model = Model::bind().await;
+        // Irodori sends the text in the first POST. The default model
+        // legitimately issues a body-less LoRA discovery request first.
+        let cfg = json!({"tts_enabled":true, "tts_api_url":model.url(),
+            "tts_preset":"irodori","tts_streaming":false,"tts_translate_to_selected_language":false});
+        let host = Host::new(cfg.clone(), Value::Null);
+        let toggle = || {
+            let mut off = cfg.clone();
+            off["tts_enabled"] = json!(false);
+            host.ctx.routes.reload(&host.settings, off);
+            host.ctx.routes.reload(&host.settings, cfg.clone());
+        };
+        host.ctx.voice.speak(&host.ctx, "甲", "stale");
+        toggle();
+        let (stop, closing) = oneshot::channel();
+        let task = tokio::spawn(run(host.ctx.clone(), closing));
+        assert!(timeout(Duration::from_millis(70), model.0.accept())
+            .await
+            .is_err());
+        assert!(!host.ctx.voice.busy());
+        host.ctx.voice.speak(&host.ctx, "甲", "current");
+        let active = model.request().await;
+        assert_eq!(
+            serde_json::from_str::<Value>(&active.data).unwrap()["text"],
+            "current"
+        );
+        let mut cosmetic = cfg.clone();
+        cosmetic["dark_theme"] = json!(true);
+        host.ctx.routes.reload(&host.settings, cosmetic);
+        tokio::task::yield_now().await;
+        assert!(host.ctx.voice.busy());
+        toggle();
+        active.disconnected().await;
+        stop.send(()).unwrap();
+        timeout(Duration::from_secs(2), task)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!host.ctx.voice.busy());
+    }
+
     #[tokio::test]
     async fn replacement_and_close_cancel_network_before_final_neutral_lip_pose() {
         use crate::test_support::{Host, Model};

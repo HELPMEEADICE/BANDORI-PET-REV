@@ -26,7 +26,7 @@ const RECONNECT: Duration = Duration::from_secs(3);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(130);
 const MAX_MESSAGE: usize = 1024 * 1024;
 
-fn changed(a: &Value, b: &Value) -> bool {
+pub(crate) fn changed(a: &Value, b: &Value) -> bool {
     [
         "napcat_enabled",
         "napcat_ws_url",
@@ -37,6 +37,10 @@ fn changed(a: &Value, b: &Value) -> bool {
         "napcat_reply_character",
         "napcat_reply_mention_sender",
         "napcat_save_policy",
+        "napcat_group_retention_mode",
+        "napcat_group_retention_days",
+        "napcat_private_retention_mode",
+        "napcat_private_retention_days",
         "llm_api_url",
         "llm_api_key",
         "llm_model_id",
@@ -44,6 +48,7 @@ fn changed(a: &Value, b: &Value) -> bool {
         "models",
         "character",
         "pov_mode",
+        "pov_role_character",
         "pov_custom_prompt",
     ]
     .iter()
@@ -169,18 +174,38 @@ fn transient(ctx: &Context, event: &Value) {
     }
 }
 
-async fn retention(ctx: &Context, startup: bool) -> pet_db::Result<()> {
+struct Route {
+    cfg: Arc<Value>,
+    permit: crate::Permit,
+}
+
+impl Route {
+    fn current(ctx: &Context) -> Self {
+        let cfg = ctx.settings.borrow();
+        Self {
+            cfg: cfg.clone(),
+            permit: ctx.routes.napcat.issue(),
+        }
+    }
+
+    fn active(&self, ctx: &Context) -> bool {
+        !ctx.stopped() && self.permit.valid()
+    }
+}
+
+async fn retention(ctx: &Context, route: &Route, startup: bool) -> pet_db::Result<()> {
     if startup {
         ctx.store
-            .call("prune_external_group_chat_limit", json!({}))
+            .call_if(&route.permit, "prune_external_group_chat_limit", json!({}))
             .await?;
     }
-    let cfg = ctx.cfg();
+    let cfg = &route.cfg;
     for (kind, default) in [("group", 7), ("private", 30)] {
         if text(&cfg[format!("napcat_{kind}_retention_mode")]).eq_ignore_ascii_case("auto") {
             let days = number(&cfg[format!("napcat_{kind}_retention_days")], default);
             ctx.store
-                .call(
+                .call_if(
+                    &route.permit,
                     "purge_external_chat_older_than",
                     json!({"days":days,"chat_type":kind}),
                 )
@@ -196,9 +221,11 @@ struct Outbound {
     character: String,
 }
 
-async fn prepare(ctx: &Context, cfg: &Value, event: Value) -> Option<Outbound> {
+async fn prepare(ctx: &Context, route: &Route, event: Value) -> Option<Outbound> {
     let raw = &event["raw_event"];
-    if !should_reply(cfg, raw) || changed(cfg, &ctx.cfg()) || ctx.stopped() {
+    let snapshot = ctx.cfg();
+    let cfg = snapshot.as_ref();
+    if !route.active(ctx) || !should_reply(cfg, raw) {
         return None;
     }
     if ["llm_api_url", "llm_api_key", "llm_model_id"]
@@ -224,14 +251,14 @@ async fn prepare(ctx: &Context, cfg: &Value, event: Value) -> Option<Outbound> {
     // messages in an external prompt. Notification-only policy never opens
     // the database solely to recover private history.
     let history = if should_save(cfg, &event) {
-        ctx.store.call("external_chat_context_text",json!({
+        ctx.store.call_if(&route.permit,"external_chat_context_text",json!({
             "platform":event["platform"],"thread_id":event["thread_id"],"chat_type":event["chat_type"],
             "limit_messages":6,"limit_threads":4
         })).await.unwrap_or(Value::Null)
     } else {
         Value::Null
     };
-    if changed(cfg, &ctx.cfg()) || ctx.stopped() {
+    if !route.active(ctx) {
         return None;
     }
     let reply = match ctx
@@ -259,24 +286,28 @@ async fn prepare(ctx: &Context, cfg: &Value, event: Value) -> Option<Outbound> {
 
 async fn ingest(
     ctx: &Context,
-    cfg: &Value,
+    route: &Route,
     mut incoming: mpsc::Receiver<Value>,
     jobs: mpsc::Sender<Value>,
 ) {
+    let cfg = &route.cfg;
     while let Some(event) = incoming.recv().await {
-        if changed(cfg, &ctx.cfg()) || ctx.stopped() {
+        if !route.active(ctx) {
             return;
         }
         let reply = should_reply(cfg, &event["raw_event"]);
         if should_save(cfg, &event) {
-            let duplicate = match external::store(ctx, event.clone()).await {
+            let duplicate = match external::store(ctx, event.clone(), &route.permit).await {
                 Ok(row) => row["duplicate"] == true,
                 Err(_) => {
                     tracing::warn!("NapCat database write failed");
                     continue;
                 }
             };
-            if retention(ctx, false).await.is_err() {
+            if !route.active(ctx) {
+                return;
+            }
+            if retention(ctx, route, false).await.is_err() {
                 tracing::warn!("NapCat retention failed");
             }
             if duplicate {
@@ -293,7 +324,7 @@ async fn ingest(
 
 async fn generate(
     ctx: &Context,
-    cfg: &Value,
+    route: &Route,
     mut jobs: mpsc::Receiver<Value>,
     replies: mpsc::Sender<Outbound>,
     budget: Duration,
@@ -303,7 +334,7 @@ async fn generate(
         tokio::select! {
             job = jobs.recv(), if work.len() < 4 => {
                 let Some(event) = job else { return; };
-                work.push(timeout(budget,prepare(ctx,cfg,event)));
+                work.push(timeout(budget,prepare(ctx,route,event)));
             }
             Some(result) = work.next(), if !work.is_empty() => match result {
                 Ok(Some(out)) => if replies.send(out).await.is_err() { return; },
@@ -316,11 +347,11 @@ async fn generate(
 
 async fn deliver<S: futures_util::Sink<Message> + Unpin>(
     ctx: &Context,
-    cfg: &Value,
+    route: &Route,
     write: &mut S,
     reply: Outbound,
 ) -> bool {
-    if changed(cfg, &ctx.cfg()) || ctx.stopped() {
+    if !route.active(ctx) {
         return false;
     }
     let message = Message::Text(reply.action.to_string().into());
@@ -330,7 +361,7 @@ async fn deliver<S: futures_util::Sink<Message> + Unpin>(
     ) {
         return false;
     }
-    if changed(cfg, &ctx.cfg()) || ctx.stopped() {
+    if !route.active(ctx) {
         return false;
     }
     let overlay = json!({
@@ -345,7 +376,7 @@ async fn deliver<S: futures_util::Sink<Message> + Unpin>(
     true
 }
 
-async fn session(ctx: &Context, cfg: &Value, request: Request) {
+async fn session(ctx: &Context, route: &Route, request: Request) {
     let options = WebSocketConfig::default()
         .max_message_size(Some(MAX_MESSAGE))
         .max_frame_size(Some(MAX_MESSAGE));
@@ -377,7 +408,7 @@ async fn session(ctx: &Context, cfg: &Value, request: Request) {
     };
     let writer = async {
         while let Some(reply) = replies.recv().await {
-            if !deliver(ctx, cfg, &mut write, reply).await {
+            if !deliver(ctx, route, &mut write, reply).await {
                 return;
             }
         }
@@ -385,36 +416,38 @@ async fn session(ctx: &Context, cfg: &Value, request: Request) {
     tokio::select! {
         biased;
         _ = receiver => (),
-        _ = ingest(ctx,cfg,incoming,jobs) => (),
-        _ = generate(ctx,cfg,queue,output,REQUEST_TIMEOUT) => (),
+        _ = ingest(ctx,route,incoming,jobs) => (),
+        _ = generate(ctx,route,queue,output,REQUEST_TIMEOUT) => (),
         _ = writer => (),
     }
 }
 
-async fn connected(ctx: &Context, cfg: Arc<Value>) {
+async fn connected(ctx: &Context, route: &Route) {
+    let cfg = &route.cfg;
     if cfg["napcat_enabled"] != true || text(&cfg["napcat_ws_url"]).is_empty() {
         return;
     }
-    if retention(ctx, true).await.is_err() {
+    if retention(ctx, route, true).await.is_err() {
         tracing::warn!("NapCat startup retention failed");
     }
-    loop {
-        let Some(req) = request(&cfg) else {
+    while route.active(ctx) {
+        let Some(req) = request(cfg) else {
             tracing::warn!("NapCat configuration rejected");
             return;
         };
-        session(ctx, &cfg, req).await;
+        session(ctx, route, req).await;
         sleep(RECONNECT).await;
     }
 }
 
-pub(crate) async fn supervise(mut ctx: Context) {
+pub(crate) async fn supervise(ctx: Context) {
+    let mut settings = ctx.settings.clone();
     loop {
-        let cfg = ctx.settings.borrow_and_update().clone();
-        let mut settings = ctx.settings.clone();
+        settings.borrow_and_update();
+        let route = Route::current(&ctx);
         let refresh = async {
             while settings.changed().await.is_ok() {
-                if changed(&cfg, &settings.borrow()) {
+                if !route.permit.valid() || changed(&route.cfg, &settings.borrow()) {
                     return true;
                 }
             }
@@ -424,7 +457,7 @@ pub(crate) async fn supervise(mut ctx: Context) {
         tokio::select! {
             biased;
             modified = &mut refresh => if !modified { return; },
-            _ = connected(&ctx,cfg.clone()) => if !refresh.await { return; },
+            _ = connected(&ctx,&route) => if !refresh.await { return; },
         }
     }
 }
