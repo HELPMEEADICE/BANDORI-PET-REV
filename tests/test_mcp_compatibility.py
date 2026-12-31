@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from bandori_tools import local_tools, mcp_bridge as bridge
+from bandori_tools import mcp_bridge as bridge
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -22,7 +22,7 @@ def test_bundled_filesystem_proxy(tmp_path):
         name = "mcp__my_files__read_text_file"
         assert [t["function"]["name"] for t in tools] == [name]
         assert tools[0]["function"]["parameters"]["required"] == ["path"]
-        assert "你好、日本語 🐈" in local_tools.run_local_tool_call(name, {"path": "例.txt"}, config)["content"]
+        assert "你好、日本語 🐈" in bridge.call_mcp_tool(name, {"path": "例.txt"}, tool_config=config)
         assert "outside allowed roots" in bridge.call_mcp_tool(name, {"path": ".."}, tool_config=config)
         server["require_approval"] = "always"
         assert "no longer approved" in bridge.call_mcp_tool(name, {}, tool_config=config)

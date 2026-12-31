@@ -4,7 +4,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from bandori_tools import local_tools, mcp_bridge
+from bandori_tools import mcp_bridge
 
 
 TOOLS = [
@@ -50,10 +50,10 @@ def test_revoked_or_changed_mcp_permissions_block_cached_tool(config, transport,
     assert "mcp__files__write_file" in discover(config)
     change(config)
 
-    result = local_tools.run_local_tool_call("mcp__files__write_file", {}, config)
+    result = mcp_bridge.call_mcp_tool("mcp__files__write_file", {}, tool_config=config)
 
     transport.assert_not_called()
-    assert "executed" not in result["content"]
+    assert "executed" not in result
 
 
 def test_disabled_discovery_discards_previous_bindings(config, transport):
@@ -62,7 +62,7 @@ def test_disabled_discovery_discards_previous_bindings(config, transport):
     assert discover(config) == set()
     config["llm_mcp_enabled"] = True
 
-    local_tools.run_local_tool_call("mcp__files__write_file", {}, config)
+    mcp_bridge.call_mcp_tool("mcp__files__write_file", {}, tool_config=config)
 
     transport.assert_not_called()
 
@@ -72,9 +72,9 @@ def test_tool_omitted_by_current_allowlist_cannot_be_called(config, transport):
     config["llm_mcp_servers"][0]["allowed_tools"] = ["read_file"]
     assert discover(config) == {"mcp__files__read_file"}
 
-    local_tools.run_local_tool_call("mcp__files__write_file", {}, config)
+    mcp_bridge.call_mcp_tool("mcp__files__write_file", {}, tool_config=config)
     transport.assert_not_called()
-    assert local_tools.run_local_tool_call("mcp__files__read_file", {}, config)["content"] == "executed"
+    assert mcp_bridge.call_mcp_tool("mcp__files__read_file", {}, tool_config=config) == "executed"
     assert transport.call_args.args[1] == "read_file"
 
 
@@ -85,7 +85,7 @@ def test_requests_with_same_tool_names_keep_independent_server_bindings(config, 
     discover(other)
 
     for current in (config, other, config):
-        local_tools.run_local_tool_call("mcp__files__write_file", {}, current)
+        mcp_bridge.call_mcp_tool("mcp__files__write_file", {}, tool_config=current)
 
     assert [call.args[0]["url"] for call in transport.call_args_list] == [
         "https://example.invalid/mcp", "https://other.invalid/mcp", "https://example.invalid/mcp",
@@ -96,7 +96,7 @@ def test_fresh_request_cannot_borrow_another_requests_tools(config, transport):
     fresh = copy.deepcopy(config)
     discover(config)
 
-    local_tools.run_local_tool_call("mcp__files__write_file", {}, fresh)
+    mcp_bridge.call_mcp_tool("mcp__files__write_file", {}, tool_config=fresh)
 
     transport.assert_not_called()
 
@@ -106,19 +106,19 @@ def test_discovered_tools_require_explicit_execution_approval(config, transport,
     config["llm_mcp_servers"][0]["require_approval"] = approval
     discover(config)
 
-    result = local_tools.run_local_tool_call("mcp__files__write_file", {}, config)
+    result = mcp_bridge.call_mcp_tool("mcp__files__write_file", {}, tool_config=config)
 
     transport.assert_not_called()
-    assert "blocked by approval" in result["content"]
+    assert "blocked by approval" in result
 
 
 def test_responses_proxy_tools_preserve_request_authorization(config, transport):
-    tools = local_tools.responses_tools(False, config)
-    assert any(tool.get("name") == "mcp__files__write_file" for tool in tools)
+    tools = mcp_bridge.mcp_proxy_tools(config, exclude_native=True)
+    assert any(tool["function"]["name"] == "mcp__files__write_file" for tool in tools)
 
-    result = local_tools.run_local_tool_call("mcp__files__write_file", {"text": "hello"}, dict(config))
+    result = mcp_bridge.call_mcp_tool("mcp__files__write_file", {"text": "hello"}, tool_config=dict(config))
 
-    assert result["content"] == "executed"
+    assert result == "executed"
     transport.assert_called_once_with(config["llm_mcp_servers"][0], "write_file", {"text": "hello"}, cancel_event=None)
 
 
@@ -128,20 +128,21 @@ def test_approved_stdio_tool_still_dispatches(config, monkeypatch):
     monkeypatch.setattr(mcp_bridge, "_stdio_client", lambda _server: SimpleNamespace(
         list_tools=lambda _cancel: TOOLS, call_tool=call,
     ))
-    local_tools.chat_completion_tools(False, config)
+    mcp_bridge.mcp_proxy_tools(config)
 
-    result = local_tools.run_local_tool_call("mcp__files__write_file", {}, config)
+    result = mcp_bridge.call_mcp_tool("mcp__files__write_file", {}, tool_config=config)
 
-    assert result["content"] == "stdio executed"
+    assert result == "stdio executed"
     call.assert_called_once_with("write_file", {}, cancel_event=None)
 
 
 def test_native_only_tool_cannot_be_invoked_through_proxy(config, transport):
     config["llm_mcp_use_native"] = True
-    tools = local_tools.responses_tools(False, config)
+    tools = mcp_bridge.mcp_native_tools(config)
+    assert not mcp_bridge.mcp_proxy_tools(config, exclude_native=True)
     assert any(tool.get("type") == "mcp" for tool in tools)
 
-    local_tools.run_local_tool_call("mcp__files__write_file", {}, config)
+    mcp_bridge.call_mcp_tool("mcp__files__write_file", {}, tool_config=config)
 
     transport.assert_not_called()
 
@@ -150,9 +151,9 @@ def test_discovery_failure_returns_a_request_local_status_tool(config, transport
     monkeypatch.setattr(mcp_bridge, "_list_http_tools", Mock(side_effect=RuntimeError("offline")))
     assert discover(config) == {"mcp__files__status"}
 
-    result = local_tools.run_local_tool_call("mcp__files__status", {}, config)
+    result = mcp_bridge.call_mcp_tool("mcp__files__status", {}, tool_config=config)
 
-    assert "offline" in result["content"]
+    assert "offline" in result
     transport.assert_not_called()
 
 
@@ -161,7 +162,7 @@ def test_cancelled_discovery_does_not_authorize_partially_discovered_tools(confi
     monkeypatch.setattr(mcp_bridge, "_list_http_tools", Mock(side_effect=[TOOLS, InterruptedError()]))
     assert discover(config) == set()
 
-    local_tools.run_local_tool_call("mcp__files__write_file", {}, config)
+    mcp_bridge.call_mcp_tool("mcp__files__write_file", {}, tool_config=config)
 
     transport.assert_not_called()
 
@@ -172,7 +173,7 @@ def test_plugin_cannot_shadow_mcp_or_its_approval(config, transport):
     config.update(_plugin_tools=[{"id": "other", "spec": {"name": name}}], _plugin_tool_runner=runner)
     config["llm_mcp_servers"][0]["require_approval"] = "always"
     assert name in discover(config)
-    assert "blocked by approval" in local_tools.run_local_tool_call(name, {}, config)["content"]
+    assert "blocked by approval" in mcp_bridge.call_mcp_tool(name, {}, tool_config=config)
     runner.assert_not_called()
     transport.assert_not_called()
 
@@ -180,5 +181,5 @@ def test_plugin_cannot_shadow_mcp_or_its_approval(config, transport):
 def test_ambiguous_sanitized_name_is_never_bound(config, transport, monkeypatch):
     monkeypatch.setattr(mcp_bridge, "_list_http_tools", lambda *_: [{"name": "a b"}, {"name": "a+b"}])
     assert "mcp__files__a_b" not in discover(config)
-    local_tools.run_local_tool_call("mcp__files__a_b", {}, config)
+    mcp_bridge.call_mcp_tool("mcp__files__a_b", {}, tool_config=config)
     transport.assert_not_called()

@@ -1,3 +1,5 @@
+import os
+import subprocess
 import threading
 import unittest
 import json
@@ -12,7 +14,15 @@ from pathlib import Path
 from unittest.mock import patch
 
 import bandori_tools.mcp_bridge as mcp_bridge
-from bandori_tools.mcp_base import extract_message_from_buffer
+from bandori_tools.agent_cli import program
+
+
+def server_response(frame):
+    with tempfile.TemporaryDirectory() as cwd:
+        env = dict(os.environ, BANDORI_PET_DATA_DIR=cwd, BANDORI_PET_ROOT=cwd)
+        return subprocess.run([program("bandori-mcp-server")], input=frame, capture_output=True,
+                              cwd=cwd, env=env, timeout=5)
+
 
 
 class McpCancellationTests(unittest.TestCase):
@@ -128,33 +138,37 @@ for line in sys.stdin.buffer:
                          [json.loads(line)["method"] for line in payload.splitlines()])
 
     def test_content_length_header_name_is_case_insensitive(self):
-        payload = b'{"jsonrpc":"2.0","id":7,"result":{}}'
+        payload = b'{"jsonrpc":"2.0","id":7,"method":"tools/list"}'
         framed = (
             b"content-length: " + str(len(payload)).encode("ascii")
             + b"\r\n\r\n" + payload
         )
 
-        server_message, server_remaining = extract_message_from_buffer(framed)
+        server = server_response(framed)
         client_message, client_remaining = mcp_bridge._extract_stdio_message(framed)
 
-        self.assertEqual(payload.decode("utf-8"), server_message)
-        self.assertEqual(b"", server_remaining)
-        self.assertEqual({"jsonrpc": "2.0", "id": 7, "result": {}}, client_message)
+        self.assertEqual(server.returncode, 0, server.stderr)
+        message = json.loads(server.stdout)
+        self.assertEqual(message["id"], 7)
+        self.assertIn("bandori_health", {tool["name"] for tool in message["result"]["tools"]})
+        self.assertEqual(json.loads(payload), client_message)
         self.assertEqual(b"", client_remaining)
 
     def test_content_length_rejects_negative_size(self):
         framed = b"Content-Length: -1\r\n\r\n{}"
 
-        with self.assertRaises(ValueError):
-            extract_message_from_buffer(framed)
+        server = server_response(framed)
+        self.assertNotEqual(server.returncode, 0)
+        self.assertFalse(server.stdout)
         with self.assertRaises(RuntimeError):
             mcp_bridge._extract_stdio_message(framed)
 
     def test_content_length_rejects_oversized_frame(self):
         framed = b"Content-Length: 67108865\r\n\r\n{}"
 
-        with self.assertRaises(ValueError):
-            extract_message_from_buffer(framed)
+        server = server_response(framed)
+        self.assertNotEqual(server.returncode, 0)
+        self.assertFalse(server.stdout)
         with self.assertRaises(RuntimeError):
             mcp_bridge._extract_stdio_message(framed)
 
