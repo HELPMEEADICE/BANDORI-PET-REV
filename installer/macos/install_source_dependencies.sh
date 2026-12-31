@@ -72,7 +72,7 @@ cargo build --release --manifest-path native/pet_backend/Cargo.toml --locked \
     -p bandori-host -p bandori-pet-native -p pet-assets -p bandori-wasm-worker -p bandori-lua-worker
 cargo build --release --manifest-path native/chat/Cargo.toml --locked \
     -p bandori-chat -p bandori-radial -p pet-agent-cli
-"$PYTHON" tools/build_extensions.py
+"$PYTHON" tools/build_extensions.py --side-by-side
 
 echo "Source dependencies are ready. Start BandoriPet with:"
 printf '  %q\n' "${CARGO_TARGET_DIR:-$ROOT/native/pet_backend/target}/release/BandoriPet"

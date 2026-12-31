@@ -10,13 +10,13 @@
 | bandori_core/alarm_manager.py | 提醒、番茄钟、主动陪伴 | 触发后 50 秒，最多四项，调度器回收 | Python Qt | [x] pet-agent reminder | 控制组验证任务描述、关系、动作及降级 |
 | bandori_core/screen_round.py、bandori_platform/screen_awareness.py | 主辅视觉、授权、截图 | 单轮授权及写入前安全检查 | Python Qt | [x] pet-agent screen | 主模型直发、辅助摘要、权限撤销、超时 |
 | bandori_llm/character_prompts.py、outfit_description.py | 角色 Markdown、人设、服装、POV、事件 | 应用资源版本，按角色有界缓存 | Python Qt | [x] pet-agent prompt | Python 固定输入差分，保留 Qt 人设编辑 |
-| bandori_core/relationship_memory.py | 用户隔离及长期记忆 | SQLite 会话，归用户角色键 | Python | [~] pet-agent、pet-db、pet-memory | 区分用户、角色及全局记忆 |
-| bandori_llm/token_usage.py、stream_text.py、llm_thinking.py | 流式、估计、用量、推理和工具 | 按请求，底层 pet-llm 取消、限流 | Python Qt | [~] pet-agent、chat-services | 混合 Unicode、工具与两套 API 回放 |
-| bandori_llm/llm_api_compat.py、native.py、settings_window/workers.py | 连接测试及模型列表 | Qt 请求，默认 30 秒取消 | Python Qt | [~] pet-agent 探测 | 旧设置 UI 与离线模式保留，拒绝响应体外泄 |
-| bandori_llm/vision_fallback.py、emotion_tool.py、bandori_audio/tts_manager.py | 辅助视觉、合成、播放与口型 | 单次请求、设备线程 | Python Qt | [~] pet-agent、pet-speech | HTTP/WS、声音设备和取消，多处复用 |
+| bandori_core/relationship_memory.py | 用户隔离及长期记忆 | SQLite 会话，归用户角色键 | Python | [x] pet-agent、pet-db、pet-memory | 区分用户、角色及全局记忆，设置还使用本地标签 |
+| bandori_llm/token_usage.py、stream_text.py、llm_thinking.py | 流式、估计、用量、推理和工具 | 按请求，底层 pet-llm 取消、限流 | Python Qt | [x] pet-agent、chat-services | 混合 Unicode、工具与两套 API 回放，保留 Qt 滑块换算 |
+| bandori_llm/llm_api_compat.py、native.py、settings_window/workers.py | 连接测试及模型列表 | Qt 请求，默认 30 秒取消 | Python Qt | [x] pet-agent 探测 | 旧设置 UI 与离线模式保留，拒绝响应体外泄 |
+| bandori_llm/vision_fallback.py、emotion_tool.py、bandori_audio/tts_manager.py | 辅助视觉、合成、播放与口型 | 单次请求、设备线程 | Python Qt | [x] pet-agent、pet-speech | HTTP/WS、声音设备和取消，多处复用 |
 | bandori_ai_event.py、bandori_codex_runner.py | JSON 事件与外部工具进度 | 一次命令，拥有其子进程 | Python | [x] pet-agent-cli | 已验本地假 Codex、事件顺序、退出码、UTF-8 和命令行保密 |
 | bandori_mcp_server.py、filesystem_mcp_server.py | stdio 事件与授权目录读取 | 独立按需 JSON-RPC 进程 | Python | [x] pet-agent-cli | 已验错误分帧恢复、授权根和越界拒绝，原脚本只转调编译产物 |
-| chat-services、pet-llm、pet-mcp | 分片、工具、回复、记忆、数据库与语音 | 既有 Rust Chat/Compact | Rust | [~] 复用和提取 | 主控无 Qt，工具隔离与撤销持续测试 |
+| chat-services、pet-llm、pet-mcp | 分片、工具、回复、记忆、数据库与语音 | 既有 Rust Chat/Compact | Rust | [x] 复用和提取 | 主控无 Qt，工具隔离与撤销有回归测试 |
 
 ## 隔离基准
 
@@ -37,7 +37,23 @@
 - pet-speech 从 Chat 提取合成、播放、口型和实时文本输入，使用有界合并和取消。主机无须加载聊天窗口或 ASR。pet-agent 和 pet-speech 均无 Qt、Python、Slint 依赖。
 - pet-agent-cli 提供 bandori-ai-event、bandori-codex-runner、bandori-mcp-server 和 filesystem-mcp-server。仅替换应用目录内的两个旧 MCP 命令，保留原审批快照、参数和工具白名单。其他命令仍需用户预先批准。Windows 由 pet-process 的 Job 持有 MCP 服务进程树，Unix 创建独立进程组并在回收前观察退出。
 
-## 验证记录
+## 原生主机复核
+
+以下记录以独立目录下的原始日志为准。下文保留的早期数据仅供定位当时的变更。各组存在交集，不累加通过数。
+
+- `ai-diff-memory.json` 与 `ai-diff-release238.json` 分别记录 Debug 和 Release 的 238 组差分，均无差异。覆盖 94 组提示词、2 组情绪、14 组文本估算、14 组推理分离、5 组用量、4 组嵌套值、4 组多模态转换、35 组无用量历史分页、1 组记忆系统词、5 组用户键和 60 组关系上下文。十种界面语言使用固定时间和离线样本。
+- `ai-test-mcp.log` 为 native/chat 全工作区全部目标的 Windows GNU Debug 结果，217 项通过，7 项既有手动测试未默认执行。另在 `ai-desktop-rust.log` 按独立进程逐个执行 Slint 听写输入、直接输入、交互、中断缩放、拖动缩放共 5 项并通过。剩余两项 ASR 真实转录缺少项目可用的模型及采样文件，未执行。没有读取用户语音或下载外部模型。语音输入框交互通过不代表真实转录通过。
+- `ai-pytest-release.log` 在隔离 Python 包与 Release 原生扩展上运行 213 项 AI、设置、工具、授权与取消测试。`ai-native-process05.log` 另有 24 项真实聊天、语音及插件联调通过。先前的 GIL 口型测试使用旧 Release 时遗漏方向请求，重编新版聊天后复验通过。
+- e1e1f99 统一设置与聊天对旧内置 MCP 命令的识别，安装态不搜索 Cargo，也不需要系统 Python。Windows `pet-mcp` 33 项及两个 crate 的严格 Clippy 通过。七个 Python 测试文件 65 项通过，覆盖授权撤销、无 PATH、安装根带空格和中文、外部同名脚本、超时与实际 Rust 子进程读取 200 MiB 文件时的峰值内存。Windows 采用 `peak_wset`，Unix 在独立进程内读取 `RUSAGE_CHILDREN`。后者已接 CI，未在 Windows 执行。
+- 原始 Python 基线只在 `tools/benchmarks` 接受显式独立源码目录时导入，应用及安装目录没有双重业务实现。保留设置页的接口编辑、上下文滑块、人设预览、关系标签、附件清理和公开 MCP 接口。网络仅用本地回环。真实厂商兼容性、企业代理和外部授权没有通过网络验证。
+
+### 快速重开与最后一帧
+
+3aca882 配合 d47783d 修复旧聊天进程已隐藏、主机仍向旧进程请求焦点的问题。私有管道在 ready 中声明 focus_ack，非零 seq 只来自该管道。窗口请求绘制，处理完 RedrawRequested 后于下一次事件循环回送 focused。关闭前报告 exiting 和最近一次实际展示的 seq，退出时释放计时器再等待写端最多 250 毫秒。伴侣留驻可以重新显示同一窗口，已确认的请求不会重开窗口，过期确认不会清掉较新的请求。
+
+Windows 的 `ai-focus-pytest.log` 使用真实 HWND 和 WM_CLOSE 验证退出、留驻后立即重开两种情形。chat-host 与 bandori-chat 51 项默认测试及严格 Clippy 通过。更新的宿主 CI 组包含真实 runtime_peer，`ai-ci-focus.log` 33 项通过。使用 9 个发行扩展的 `ai-pytest-complete.log` 对设置、档案、工具、授权、MCP、连接测试和取消等 242 项回归全部通过。上述测试数不与中期结果相加。
+
+## 迁移中期验证
 
 Windows x86_64 GNU，独立 CARGO_TARGET_DIR 为 .runtime/migration/ai-target。使用临时数据库、虚构密钥、合成文本和回环监听器。没有访问真实 Codex、模型账号、外部 MCP 或真实聊天。
 
