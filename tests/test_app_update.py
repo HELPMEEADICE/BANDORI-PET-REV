@@ -23,6 +23,43 @@ def _asset(name: str) -> dict:
 
 
 class AppUpdateTests(unittest.TestCase):
+    def test_update_helpers_refuse_file_collisions_and_noncanonical_checksums(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "existing.ps1"
+            path.write_bytes(b"keep")
+            with self.assertRaises(FileExistsError):
+                app_update._write_new_helper(path, "unrelated")
+            self.assertEqual(path.read_bytes(), b"keep")
+        for untrusted in ("", "f" * 63, "f" * 64 + "\n", "f" * 63 + "'"):
+            with self.assertRaises(ValueError):
+                app_update._script_checksum(untrusted)
+
+    def test_update_workspace_rejects_redirection_before_creating_any_script(self):
+        with (
+            tempfile.TemporaryDirectory() as temp_dir,
+            patch.object(app_update.tempfile, "gettempdir", return_value=temp_dir),
+            patch.object(Path, "lstat", return_value=MagicMock(st_mode=0o120777, st_file_attributes=0x400)),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "redirected"):
+                app_update._write_update_script("apply-portable", "fixture")
+            self.assertFalse(any(Path(temp_dir).rglob("*.ps1")))
+
+    def test_detached_installers_recheck_checksum_before_process_or_install_actions(self):
+        for launcher in (app_update._launch_msi_updater, app_update._launch_inno_updater):
+            with (
+                tempfile.TemporaryDirectory() as temp_dir,
+                patch.object(app_update.tempfile, "gettempdir", return_value=temp_dir),
+                patch.object(app_update, "app_base_dir", return_value=Path(temp_dir)),
+                patch.object(app_update, "_launch_powershell_script") as launch,
+            ):
+                launcher(Path(temp_dir) / "test-installer", "a" * 64)
+                helper = launch.call_args.args[0].read_text(encoding="utf-8-sig")
+                self.assertIn("a" * 64, helper)
+                check = helper.index("Assert-BandoriReleaseChecksum $installer")
+                self.assertIn("[Security.Cryptography.SHA256]::Create()", helper)
+                self.assertLess(check, helper.index("Get-Process"))
+                self.assertLess(check, helper.index("Start-Process"))
+
     def test_installer_launch_is_separate_from_managed_pipes_and_component_secrets(self):
         for managed in (False, True):
             with (
@@ -201,7 +238,7 @@ class AppUpdateTests(unittest.TestCase):
                 patch.object(app_update, "_ensure_update_space"),
                 patch.object(app_update, "_launch_powershell_script") as launch,
             ):
-                app_update._launch_portable_zip_updater(archive_path)
+                app_update._launch_portable_zip_updater(archive_path, hashlib.sha256(archive_path.read_bytes()).hexdigest())
                 script = launch.call_args.args[0].read_text(encoding="utf-8")
                 stage = next(root.glob("BandoriPetUpdate-*"))
                 self.assertEqual(
@@ -337,7 +374,7 @@ class AppUpdateTests(unittest.TestCase):
             result = app_update.apply_update(info)
 
         download.assert_called_once()
-        launch.assert_called_once_with(archive)
+        launch.assert_called_once_with(archive, info.asset_sha256)
         self.assertTrue(result.success)
         self.assertTrue(result.exits_app)
 
@@ -353,7 +390,7 @@ class AppUpdateTests(unittest.TestCase):
             patch.object(app_update.tempfile, "gettempdir", return_value=temp_dir),
             patch.object(app_update.subprocess, "Popen") as popen,
         ):
-            app_update._launch_macos_updater(Path(temp_dir) / "update.dmg")
+            app_update._launch_macos_updater(Path(temp_dir) / "update.dmg", "a" * 64)
             helpers = list(Path(temp_dir, "BandoriPetUpdate").glob("apply-macos-helper-*.sh"))
             helper = helpers[0].read_text(encoding="utf-8")
 
@@ -379,6 +416,7 @@ class AppUpdateTests(unittest.TestCase):
         self.assertNotIn('/bin/rm -rf "$target"', helper)
         self.assertIn("Print :CFBundleExecutable", helper)
         self.assertIn("Print :CFBundleIdentifier", helper)
+        self.assertLess(helper.index("/usr/bin/shasum -a 256"), helper.index("/usr/bin/hdiutil attach"))
         self.assertIn('"$target"/Contents/MacOS/*)', helper)
         self.assertIn('/bin/ps -p "$pid" -o comm=', helper)
         popen.assert_called_once()
@@ -568,7 +606,7 @@ class AppUpdateTests(unittest.TestCase):
             patch.object(app_update, "_check_portable_update_space"),
             patch.object(app_update, "_launch_powershell_script") as launch,
         ):
-            app_update._launch_portable_zip_updater(Path(temp_dir) / "update.zip")
+            app_update._launch_portable_zip_updater(Path(temp_dir) / "update.zip", "a" * 64)
             script_path = launch.call_args.args[0]
             script = script_path.read_text(encoding="utf-8")
         self.assertIn("$backup", script)
@@ -597,11 +635,12 @@ class AppUpdateTests(unittest.TestCase):
         ):
             app_dir = Path(temp_dir) / "app"
             app_dir.mkdir()
-            app_update._launch_linux_zip_updater(Path(temp_dir) / "update.zip")
+            app_update._launch_linux_zip_updater(Path(temp_dir) / "update.zip", "a" * 64)
             scripts = list(Path(temp_dir, "BandoriPetUpdate").glob("apply-linux-*.sh"))
             script = scripts[0].read_text(encoding="utf-8")
 
         self.assertIn("command -v unzip", script)
+        self.assertLess(script.index("sha256sum <"), script.index("command -v unzip"))
         self.assertIn("command -v bsdtar", script)
         # All three loops (backup, obsolete members and install) must spare private entries.
         exclusions = [line.strip().split(")")[0].split("|") for line in script.splitlines() if ") continue ;;" in line]

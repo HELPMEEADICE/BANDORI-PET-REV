@@ -94,7 +94,7 @@ def apply_update(info: UpdateInfo) -> UpdateResult:
             info.asset_size,
             info.asset_sha256,
         )
-        _launch_portable_zip_updater(archive_path)
+        _launch_portable_zip_updater(archive_path, _normalize_sha256(info.asset_sha256))
         return UpdateResult(
             True,
             "The updater has started. BandoriPet will close, copy the new files, and restart.",
@@ -108,7 +108,7 @@ def apply_update(info: UpdateInfo) -> UpdateResult:
             info.asset_size,
             info.asset_sha256,
         )
-        _launch_msi_updater(installer_path)
+        _launch_msi_updater(installer_path, _normalize_sha256(info.asset_sha256))
         return UpdateResult(
             True,
             "The installer has started. BandoriPet will close and reopen after installation.",
@@ -122,7 +122,7 @@ def apply_update(info: UpdateInfo) -> UpdateResult:
             info.asset_size,
             info.asset_sha256,
         )
-        _launch_inno_updater(installer_path)
+        _launch_inno_updater(installer_path, _normalize_sha256(info.asset_sha256))
         return UpdateResult(
             True,
             "The installer has started. BandoriPet will close and reopen after installation.",
@@ -136,7 +136,7 @@ def apply_update(info: UpdateInfo) -> UpdateResult:
             info.asset_size,
             info.asset_sha256,
         )
-        _launch_macos_updater(package_path)
+        _launch_macos_updater(package_path, _normalize_sha256(info.asset_sha256))
         return UpdateResult(
             True,
             "The macOS updater has started. BandoriPet will close, replace the app, and restart.",
@@ -150,7 +150,7 @@ def apply_update(info: UpdateInfo) -> UpdateResult:
             info.asset_size,
             info.asset_sha256,
         )
-        _launch_linux_zip_updater(archive_path)
+        _launch_linux_zip_updater(archive_path, _normalize_sha256(info.asset_sha256))
         return UpdateResult(
             True,
             "The Linux updater has started. BandoriPet will close, replace the application files, and restart.",
@@ -528,6 +528,36 @@ def _parse_checksum_file(content: str, asset_name: str) -> str:
     return _pet_update.parse_checksum_file(content, asset_name)
 
 
+def _update_workspace() -> Path:
+    """Do not share update scripts between users of the same temporary directory."""
+    parent = Path(tempfile.gettempdir())
+    name = "BandoriPetUpdate"
+    if os.name == "posix" and parent.stat().st_mode & 0o022:
+        name += f"-{os.geteuid()}"
+    directory = parent / name
+    directory.mkdir(mode=0o700, exist_ok=True)
+    info = directory.lstat()
+    redirected = os.name == "nt" and getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    if not stat.S_ISDIR(info.st_mode) or redirected:
+        raise RuntimeError("Refusing a redirected updater workspace")
+    if os.name == "posix" and (info.st_uid != os.geteuid() or info.st_mode & 0o022):
+        raise RuntimeError("Refusing an updater workspace writable by other accounts")
+    return directory
+
+
+def _write_new_helper(path: Path, body: str, *, encoding="utf-8") -> None:
+    with path.open("x", encoding=encoding, newline="\n") as stream:
+        stream.write(body)
+
+
+def _script_checksum(value: str) -> str:
+    # Only canonical hex returned by pet-update can be embedded into a shell
+    # program. The detached installer rechecks the file after the owner exits.
+    if not re.fullmatch("[a-f0-9]{64}", value):
+        raise ValueError("Invalid release SHA-256")
+    return value
+
+
 def _download_asset(
     url: str,
     asset_name: str,
@@ -540,8 +570,7 @@ def _download_asset(
     if not expected_digest:
         raise RuntimeError("Release asset SHA-256 checksum is missing or invalid.")
     safe_name = re.sub(r"[^A-Za-z0-9._-]+", "-", asset_name or "BandoriPet-update")
-    download_dir = Path(tempfile.gettempdir()) / "BandoriPetUpdate"
-    download_dir.mkdir(parents=True, exist_ok=True)
+    download_dir = _update_workspace()
     if expected_size > 0:
         _ensure_update_space(
             download_dir,
@@ -699,11 +728,10 @@ def _check_macos_package_space(package_path: Path) -> None:
 
 
 def _write_update_script(name: str, body: str) -> Path:
-    script_dir = Path(tempfile.gettempdir()) / "BandoriPetUpdate"
-    script_dir.mkdir(parents=True, exist_ok=True)
+    script_dir = _update_workspace()
     script_path = script_dir / f"{name}-{uuid.uuid4().hex}.ps1"
     # Windows PowerShell 5 treats UTF-8 without a BOM as the system code page.
-    script_path.write_text(body, encoding="utf-8-sig")
+    _write_new_helper(script_path, body, encoding="utf-8-sig")
     return script_path
 
 
@@ -721,7 +749,7 @@ def _updater_environment() -> dict[str, str]:
 def _launch_powershell_script(script_path: Path) -> None:
     if sys.platform != "win32":
         raise RuntimeError("Automatic packaged updates are currently supported on Windows only.")
-    directory = Path(tempfile.gettempdir()) / "BandoriPetUpdate"
+    directory = _update_workspace()
     if (directory.is_symlink() or script_path.is_symlink() or script_path.resolve(strict=True).parent != directory.resolve()
             or not re.fullmatch(r"apply-(?:portable|msi|inno)-[0-9a-f]{32}\.ps1", script_path.name)):
         raise RuntimeError("Unexpected updater script")
@@ -748,7 +776,28 @@ def _launch_powershell_script(script_path: Path) -> None:
     )
 
 
-def _launch_portable_zip_updater(archive_path: Path) -> None:
+# A bundled application may have no PowerShell module search path. Use the
+# platform's .NET stream API, also available in Windows PowerShell 5.
+_WINDOWS_FILE_VERIFIER = """
+function Assert-BandoriReleaseChecksum([string]$FilePath, [string]$Expected) {
+    $stream = [IO.File]::OpenRead($FilePath)
+    try {
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try {
+            $actual = [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '')
+        } finally {
+            $sha.Dispose()
+        }
+    } finally {
+        $stream.Dispose()
+    }
+    if ($actual -ine $Expected) { throw 'Update archive changed after download.' }
+}
+"""
+
+
+def _launch_portable_zip_updater(archive_path: Path, digest: str) -> None:
+    digest = _script_checksum(digest)
     target_dir = app_base_dir()
     _check_portable_update_space(archive_path, target_dir)
     prepared_stage = (
@@ -785,7 +834,9 @@ $backup = Join-Path ([IO.Path]::GetTempPath()) ('BandoriPetBackup-' + [guid]::Ne
 $replacementStarted = $false
 $processesStopped = $false
 $updateNames = @()
+{_WINDOWS_FILE_VERIFIER}
 try {{
+    Assert-BandoriReleaseChecksum $zip '{digest}'
     New-Item -ItemType Directory -Path $stage -Force | Out-Null
     New-Item -ItemType Directory -Path $backup -Force | Out-Null
     {extract_command}
@@ -902,13 +953,12 @@ try {{
         raise
 
 
-def _launch_linux_zip_updater(archive_path: Path) -> None:
+def _launch_linux_zip_updater(archive_path: Path, digest: str) -> None:
     if not sys.platform.startswith("linux"):
         raise RuntimeError("The Linux updater can only run on Linux.")
     target_dir = app_base_dir()
     _check_portable_update_space(archive_path, target_dir)
-    script_dir = Path(tempfile.gettempdir()) / "BandoriPetUpdate"
-    script_dir.mkdir(parents=True, exist_ok=True)
+    script_dir = _update_workspace()
     token = uuid.uuid4().hex
     script_path = script_dir / f"apply-linux-{token}.sh"
     log_path = script_dir / f"apply-linux-{token}.log"
@@ -975,6 +1025,11 @@ cleanup() {{
 }}
 trap cleanup EXIT
 
+checksum="$(sha256sum < "$archive")"
+if [[ "${{checksum%% *}}" != "{_script_checksum(digest)}" ]]; then
+    log_error "Update archive changed after download."
+    exit 2
+fi
 if command -v unzip >/dev/null 2>&1; then
     unzip -q "$archive" -d "$stage"
 elif command -v bsdtar >/dev/null 2>&1; then
@@ -1072,7 +1127,7 @@ done
 restart_app
 success=1
 """
-    script_path.write_text(script, encoding="utf-8")
+    _write_new_helper(script_path, script)
     script_path.chmod(0o700)
     subprocess.Popen(
         ["/bin/bash", str(script_path)],
@@ -1085,7 +1140,7 @@ success=1
     )
 
 
-def _launch_msi_updater(installer_path: Path) -> None:
+def _launch_msi_updater(installer_path: Path, digest: str) -> None:
     target_dir = app_base_dir()
     app_exe = target_dir / MAIN_EXECUTABLE
     process_names = ", ".join(_ps_quote(name) for name in _PROCESS_NAMES)
@@ -1098,8 +1153,10 @@ $target = {_ps_quote(target_dir)}
 $app = {_ps_quote(app_exe)}
 $log = {_ps_quote(log_path)}
 $processNames = @({process_names})
+{_WINDOWS_FILE_VERIFIER}
 try {{
     Start-Sleep -Seconds 1
+    Assert-BandoriReleaseChecksum $installer '{_script_checksum(digest)}'
     $targetPrefix = $target.TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
     Get-Process -ErrorAction SilentlyContinue |
         Where-Object {{
@@ -1128,7 +1185,7 @@ try {{
     _launch_powershell_script(_write_update_script("apply-msi", script))
 
 
-def _launch_inno_updater(installer_path: Path) -> None:
+def _launch_inno_updater(installer_path: Path, digest: str) -> None:
     target_dir = app_base_dir()
     app_exe = target_dir / MAIN_EXECUTABLE
     process_names = ", ".join(_ps_quote(name) for name in _PROCESS_NAMES)
@@ -1141,8 +1198,10 @@ $target = {_ps_quote(target_dir)}
 $app = {_ps_quote(app_exe)}
 $log = {_ps_quote(log_path)}
 $processNames = @({process_names})
+{_WINDOWS_FILE_VERIFIER}
 try {{
     Start-Sleep -Seconds 1
+    Assert-BandoriReleaseChecksum $installer '{_script_checksum(digest)}'
     $targetPrefix = $target.TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
     Get-Process -ErrorAction SilentlyContinue |
         Where-Object {{
@@ -1245,14 +1304,13 @@ _MACOS_LEGACY_DATA = r'''stage_user_data() {
 '''
 
 
-def _launch_macos_updater(package_path: Path) -> None:
+def _launch_macos_updater(package_path: Path, digest: str) -> None:
     if sys.platform != "darwin":
         raise RuntimeError("The macOS updater can only run on macOS.")
 
     _check_macos_package_space(package_path)
     target_app = _mac_app_bundle()
-    script_dir = Path(tempfile.gettempdir()) / "BandoriPetUpdate"
-    script_dir.mkdir(parents=True, exist_ok=True)
+    script_dir = _update_workspace()
     token = uuid.uuid4().hex
     helper_path = script_dir / f"apply-macos-helper-{token}.sh"
     launcher_path = script_dir / f"apply-macos-{token}.sh"
@@ -1295,6 +1353,8 @@ cleanup() {{
 }}
 trap cleanup EXIT
 
+checksum="$(/usr/bin/shasum -a 256 < "$package")"
+[[ "${{checksum%% *}}" == "{_script_checksum(digest)}" ]] || exit 2
 case "$package" in
     *.dmg)
         mount_dir="$work_dir/mount"
@@ -1383,8 +1443,8 @@ else
     /usr/bin/osascript -e 'display alert "BandoriPet update failed" message "The app was restored. See the updater log for details: {str(log_path).replace(chr(34), '')}" as critical'
 fi
 """
-    helper_path.write_text(helper, encoding="utf-8")
-    launcher_path.write_text(launcher, encoding="utf-8")
+    _write_new_helper(helper_path, helper)
+    _write_new_helper(launcher_path, launcher)
     helper_path.chmod(0o700)
     launcher_path.chmod(0o700)
     subprocess.Popen(
