@@ -115,6 +115,9 @@ def test_settings_apply_recovers_lost_ack_or_times_out_and_can_retry(tmp_path, m
     w._screen_draft = lambda: {"screen_awareness_enabled": True}
     monkeypatch.setattr("settings_window.pages.screen_awareness._RECEIPT_DELAYS_MS", (5, 5))
     h, ui = managed_settings
+    # Emulate the wizard installing the selected costume after the initial
+    # catalog scan. A missing model must be rejected even with a valid receipt.
+    shutil.copytree(h.root / "models/anon/live_default", h.root / "models/kasumi/default")
     def pump():
         loop = QEventLoop()
         QTimer.singleShot(90, loop.quit)
@@ -140,6 +143,7 @@ def test_settings_apply_recovers_lost_ack_or_times_out_and_can_retry(tmp_path, m
     pump()  # Lost original ACK: query must finish the first-run wizard exactly once.
     assert w.closed and w.launches == 1 and w.model_payloads == [("kasumi", "default")]
     assert w._cfg.get("screen_awareness_enabled") and h.saved()["screen_awareness_enabled"]
+    assert h.saved()["character"] == "kasumi" and h.pet("kasumi")
     respond("SCREEN_SETTINGS_QUERY\t" + w.settings_payloads[-1]["screen_settings_operation"])
     assert w.launches == 1 and len(w.settings_payloads) == 2
     clean = Harness()
