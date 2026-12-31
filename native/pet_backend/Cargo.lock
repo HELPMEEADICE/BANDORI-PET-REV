@@ -3013,6 +3013,7 @@ name = "pet-llm"
 version = "0.1.0"
 dependencies = [
  "httpdate",
+ "regex",
  "reqwest",
  "serde_json",
  "tokio",
