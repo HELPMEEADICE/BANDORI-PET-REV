@@ -17,9 +17,8 @@ import time
 import uuid
 
 import psutil
-from PIL import Image, ImageFilter
 
-from _renderer_probe import model_spec
+from _renderer_probe import model_spec, opaque_point
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -40,6 +39,7 @@ class Probe:
         self.milestones = {}
         self.events = []
         self.positions = []
+        self.desktop_scale = 1.0
         self.reliable = []
 
     def send(self, command, data=None, reliable=True):
@@ -76,6 +76,8 @@ class Probe:
                 elif cmd == "PEER_POS":
                     p = json.loads(body)
                     assert p["instance"] == self.instance and p["w"] > 0 and p["h"] > 0
+                    key = "scale" if sys.platform == "darwin" else "wayland_scale"
+                    self.desktop_scale = p.get(key, 1.0)
                     self.milestones.setdefault("first_position_ms", elapsed)
                     self.positions.append((index, (p["x"], p["y"], p["w"], p["h"])))
         if self.child.poll() is not None:
@@ -153,21 +155,6 @@ def renderer(spec, character, pixel, software, *, session=None, binary=None):
         ))
         stack.callback(child.kill)
         yield Probe(child, lanes, character, start), directory
-
-
-def opaque_point(path, width, height):
-    """Select a stable opaque texel using only the renderer's own frame."""
-    with Image.open(path) as frame:
-        alpha = frame.getchannel("A")
-        bounds = alpha.getbbox()
-        assert bounds, "empty GPU snapshot"
-        mask = alpha.filter(ImageFilter.MinFilter(5))
-        cx, cy = (bounds[0] + bounds[2]) / 2, (bounds[1] + bounds[3]) / 2
-        values = mask.load()
-        candidates = ((x, y) for y in range(bounds[1], bounds[3], 2)
-                      for x in range(bounds[0], bounds[2], 2) if values[x, y] > 180)
-        x, y = min(candidates, key=lambda p: (p[0] - cx) ** 2 + (p[1] - cy) ** 2)
-        return round(x * width / frame.width), round(y * height / frame.height)
 
 
 def windows_clicks(probe, point):
@@ -258,6 +245,16 @@ def exercise(probe, directory, pixel):
     after = len(probe.positions)
     probe.wait(lambda: len(probe.positions) > after, "post-drag position")
     assert all(p[:2] == (x + 32, y + 24) for _, p in probe.positions[after:])
+    second = dict(peer, drag_id="2", total_dx=12, total_dy=8, desktop_scale=2 * probe.desktop_scale)
+    probe.send("PEER_DRAG", second, reliable=False)
+    probe.position(x + 38, y + 28)
+    probe.send("PEER_DRAG_END", final)  # late duplicate from the first drag
+    probe.send("PEER_DRAG", dict(peer, total_dx=2, total_dy=4), reliable=False)
+    probe.send("PEER_DRAG_END", dict(second, total_dx=16, total_dy=12))
+    probe.position(x + 40, y + 30)
+    after = len(probe.positions)
+    probe.wait(lambda: len(probe.positions) > after, "delayed drag packets drained")
+    assert all(p[:2] == (x + 40, y + 30) for _, p in probe.positions[after:])
     assert any(index == 0 for index, _ in probe.positions)
     probe.events.clear()
     probe.control("visibility", visible=False)
@@ -269,6 +266,8 @@ def exercise(probe, directory, pixel):
 
 
 def main():
+    if not __debug__:
+        raise SystemExit("Run with Python assertions enabled")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", required=True)
     parser.add_argument("--character", default="arisa")

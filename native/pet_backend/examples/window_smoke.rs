@@ -84,6 +84,27 @@ fn check_pixel_frame(role: &mut role::Role) {
     assert!(!role.on_left_press((0., 0.), &config, 10));
     assert!(role.on_left_press(center, &config, 11));
     assert_eq!(role.on_left_release(), (false, (0., 0.)));
+    #[cfg(windows)]
+    {
+        // Exercise the actual HWND and the same press, threshold, movement
+        // and release path as winit. Supply deterministic pointer samples
+        // instead of moving the user's desktop cursor.
+        let config = Config {
+            drag_locked: false,
+            ..config
+        };
+        let (x, y, ..) = role.window_rect().unwrap();
+        assert!(role.on_left_press(center, &config, 12));
+        let (sx, sy) = role.active_drag().unwrap().press_cursor_global;
+        assert!(!role.sample_drag((sx + 2., sy + 2.)));
+        assert!(role.sample_drag((sx + 11., sy + 7.)));
+        assert!(!role.sample_drag((sx + 11., sy + 7.)));
+        let (left, top, ..) = role.window_rect().unwrap();
+        assert_eq!((left, top), (x + 11, y + 7));
+        assert_eq!(role.on_left_release(), (true, (11., 7.)));
+        assert!(!role.sample_drag((sx + 20., sy + 20.)));
+        role.set_position(x, y);
+    }
     assert!(role.model.play_motion("waving"));
     role.advance_model(0.);
     assert!(role.hit_test((0., 0.), 8, 0));

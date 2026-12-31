@@ -49,14 +49,38 @@ pub enum RoleError {
     NoBounds,
 }
 
-struct DragState {
+pub(crate) struct DragState {
     /// Global (screen) cursor position when the drag started.
-    press_cursor_global: (f32, f32),
+    pub press_cursor_global: (f32, f32),
     /// Window position when the drag started.
     press_window: (i32, i32),
-    press_scale: f64,
+    pub press_scale: f64,
     moved: bool,
-    total: (f32, f32),
+    pub total: (f32, f32),
+}
+
+impl DragState {
+    fn advance(&mut self, global: (f32, f32), scale: f64) -> Option<(i32, i32)> {
+        // AppKit and Wayland report coordinates in the current window's
+        // backing scale. Keep the gesture in its press-time units, including
+        // when the window crosses a screen origin with a different scale.
+        let ratio = scale / self.press_scale;
+        let dx = (f64::from(global.0) / ratio) as f32 - self.press_cursor_global.0;
+        let dy = (f64::from(global.1) / ratio) as f32 - self.press_cursor_global.1;
+        if self.total == (dx, dy) || !dx.is_finite() || !dy.is_finite() {
+            return None;
+        }
+        self.total = (dx, dy);
+        self.moved |= dx * dx + dy * dy >= 16.0;
+        self.moved.then(|| {
+            let x = self.press_window.0.saturating_add(dx.round() as i32);
+            let y = self.press_window.1.saturating_add(dy.round() as i32);
+            (
+                (f64::from(x) * ratio).round() as i32,
+                (f64::from(y) * ratio).round() as i32,
+            )
+        })
+    }
 }
 
 /// Coalesce animation ticks while presentation is paused. The CPU model and
@@ -923,10 +947,9 @@ impl Role {
         // Drag math uses the *global* cursor: moving the window changes the local
         // cursor by the same amount, which would otherwise create a feedback loop
         // that makes the window lag behind the pointer.
-        let press_cursor_global = self.desktop_cursor().unwrap_or_else(|| {
-            let (wx, wy) = self.base_position;
-            (wx as f32 + cursor.0, wy as f32 + cursor.1)
-        });
+        let press_cursor_global = self
+            .desktop_cursor()
+            .unwrap_or((x as f32 + cursor.0, y as f32 + cursor.1));
         self.dragging = Some(DragState {
             press_cursor_global,
             press_window: (x, y),
@@ -946,37 +969,24 @@ impl Role {
         let Some(global) = self.desktop_cursor() else {
             return false;
         };
+        self.sample_drag(global)
+    }
+
+    pub fn active_drag(&self) -> Option<&DragState> {
+        self.dragging.as_ref()
+    }
+
+    /// Use the same physical sample for the window and the outgoing gesture.
+    pub fn sample_drag(&mut self, global: (f32, f32)) -> bool {
         let scale = self.desktop_scale();
-        let Some(drag) = self.dragging.as_mut() else {
+        let Some((x, y)) = self
+            .dragging
+            .as_mut()
+            .and_then(|d| d.advance(global, scale))
+        else {
             return false;
         };
-        // A window's physical desktop coordinates change units as it crosses
-        // between outputs with different scales. Keep drag deltas in the units
-        // captured at the press, then convert the destination to current units.
-        let ratio = scale / drag.press_scale;
-        let global = (
-            (global.0 as f64 / ratio) as f32,
-            (global.1 as f64 / ratio) as f32,
-        );
-        let dx = global.0 - drag.press_cursor_global.0;
-        let dy = global.1 - drag.press_cursor_global.1;
-        if drag.total == (dx, dy) {
-            return false;
-        }
-        drag.total = (dx, dy);
-        if dx * dx + dy * dy >= 16.0 {
-            drag.moved = true;
-        }
-        if !drag.moved {
-            return false;
-        }
-        let new_x = drag.press_window.0 + dx.round() as i32;
-        let new_y = drag.press_window.1 + dy.round() as i32;
-        let (new_x, new_y) = (
-            (new_x as f64 * ratio).round() as i32,
-            (new_y as f64 * ratio).round() as i32,
-        );
-        self.set_position(new_x, new_y);
+        self.set_position(x, y);
         true
     }
 
@@ -1452,7 +1462,7 @@ impl Role {
     }
 
     /// Physical units per point in the compositor's global coordinate space.
-    fn desktop_scale(&self) -> f64 {
+    pub fn desktop_scale(&self) -> f64 {
         #[cfg(target_os = "linux")]
         if self.wayland.is_some() {
             return self.window.scale_factor();
@@ -1582,4 +1592,29 @@ fn tracking_reference(scale_percent: f32, dpr: f64) -> (f32, f32) {
         TRACK_REFERENCE_WINDOW_WIDTH * scale,
         TRACK_REFERENCE_WINDOW_HEIGHT * scale,
     )
+}
+
+#[cfg(test)]
+mod drag_tests {
+    use super::DragState;
+
+    #[test]
+    fn drag_samples_preserve_the_press_units_on_a_negative_origin_display() {
+        let mut drag = DragState {
+            press_cursor_global: (-1500., 800.),
+            press_window: (-1600, 700),
+            press_scale: 2.,
+            moved: false,
+            total: (0., 0.),
+        };
+        assert_eq!(drag.advance((-1498., 802.), 2.), None);
+        assert!(!drag.moved);
+        assert_eq!(drag.advance((-740., 404.), 1.), Some((-790, 354)));
+        assert_eq!(drag.total, (20., 8.));
+        assert_eq!(drag.advance((-740., 404.), 1.), None);
+        assert_eq!(drag.advance((-1470., 804.), 2.), Some((-1570, 704)));
+        assert_eq!(drag.total, (30., 4.));
+        assert_eq!(drag.advance((f32::NAN, 0.), 2.), None);
+        assert_eq!(drag.total, (30., 4.));
+    }
 }

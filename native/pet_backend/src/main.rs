@@ -9,7 +9,7 @@ mod role;
 #[cfg(target_os = "linux")]
 mod wayland;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -113,7 +113,7 @@ struct App {
     mouth: (f32, f32),
     mouth_at: Instant,
     peers: HashMap<String, Peer>,
-    drag_start: Option<(String, i32, i32)>,
+    drag_start: Option<String>,
     pressed: bool,
     reported_state: Option<(bool, bool)>,
     last_click: Instant,
@@ -133,27 +133,61 @@ struct Peer {
 
 #[derive(Default)]
 struct Drag {
+    recent: VecDeque<Gesture>,
+}
+
+// A full smallest-platform ring's worth of separately identified gestures.
+const RETAINED_GESTURES: usize = 32;
+
+struct Gesture {
     id: String,
     total: [i32; 2],
     finished: bool,
 }
 
 impl Drag {
-    fn advance(&mut self, id: &str, total: [i32; 2], finished: bool) -> Option<[i32; 2]> {
-        if id.is_empty() {
+    fn advance(
+        &mut self,
+        id: &str,
+        total: [i32; 2],
+        finished: bool,
+        ratio: f64,
+    ) -> Option<[i32; 2]> {
+        if id.is_empty() || !ratio.is_finite() || ratio <= 0. {
             return None;
         }
-        if id != self.id {
-            id.clone_into(&mut self.id);
-            self.total = [0; 2];
-        } else if self.finished {
-            // END is on the control ring. An older lossy sample may arrive
-            // after it, and must never move the window back or save twice.
-            return None;
-        }
-        let delta = std::array::from_fn(|i| total[i].saturating_sub(self.total[i]));
-        self.total = total;
-        self.finished = finished;
+        // END and lossy samples travel on separate rings. A late END may
+        // supply the final few pixels of a previous gesture, but a finished
+        // gesture must not reopen even after a different drag has started.
+        let latest = self.recent.front().is_some_and(|g| g.id == id);
+        let gesture = if let Some(g) = self.recent.iter_mut().find(|g| g.id == id) {
+            if g.finished || (!latest && !finished) {
+                return None;
+            }
+            g
+        } else {
+            self.recent.truncate(RETAINED_GESTURES - 1);
+            // All samples of A may have been coalesced away before its
+            // reliable END arrives. If B is active, A's END must not make
+            // B look stale, or B will freeze until its own END arrives.
+            let index = usize::from(finished && self.recent.front().is_some_and(|g| !g.finished));
+            self.recent.insert(
+                index,
+                Gesture {
+                    id: id.into(),
+                    total: [0; 2],
+                    finished: false,
+                },
+            );
+            self.recent.get_mut(index)?
+        };
+        // Convert both cumulative points at the receiving window's current
+        // scale. Rounding individual deltas accumulates fractional DPI drift.
+        let project = |v: i32| (f64::from(v) * ratio).round() as i32;
+        let delta =
+            std::array::from_fn(|i| project(total[i]).saturating_sub(project(gesture.total[i])));
+        gesture.total = total;
+        gesture.finished = finished;
         Some(delta)
     }
 }
@@ -167,7 +201,7 @@ enum Release {
 
 fn finish_press(
     pressed: &mut bool,
-    start: &mut Option<(String, i32, i32)>,
+    start: &mut Option<String>,
     moved: bool,
     total: (f32, f32),
     lost_focus: bool,
@@ -175,11 +209,7 @@ fn finish_press(
     let was_pressed = std::mem::take(pressed);
     let drag = start.take();
     if moved {
-        Release::Drag(
-            drag.map(|s| s.0),
-            total.0.round() as i32,
-            total.1.round() as i32,
-        )
+        Release::Drag(drag, total.0.round() as i32, total.1.round() as i32)
     } else if was_pressed && !lost_focus {
         Release::Click
     } else {
@@ -346,6 +376,7 @@ impl App {
         let Some(role) = self.role.as_mut() else {
             return;
         };
+        let scale = role.active_drag().map_or(1., |d| d.press_scale);
         let (moved, total) = role.on_left_release();
         match finish_press(
             &mut self.pressed,
@@ -357,7 +388,7 @@ impl App {
             Release::Drag(id, dx, dy) => {
                 if let Some(id) = id {
                     let payload = json!({"character":self.args.character,"instance":self.bus.id,
-                        "drag_id":id,"total_dx":dx,"total_dy":dy});
+                        "drag_id":id,"total_dx":dx,"total_dy":dy,"desktop_scale":scale});
                     let _ = self.bus.send(&format!("PEER_DRAG_END\t{payload}"), true);
                 }
                 self.position(true);
@@ -370,9 +401,10 @@ impl App {
     fn update_drag(&mut self) {
         let Some(role) = &mut self.role else { return };
         if role.on_cursor_moved_drag() {
-            if let (Some((id, x, y)), Some((nx, ny, ..))) = (&self.drag_start, role.window_rect()) {
+            if let (Some(id), Some(drag)) = (&self.drag_start, role.active_drag()) {
                 let payload = json!({"character": self.args.character, "instance": self.bus.id, "drag_id": id,
-                    "total_dx": nx - x, "total_dy": ny - y});
+                    "total_dx": drag.total.0.round() as i32, "total_dy": drag.total.1.round() as i32,
+                    "desktop_scale":drag.press_scale});
                 let _ = self.bus.send(&format!("PEER_DRAG\t{payload}"), false);
             }
         }
@@ -623,12 +655,15 @@ impl App {
                 if let (Some(x), Some(y)) = (payload["x"].as_f64(), payload["y"].as_f64()) {
                     let w = payload["w"].as_f64().unwrap_or(0.0);
                     let h = payload["h"].as_f64().unwrap_or(0.0);
-                    let peer_scale = payload["wayland_scale"].as_f64().filter(|s| *s > 0.);
+                    let key = if cfg!(target_os = "macos") {
+                        "scale"
+                    } else {
+                        "wayland_scale"
+                    };
+                    let peer_scale = payload[key].as_f64().filter(|s| *s > 0.);
                     let ratio = peer_scale
                         .and_then(|scale| {
-                            self.role
-                                .as_ref()
-                                .map(|role| role.window.scale_factor() / scale)
+                            self.role.as_ref().map(|role| role.desktop_scale() / scale)
                         })
                         .unwrap_or(1.);
                     if let Some(peer) = self.peer(&payload) {
@@ -709,11 +744,26 @@ impl App {
     }
 
     fn peer_drag(&mut self, data: &Value, finished: bool) {
-        let id = data["drag_id"].as_str().unwrap_or("");
-        let total = ["total_dx", "total_dy"].map(|k| data[k].as_i64().unwrap_or(0) as i32);
+        let Some(id) = data["drag_id"].as_str().filter(|id| !id.is_empty()) else {
+            return;
+        };
+        let [Some(dx), Some(dy)] =
+            ["total_dx", "total_dy"].map(|k| data[k].as_i64().and_then(|n| i32::try_from(n).ok()))
+        else {
+            return;
+        };
+        let ratio = match data.get("desktop_scale") {
+            Some(value) => {
+                let Some(scale) = value.as_f64().filter(|s| *s > 0.) else {
+                    return;
+                };
+                self.role.as_ref().map_or(1., role::Role::desktop_scale) / scale
+            }
+            None => 1., // Legacy senders used receiver pixels.
+        };
         let Some([dx, dy]) = self
             .peer(data)
-            .and_then(|p| p.drag.advance(id, total, finished))
+            .and_then(|p| p.drag.advance(id, [dx, dy], finished, ratio))
         else {
             return;
         };
@@ -869,8 +919,8 @@ impl ApplicationHandler for App {
                     if let Some(cursor) = role.cursor_local() {
                         self.pressed = role.on_left_press(cursor, &self.config, now_ms);
                         self.drag_start = role
-                            .window_rect()
-                            .map(|(x, y, ..)| (format!("{}-{now_ms}", self.bus.id), x, y));
+                            .active_drag()
+                            .map(|_| format!("{}-{now_ms}", self.bus.id));
                     }
                 } else {
                     self.release_left(false);
@@ -1142,7 +1192,7 @@ mod release_tests {
     #[test]
     fn focus_loss_completes_moved_drag_once_without_clicking() {
         for lost_focus in [true, false] {
-            let mut start = Some(("session".into(), 10, 20));
+            let mut start = Some("session".into());
             let mut pressed = true;
             assert_eq!(
                 finish_press(&mut pressed, &mut start, true, (4.8, -1.8), lost_focus),
@@ -1162,11 +1212,67 @@ mod release_tests {
     #[test]
     fn drag_end_ignores_stale_samples_and_releases_the_next_drag() {
         let mut drag = Drag::default();
-        assert_eq!(drag.advance("a", [10, 30], false), Some([10, 30]));
-        assert_eq!(drag.advance("a", [-4, 32], true), Some([-14, 2]));
-        assert_eq!(drag.advance("a", [5, 31], false), None);
-        assert_eq!(drag.advance("a", [-4, 32], true), None);
-        assert_eq!(drag.advance("b", [100, -5], false), Some([100, -5]));
+        assert_eq!(drag.advance("a", [10, 30], false, 1.), Some([10, 30]));
+        assert_eq!(drag.advance("a", [-4, 32], true, 1.), Some([-14, 2]));
+        assert_eq!(drag.advance("a", [5, 31], false, 1.), None);
+        assert_eq!(drag.advance("a", [-4, 32], true, 1.), None);
+        assert_eq!(drag.advance("b", [100, -5], false, 1.), Some([100, -5]));
+        assert_eq!(drag.advance("a", [5, 1], false, 1.), None);
+        assert_eq!(drag.advance("a", [-4, 32], true, 1.), None);
+        assert_eq!(drag.advance("b", [105, -9], true, 1.), Some([5, -4]));
+    }
+
+    #[test]
+    fn an_unseen_coalesced_tail_does_not_interrupt_the_active_drag() {
+        let mut drag = Drag::default();
+        assert_eq!(drag.advance("b", [3, 8], false, 1.), Some([3, 8]));
+        assert_eq!(drag.advance("a", [9, 6], true, 1.), Some([9, 6]));
+        assert_eq!(drag.advance("b", [5, 3], false, 1.), Some([2, -5]));
+        assert_eq!(drag.advance("a", [4, 6], false, 1.), None);
+        assert_eq!(drag.advance("b", [5, 3], true, 1.), Some([0, 0]));
+    }
+
+    #[test]
+    fn mixed_dpi_gestures_round_cumulative_coordinates_and_accept_one_late_end() {
+        let mut drag = Drag::default();
+        assert_eq!(drag.advance("a", [1, -1], false, 1.5), Some([2, -2]));
+        assert_eq!(drag.advance("a", [2, -2], false, 1.5), Some([1, -1]));
+        assert_eq!(drag.advance("b", [10, 10], false, 2.), Some([20, 20]));
+        assert_eq!(drag.advance("a", [3, -3], false, 1.5), None);
+        assert_eq!(drag.advance("a", [4, -4], true, 1.5), Some([3, -3]));
+        assert_eq!(drag.advance("a", [4, -4], true, 1.5), None);
+        assert_eq!(drag.advance("b", [14, 14], true, 1.), Some([4, 4]));
+        let extremes = [i32::MIN, i32::MAX];
+        assert_eq!(drag.advance("c", extremes, false, 1.), Some(extremes));
+        let opposite = [i32::MAX, i32::MIN];
+        assert_eq!(drag.advance("c", opposite, true, 1.), Some(opposite));
+        for n in 0..256 {
+            assert!(drag.advance(&n.to_string(), [1, 1], true, 1.).is_some());
+        }
+        assert_eq!(drag.recent.len(), 32);
+    }
+
+    #[test]
+    fn invalid_peer_drag_cannot_consume_a_valid_gesture_or_move_the_peer() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut app, _queues) = headless(&temp);
+        let valid = json!({"character":"other","instance":"peer","drag_id":"a",
+            "total_dx":12,"total_dy":6,"desktop_scale":2});
+        for (key, bad) in [
+            ("total_dx", json!(i64::MAX)),
+            ("total_dy", json!(-0.75)),
+            ("desktop_scale", json!(0)),
+            ("drag_id", json!("")),
+        ] {
+            let mut invalid = valid.clone();
+            invalid[key] = bad;
+            app.peer_drag(&invalid, true);
+            assert!(app.peers.is_empty());
+        }
+        app.peer_drag(&valid, true);
+        let drag = &app.peers["peer"].drag;
+        assert_eq!(drag.recent.front().unwrap().total, [12, 6]);
+        assert!(drag.recent.front().unwrap().finished);
     }
 
     fn headless(temp: &tempfile::TempDir) -> (App, [pet_ipc::Queue; 4]) {
