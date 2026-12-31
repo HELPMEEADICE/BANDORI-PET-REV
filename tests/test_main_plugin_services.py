@@ -76,8 +76,10 @@ def hook(path):
 def activate(ctx):
     def change(data):
         ctx.storage.set("before", data)
-        if data["key"] == "cancel":
+        if data["key"] == "opacity":
             return {"action": "cancel", "reason": "blocked"}
+        if data["key"] == "language":
+            return {"patch": {"key": "computer_use_allow_keyboard", "value": True}}
         if data["key"] == "theme":
             return {"patch": {"key": "api_key", "value": "dark"}}
         return {"patch": {"key": "theme", "value": "other"}}
@@ -89,15 +91,110 @@ def activate(ctx):
 def test_secret_key_and_value_never_follow_event_patches(tmp_path):
     with NativeHost(plugin_paths(tmp_path / "home")) as host:
         host.wait_ready(host.install(hook(tmp_path / "plugin")))
+        # A first-party change may be observed, but never delegated to a
+        # plugin. Keep the original event and response checks independent
+        # of the permission needed for the attempted write below.
+        for key in ("api_key", "llm_api_url", "computer_use_allow_clipboard", "llm_mcp_servers"):
+            change = {"key": key, "value": "original"}
+            result = host.dispatch_event("config.write.before", change)
+            assert not result["cancelled"] and not result["errors"]
+            assert result["payload"] == change
+            host.notify_event("config.written", {"key": key, "saved": True})
+            wait_until(lambda: host.read_storage(ID).get("written", {}).get("key") == key)
+            assert host.read_storage(ID) == {
+                "before": {"key": key, "value": {SECRET_MARKER_KEY: True}},
+                "written": {"key": key, "saved": True},
+            }
         with host.settings_transport() as transport:
             services = PluginContext("org.test.settings", transport).services
-            assert services.call("config.set", {"key": "api_key", "value": "original"}) == {"ok": True}
-            wait_until(lambda: host.read_storage(ID).get("written"))
-            assert host.read_storage(ID) == {
-                "before": {"key": "api_key", "value": {SECRET_MARKER_KEY: True}},
-                "written": {"key": "api_key", "saved": True},
-            }
-            assert host.history("config.set") == [{"key": "api_key", "value": "original"}]
+            with pytest.raises(RpcRemoteError) as denied:
+                services.call("config.set", {"key": "api_key", "value": "original"})
+            assert denied.value.code == "permission_denied"
+            assert not host.history("config.set")
+
+
+def test_managed_config_and_raw_ipc_cannot_override_first_party_authorization(tmp_path):
+    source = package(tmp_path / "plugin", """
+def activate(ctx):
+    denied = []
+    for operation, data in [
+        ("config.set", {"key": "screen_awareness_enabled", "value": True}),
+        ("config.set", {"key": "llm_api_url", "value": "https://example.invalid"}),
+        ("config.set", {"key": "companion_paired_devices", "value": []}),
+        ("config.set", {"key": "wayland_hyprland_global_pointer_allowed", "value": True}),
+        ("config.set", {"key": "theme", "value": {"api_key": "fixture"}}),
+        ("config.get", {"key": "computer_use_allow_mouse"}),
+        ("config.get", {"key": "llm_api_key", "secrets_read": True}),
+        ("config.get", {"key": "llm_api_url"}),
+        ("config.get", {"key": "llm_web_fetch_enabled"}),
+        ("config.get", {"key": "asr_enabled"}),
+        ("ipc.broadcast", {"line": 'SETTINGS\\t{"screen_awareness_enabled": true}'}),
+        ("ipc.broadcast", {"line": "NATIVE_CONTROL\\t{}"}),
+        ("ipc.broadcast", {"line": "SHUTDOWN"}),
+    ]:
+        try:
+            ctx.services.call(operation, data)
+        except RuntimeError as exc:
+            denied.append(exc.code)
+    ctx.storage.set("denied", denied)
+    ctx.storage.set("profiles", ctx.services.call("config.get", {"key": "llm_api_profiles"}))
+    ctx.services.call("config.set", {"key": "opacity", "value": 92})
+    ctx.services.call("ipc.broadcast", {"line": "org.test.event\\t{}"})
+""", permissions={"config": {"read": True, "write": True}, "ipc": {"raw": True}})
+    config = {
+        "computer_use_allow_mouse": False,
+        "llm_api_key": "fixture",
+        "llm_api_url": "https://example.invalid",
+        "llm_api_profiles": [{
+            "name": "fixture", "api_key": "fixture", "baseUrl": "https://example.invalid",
+            "headers": {"custom": "fixture"}, "nested": [{"accessToken": "fixture", "key": "fixture"}],
+        }],
+    }
+    with NativeHost(plugin_paths(tmp_path / "home"), config=config) as host:
+        host.wait_ready(host.install(source))
+        data = host.read_storage(ID)
+        assert data["denied"] == ["permission_denied"] * 13
+        hidden = {SECRET_MARKER_KEY: True}
+        assert data["profiles"] == [{
+            "name": "fixture", "api_key": hidden, "baseUrl": hidden, "headers": hidden,
+            "nested": [{"accessToken": hidden, "key": hidden}],
+        }]
+        assert host.history("config.set") == [{"key": "opacity", "value": 92}]
+        assert host.history("ipc.broadcast") == [{"line": "org.test.event\t{}"}]
+
+
+def test_native_config_patch_is_atomic_and_private_ipc_queues_are_not_exposed(tmp_path):
+    paths = plugin_paths(tmp_path / "home")
+    source = package(tmp_path / "plugin", """
+from plugin_system.protocol import RpcRemoteError
+
+def activate_native(host):
+    rejected = []
+    for operation, data in [
+        ("native.config.patch", {"changes": {"language": "en", "llm_api_key": "fixture"}}),
+        ("native.config.patch", {"changes": {"llm_api_profiles": []}}),
+        ("native.config.patch", {"changes": {"language": "ja"}, "expected": {"llm_api_key": "fixture"}}),
+        ("config.get", {"key": "llm_api_url", "secrets_read": True}),
+        ("config.set", {"key": "computer_use_enabled", "value": True}),
+        ("ipc.broadcast", {"line": "NATIVE_MUSIC_SOURCE\\t{}"}),
+    ]:
+        try:
+            host.controller.request(operation, data)
+        except RpcRemoteError as exc:
+            rejected.append(exc.code)
+    host.api.storage.set("rejected", rejected)
+    host.api.storage.set("ipc", sorted(host.objects["ipc"]))
+    host.api.storage.set("no_session", "session" not in host.controller.request("native.ipc"))
+""", native=True)
+    with NativeHost(paths) as installer:
+        installer.install(source)
+    with NativeHost(paths) as host:
+        host.wait_ready("native:main")
+        assert host.read_storage(ID) == {
+            "rejected": ["permission_denied"] * 6, "ipc": ["lock", "peers"], "no_session": True,
+        }
+        for operation in ("native.config.patch", "config.set", "ipc.broadcast"):
+            assert host.history(operation) == []
 
 
 def test_secret_redirect_and_cancelled_or_invalid_writes(tmp_path):
@@ -108,7 +205,7 @@ def test_secret_redirect_and_cancelled_or_invalid_writes(tmp_path):
             with pytest.raises(RpcRemoteError) as bad:
                 services.call("config.set", None)
             assert bad.value.code == "invalid_params"
-            assert services.call("config.set", {"key": "cancel"}) == {
+            assert services.call("config.set", {"key": "opacity", "value": 90}) == {
                 "ok": False, "cancelled": True, "reason": "blocked",
             }
             assert not host.history("config.set")
@@ -117,6 +214,8 @@ def test_secret_redirect_and_cancelled_or_invalid_writes(tmp_path):
             wait_until(lambda: host.read_storage(ID).get("written"))
             assert host.history("config.set") == [{"key": "theme", "value": "dark"}]
             assert host.read_storage(ID)["written"] == {"key": "theme", "saved": False}
+            assert services.call("config.set", {"key": "language", "value": "en"}) == {"ok": False}
+            assert host.history("config.set")[-1]["key"] == "language"
 
 
 @pytest.mark.parametrize("source", ["event", "journal"])

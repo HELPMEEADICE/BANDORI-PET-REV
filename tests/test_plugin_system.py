@@ -512,8 +512,13 @@ def activate(ctx):
                 host.wait_ready(host.install(root / "reader"))
                 with host.settings_transport() as transport:
                     services = PluginContext("org.test.settings", transport).services
-                    for method in ("test.read", "config.get"):
-                        self.assertEqual(profiles, services.call(method, {"key": "llm_api_profiles"}))
+                    payload = {"key": "llm_api_profiles"}
+                    self.assertEqual(profiles, services.call("test.read", payload))
+                    self.assertEqual(redact_secrets(profiles), services.call("config.get", payload))
+                    host.state.mutate(lambda state: state["plugins"]["org.test.settings"].update(
+                        granted_permissions={"secrets": {"read": True}},
+                    ))
+                    self.assertEqual(profiles, services.call("config.get", payload))
 
     def test_ui_update_cannot_escalate_location_permission(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -11,40 +11,24 @@ from .protocol import ProtocolError, RpcRemoteError
 
 
 class PluginIpcView(Mapping):
-    """Own independent cursors. Peers and session names come from the live router."""
-
-    _lanes = {"inbound": "main-in", "reliable_inbound": "main-reliable-in",
-              "outbound": "main-out", "control": "main-control"}
+    """Read-only peer snapshots. Send plugin messages through broadcast_ipc."""
 
     def __init__(self, controller):
         self.controller = controller
         self.lock = RLock()
-        self._queues = {}
 
     def __iter__(self):
-        return iter(("peers", "lock", *self._lanes))
+        return iter(("peers", "lock"))
 
     def __len__(self):
-        return len(self._lanes) + 2
+        return 2
 
     def __getitem__(self, key):
         if key == "lock":
             return self.lock
         if key == "peers":
             return self.controller.request("native.ipc")["peers"]
-        lane = self._lanes[key]
-        with self.lock:
-            if key not in self._queues:
-                from bandori_core.shared_memory_ipc import SharedMemoryLineQueue, make_shared_memory_key
-                session = self.controller.request("native.ipc")["session"]
-                self._queues[key] = SharedMemoryLineQueue.attach(make_shared_memory_key(session, lane))
-            return self._queues[key]
-
-    def close(self):
-        with self.lock:
-            while self._queues:
-                _, queue = self._queues.popitem()
-                queue.close()
+        raise KeyError(key)
 
 
 class RuntimeModels:
@@ -168,4 +152,3 @@ class MainObjects:
         for tray in self.trays:
             tray.close()
         self.trays.clear()
-        self.ipc.close()

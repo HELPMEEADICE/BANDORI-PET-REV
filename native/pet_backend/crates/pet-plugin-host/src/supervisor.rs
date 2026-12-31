@@ -248,6 +248,7 @@ impl Supervisor {
     }
 
     pub async fn core(&self, method: &str, params: Value) -> Result<Value> {
+        crate::check_operation(method, &params)?;
         if self.closing.get() {
             return Err(Error::Disconnected);
         }
@@ -367,7 +368,21 @@ impl Supervisor {
                 if !payload.is_object() {
                     return Err(Error::invalid("Expected a native operation payload"));
                 }
-                self.core(operation, payload).await
+                match operation {
+                    "config.get" => {
+                        let request = crate::policy::read_request(&payload, false)?;
+                        let result = self.core(operation, request).await?;
+                        Ok(crate::policy::public_value(
+                            required(&payload, "key")?,
+                            result,
+                        ))
+                    }
+                    "native.ipc" => {
+                        let result = self.core(operation, payload).await?;
+                        Ok(json!({"peers":result["peers"]}))
+                    }
+                    _ => self.core(operation, payload).await,
+                }
             }
             "component.services.register" => self
                 .routes

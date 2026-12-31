@@ -6,6 +6,7 @@ mod capabilities;
 mod chat;
 mod error;
 mod network;
+mod policy;
 mod process;
 mod routes;
 mod supervisor;
@@ -13,6 +14,7 @@ mod transport;
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 pub use error::{Error, Result};
+pub use policy::check_operation;
 use serde_json::{json, Value};
 use std::{
     env,

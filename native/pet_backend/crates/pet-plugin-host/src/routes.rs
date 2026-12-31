@@ -2,6 +2,7 @@
 //! hold a registry borrow across a callback, including nested call_next.
 use crate::{
     error::{denied, object, required},
+    policy,
     supervisor::Supervisor,
     transport::Peer,
     Error, Result,
@@ -386,7 +387,10 @@ impl Routes {
     }
 }
 
-fn event_for_peer(payload: &Value, native: bool) -> Value {
+fn event_for_peer(event: &str, payload: &Value, native: bool) -> Value {
+    if event.starts_with("config.") || event.starts_with("settings.") {
+        return policy::config_event(payload);
+    }
     if native {
         return payload.clone();
     }
@@ -450,7 +454,7 @@ impl Supervisor {
             if event == "app.started" && !self.workers.borrow().ready(&peer.identity) {
                 continue;
             }
-            let data = event_for_peer(payload, peer.component);
+            let data = event_for_peer(event, payload, peer.component);
             let params =
                 json!({"plugin_id":callback.plugin,"callback_id":callback.id,"payload":data});
             if peer.notify_callback(params).is_err() {
@@ -511,7 +515,7 @@ impl Supervisor {
                 .borrow()
                 .get(&callback.peer)
                 .is_some_and(|p| p.component);
-            let payload = event_for_peer(&current, native);
+            let payload = event_for_peer(event, &current, native);
             let result = match self.invoke(&callback, payload.clone(), HOOK).await {
                 Ok(v) if v.is_null() => continue,
                 Ok(v) if v.is_object() => v,
@@ -534,10 +538,10 @@ impl Supervisor {
                     restore_secrets(candidate, &current)
                 };
                 if event == "config.write.before" {
-                    if current["key"].as_str().is_some_and(is_sensitive_key) {
+                    if !current["key"].as_str().is_some_and(policy::editable) {
                         next["key"] = current["key"].clone();
                         next["value"] = current["value"].clone();
-                    } else if next["key"].as_str().is_some_and(is_sensitive_key) {
+                    } else if !next["key"].as_str().is_some_and(policy::editable) {
                         next["key"] = current["key"].clone();
                     }
                 }
@@ -584,9 +588,19 @@ impl Supervisor {
         };
         let payload = &params["payload"];
         let key = payload["key"].as_str().unwrap_or_default();
-        if service == "config.get" && (is_sensitive_key(key) || key.to_lowercase().contains("key"))
-        {
-            require_permission(id, native, grants, "secrets.read")?;
+        let secrets_read = permission_allowed(grants, "secrets.read");
+        let read = if service == "config.get" {
+            Some(policy::read_request(payload, secrets_read)?)
+        } else {
+            None
+        };
+        if service == "config.set" {
+            crate::check_operation(service, payload)?;
+        } else if service == "ipc.broadcast" {
+            let line = payload["line"]
+                .as_str()
+                .ok_or_else(|| Error::invalid("Expected an IPC line"))?;
+            policy::check_broadcast(line)?;
         }
         let result = if let Some(callback) = callback {
             let component = self
@@ -595,18 +609,16 @@ impl Supervisor {
                 .get(&callback.peer)
                 .is_some_and(|p| p.component);
             let data = if service.starts_with("config.") {
-                event_for_peer(payload, component)
+                event_for_peer(service, payload, component)
             } else {
                 payload.clone()
             };
             self.invoke(&callback, data, HANDLER).await?
+        } else if let Some(request) = read {
+            self.core(service, request).await?
         } else if service == "app.info" {
             json!({"name":"BandoriPet","version":self.options.app_version,"safe_mode":self.options.safe_mode,"component":"main","plugin_api":"1.0"})
         } else if service == "config.set" {
-            if key.is_empty() {
-                return Err(Error::invalid("config.set requires a key"));
-            }
-            let sensitive = is_sensitive_key(key);
             let before = self
                 .dispatch(
                     "config.write.before",
@@ -619,13 +631,9 @@ impl Supervisor {
             let patch = &before["payload"];
             let name = patch["key"]
                 .as_str()
-                .filter(|s| !sensitive && !s.is_empty() && !is_sensitive_key(s))
+                .filter(|s| policy::editable(s))
                 .unwrap_or(key);
-            let value = if sensitive {
-                &payload["value"]
-            } else {
-                &patch["value"]
-            };
+            let value = &patch["value"];
             let saved = self
                 .core("config.set", json!({"key":name,"value":value}))
                 .await?;
@@ -639,9 +647,6 @@ impl Supervisor {
             let line = payload["line"]
                 .as_str()
                 .ok_or_else(|| Error::invalid("ipc.broadcast requires a line"))?;
-            if line.contains(['\r', '\n']) {
-                return Err(Error::invalid("Expected a single IPC line"));
-            }
             let mut end = line.len().min(65_535);
             while !line.is_char_boundary(end) {
                 end -= 1;
@@ -650,12 +655,10 @@ impl Supervisor {
         } else {
             self.core(service, payload.clone()).await?
         };
-        Ok(
-            if service == "config.get" && !native && !permission_allowed(grants, "secrets.read") {
-                redact_secrets(result)
-            } else {
-                result
-            },
-        )
+        Ok(if service == "config.get" && !secrets_read {
+            policy::public_value(key, result)
+        } else {
+            result
+        })
     }
 }

@@ -165,6 +165,7 @@ impl Runtime {
         let _ = reply.try_send(result);
     }
     fn operation(&mut self, method: &str, p: &Value) -> Result<Value> {
+        pet_plugin_host::check_operation(method, p)?;
         let character = p["character"]
             .as_str()
             .filter(|s| !s.is_empty())
@@ -204,7 +205,7 @@ impl Runtime {
                         json!({"kind":kind,"character":character,"shutdown_announced":shutdown}),
                     );
                 }
-                return Ok(json!({"session":self.install.session,"peers":peers}));
+                return Ok(json!({"peers":peers}));
             }
             "native.models" => {
                 let mut result = self.models.list();
