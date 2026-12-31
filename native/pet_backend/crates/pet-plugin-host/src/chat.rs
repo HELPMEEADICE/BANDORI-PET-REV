@@ -153,8 +153,13 @@ impl Supervisor {
                 let Some(args) = command_args(text, &item["spec"]) else {
                     continue;
                 };
-                let reply=self.invoke_contribution(&json!({"kind":"commands","id":item["id"],
-                    "payload":{"text":text,"arguments":args,"character":original["character"],"group":original["group"]==true}})).await;
+                let reply = self
+                    .invoke_contribution(&json!({
+                        "kind":"commands", "id":item["id"], "plugin_id":item["plugin_id"],
+                        "payload":{"text":text, "arguments":args, "character":original["character"],
+                        "group":original["group"] == true}
+                    }))
+                    .await;
                 // A matched command never falls through to a network request.
                 let text = match &reply {
                     Ok(Value::Object(fields)) => fields
@@ -206,9 +211,14 @@ impl Supervisor {
                 }
                 let payload =
                     json!({"plugin_id":owner,"component_id":item,"character":data["character"]});
-                let result = self.dispatch("chat.action.before", payload).await?;
+                let mut result = self.dispatch("chat.action.before", payload.clone()).await?;
                 self.check_revision(&data)?;
                 if result["cancelled"] != true {
+                    // An interceptor may veto the action, but it cannot change
+                    // the verified contribution owner or the selected character.
+                    for key in ["plugin_id", "component_id", "character"] {
+                        result["payload"][key] = payload[key].clone();
+                    }
                     self.notify("chat.action", &result["payload"], None);
                 }
                 Value::Null
@@ -227,7 +237,8 @@ impl Supervisor {
                 self.invoke_contribution(
                     &json!({"kind":"tools","id":id,"plugin_id":owner,"payload":arguments}),
                 )
-                .await?
+                .await
+                .map_err(|_| Error::remote("tool_unavailable", "TOOL_UNAVAILABLE"))?
             }
             _ => return Err(method_unknown()),
         };

@@ -74,6 +74,34 @@ fn wire(message: Value, fallback: Value) -> String {
     }
 }
 
+fn tool_request_matches(msg: &Value, profile: &str) -> bool {
+    msg["user_key"] == profile
+        && msg["arguments"].is_object()
+        && ["id", "plugin_id"].iter().all(|key| {
+            msg[key]
+                .as_str()
+                .is_some_and(|value| !value.is_empty() && value.len() <= 512)
+        })
+}
+
+fn tool_receipt(
+    request: u64,
+    result: Option<Value>,
+    profile: &str,
+    current_profile: &str,
+    registration: (Token, u64),
+    advertised: Option<(Token, u64)>,
+) -> String {
+    let unavailable = json!({"kind":"tool_result","request":request,"error":"TOOL_UNAVAILABLE"});
+    let message = match result {
+        Some(value) if profile == current_profile && advertised == Some(registration) => {
+            json!({"kind":"tool_result","request":request,"result":value})
+        }
+        _ => return unavailable.to_string(),
+    };
+    wire(message, unavailable)
+}
+
 impl Runtime {
     pub fn plugin_chat_refresh(&self, id: Token) {
         let Some(plugins) = &self.plugins else {
@@ -188,11 +216,7 @@ impl Runtime {
                 let Some(request) = msg["request"].as_u64() else {
                     return Ok(());
                 };
-                if !available
-                    || permit.is_err()
-                    || msg["user_key"] != profile
-                    || !msg["arguments"].is_object()
-                {
+                if !available || permit.is_err() || !tool_request_matches(msg, &profile) {
                     return self.plugin_chat_result(
                         id,
                         PluginReply::Tool {
@@ -299,18 +323,14 @@ impl Runtime {
                 revision,
                 result,
             } => {
-                let unavailable =
-                    json!({"kind":"tool_result","request":request,"error":"TOOL_UNAVAILABLE"});
-                let message = match result {
-                    Some(value)
-                        if profile == pet_agent::user_key(&self.config.value)
-                            && self.plugin_chat_state.advertised == Some((id, revision)) =>
-                    {
-                        json!({"kind":"tool_result","request":request,"result":value})
-                    }
-                    _ => unavailable.clone(),
-                };
-                child.send(wire(message, unavailable))?;
+                child.send(tool_receipt(
+                    request,
+                    result,
+                    &profile,
+                    &pet_agent::user_key(&self.config.value),
+                    (id, revision),
+                    self.plugin_chat_state.advertised,
+                ))?;
             }
         }
         Ok(())
@@ -336,6 +356,41 @@ mod tests {
         let fallback = json!({"kind":"tool_result","request":5,"error":"TOOL_UNAVAILABLE"});
         let oversized = json!({"kind":"tool_result","request":5,"result":"爱".repeat(FRAME / 3)});
         assert_eq!(wire(oversized, fallback.clone()), fallback.to_string());
+    }
+
+    #[test]
+    fn tool_request_and_receipt_recheck_profile_child_generation_and_correlation() {
+        let msg = json!({"request":19, "id":"lookup", "plugin_id":"p", "user_key":"u", "arguments":{"city":"上海"}});
+        assert!(tool_request_matches(&msg, "u"));
+        assert!(!tool_request_matches(&msg, "new"));
+        let reply = |profile, registered| {
+            let value = tool_receipt(
+                19,
+                Some(json!({"temperature":20})),
+                "u",
+                profile,
+                (77, 3),
+                registered,
+            );
+            serde_json::from_str::<Value>(&value).unwrap()
+        };
+        assert_eq!(
+            reply("u", Some((77, 3))),
+            json!({"kind":"tool_result","request":19,"result":{"temperature":20}})
+        );
+        let unavailable = json!({"kind":"tool_result","request":19,"error":"TOOL_UNAVAILABLE"});
+        for rejected in [
+            reply("new", Some((77, 3))),
+            reply("u", Some((78, 3))),
+            reply("u", Some((77, 4))),
+            reply("u", None),
+        ] {
+            assert_eq!(rejected, unavailable);
+        }
+        assert_eq!(
+            tool_receipt(19, None, "u", "u", (77, 3), Some((77, 3))),
+            unavailable.to_string()
+        );
     }
 
     #[test]
