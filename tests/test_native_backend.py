@@ -32,6 +32,28 @@ def test_missing_native_binary_has_build_instructions(monkeypatch, tmp_path):
         native_executable(ROOT)
 
 
+def test_legacy_entry_replaces_itself_and_does_not_request_restart(tmp_path, monkeypatch):
+    import pet_process
+    program = tmp_path / "renderer"
+    program.touch()
+    monkeypatch.setenv("BANDORI_PET_NATIVE", str(program))
+    calls = []
+    monkeypatch.setattr(pet_process.os, "execv", lambda path, args: calls.append((path, args)))
+    pet_process.main([
+        "--assets-root", str(tmp_path), "--root", str(tmp_path),
+        "--character", "愛音", "--costume", "制服", "--index", "2",
+        "--model-path", "model.json", "--model-format", "moc3", "--group-characters", "愛音,楽奈",
+    ])
+    (path, args), = calls
+    assert path == args[0] == str(program.resolve())
+    assert args[args.index("--parent-pid") + 1] == str(os.getppid())
+    assert args[args.index("--root") + 1] == str(tmp_path)
+    assert args[args.index("--index") + 1] == "2"
+    assert args[args.index("--character") + 1] == "愛音"
+    assert args[args.index("--model-path") + 1] == "model.json"
+    assert "--restart-command" not in args
+
+
 def test_music_updates_cannot_fill_the_reliable_command_queue():
     from bandori_core.ipc_bus import is_reliable_ipc_line
     assert not is_reliable_ipc_line('NATIVE_CONTROL\t{"character":"kasumi","command":"music_scale","scale":1.0}')
@@ -75,7 +97,7 @@ def test_headless_pet_registering_after_shutdown_exits_cooperatively(tmp_path, m
     program, args = native_program_and_args(ROOT, "test", "test", "missing.model3.json",
                                             config_path=config, data_dir=tmp_path)
     args[args.index("--assets-root") + 1] = str(tmp_path)
-    args[args.index("--restart-command") + 1] = "[]"
+    assert "--restart-command" not in args
     with ExitStack() as stack:
         router = stack.enter_context(closing(bus.NativeRouter(bus.main_queue_paths(), "main", ["REGISTER", "UNREGISTER"])))
         inbound = stack.enter_context(closing(SharedMemoryLineQueue.attach(bus.ipc_reliable_inbound_queue_key())))

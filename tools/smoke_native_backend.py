@@ -13,6 +13,8 @@ import tempfile
 import time
 import uuid
 
+from _renderer_probe import model_spec
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
@@ -115,6 +117,7 @@ def main():
     parser.add_argument("--show-fps", action="store_true")
     parser.add_argument("--output", default=str(ROOT / ".runtime" / "neocari-smoke.png"))
     args = parser.parse_args()
+    args.model = model_spec(ROOT, args.model)
     if args.pixel_roundtrip:
         args.pixel = True
     Path(args.output).resolve().parent.mkdir(parents=True, exist_ok=True)
@@ -124,10 +127,13 @@ def main():
         with tempfile.TemporaryDirectory(prefix="bandori-native-smoke-") as directory:
             config = Path(directory) / "config.json"
             model = {"character": args.character, "costume": args.costume, "path": args.model, "pet_mode": "pixel" if args.pixel else "live2d"}
-            if args.pixel_roundtrip:
+            if not args.wayland_companion:
                 model.update(pixel_window_x=90, pixel_window_y=110, window_x=200, window_y=100)
             config.write_text(json.dumps({"models": [model], "fps": 60, "show_fps": args.show_fps, "live2d_scale": 70, "drag_locked": args.pixel_roundtrip or args.wayland_companion}), encoding="utf-8")
-            program, arguments = native_program_and_args(args.assets_root.resolve(), args.character, args.costume, args.model, config_path=config, data_dir=ROOT)
+            program, arguments = native_program_and_args(
+                args.assets_root.resolve(), args.character, args.costume, args.model,
+                config_path=config, data_dir=directory,
+            )
             for flag, queue in zip(["--inbound", "--reliable-inbound", "--broadcast", "--control"], queues):
                 arguments[arguments.index(flag) + 1] = str(queue_file_path(queue.key))
             env = os.environ.copy()

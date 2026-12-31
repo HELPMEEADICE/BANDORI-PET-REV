@@ -86,22 +86,23 @@ class ModelManagerMoc3Test(unittest.TestCase):
             self.assertEqual(["mtn_angry01_C", "mtn_smile01_C"], manager.get_motion_names("anon", "live_01"))
             self.assertEqual(["exp_angry01", "exp_smile01"], manager.get_expression_names("anon", "live_01"))
 
-    def test_single_model_manager_exposes_model_format(self):
-        from pet_process import SingleModelManager
-
+    def test_single_model_format_is_detected_without_initial_catalog(self):
         with tempfile.TemporaryDirectory() as temp_dir:
-            model3_path = _write_model3(Path(temp_dir))
-            manager = SingleModelManager("anon", "live_01", str(model3_path))
-
+            model3_path = _write_model3(Path(temp_dir), "model.json")
+            manager = ModelManager(scan_models=False, discover_models=False)
+            manager._model_paths[("anon", "live_01")] = str(model3_path)
             self.assertEqual("moc3", manager.get_model_format("anon", "live_01"))
 
-    def test_single_model_manager_uses_controller_format_without_catalog_scan(self):
-        from pet_process import SingleModelManager
-
-        manager = SingleModelManager("anon", "live_01", "model.json", "moc3")
-        with patch("pet_process.ModelManager", side_effect=AssertionError("catalog scan")):
+    def test_single_model_uses_controller_format_without_catalog_scan(self):
+        with (
+            patch.object(ModelManager, "_scan", side_effect=AssertionError("catalog scan")),
+            patch.object(ModelManager, "_scan_model_keys", side_effect=AssertionError("key scan")),
+            patch.object(ModelManager, "_model_format_from_path", side_effect=AssertionError("format reread")),
+        ):
+            manager = ModelManager(scan_models=False, discover_models=False)
+            manager._characters["anon"] = {"costumes": [{"id": "live_01", "format": "moc3"}]}
             self.assertEqual("moc3", manager.get_model_format("anon", "live_01"))
-        self.assertIsNone(manager._metadata_manager)
+            self.assertEqual({}, manager._model_paths)
 
     def test_model_manager_can_load_names_without_model_discovery(self):
         with (
