@@ -184,30 +184,7 @@ fn classify(process: &str, title: &str, idle_seconds: u32) -> &'static str {
     }
 }
 
-#[derive(PartialEq, Eq)]
-pub(crate) enum Evidence {
-    #[cfg(windows)]
-    ActiveDefaultDesktop,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    LegacyUnverified,
-}
-
-pub(crate) fn safety() -> Result<Evidence, &'static str> {
-    #[cfg(windows)]
-    {
-        windows::safety()
-    }
-    // Retain the historic macOS/Linux path guarded by platform capture
-    // permissions. These systems have no equivalent verified WTS evidence.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    {
-        Ok(Evidence::LegacyUnverified)
-    }
-    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-    {
-        Err("safety_unsupported")
-    }
-}
+pub(crate) use pet_screen::capture_safety as safety;
 
 #[cfg(test)]
 mod tests {

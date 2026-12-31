@@ -14,7 +14,7 @@ fast_image_resize = "6.2"
 png = { version = "0.18", features = ["zlib-rs"] }
 
 [target.'cfg(windows)'.dependencies]
-windows = { workspace = true, features = ["Win32_UI_Shell_Common"] }
+windows = { workspace = true, features = ["Win32_UI_Shell_Common", "Win32_System_RemoteDesktop", "Win32_System_StationsAndDesktops"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb.workspace = true

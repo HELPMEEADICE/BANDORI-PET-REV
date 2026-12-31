@@ -5,12 +5,14 @@ mod encoding;
 pub use encoding::{Encoded, Prepared};
 mod geometry;
 mod platform;
+mod safety;
 pub use capture::{Backend, Frame, Scope};
 pub use geometry::{output_size, Bounds, Layout, Monitor, Snapshot};
 #[cfg(target_os = "linux")]
 pub use platform::local_x11;
 #[cfg(windows)]
 pub use platform::with_physical_pixels;
+pub use safety::{capture_safety, Evidence};
 
 pub type Result<T> = std::result::Result<T, Error>;
 
