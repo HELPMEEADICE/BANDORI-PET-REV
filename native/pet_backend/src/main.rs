@@ -4,6 +4,7 @@
 mod ipc;
 mod music_service;
 mod music_source;
+mod owner;
 mod role;
 #[cfg(target_os = "linux")]
 mod wayland;
@@ -76,8 +77,8 @@ impl Args {
             queues,
             parent: values
                 .get("--parent-pid")
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(0),
+                .map_or(Ok(0), |s| s.parse())
+                .map_err(|_| "invalid --parent-pid")?,
             headless: values.contains_key("--headless"),
             exit_after: values.get("--exit-after").and_then(|s| s.parse().ok()),
             assets_root: values
@@ -86,8 +87,8 @@ impl Args {
                 .unwrap_or_else(|| PathBuf::from(".")),
             index: values
                 .get("--index")
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(0),
+                .map_or(Ok(0), |s| s.parse())
+                .map_err(|_| "invalid --index")?,
             restart: values
                 .get("--restart-command")
                 .and_then(|s| serde_json::from_str(s).ok()),
@@ -97,6 +98,7 @@ impl Args {
 
 struct App {
     args: Args,
+    owner: Option<owner::Owner>,
     raw_config: serde_json::Map<String, Value>,
     config: Config,
     entry: ModelEntry,
@@ -187,6 +189,7 @@ fn finish_press(
 
 impl App {
     fn new(args: Args) -> Result<Self, Box<dyn std::error::Error>> {
+        let owner = owner::Owner::watch(args.parent)?;
         let Value::Object(raw_config) = serde_json::from_slice(&std::fs::read(&args.config)?)?
         else {
             return Err("config root must be an object".into());
@@ -202,6 +205,7 @@ impl App {
         bus.send(&format!("REGISTER\tPET\t{}", args.character), true)?;
         Ok(Self {
             args,
+            owner,
             raw_config,
             config,
             entry,
@@ -786,8 +790,13 @@ impl ApplicationHandler for App {
         match result {
             Ok(mut role) => {
                 if self.entry.active_placement().is_unset() && self.args.index > 0 {
-                    let offset = self.args.index as i32 * 36;
-                    role.set_position(role.base_position.0 - offset, role.base_position.1 - offset);
+                    let offset = i32::try_from(self.args.index)
+                        .unwrap_or(i32::MAX)
+                        .saturating_mul(36);
+                    role.set_position(
+                        role.base_position.0.saturating_sub(offset),
+                        role.base_position.1.saturating_sub(offset),
+                    );
                     role.record_placement();
                 }
                 self.role = Some(role);
@@ -906,27 +915,15 @@ impl ApplicationHandler for App {
             return;
         }
         if self.last_heartbeat.elapsed() >= Duration::from_secs(1) {
-            if self.args.parent != 0 && !parent_alive(self.args.parent) {
-                if self.args.index == 0 {
-                    if let Some((program, arguments)) = &self.args.restart {
-                        let mut command = std::process::Command::new(program);
-                        command
-                            .args(arguments)
-                            .env_remove("BANDORI_PET_IPC_SERVER_NAME")
-                            .env("BANDORI_PET_RESTARTED_FROM_CHILD", "1")
-                            .current_dir(&self.args.assets_root)
-                            .stdin(std::process::Stdio::null())
-                            .stdout(std::process::Stdio::null())
-                            .stderr(std::process::Stdio::null());
-                        #[cfg(windows)]
-                        {
-                            use std::os::windows::process::CommandExt;
-                            command.creation_flags(0x08000000);
-                        }
-                        if let Err(error) = command.spawn() {
-                            eprintln!("could not restart main process: {error}");
+            let exited = self.owner.as_ref().map_or(Ok(false), owner::Owner::exited);
+            if !matches!(exited, Ok(false)) {
+                match exited {
+                    Ok(_) => {
+                        if let Err(error) = owner::recover(&self.args, self.started.elapsed()) {
+                            self.fatal = Some(format!("could not restart main process: {error}"));
                         }
                     }
+                    Err(error) => self.fatal = Some(format!("failed to monitor parent: {error}")),
                 }
                 self.shutdown = true;
                 self.stop(event_loop);
@@ -1007,31 +1004,6 @@ impl ApplicationHandler for App {
         event_loop.set_control_flow(ControlFlow::WaitUntil(
             (self.last_frame + budget).min(Instant::now() + Duration::from_millis(30)),
         ));
-    }
-}
-
-fn parent_alive(pid: u32) -> bool {
-    #[cfg(windows)]
-    unsafe {
-        use windows::Win32::Foundation::CloseHandle;
-        use windows::Win32::System::Threading::{
-            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-        };
-        if let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
-            let mut code = 0;
-            let alive = GetExitCodeProcess(handle, &mut code).is_ok() && code == 259;
-            let _ = CloseHandle(handle);
-            alive
-        } else {
-            false
-        }
-    }
-    #[cfg(unix)]
-    {
-        unsafe {
-            libc::kill(pid as i32, 0) == 0
-                || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-        }
     }
 }
 

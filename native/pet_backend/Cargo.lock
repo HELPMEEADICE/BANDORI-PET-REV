@@ -297,6 +297,7 @@ dependencies = [
  "pet-ipc",
  "pet-live2d",
  "pet-pixel",
+ "pet-process",
  "pet-render",
  "pet-util",
  "pet-window",

@@ -222,3 +222,80 @@ def test_rust_ignores_non_target_commands_and_malformed_settings(backend):
     assert state["fps"] == 120
     assert state["opacity"] == pytest.approx(0.6)
     assert state["mouth"][0] == 0.0
+
+
+@pytest.mark.parametrize(
+    "index,already_recovered,graceful,expect_restart",
+    [(0, False, False, True), (1, False, False, False),
+     (0, True, False, False), (0, False, True, False)],
+    ids=["leader", "follower", "crash-loop", "shutdown"],
+)
+def test_renderer_only_recovers_a_dead_owner_once(
+    tmp_path, index, already_recovered, graceful, expect_restart,
+):
+    """Keep a handle open to a Windows process exiting with STILL_ACTIVE's numeric value."""
+    from contextlib import ExitStack, closing
+    from bandori_core.mapped_memory import queue_file_path
+
+    config = tmp_path / "config.json"
+    config.write_text("{}", encoding="utf8")
+    record = tmp_path / "恢复 日志.json"
+    marker = "BANDORI_PET_RESTARTED_FROM_CHILD"
+    env = dict(os.environ, BANDORI_PET_IPC_SERVER_NAME="private-" + uuid.uuid4().hex)
+    env[marker] = str(int(already_recovered))
+    script = (
+        "import json, os, pathlib, sys; "
+        "assert 'BANDORI_PET_IPC_SERVER_NAME' not in os.environ; "
+        "assert os.environ['BANDORI_PET_RESTARTED_FROM_CHILD'] == '1'; "
+        "r=pathlib.Path(sys.argv[1]); "
+        "assert pathlib.Path.cwd()==r.parent; "
+        "r.with_suffix('.tmp').write_text(json.dumps(sys.argv[2:]), encoding='utf-8'); "
+        "r.with_suffix('.tmp').replace(r)"
+    )
+    restart = [sys.executable, ["-I", "-c", script, str(record), "桌宠", "two words"]]
+    with ExitStack() as stack:
+        queues = [stack.enter_context(closing(SharedMemoryLineQueue.create(
+            "owner-test-" + uuid.uuid4().hex, slot_count=32))) for _ in range(4)]
+        owner = stack.enter_context(subprocess.Popen(
+            [sys.executable, "-I", "-c", "import sys; sys.stdin.readline(); sys.exit(259)"],
+            stdin=subprocess.PIPE,
+        ))
+        stack.callback(owner.kill)
+        program, args = native_program_and_args(
+            ROOT, "test", "test", "missing.model3.json", config_path=config,
+            data_dir=tmp_path, index=index, parent_pid=owner.pid,
+        )
+        args[args.index("--assets-root") + 1] = str(tmp_path)
+        for flag, lane in zip(("--inbound", "--reliable-inbound", "--broadcast", "--control"), queues):
+            args[args.index(flag) + 1] = str(queue_file_path(lane.key))
+        args.extend(["--headless", "--restart-command", json.dumps(restart)])
+        pet = stack.enter_context(subprocess.Popen(
+            [program, *args], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        ))
+        stack.callback(pet.kill)
+        deadline = time.monotonic() + 8
+        while True:
+            lines = [decode_ipc_envelope(frame).line for frame in queues[1].read_available()]
+            if any(line.startswith("NATIVE_EVENT\t") and json.loads(line.partition("\t")[2])["event"] == "ready"
+                   for line in lines):
+                break
+            assert pet.poll() is None, pet.communicate()
+            assert time.monotonic() < deadline, lines
+            time.sleep(0.01)
+        if graceful:
+            assert queues[3].publish(encode_ipc_envelope("test", "SHUTDOWN", reliable=True))
+        else:
+            owner.communicate(b"exit\n", timeout=5)
+            assert owner.returncode == (259 if os.name == "nt" else 3)
+        out, err = pet.communicate(timeout=5)
+        assert pet.returncode == 0, (out, err)
+        lines = [decode_ipc_envelope(frame).line for frame in queues[1].read_available()]
+        assert lines.count("UNREGISTER\tPET\ttest") == 1
+        if expect_restart:
+            deadline = time.monotonic() + 5
+            while not record.is_file() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert json.loads(record.read_text("utf8")) == ["桌宠", "two words"]
+        elif already_recovered:
+            assert b"suppressing restart" in err
+        assert record.exists() == expect_restart
