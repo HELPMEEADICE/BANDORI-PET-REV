@@ -27,3 +27,9 @@ wizard3 修复验证成功。已将重新启动判断改为比较旧、新模型
 
 - RuntimeClient 8 项通过，含断线、入队拒绝、超时、取消和迟到回执。fixture2 中 7 项通过。新增原生示例 runtime_peer，测试使用隔离目录、真实 Rust 所有者、受控子进程、真实共享内存和 stdio，渲染与 Qt 实机证据另计。
 - qa-runtime1 首轮 25 通过、7 失败。环境默认 RUST_LOG=warn 导致 6 项缺少回收记录，测试端点使用控制台子系统导致 conhost 进程不符合预期。显式保留测试信息日志并与发行子系统一致后，qa-runtime2 32/32 通过，含两次目标进程退出、已完成与启动失败、停止读取、拒绝退出、标准输入 EOF、子进程 PID 与 DLL。
+## 16:11 UTC 过程验证
+
+- .runtime/migration/target2.log 主机 14 项，包括屏幕回复顺序、撤销、替换和越权；ipc-native1.log 原生路由，禁止子进程自行请求窗口文件快照和关停。api1.log 使用实际宿主和测试进程验证独立会话、取消、回收、强制终止等 7 项。qa-runtime2.log 32 项，含程序启动、关停。wizard3.log 验证真实 Qt 首启选择及再应用 FPS 时 PID 保持不变。
+- snap1.log 14 项、auto2.log 15 项、chat1.log 13 项，均执行真实 BandoriPet 主机和运行时测试端点。自动隐藏时间从非默认值更改到合法范围，验证入盘及 control 消息；首次测试把未改变的默认值误当作需要发布的差异，auto1.log 13 通过、2 失败。流式测试验证 80 条事件及替换时的位置刷新。聊天私有通道验证碎片 UTF-8、未握手、委托、离线、隐藏草稿、过时代际。
+- 原 tests/test_native_chat.py 的 Python Gateway 分支现由 tests/test_native_chat_plugins.py、bandori-host::plugin_chat、pet-services 的 companion/tests/lifecycle 与 companion/tests 原生双设备会话覆盖。包含插件动作取消与身份、工具授权和配对、远程附加参数过滤、权限撤销、订阅才轮询、音频仅回发一次。屏幕请求的四种回执、取消、写历史和广播顺序由 bandori-host::services 的两个测试直接断言。轮盘已失去转接聊天权限，改测伪造的旧聊天包无法启动或替换新窗口。
+- 测试端点通过临时目录安装、使用真实共享内存和命令管道。渲染、点击与声音需另外做实际运行验证，不能从端点测试推断。工具脚本在管道异常时现在附带主机退出状态。

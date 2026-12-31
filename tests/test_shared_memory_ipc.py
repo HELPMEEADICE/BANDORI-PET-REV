@@ -453,7 +453,9 @@ def test_internal_process_ipc_no_longer_uses_qt_local_sockets():
         "settings_process.py",
         "bandori_core/native_chat.py",
         "native/pet_backend/src/ipc.rs",
-        "bandori_core/native_radial.py",
+        "native/pet_backend/crates/bandori-host/src/windows/radial.rs",
+        "native/pet_backend/crates/bandori-host/src/children.rs",
+        "native/pet_backend/crates/bandori-host/src/api.rs",
     ]
 
     for file_name in internal_ipc_files:

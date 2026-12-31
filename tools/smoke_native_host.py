@@ -56,8 +56,15 @@ class Host:
 
     def call(self, method, **params):
         self.counter += 1
-        self.proc.stdin.write(json.dumps(dict(version=1, id=self.counter, method=method, params=params)) + "\n")
-        self.proc.stdin.flush()
+        try:
+            self.proc.stdin.write(json.dumps(dict(version=1, id=self.counter, method=method, params=params)) + "\n")
+            self.proc.stdin.flush()
+        except OSError as exc:
+            try:
+                code = self.proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                code = "still running"
+            raise RuntimeError(f"host pipe failed during {method}, exit code {code}") from exc
         while True:
             msg = self.responses.get(timeout=10)
             if msg is None:
@@ -98,7 +105,8 @@ class Host:
     def close(self):
         if self.proc.poll() is None:
             self.call("runtime.shutdown")
-        assert self.proc.wait(timeout=12) == 0
+        code = self.proc.wait(timeout=12)
+        assert code == 0, f"host exited with code {code} (0x{code & 0xffffffff:08x})"
         assert not any(p.is_running() for p in self.children.values())
         print("OK all children reaped", len(self.children), flush=True)
 
