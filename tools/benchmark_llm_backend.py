@@ -1,8 +1,13 @@
-"""Release loopback benchmark. Run from a checkout containing the baseline commit."""
-from concurrent.futures import ThreadPoolExecutor
-import gc
+"""Run the release Rust transport against a loopback-only SSE fixture.
+
+Build with cargo build --manifest-path native/chat/Cargo.toml -p pet-agent
+--release --example llm_bench. A trusted original checkout may be supplied via
+--baseline for a separate process running its unchanged Python driver.
+"""
+import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import platform
 import socket
@@ -11,12 +16,10 @@ import subprocess
 import sys
 import threading
 import time
-import types
 
 import psutil
 
 ROOT = Path(__file__).resolve().parents[1]
-BASE = "9f505ac4645e34bd7305050b40db5dbed193b914"
 sys.path.insert(0, str(ROOT))
 
 
@@ -74,150 +77,104 @@ def timed(fn, n):
     return median(samples)
 
 
-def measure(backend, url):
-    from bandori_llm import llm_manager as module
+def adapter_times():
+    """Measure only FFI overhead. Avoid charging this Python process to Rust."""
     from bandori_core import _pet_llm
-
-    if backend == "legacy":
-        for name in ("llm_api_compat", "llm_manager"):
-            module = types.ModuleType(f"bandori_llm.{name}")
-            sys.modules[module.__name__] = module
-            source = subprocess.check_output(["git", "show", f"{BASE}:bandori_llm/{name}.py"], cwd=ROOT)
-            exec(compile(source, f"legacy_{name}.py", "exec"), module.__dict__)
-    else:
-        assert _pet_llm.BACKEND == "rust-pet-llm"
-
-    def worker(name):
-        return module.LLMStreamWorker(url, "dummy", name, [])
-
-    def run(name):
-        w = worker(name)
-        first = []
-        w.chunk_received.connect(lambda *_: first.append(time.perf_counter()) if not first else None)
-        start = time.perf_counter()
-        w._stream_once([], False)
-        assert w._full_text and first
-        return (first[0] - start) * 1000
-
-    def cancel():
-        w = worker("cancel")
-        with ThreadPoolExecutor(1) as pool:
-            future = pool.submit(w._stream_once, [], False)
-            deadline = time.monotonic() + 3
-            while w._active_response is None:
-                if time.monotonic() > deadline:
-                    raise TimeoutError
-                time.sleep(0.001)
-            time.sleep(0.02)
-            start = time.perf_counter()
-            w.cancel()
-            try:
-                future.result(3)
-            except (OSError, ValueError, AttributeError):
-                pass
-            return (time.perf_counter() - start) * 1000
-
+    if not Path(_pet_llm.__file__).resolve().is_relative_to(ROOT):
+        raise RuntimeError("PyO3 extension belongs to another checkout")
     small = wire(4096, 1)
+    decoder = _pet_llm.Replay()
+    return {
+        "ffi_4096_batch_ms": timed(lambda: _pet_llm.Replay().feed(small, True), 10),
+        "empty_ffi_us": timed(lambda: decoder.feed(b"", False), 2000) * 1000,
+    }
 
-    def replay(step):
-        if backend == "legacy":
-            w = worker("small")
-            buf = b""
-            for pos in range(0, len(small), step):
-                buf += small[pos:pos + step]
-                while b"\n" in buf:
-                    line, buf = buf.split(b"\n", 1)
-                    w._process_line(line.decode())
-            assert len(w._full_text) == 4096
-        else:
-            decoder = _pet_llm.Replay()
-            w = worker("small")
-            total = 0
-            for pos in range(0, len(small), step):
-                batch, _ = decoder.feed(small[pos:pos + step], False)
-                w._apply_batch(batch)
-                total += len(batch)
-            decoder.feed(b"", True)
-            assert total == len(w._full_text) == 4096
 
-    process = psutil.Process()
-    handles = process.num_handles if sys.platform == "win32" else process.num_fds
-    run("10")
-    result = {"worker_us": timed(lambda: worker("10"), 100) * 1000}
-    class Prepared(Exception):
-        pass
-
-    def prepared(*_):
-        raise Prepared
-
-    def create():
-        w = worker("10")
-        w._open_response = prepared
+def measure(program, port):
+    with subprocess.Popen([program, str(port)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          text=True, encoding="utf-8") as child:
+        watchdog = threading.Timer(180, child.kill)
+        watchdog.start()
         try:
-            w._stream_once([], False)
-        except Prepared:
-            return
-        raise AssertionError("Transport boundary not reached")
+            def query(command):
+                child.stdin.write(command + "\n")
+                child.stdin.flush()
+                reply = child.stdout.readline()
+                if not reply:
+                    raise RuntimeError(f"Native benchmark stopped during {command}")
+                return json.loads(reply)
 
-    result["prepare_us"] = timed(create, 100) * 1000
-    for name in ["10", "100", "1024", "small"]:
-        result[name + "_ms"] = timed(lambda: run(name), 7)
-    result["first_ms"] = median(run("pause") for _ in range(9))
-    result["cancel_ms"] = median(cancel() for _ in range(5))
-    result["replay_bytes"] = len(small)
-    for step in [4096, 37]:
-        result[f"replay_{step}_ms"] = timed(lambda: replay(step), 7)
-    if backend == "rust":
-        decoder = _pet_llm.Replay()
-        result["ffi_4096_batch_ms"] = timed(lambda: _pet_llm.Replay().feed(small, True), 10)
-        result["empty_ffi_us"] = timed(lambda: decoder.feed(b"", False), 2000) * 1000
+            result = query("measure")
+            process = psutil.Process(child.pid)
+            handles = process.num_handles if sys.platform == "win32" else process.num_fds
 
-    for count in [1, 5, 20]:
-        with ThreadPoolExecutor(count) as pool:
-            list(pool.map(run, ["10"] * count))
+            def cpu_time():
+                cpu = process.cpu_times()
+                return cpu.user + cpu.system
+
+            result["handles_before"] = handles()
+            result["threads_before"] = process.num_threads()
+            rss = [process.memory_info().rss]
+            cpu = cpu_time()
             start = time.perf_counter()
-            list(pool.map(run, ["10"] * 100))
-            result[f"rps_{count}"] = 100 / (time.perf_counter() - start)
-
-    gc.collect()
-    result["handles_before"] = handles()
-    result["threads_before"] = process.num_threads()
-    rss = [process.memory_info().rss]
-    cpu = time.process_time()
-    start = time.perf_counter()
-    for _ in range(100):
-        run("100")
-        rss.append(process.memory_info().rss)
-    result["cpu_ms"] = (time.process_time() - cpu) * 1000
-    result["cpu_percent"] = result["cpu_ms"] / (10 * (time.perf_counter() - start))
-    gc.collect()
-    time.sleep(0.3)
-    result["handles_after"] = handles()
-    result["threads_after"] = process.num_threads()
-    result["peak_sample_mib"] = max(*rss, process.memory_info().rss) / 2**20
-    if hasattr(process.memory_info(), "peak_wset"):
-        result["peak_process_mib"] = process.memory_info().peak_wset / 2**20
-    result["rss_before_mib"] = rss[0] / 2**20
-    result["rss_after_mib"] = process.memory_info().rss / 2**20
+            for _ in range(100):
+                if query("sample") is not True:
+                    raise RuntimeError("Missing 100 KiB sample")
+                rss.append(process.memory_info().rss)
+            result["cpu_ms"] = (cpu_time() - cpu) * 1000
+            result["cpu_percent"] = result["cpu_ms"] / (10 * (time.perf_counter() - start))
+            time.sleep(0.3)
+            result["handles_after"] = handles()
+            result["threads_after"] = process.num_threads()
+            info = process.memory_info()
+            result["peak_sample_mib"] = max(*rss, info.rss) / 2**20
+            if hasattr(info, "peak_wset"):
+                result["peak_process_mib"] = info.peak_wset / 2**20
+            result["rss_before_mib"] = rss[0] / 2**20
+            result["rss_after_mib"] = info.rss / 2**20
+            child.stdin.close()
+            if child.wait(timeout=5) != 0:
+                raise RuntimeError("Native benchmark failed to shut down cleanly")
+        finally:
+            watchdog.cancel()
+            if child.poll() is None:
+                child.kill()
     return {k: round(v, 3) for k, v in result.items()}
 
 
 def main():
-    if len(sys.argv) > 1:
-        print(json.dumps(measure(sys.argv[1], f"http://127.0.0.1:{int(sys.argv[2])}/v1")))
-        return
-    result = {"baseline": BASE, "python": platform.python_version(), "platform": platform.system()}
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--baseline", type=Path)
+    parser.add_argument("--probe", type=Path)
+    parser.add_argument("--adapter", action="store_true", help="Time the optional settings PyO3 adapter")
+    options = parser.parse_args()
+    directory = Path(os.getenv("CARGO_TARGET_DIR") or ROOT / "native/chat/target")
+    program = options.probe or directory / "release/examples" / ("llm_bench.exe" if os.name == "nt" else "llm_bench")
+    program = program.resolve(strict=True)
+    result = {"python": platform.python_version(), "platform": platform.system(), "probe": str(program)}
     with Server(("127.0.0.1", 0), Handler) as server:
         server.cases = {str(n): wire(n * 1024, 1024) for n in (10, 100, 1024)}
         server.cases.update(small=wire(4096, 1), pause=wire(128, 64), cancel=wire(128, 64))
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
-        for backend in ("legacy", "rust"):
-            server.connections = 0
-            output = subprocess.check_output([sys.executable, __file__, backend, str(server.server_port)])
-            result[backend] = json.loads(output.splitlines()[-1])
-            result[backend]["connections"] = server.connections
-        server.shutdown()
+        try:
+            if options.baseline:
+                base = options.baseline.resolve(strict=True)
+                script = (base / "tools/benchmark_llm_backend.py").resolve(strict=True)
+                if script.samefile(__file__) or not (base / "bandori_llm/llm_manager.py").is_file():
+                    parser.error("--baseline must be a separate checkout containing the original driver")
+                output = subprocess.check_output([sys.executable, script, "rust", str(server.server_port)],
+                                                 cwd=base, timeout=180)
+                result["baseline"] = json.loads(output.splitlines()[-1])
+                result["baseline"]["connections"] = server.connections
+                server.connections = 0
+            result["rust"] = measure(program, server.server_port)
+            result["rust"]["connections"] = server.connections
+            if options.adapter:
+                result["settings_adapter"] = adapter_times()
+        finally:
+            server.shutdown()
+            thread.join()
     print(json.dumps(result, indent=2))
 
 

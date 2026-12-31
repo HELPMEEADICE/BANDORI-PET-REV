@@ -1,82 +1,42 @@
-"""Offline prompt and Qt stream timings with extensions from a chosen checkout.
+"""Compare release Rust prompt/stream timings with an independent legacy tree.
 
-Run this script twice with --root pointing to the baseline and current trees.
-Build both with the same interpreter and profile before sampling.
+An old checkout runs its own benchmark in a fresh interpreter. New checkouts
+need cargo build --manifest-path native/chat/Cargo.toml --release -p pet-agent
+--example agent_probe. All timed loops run inside the probe.
 """
 import argparse
 import json
+import os
 from pathlib import Path
-from statistics import median
+import subprocess
 import sys
-from time import perf_counter_ns
-
-
-def measure(operation, count: int) -> dict:
-    for _ in range(3):
-        operation()
-    samples = []
-    for _ in range(count):
-        start = perf_counter_ns()
-        operation()
-        samples.append((perf_counter_ns() - start) / 1e6)
-    return {
-        "median_ms": median(samples),
-        "p95_ms": sorted(samples)[(95 * count - 1) // 100],
-        "samples_ms": samples,
-    }
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[2])
     parser.add_argument("--samples", type=int, default=31)
+    parser.add_argument("--probe", type=Path)
     options = parser.parse_args()
-    if options.samples < 1:
-        parser.error("--samples must be positive")
-    root = options.root.resolve()
-    sys.path.insert(0, str(root))
-
-    from bandori_core import _pet_llm
-    from bandori_llm.llm_manager import LLMStreamWorker, _get_character_md_prompt
-    from bandori_llm.token_usage import estimate_text_tokens
-    from tools.benchmark_llm_backend import wire
-
-    extension = Path(_pet_llm.__file__).resolve()
-    if not extension.is_relative_to(root):
-        raise RuntimeError(f"Wrong native extension for {root}: {extension}")
-    small = wire(4096, 1)
-    batch = [("猫" * 32, "")]
-    mixed = "Hello, 世界! 🐈️ いろは. A_B 01234?\n" * 4096
-
-    def persona():
-        if not _get_character_md_prompt("kasumi"):
-            raise RuntimeError("Missing kasumi character profile")
-
-    def fragmented():
-        worker = LLMStreamWorker("https://example.org", "", "fixture", [])
-        for _ in range(8192):
-            worker._apply_batch(batch)
-        assert len(worker._full_text) == 8192 * 32
-
-    def replay(step):
-        decoder = _pet_llm.Replay()
-        worker = LLMStreamWorker("https://example.org", "", "fixture", [])
-        for pos in range(0, len(small), step):
-            deltas, _ = decoder.feed(small[pos:pos + step], False)
-            worker._apply_batch(deltas)
-        decoder.feed(b"", True)
-        assert len(worker._full_text) == 4096
-
-    result = {
-        "python": sys.version,
-        "extension": str(extension),
-        "samples": options.samples,
-        "persona": measure(persona, options.samples),
-        "fragmented": measure(fragmented, options.samples),
-        "replay_4096": measure(lambda: replay(4096), options.samples),
-        "replay_37": measure(lambda: replay(37), options.samples),
-        "estimate": measure(lambda: estimate_text_tokens(mixed), options.samples),
-    }
+    if not 1 <= options.samples <= 10000:
+        parser.error("--samples must be in [1, 10000]")
+    root = options.root.resolve(strict=True)
+    if (root / "bandori_llm/llm_manager.py").is_file():
+        legacy = (root / "tools/benchmarks/llm_runtime.py").resolve(strict=True)
+        if legacy.samefile(__file__):
+            parser.error("The baseline must be a different checkout")
+        subprocess.run([sys.executable, legacy, "--root", root, "--samples", str(options.samples)],
+                       cwd=root, check=True)
+        return
+    directory = Path(os.getenv("CARGO_TARGET_DIR") or root / "native/chat/target")
+    program = options.probe or directory / "release/examples" / ("agent_probe.exe" if os.name == "nt" else "agent_probe")
+    program = program.resolve(strict=True)
+    reply = subprocess.run([program, root], input=json.dumps(["bench", options.samples]) + "\n",
+                           capture_output=True, text=True, encoding="utf-8", check=True, timeout=600)
+    result = json.loads(reply.stdout)
+    if result["samples"] != options.samples:
+        raise RuntimeError("Unexpected probe sample count")
+    result.update(backend="pet-agent", probe=str(program))
     print(json.dumps(result, indent=2))
 
 
