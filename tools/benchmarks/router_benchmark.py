@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import platform
 import sys
+import sysconfig
 import tempfile
 import threading
 import time
@@ -31,12 +32,12 @@ BASELINE_MAIN_SHA256 = "3c64fe6978283083da666acb154b6d61eaac9e788a3bc9eeddc87a22
 class PythonRelay:
     """Run the actual main.py timer and routing functions without bootstrap_app or UI."""
     def __init__(self, project, app):
-        from bandori_core import ipc_bus, shared_memory_ipc
-        from bandori_core.settings_bus import SettingsIngress, SettingsRelay
-
         source = (project / "main.py").read_text(encoding="utf-8")
         if hashlib.sha256(source.encode()).hexdigest() != BASELINE_MAIN_SHA256:
             raise ValueError(f"--baseline requires the checkout at {BASELINE}")
+        from bandori_core import ipc_bus, shared_memory_ipc
+        from bandori_core.settings_bus import SettingsIngress, SettingsRelay
+
         tree = ast.parse(source)
         names = {"init_ipc_server", "stop_ipc_server", "read_ipc_messages", "touch_ipc_peer",
                  "handle_ipc_line", "is_registered_pet_peer", "broadcast_ipc_line",
@@ -186,7 +187,11 @@ def main():
 
     app = QCoreApplication([])
     extension = Path(_pet_ipc.__file__)
-    if extension.resolve().parent != (args.project / "bandori_core").resolve():
+    tag = f"{sys.implementation.cache_tag}-{sysconfig.get_platform()}"
+    approved = {(args.project / "bandori_core").resolve()}
+    if not args.baseline:
+        approved.add((args.project.resolve() / ".runtime" / "python-extensions" / tag / "bandori_core"))
+    if extension.resolve().parent not in approved:
         raise RuntimeError(f"wrong extension loaded: {extension}")
     report = {
         "platform": platform.platform(), "processor": platform.processor(), "python": sys.version,

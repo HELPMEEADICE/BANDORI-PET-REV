@@ -28,7 +28,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let fps: f64 = args.get(3).ok_or("missing fps")?.parse()?;
     let active = path != "disabled";
     let reader = if active {
-        Some(LevelReader::attach(Path::new(path))?)
+        // Match the renderer's retry interval when another reader or the
+        // producer holds the lease. Never count an unattached consumer.
+        let deadline = Instant::now() + Duration::from_millis(500);
+        Some(loop {
+            match LevelReader::attach(Path::new(path)) {
+                Err(pet_ipc::Error::InUse) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(16));
+                }
+                result => break result?,
+            }
+        })
     } else {
         None
     };

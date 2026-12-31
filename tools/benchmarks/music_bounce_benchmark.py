@@ -155,6 +155,10 @@ def new_run(count, seconds, enabled, binary, consumer):
                     [consumer, path if enabled else "disabled", str(seconds + 1), "60"],
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
             time.sleep(0.15)
+            for process in processes:
+                if process.poll() is not None:
+                    _, message = process.communicate(timeout=1)
+                    raise RuntimeError(f"music consumer exited before sampling ({process.returncode}) {message}")
             watched = [psutil.Process(p.pid) for p in processes]
             if producer:
                 watched.append(psutil.Process(producer.pid))
