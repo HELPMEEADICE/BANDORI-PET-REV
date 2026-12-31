@@ -94,6 +94,7 @@ fn main() -> Result<()> {
     let mut normal = None;
     let mut pet = None;
     let mut register = String::new();
+    let mut _level = None;
     match kind {
         "pet" | "settings" => {
             let [i, r, b, c] =
@@ -130,7 +131,13 @@ fn main() -> Result<()> {
                 println!("READY");
             }
         }
-        "music" => println!("READY"),
+        "music" => {
+            let path = flag("--music-service").context("music level")?;
+            _level = Some(pet_ipc::level::LevelPublisher::create(Path::new(&path))?);
+            if !plan("unready") {
+                println!("READY");
+            }
+        }
         _ if !plan("unready") => println!("{}", json!({"kind":"ready","compact":kind=="compact"})),
         _ => {}
     }

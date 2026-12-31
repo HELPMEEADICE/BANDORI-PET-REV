@@ -129,7 +129,17 @@ impl Runtime {
         let id = if let Some(id) = self.children.find(&Kind::Compact) {
             id
         } else {
-            let cmd = self.chat_command(true)?;
+            // A failed lookup during a stream must not repeat filesystem
+            // probes and log messages for every token. Explicit user opens
+            // retry immediately, so an installation repair takes effect.
+            if self.windows.passive_chat_paused() {
+                return if command == "present" {
+                    Err(anyhow::anyhow!("compact unavailable"))
+                } else {
+                    Ok(())
+                };
+            }
+            let cmd = Self::chat_command(&self.install, &mut self.windows, true)?;
             self.children.spawn(Kind::Compact, cmd)?
         };
         let child = &self.children.all[&id];

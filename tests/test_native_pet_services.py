@@ -1,473 +1,314 @@
-import copy
+"""End-to-end pet controls using a Rust owner and native IPC test peers."""
+
 import json
 import os
-from unittest.mock import Mock
+from pathlib import Path
+import time
 
 import pytest
-from PySide6.QtCore import QCoreApplication, QRect
-from PySide6.QtWidgets import QApplication
 
-from bandori_ui.native_pet_services import NativePetServices
-from bandori_core.owned_processes import OwnedProcesses
+from tests.native_runtime import running
 
 
-class Config:
-    def __init__(self, data):
-        self.data = data
-        self.saved = 0
-
-    def get(self, key, default=None):
-        return self.data.get(key, default)
-
-    def load(self):
-        pass
-
-    def set(self, key, value):
-        self.data[key] = value
-
-    def save(self, *, patch=None):
-        self.data.update(patch or {})
-        self.saved += 1
-        return True
+MODEL = dict(character="anon", costume="live_default", default_motion="idle", pet_mode="live2d")
 
 
-@pytest.fixture
-def services(monkeypatch):
-    # Other desktop tests create widgets in this interpreter. Qt cannot
-    # promote a QCoreApplication to QApplication once it has been created.
-    if not os.getenv("QT_QPA_PLATFORM"):
-        monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    app = QApplication.instance() or QApplication([])
-    monkeypatch.setattr(NativePetServices, "_connect_plugins", lambda *args: None)
-    cfg = Config({"models": [{"character": "kasumi", "costume": "live_default", "default_motion": "idle", "pet_mode": "live2d"}], "secret_key": "preserve"})
-    broadcast = Mock()
-    service = NativePetServices(app, cfg, Mock(), broadcast, Mock(), OwnedProcesses())
-    service.configure_models(copy.deepcopy(cfg.get("models")))
-    yield service, cfg, broadcast
-    service.close()
-    service.deleteLater()
+def placement(h, pid, **data):
+    h.write(pid, h.event(pid, "placement", data), h.event(pid, "presentation", dict(visible=True, pressed=True)))
+    h.until(lambda s: s["pets"][0]["pressed"])
 
 
-def test_native_placement_updates_only_the_target_models_geometry(services):
-    service, cfg, _ = services
-    service.handle_event({"character": "kasumi", "costume": "live_default", "event": "placement", "data": {"x": -120, "y": 90, "width": 400, "height": 650}})
-    assert cfg.data["models"][0]["window_x"] == -120
-    assert cfg.data["models"][0]["default_motion"] == "idle"
-    assert cfg.data["secret_key"] == "preserve"
-    assert cfg.saved == 1
+def payload(line):
+    return json.loads(line.split("\t", 1)[1])
 
 
-def test_display_reset_centers_native_pets_and_handles_missing_geometry(services, monkeypatch):
-    service, _, broadcast = services
-    screen = Mock()
-    screen.devicePixelRatio.return_value = 1.5
-    screen.availableGeometry.return_value = QRect(0, 40, 1200, 800)
-    monkeypatch.setattr("bandori_ui.native_pet_services.QGuiApplication.primaryScreen", lambda: screen)
-    service.roles["kasumi"]["position"] = {"w": 300, "h": 600}
-    service.roles["arisa"] = {"position": {"w": 300, "h": 600}}
-    service.handle_line('SETTINGS\t{"reset_pet_positions":true}')
-    commands = [json.loads(call.args[0].removeprefix("NATIVE_CONTROL\t")) for call in broadcast.call_args_list]
-    assert commands == [
-        {"character": "kasumi", "command": "position", "x": 714, "y": 360},
-        {"character": "arisa", "command": "position", "x": 786, "y": 360},
-    ]
-    service.roles = {"kasumi": {}}
-    service.handle_line('SETTINGS\t{"reset_pet_positions":true}')
-    assert json.loads(broadcast.call_args.args[0].split("\t")[1]) == {"character": "kasumi", "command": "reset"}
+def show_menu(h, pet, count=1, **data):
+    h.write(pet, h.event(pet, "context_menu", data))
+    menu = h.child("radial")
+    opened = payload(h.wait_line(menu, "commands", "SHOW\t", count))
+    return menu, opened
 
 
-def test_unknown_or_stale_costume_cannot_overwrite_saved_geometry(services):
-    service, cfg, _ = services
-    original = copy.deepcopy(cfg.data)
-    service.handle_event({"character": "kasumi", "costume": "old", "event": "placement", "data": {"x": 200}})
-    assert cfg.data == original
-    assert cfg.saved == 0
+def menu_frames(opened, action):
+    args = {key: opened[key] for key in ("version", "character_id", "request_id")}
+    return ["STATE\t" + json.dumps(dict(args, state="OPEN")), "ACT\t" + json.dumps(dict(args, action=action))]
 
 
-def test_pixel_position_uses_its_own_saved_coordinates(services):
-    service, cfg, _ = services
-    cfg.data["models"][0].update(pet_mode="pixel", window_x=800)
-    service.handle_event({"character": "kasumi", "costume": "live_default", "event": "placement", "data": {"x": 100, "y": 200}})
-    assert cfg.data["models"][0]["pixel_window_x"] == 100
-    assert cfg.data["models"][0]["window_x"] == 800
+def test_native_placement_updates_only_the_target_models_geometry(tmp_path):
+    second = dict(MODEL, character="rana")
+    with running(tmp_path, config=dict(models=[MODEL, second], secret_key="preserve")) as h:
+        pet = h.pet()
+        before = h.status()["revision"]
+        placement(h, pet, x=-120, y=90, width=400, height=650)
+        saved = h.saved()
+        assert saved["models"][0]["window_x"] == -120
+        assert saved["models"][0]["default_motion"] == "idle"
+        assert saved["models"][1] == second and saved["secret_key"] == "preserve"
+        assert h.status()["revision"] == before + 1 and h.pet() == pet
 
 
-def test_single_role_without_models_keeps_pixel_placement_on_toggle(services, monkeypatch):
-    service, cfg, _ = services
-    cfg.data.update(models=[], character="kasumi", costume="live_default", pet_mode="pixel", window_x=20)
-    service.handle_event({"character": "kasumi", "costume": "live_default", "event": "placement",
-                          "data": {"pet_mode": "pixel", "x": 47, "y": 60}})
-    send = Mock()
-    monkeypatch.setattr("bandori_core.ipc_bus.send_ipc_message", send)
-    service._toggle_pixel("kasumi")
-    model = json.loads(send.call_args.args[0].split("\t", 1)[1])["models"][0]
-    assert model["window_x"] == 20
-    assert model["pixel_window_placement"]["x"] == 47
-    assert model["pet_mode"] == "live2d"
+def test_display_reset_centers_native_pets_and_handles_missing_geometry(tmp_path):
+    with running(tmp_path, roles=("anon", "rana"), options=("--settings",)) as h:
+        pets = [h.pet(name) for name in ("anon", "rana")]
+        screens = h.call("platform.displays")["screens"]
+        assert h.applied(h.child("settings"), dict(reset_pet_positions=True))["accepted"]
+        commands = [payload(h.wait_line(pets[0], "control", "NATIVE_CONTROL\t", i + 1)) for i in range(2)]
+        assert [m["character"] for m in commands] == ["anon", "rana"]
+        if screens:
+            screen = screens[0]
+            x, y, w, height = screen["available"]
+            scale = screen["scale"]
+            dx, dy = max(0, round(w * scale) - 120), max(0, round(height * scale) - 180)
+            for cmd, offset in zip(commands, [-24, 24]):
+                assert cmd["command"] == "position"
+                assert cmd["x"] == round(x * scale) + max(0, min(dx, dx // 2 + round(offset * scale)))
+                assert cmd["y"] == round(y * scale) + dy // 2
+        else:
+            assert all(c["command"] == "reset" for c in commands)
+        assert "reset_pet_positions" not in h.saved()
+    with running(tmp_path / "no geometry", plans=("pet.unready",), options=("--settings",)) as h:
+        pet = h.child("pet", ready=False)
+        h.wait_line(pet, "attached", "pet")
+        assert h.applied(h.child("settings"), dict(reset_pet_positions=True))["accepted"]
+        assert payload(h.wait_line(pet, "control", "NATIVE_CONTROL\t"))["command"] == "reset"
 
 
-def test_outgoing_pixel_position_after_switch_uses_event_mode(services):
-    service, cfg, _ = services
-    service.handle_event({"character": "kasumi", "costume": "live_default", "event": "placement",
-                          "data": {"pet_mode": "pixel", "x": 40, "y": 50}})
-    model = cfg.data["models"][0]
-    assert model["pixel_window_placement"] == {"x": 40, "y": 50}
-    assert "window_x" not in model
-    assert model["pet_mode"] == "live2d"
+def test_unknown_or_stale_costume_cannot_overwrite_saved_geometry(tmp_path):
+    with running(tmp_path) as h:
+        pid = h.pet()
+        original = h.saved()
+        h.write(pid, h.event(pid, "placement", {"x": 200}, costume="old"),
+                h.event(pid, "placement", {"x": 500}, character="unknown"),
+                h.event(pid, "presentation", dict(visible=True, pressed=True)))
+        h.until(lambda s: s["pets"][0]["pressed"])
+        assert h.saved() == original
 
 
-def test_pixel_switch_sends_patch_without_mutating_controller_snapshot(services, monkeypatch):
-    service, cfg, _ = services
-    send = Mock()
-    monkeypatch.setattr("bandori_core.ipc_bus.send_ipc_message", send)
-    original = copy.deepcopy(cfg.data)
-    service._toggle_pixel("kasumi")
-    patch = json.loads(send.call_args.args[0].split("\t", 1)[1])
-    assert patch["models"][0]["pet_mode"] == "pixel"
-    assert cfg.data == original
+def test_pixel_position_uses_its_own_saved_coordinates(tmp_path):
+    with running(tmp_path, config=dict(models=[dict(MODEL, pet_mode="pixel", window_x=800)])) as h:
+        placement(h, h.pet(), x=100, y=200)
+        model = h.saved()["models"][0]
+        assert model["pixel_window_x"] == 100
+        assert model["window_x"] == 800
 
 
-def test_native_overlay_can_be_enabled_without_an_external_chat_event(services, monkeypatch):
-    service, _, _ = services
-    overlay = Mock()
-    monkeypatch.setattr(service, "_ensure_overlay", lambda char: overlay)
-    service.handle_line('SETTINGS\t{"compact_ai_window_enabled":true}')
-    overlay.apply_compact_setting.assert_called_once_with(True)
+def test_single_role_without_models_keeps_pixel_placement_on_toggle(tmp_path):
+    with running(tmp_path, config=dict(models=[], pet_mode="pixel", window_x=20)) as h:
+        pet = h.pet()
+        placement(h, pet, pet_mode="pixel", x=47, y=60)
+        h.write(pet, h.event(pet, "mode", dict(pet_mode="pixel")))
+        menu, opened = show_menu(h, pet)
+        h.write(menu, *menu_frames(opened, "pixel"))
+        h.until(lambda _: bool(h.saved()["models"]))
+        model = h.saved()["models"][0]
+        assert model["window_x"] == 20
+        assert model["pixel_window_placement"]["x"] == 47
+        assert model["pet_mode"] == "live2d"
 
 
-def test_import_notification_reconfigures_existing_native_overlay(services, monkeypatch):
-    service, cfg, _ = services
-    cfg.set("compact_ai_window_enabled", True)
-    overlay = Mock()
-    monkeypatch.setattr(service, "_ensure_overlay", lambda char: overlay)
-    service.handle_line('SETTINGS\t["llm_custom_system_prompt","compact_ai_window_enabled"]')
-    overlay.apply_compact_setting.assert_called_once_with(True)
+def test_outgoing_pixel_position_after_switch_uses_event_mode(tmp_path):
+    with running(tmp_path, config=dict(models=[MODEL])) as h:
+        placement(h, h.pet(), pet_mode="pixel", x=40, y=50)
+        model = h.saved()["models"][0]
+        assert model["pixel_window_placement"] == {"x": 40, "y": 50}
+        assert "window_x" not in model and model["pet_mode"] == "live2d"
 
 
-def test_music_settings_only_manage_service_and_never_send_scales(services, monkeypatch):
-    service, cfg, broadcast = services
-    cfg.data["music_bounce_enabled"] = True
-    running = Mock()
-    monkeypatch.setattr(service._music, "set_running", running)
-    service.handle_line('SETTINGS\t{"music_bounce_enabled":true}')
-    running.assert_called_with(True)
-    broadcast.reset_mock()
-    for _ in range(100):
-        QCoreApplication.processEvents()
-    broadcast.assert_not_called()
-    assert not hasattr(service, "_timer")
-    assert service.rust_radial.child is None
-    service.handle_line('SETTINGS\t{"music_bounce_enabled":false}')
-    running.assert_called_with(False)
+def test_pixel_switch_sends_only_models_patch_and_preserves_other_settings(tmp_path):
+    with running(tmp_path, config=dict(models=[MODEL], fps=73)) as h:
+        (tmp_path / "pixels").mkdir()
+        for name in ("anon.webp", "frames.json"):
+            (tmp_path / "pixels" / name).touch()
+        pet = h.pet()
+        menu, opened = show_menu(h, pet)
+        assert any(item["action"] == "pixel" for item in opened["items"])
+        assert h.saved()["models"] == [MODEL]
+        h.write(menu, *menu_frames(opened, "pixel"))
+        patch = payload(h.wait_line(pet, "control", "SETTINGS\t"))
+        assert patch == {"models": [dict(MODEL, pet_mode="pixel")]}
+        assert h.saved()["fps"] == 73 and h.saved()["models"] == patch["models"]
 
 
-def test_all_paused_roles_stop_shared_service_and_one_resuming_restarts_it(services, monkeypatch):
-    service, cfg, _ = services
-    cfg.data["music_bounce_enabled"] = True
-    running = Mock()
-    monkeypatch.setattr(service._music, "set_running", running)
-    service.roles["other"] = {"character": "other", "music_active": True}
-    def activity(char, active):
-        service.handle_event({"character": char, "costume": "live_default", "event": "music_active", "data": {"active": active}})
-    activity("kasumi", False)
-    running.assert_called_with(True)
-    activity("other", False)
-    running.assert_called_with(False)
-    activity("kasumi", True)
-    running.assert_called_with(True)
+def test_native_overlay_can_be_enabled_without_an_external_chat_event(tmp_path):
+    with running(tmp_path) as h:
+        h.pet()
+        h.call("config.patch", changes={"compact_ai_window_enabled": True})
+        assert h.compact_wait(h.child("compact"), "show")["character"] == "anon"
 
 
-def test_music_source_changes_use_reliable_control_lane(services):
-    from bandori_core.ipc_bus import is_control_ipc_line, is_reliable_ipc_line
-    service, _, broadcast = services
-    service._music_source_changed("session-level.shm")
-    line = broadcast.call_args.args[0]
-    assert is_control_ipc_line(line) and is_reliable_ipc_line(line)
-    assert json.loads(line.split("\t", 1)[1]) == {"path": "session-level.shm"}
+def test_import_notification_reconfigures_existing_native_overlay(tmp_path):
+    with running(tmp_path, options=("--settings",)) as h:
+        pet = h.pet()
+        changes = dict(llm_custom_system_prompt="private test value", compact_ai_window_enabled=True)
+        op = f"import:{time.monotonic_ns()}:fixture"
+        assert h.applied(h.child("settings"), changes, operation=op)["accepted"]
+        assert h.compact_wait(h.child("compact"), "show")["character"] == "anon"
+        keys = payload(h.wait_line(pet, "control", "SETTINGS\t"))
+        assert isinstance(keys, list) and "compact_ai_window_enabled" in keys and "private test value" not in keys
 
 
-def test_menu_relay_preserves_the_native_click_monitor(services, monkeypatch):
-    service, _, _ = services
-    show = Mock()
-    monkeypatch.setattr(service.rust_radial, "show", show)
-    position = {"x": 2720, "y": 600, "coordinate_space": "native_physical",
-                "screen_name": "secondary", "screen_geometry": [1920, 0, 2560, 1440]}
-    service.show_menu("kasumi", position)
-    char, payload = show.call_args.args
-    assert char == "kasumi"
-    assert {key: payload[key] for key in position} == position
+def music_path(h, pid, *, previous=None):
+    def next_path():
+        notifications = h.recorded(pid, "control", "NATIVE_MUSIC_SOURCE\t")
+        if notifications:
+            path = payload(notifications[-1])["path"]
+            return path if path != previous else None
+    h.until(lambda _: next_path())
+    return Path(next_path())
 
 
-def test_menu_supplies_chat_context_from_role_and_only_hooks_subscribers(services, monkeypatch):
-    service, _, _ = services
-    service.roles["香澄"] = {"position": {"x": -1620, "y": 11, "w": 220, "h": 431}}
-    show = Mock()
-    monkeypatch.setattr(service.rust_radial, "show", show)
-    plugins = service._plugins = Mock()
-    plugins.contributions.list.return_value = []
-    service._radial_plugins = service._radial_bridge = Mock()
-    for subscriptions in ([], [Mock()]):
-        plugins.events.subscriptions.return_value = subscriptions
-        service.show_menu("香澄", {"x": 0, "y": 10, "chat": {"group_characters": ["forged"]}})
-        plugins.events.subscriptions.assert_called_with("radial.action.before")
-        assert show.call_args.args[1]["chat"] == {
-            "pet": [-1620, 11, 220, 431], "group_characters": ["kasumi", "香澄"], "hook": bool(subscriptions),
-        }
-    service._show_payload({"character_id": "香澄", "items": [{"action": "motion"}]})
-    assert "chat" not in show.call_args.args[1]
+def test_music_settings_only_manage_service_and_never_send_scales(tmp_path):
+    with running(tmp_path) as h:
+        pet = h.pet()
+        h.call("config.patch", changes={"music_bounce_enabled": True})
+        if os.name == "nt":
+            assert music_path(h, pet).stat().st_size == 40
+        for _ in range(100):
+            state = h.status()
+            assert all(c["kind"] != "radial" for c in state["children"])
+            assert sum(c["kind"] == "music" for c in state["children"]) == int(os.name == "nt")
+        assert not any("music_scale" in line for lane in ("control", "broadcast") for line in h.logs(pet, lane))
+        h.call("config.patch", changes={"music_bounce_enabled": False})
+        h.until(lambda s: all(c["kind"] != "music" for c in s["children"]))
 
 
-def test_chat_approval_stays_in_current_rust_menu_after_plugin_dispatch(services):
-    from bandori_core.native_radial import Session
-
-    service, _, _ = services
-    plugins = service._plugins = Mock()
-    service.open_chat = Mock()
-    service.rust_chat.open_chat = Mock()
-    menu = service.rust_radial.child = Mock()
-    session = Session(7, {"chat", "motion"}, opened=True, acted=True)
-    menu.sessions = {"kasumi": session}
-    plugins.dispatch_event.return_value = {"cancelled": True}
-    service.menu_action("kasumi", "chat", session)
-    menu.post.assert_not_called()
-    plugins.dispatch_event.return_value = {"payload": {"action": "chat", "character": "other"}}
-    # The animation may finish in the plugin's nested event loop.
-    session.closed = True
-    service.menu_action("kasumi", "motion", session)
-    menu.post.assert_called_once_with(
-        "CHAT", character_id="kasumi", request_id=7,
-        chat={"pet": [100, 100, 400, 500], "group_characters": ["kasumi"], "hook": False},
-    )
-    menu.sessions["kasumi"] = Session(8, {"chat"})
-    service.menu_action("kasumi", "chat", session)
-    assert menu.post.call_count == 1
-    service.open_chat.assert_not_called()
-    service.rust_chat.open_chat.assert_not_called()
+def test_all_paused_roles_stop_shared_service_and_one_resuming_restarts_it(tmp_path):
+    with running(tmp_path, config=dict(music_bounce_enabled=True), roles=("anon", "rana")) as h:
+        a, b = h.pet(), h.pet("rana")
+        if os.name != "nt":
+            assert all(c["kind"] != "music" for c in h.status()["children"])
+            return
+        first = h.child("music")
+        h.write(a, h.event(a, "music_active", {"active": False}),
+                h.event(a, "presentation", dict(visible=True, pressed=True)))
+        h.until(lambda s: s["pets"][0]["pressed"])
+        assert h.child("music") == first
+        h.write(b, h.event(b, "music_active", {"active": False}))
+        h.until(lambda s: all(c["kind"] != "music" for c in s["children"]))
+        h.write(a, h.event(a, "music_active", {"active": True}))
+        assert h.child("music", different=first) != first
 
 
-def test_screen_target_requires_matching_presented_instance(services):
-    service, cfg, _ = services
-    def event(kind, instance, **data):
-        service.handle_event(dict(event=kind, character="kasumi", costume="live_default", instance=instance, data=data))
-    def position(instance):
-        service.handle_line("PEER_POS\t"+json.dumps(dict(character="kasumi",instance=instance,x=-10,y=0,w=280,h=350)))
-    event("ready","a",headless=True);position("a")
-    assert service.screen_character(False) == ""
-    event("ready","b");event("presentation","a",visible=True);position("a")
-    assert not service.screen_character(False)
-    event("presentation","b",visible=True,pressed=True);position("b")
-    assert service.screen_character(False)=="kasumi" and service.screen_busy("kasumi")
-    changes = Mock()
-    service.screen_conditions_changed.connect(changes)
-    event("presentation","b",visible=True,pressed=True)
-    changes.assert_not_called()
-    event("presentation","b",visible=True,pressed=False)
-    changes.assert_called_once_with()
-    assert not service.screen_busy("kasumi") and service.screen_instance("kasumi")=="b"
-    cfg.data.update(screen_awareness_character_mode="fixed",screen_awareness_character="other")
-    assert service.screen_character(False) == ""
-    event("presentation","b",visible=False)
-    assert not service.screen_instance("kasumi")
-    service.handle_line('PEER_OFFLINE\t{"character":"kasumi"}')
-    assert not service.screen_instance("kasumi")
+def test_music_source_changes_use_reliable_control_lane(tmp_path):
+    with running(tmp_path) as h:
+        pet = h.pet()
+        h.call("config.patch", changes=dict(music_bounce_enabled=True))
+        if os.name == "nt":
+            path = music_path(h, pet)
+            assert path.is_absolute() and path.name.startswith("music-")
+            assert not h.recorded(pet, "broadcast", "NATIVE_MUSIC_SOURCE\t")
+            h.call("config.patch", changes=dict(music_bounce_enabled=False))
+            h.until(lambda _: payload(h.recorded(pet, "control", "NATIVE_MUSIC_SOURCE\t")[-1]) == {"path": None})
+            h.until(lambda _: not path.exists())
+        else:
+            assert not h.recorded(pet, "control", "NATIVE_MUSIC_SOURCE\t")
 
 
-def test_failed_service_launch_releases_menu_channels_and_chat(services, monkeypatch, tmp_path, capsys):
-    from bandori_core.shared_memory_ipc import SharedMemoryLineQueue
-    service, _, _ = services
-    names = []
-    def missing(key):
-        names.append(key)
-        return str(tmp_path / "missing-radial"), []
-    monkeypatch.setattr("bandori_ui.native_pet_services.app_base_dir", lambda: tmp_path)
-    monkeypatch.setattr("bandori_core.native_radial.program_and_args", missing)
-    monkeypatch.setattr("bandori_core.native_chat.program_and_args", lambda *_args, **_kwargs: (str(tmp_path / "missing"), []))
-    failures = []
-    service.rust_chat.launch_failed.connect(failures.append)
-    radial_failures = []
-    service.rust_radial.launch_failed.connect(radial_failures.append)
-    service.handle_line("OPEN_CHAT\tkasumi")
-    service.handle_event(dict(character="kasumi", costume="live_default", event="context_menu", data={}))
-    if service.rust_chat.chat:
-        assert not service.rust_chat.chat.process.waitForStarted(2000)
-    if service.rust_radial.child:
-        assert not service.rust_radial.child.process.waitForStarted(2000)
-    assert service.rust_chat.chat is None and service.rust_radial.child is None and not hasattr(service, "_timer")
-    assert len(failures) == 1 and "missing" in failures[0]
-    assert len(radial_failures) == 1 and "missing-radial" in radial_failures[0]
-    with pytest.raises(RuntimeError):
-        SharedMemoryLineQueue.attach(names[0])
-    assert capsys.readouterr().err.count("Cannot start ") == 2
+def test_menu_relay_preserves_the_native_click_monitor(tmp_path):
+    with running(tmp_path) as h:
+        position = dict(x=2720, y=600, coordinate_space="native_physical",
+                        screen_name="secondary", screen_geometry=[1920, 0, 2560, 1440])
+        _, data = show_menu(h, h.pet(), **position)
+        assert data["character_id"] == "anon"
+        assert {key: data[key] for key in position} == position
 
 
-def test_missing_chat_host_reports_once_and_leaves_no_overlay(services, monkeypatch, tmp_path, capsys):
-    service, cfg, _ = services
-    monkeypatch.setenv("BANDORI_RUST_CHAT_EXE", str(tmp_path / "missing"))
-    failures = []
-    service.rust_chat.launch_failed.connect(failures.append)
-    cfg.set("compact_ai_window_enabled", True)
-    service.handle_line("OPEN_CHAT\tkasumi")
-    service.handle_line('SETTINGS\t{"compact_ai_window_enabled":true}')
-    service.handle_event(dict(character="kasumi", costume="live_default", event="ready", instance="pet"))
-    service.handle_line('CHAT_EVENT\t{"character":"kasumi","text":"offline"}')
-    cfg.set("compact_ai_window_auto_hide", True)
-    service._on_pet_hover("kasumi", True)
-    service.roles["kasumi"].update(visible=True, position={"instance": "pet", "w": 100, "h": 120})
-    assert service.present_screen({"character": "kasumi", "instance": "pet"}, "offline") == "presentation_failed"
-    assert service.rust_chat.chat is service.rust_chat.compact is None
-    assert not service._overlays
-    assert len(failures) == 1 and "BANDORI_RUST_CHAT_EXE" in failures[0]
-    assert capsys.readouterr().err.count("BANDORI_RUST_CHAT_EXE") == 1
+def test_menu_supplies_chat_context_from_live_role_and_drops_forged_descriptor(tmp_path):
+    with running(tmp_path, roles=("anon", "香澄")) as h:
+        pet = h.pet("香澄")
+        point = dict(x=-1620, y=11, w=220, h=431, instance=h.start(pet)["id"], character="香澄")
+        h.write(pet, dict(op="lossy", line="PEER_POS\t" + json.dumps(point)))
+        h.until(lambda s: s["pets"][1]["position"]["x"] == -1620)
+        menu, opened = show_menu(h, pet, chat=dict(group_characters=["forged"], hook=False))
+        assert "chat" not in opened and "forged" not in json.dumps(opened)
+        h.write(menu, *menu_frames(opened, "chat"))
+        chat = h.child("chat")
+        args = h.start(chat)["args"]
+        assert args[args.index("--character") + 1] == "香澄"
+        assert json.loads(args[args.index("--group-characters") + 1]) == ["anon", "香澄"]
+        assert [int(args[args.index("--pet-" + k) + 1]) for k in "xywh"] == [-1620, 11, 220, 431]
+        assert not h.start(menu)["inherited_plugin_auth"]
+        assert not h.recorded(menu, "stdin", "CHAT_CONFIG")
 
 
-def _external_service_quit(directory, late_chat):
-    """Exercise the real OPEN_CHAT and native context-menu routes in an isolated Qt app."""
-    import sys
-    import os
-    import uuid
-    from pathlib import Path
-    from unittest.mock import patch
-    from PySide6.QtCore import QProcess, QTimer
-    from bandori_core import ipc_bus, native_radial
-    from bandori_core.settings_bus import SettingsRelay
-    from bandori_core.shared_memory_ipc import SharedMemoryLineQueue
+def test_chat_approval_stays_in_current_rust_menu_after_plugin_dispatch(tmp_path):
+    # Real Lua veto/rewrites run in test_native_radial.test_plugin_buttons_hooks_and_role_identity.
+    with running(tmp_path) as h:
+        pet = h.pet()
+        menu, first = show_menu(h, pet)
+        second_menu, second = show_menu(h, pet, count=2)
+        assert menu == second_menu and first["request_id"] != second["request_id"]
+        h.write(menu, *menu_frames(first, "chat"), *menu_frames(second, "motion"))
+        assert payload(h.wait_line(pet, "control", "NATIVE_CONTROL\t"))["command"] == "motion"
+        h.write(menu, menu_frames(second, "chat")[-1], dict(op="exit"))
+        state = h.until(lambda s: all(c["pid"] != menu for c in s["children"]))
+        assert all(c["kind"] != "chat" for c in state["children"])
 
-    chat = """import json, sys
-sys.path.insert(0, sys.argv[1])
-from PySide6.QtCore import QCoreApplication, QTimer
-from tests.chat_peer import ChatPeer
-from bandori_core.shared_memory_ipc import decode_ipc_envelope, make_peer_id
-app = QCoreApplication([])
-sub = ChatPeer(make_peer_id('chat'), 'kasumi')
-late = sys.argv[2] == 'late'
-if not late:
-    assert sub.attach()
-print(json.dumps(dict(kind='ready', compact=False)), flush=True)
-if late:
-    # Attach only after the initial broadcast, when the Rust control pipe closes.
-    assert json.loads(input())['kind'] == 'shutdown'
-    assert sub.attach()
-seen = []
-def poll():
-    seen.extend(decode_ipc_envelope(raw).line for raw in sub.queues['control'].read_available())
-    if 'SHUTDOWN' in seen:
-        app.quit()
-timer = QTimer()
-timer.timeout.connect(poll)
-timer.start(15)
-app.exec()
-for q in sub.queues.values():
-    q.close()
-assert seen == (['SHUTDOWN'] if late else ['SETTINGS\\t{\"fps\": 81}', 'SHUTDOWN']), seen
-print('received SHUTDOWN', file=sys.stderr)
-"""
-    # Desktop CI uses the real binary. A queue peer exercises the same parent
-    # lifecycle in the portable Python suite without a built Slint workspace.
-    menu = """import json, sys
-sys.path.insert(0, sys.argv[1])
-from bandori_core.shared_memory_ipc import SharedMemoryLineQueue
-commands = SharedMemoryLineQueue.attach(sys.argv[2], start_at_tail=False)
-print('READY', flush=True)
-kind, raw = input().split('\\t', 1)
-assert kind == 'CHAT_CONFIG' and json.loads(raw)['program'] == sys.executable
-for wake in sys.stdin:
-    assert wake.strip() == 'WAKE'
-    line, = commands.read_available(max_messages=1)
-    if line == 'EXIT':
-        break
-    assert line.startswith('SHOW\\t')
-    print('ACK', flush=True)
-else:
-    raise AssertionError('missing EXIT')
-commands.close()
-"""
-    original = native_radial.program_and_args
-    def program(key):
-        if os.environ.get("BANDORI_RUST_RADIAL_EXE"):
-            return original(key)
-        root = str(Path(__file__).resolve().parents[1])
-        return sys.executable, ["-I", "-u", "-c", menu, root, key]
-    chat_args = []
-    def chat_program(args, *, compact=False):
-        assert not compact
-        chat_args.append(args)
-        root = str(Path(__file__).resolve().parents[1])
-        return sys.executable, ["-I", "-u", "-c", chat, root, "late" if late_chat else "ready"]
-    app = QCoreApplication([])
-    os.environ["BANDORI_PET_IPC_SERVER_NAME"] = "test-service-" + uuid.uuid4().hex
-    router = ipc_bus.NativeRouter(ipc_bus.main_queue_paths(), "main", [])
-    def broadcast(line, **kwargs):
-        return router.publish(line, replay=True, **kwargs)
-    relay = SettingsRelay(broadcast)
-    assert relay.accept({"fps": 81}, lambda _: True, pytest.fail)
-    def notify():
-        broadcast("SHUTDOWN")
-    owner = OwnedProcesses.for_application(
-        app, lambda: owner.shutdown(notify, lambda: None, lambda: False, app.quit))
-    processes, exits, at_close = [], [], []
-    with patch.object(NativePetServices, "_connect_plugins", lambda *_: None), \
-         patch("bandori_ui.native_pet_services.app_base_dir", return_value=Path(directory)), \
-         patch("bandori_core.native_chat.app_base_dir", return_value=Path(directory)), \
-         patch("bandori_core.native_chat.program_and_args", chat_program), \
-         patch("bandori_core.native_chat_gateway.Gateway"), \
-         patch("bandori_core.native_radial.program_and_args", program):
-        service = NativePetServices(app, Config({}), Mock(), Mock(), Mock(), owner)
-        service.handle_line("OPEN_CHAT\tkasumi")
-        service.handle_event(dict(character="kasumi", event="context_menu", data={"x": 4, "y": 5}))
-        state = service.rust_radial.child
-        processes.extend([service.rust_chat.chat.process, state.process])
-        observed_menu = SharedMemoryLineQueue.attach(state.commands.key, start_at_tail=False)
-        try:
-            for p in processes:
-                if p is processes[0]:
-                    assert service.rust_chat.chat.ready or p.waitForReadyRead(3000)
-                    assert service.rust_chat.chat.ready
-                else:
-                    assert state.ready or p.waitForReadyRead(3000)
-                    assert state.ready and not state.pending
-                p.finished.connect(lambda code, status: exits.append((code, status)))
-                for error in (QProcess.ProcessError.ReadError, QProcess.ProcessError.WriteError):
-                    p.errorOccurred.emit(error)
-            show, = observed_menu.read_available()
-            assert show.startswith("SHOW\t") and json.loads(show.split("\t")[1])["character_id"] == "kasumi"
-            direct, radial = chat_args
-            assert direct[direct.index("--character") + 1] == "kasumi" and radial == []
-            router.sync()
-            assert bool(router.peers()) == (not late_chat)
-            app.processEvents()
-            assert service.rust_chat.chat.process is processes[0] and service.rust_radial.child is state
-            def close():
-                at_close.append((bool(service.rust_radial.child), bool(service.rust_chat.chat),
-                                 state.commands.is_attached(), len(exits)))
-                service.close()
-            app.aboutToQuit.connect(close)
-            QTimer.singleShot(0, app.quit)
-            rc = owner.exit_code(app.exec())
-            assert at_close == [(False, False, False, 2)], at_close
-            assert exits == [(0, QProcess.ExitStatus.NormalExit)] * 2, exits
-            assert observed_menu.read_available() == ["EXIT"]
-            return rc
-        finally:
-            observed_menu.close()
-            from shiboken6 import isValid
-            for p in processes:
-                if isValid(p) and p.state() != QProcess.ProcessState.NotRunning:
-                    p.kill()
-                    assert p.waitForFinished(2000)
-            router.close()
+
+def test_screen_target_requires_matching_presented_instance(tmp_path):
+    with running(tmp_path, plans=("pet.unready",)) as h:
+        pet = h.child("pet", ready=False)
+        h.wait_line(pet, "attached", "pet")
+        h.write(pet, h.event(pet, "ready", {"headless": True, "pet_mode": "live2d"}))
+        h.child("pet")
+        assert not h.status()["pets"][0]["visible"]
+        rejected = h.call("diagnostics.ipc")["rejected"]
+        h.write(pet, h.event(pet, "presentation", {"visible": True}, instance="previous"))
+        h.until(lambda _: h.call("diagnostics.ipc")["rejected"] > rejected)
+        assert not h.status()["pets"][0]["visible"]
+        event = h.event(pet, "presentation", dict(visible=True, pressed=True))
+        position = dict(character="anon", instance=h.start(pet)["id"], x=-10, y=0, w=280, h=350)
+        h.write(pet, dict(op="lossy", line="PEER_POS\t" + json.dumps(position)), event)
+        assert h.pet() == pet and h.status()["pets"][0]["pressed"]
+        h.call("runtime.subscribe", topics=["pet.event"])
+        h.write(pet, event, h.event(pet, "presentation", dict(visible=True, pressed=False)))
+        state = h.until(lambda s: not s["pets"][0]["pressed"])
+        assert state["pets"][0]["instance"] == position["instance"]
+        assert len(h.events) == 1 and h.events[0]["data"]["data"]["pressed"] is False
+        h.write(pet, h.event(pet, "presentation", {"visible": False}))
+        h.until(lambda s: not s["pets"][0]["visible"])
+        h.write(pet, dict(op="exit"))
+        h.until(lambda s: not s["pets"])
+
+
+def test_failed_service_launch_releases_menu_channels_and_chat(tmp_path):
+    with running(tmp_path, missing=("bandori-radial", "chat_process")) as h:
+        pet = h.pet()
+        for method in ("chat.open", "radial.open"):
+            result = h.receive(h.request(method, character="anon"))
+            assert "error" in result and "result" not in result
+        assert not list(tmp_path.rglob("radial-*.shm"))
+        assert [c["kind"] for c in h.status()["children"]] == ["pet"]
+        assert h.pet() == pet
+
+
+def test_missing_chat_host_reports_once_and_leaves_no_overlay(tmp_path):
+    config = dict(compact_ai_window_enabled=True, compact_ai_window_auto_hide=True,
+                  chat_integration_overlay_enabled=True)
+    with running(tmp_path, missing=("chat_process",), config=config) as h:
+        pet = h.pet()
+        assert "error" in h.receive(h.request("chat.open", character="anon"))
+        h.write(pet, 'CHAT_EVENT\t{"character":"anon","text":"offline"}',
+                h.event(pet, "hover", dict(inside=True)),
+                h.event(pet, "presentation", dict(visible=True, pressed=True)))
+        state = h.until(lambda s: s["pets"][0]["pressed"])
+        assert [c["kind"] for c in state["children"]] == ["pet"] and not state["compact"]
+    assert sum("missing native component bandori-chat" in e for e in h.errors) == 1
 
 
 @pytest.mark.parametrize("late", [False, True], ids=["ready-before-shutdown", "attach-after-shutdown"])
 def test_external_quit_waits_for_service_chat_and_menu(tmp_path, late):
-    import subprocess
-    import os
-    import sys
-    result = subprocess.run([sys.executable, "-c",
-        "import sys; from tests.test_native_pet_services import _external_service_quit as run; "
-        "sys.exit(run(sys.argv[1], sys.argv[2] == 'late'))", str(tmp_path), "late" if late else "ready"],
-        capture_output=True, text=True, timeout=10,
-        env={**os.environ, "QT_QPA_PLATFORM": "offscreen", "BANDORI_PET_PLUGIN_HOME": str(tmp_path / "plugins"),
-             "BANDORI_PLUGIN_SAFE_MODE": "1", "BANDORI_PLUGIN_RPC_NAME": "", "BANDORI_PLUGIN_COMPONENT_TOKEN": ""})
-    assert result.returncode == 0, (result.stdout, result.stderr)
-    assert not result.stderr, result.stderr
-    assert result.stdout.splitlines() == ["received SHUTDOWN"]
+    with running(tmp_path, options=("--chat",), plans=("chat.unready",) if late else ()) as h:
+        pet = h.pet()
+        chat = h.child("chat", ready=not late)
+        assert "--chat" in h.start(chat)["args"]
+        menu, data = show_menu(h, pet)
+        assert data["character_id"] == "anon"
+        command_path = Path(h.start(menu)["args"][-1])
+        assert command_path.is_file() and h.children[chat].is_running()
+        h.proc.stdin.close()
+    assert h.logs(menu, "commands")[-1] == "EXIT"
+    assert h.logs(chat, "stdin")[-1] == '{"kind":"shutdown"}'
+    assert h.logs(menu, "done") == ["radial"] and h.logs(chat, "done") == ["chat"]
+    assert not command_path.exists()
+    assert not any("forced child termination" in e for e in h.errors)

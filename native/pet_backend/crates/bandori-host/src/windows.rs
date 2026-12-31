@@ -1,14 +1,14 @@
 //! Long-lived native chat, compact and radial IPC endpoints.
 mod compact;
+mod music;
 mod radial;
 use crate::{
     children::{Kind, Token},
-    paths::nonce,
     runtime::Runtime,
 };
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
-use std::{collections::HashMap, path::PathBuf, time::Duration};
+use std::{collections::HashMap, time::Duration};
 
 #[derive(Default)]
 pub struct Windows {
@@ -17,9 +17,15 @@ pub struct Windows {
     radial_sequence: u64,
     pub compact: HashMap<String, Value>,
     compact_idle: HashMap<String, std::time::Instant>,
-    music: Option<(Token, PathBuf)>,
+    music: music::Service,
+    chat_failed: Option<std::time::Instant>,
 }
 impl Windows {
+    fn passive_chat_paused(&self) -> bool {
+        self.chat_failed
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(5))
+    }
+
     pub fn opened(&self) -> Vec<String> {
         self.radial
             .as_ref()
@@ -48,7 +54,7 @@ impl Runtime {
             return self.open_settings(false, None);
         };
         let position = self.position(&role.instance);
-        let mut cmd = self.chat_command(false)?;
+        let mut cmd = Self::chat_command(&self.install, &mut self.windows, false)?;
         cmd.arg("--character")
             .arg(&role.model.character)
             .arg("--group-characters")
@@ -77,10 +83,16 @@ impl Runtime {
         self.children.spawn(Kind::Chat, cmd)?;
         Ok(())
     }
-    fn chat_command(&self, compact: bool) -> Result<std::process::Command> {
-        let mut cmd = self.install.native("bandori-chat")?;
-        let name: String = self
-            .install
+    fn chat_command(
+        install: &crate::paths::Install,
+        windows: &mut Windows,
+        compact: bool,
+    ) -> Result<std::process::Command> {
+        let mut cmd = install.native("bandori-chat").inspect_err(|_| {
+            windows.chat_failed = Some(std::time::Instant::now());
+        })?;
+        windows.chat_failed = None;
+        let name: String = install
             .session
             .chars()
             .map(|c| {
@@ -96,12 +108,12 @@ impl Runtime {
             .arg("--stdio")
             .arg("--lock")
             .arg(
-                self.install
+                install
                     .data
                     .join(".runtime")
                     .join(format!("{name}-chat.{suffix}")),
             );
-        pet_speech::configure_chat_audio(&mut cmd, &self.install.root, self.install.dev);
+        pet_speech::configure_chat_audio(&mut cmd, &install.root, install.dev);
         Ok(cmd)
     }
 
@@ -157,8 +169,8 @@ impl Runtime {
         }
         Ok(())
     }
-    pub fn window_exited(&mut self, id: Token, kind: &Kind) -> Result<()> {
-        match kind {
+    pub fn window_exited(&mut self, id: Token, child: &crate::children::Child) -> Result<()> {
+        match &child.kind {
             Kind::Settings if !self.stopping => {
                 self.router.settings_exited(self.settings_peer.clone())?
             }
@@ -169,57 +181,7 @@ impl Runtime {
             Kind::Radial if self.windows.radial.as_ref().is_some_and(|r| r.id == id) => {
                 self.windows.radial = None
             }
-            Kind::Music
-                if self
-                    .windows
-                    .music
-                    .as_ref()
-                    .is_some_and(|(token, _)| *token == id) =>
-            {
-                if let Some((_, path)) = self.windows.music.take() {
-                    pet_ipc::level::cleanup(&path)?
-                }
-                if !self.stopping {
-                    self.music_source()?
-                }
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-
-    fn music_source(&self) -> Result<()> {
-        let path = self
-            .windows
-            .music
-            .as_ref()
-            .filter(|(id, _)| {
-                self.children
-                    .all
-                    .get(id)
-                    .is_some_and(|c| c.ready && c.active())
-            })
-            .map(|(_, p)| p);
-        self.publish(&format!("NATIVE_MUSIC_SOURCE\t{}", json!({"path":path})))
-    }
-    fn sync_music(&mut self) -> Result<()> {
-        let wanted = self.config.value["music_bounce_enabled"] == true
-            && self.config.value["hide_live2d_model"] != true
-            && self.roles.iter().any(|r| r.music);
-        match (self.children.find(&Kind::Music), wanted) {
-            (None, true) if self.windows.music.is_none() => {
-                let path = self.install.paths[0].with_file_name(format!("music-{}.shm", nonce()?));
-                let mut cmd = self
-                    .install
-                    .command(&self.install.executable("bandori-pet-native")?);
-                cmd.arg("--music-service").arg(&path);
-                let id = self.children.spawn(Kind::Music, cmd)?;
-                self.windows.music = Some((id, path));
-            }
-            (Some(id), false) => {
-                self.children.retire(id, Duration::from_secs(1));
-                self.music_source()?
-            }
+            Kind::Music => self.music_exited(id, child)?,
             _ => {}
         }
         Ok(())
@@ -239,7 +201,7 @@ impl Runtime {
                         child.ready = true
                     }
                     self.sync_music()?;
-                    if self.windows.music.is_some() {
+                    if self.windows.music.current.is_some() {
                         self.music_source()?
                     }
                     if self.config.value["compact_ai_window_enabled"] == true
@@ -330,12 +292,14 @@ impl Runtime {
             tracing::warn!(id, "component startup timed out");
             self.children.retire(id, Duration::ZERO)
         }
+        self.check_music()?;
         self.release_idle_compact()?;
         self.check_radial()?;
         Ok(())
     }
     pub fn sync_windows(&mut self, patch: &Value) -> Result<()> {
         if patch.get("music_bounce_enabled").is_some() || patch.get("hide_live2d_model").is_some() {
+            self.windows.music.reset_failures();
             for r in &mut self.roles {
                 r.music = true
             }
@@ -348,24 +312,52 @@ impl Runtime {
             self.chat(None, true)?
         }
         if patch["reset_pet_positions"] == true {
-            let d = pet_platform::desktop();
-            let a = &d["screens"][0]["available"];
-            let scale = d["screens"][0]["scale"].as_f64().unwrap_or(1.0);
-            ensure!(a.is_array(), "desktop unavailable");
+            let desktop = pet_platform::desktop();
             for (i, r) in self.roles.iter().enumerate() {
                 let pos = self.position(&r.instance);
-                let coord = |axis: usize, size: &str, offset: f64| {
-                    (a[axis].as_f64().unwrap_or(0.0) * scale
-                        + ((a[axis + 2].as_f64().unwrap_or(0.0) * scale
-                            - pos[size].as_f64().unwrap_or(0.0))
-                            / 2.0
-                            + offset * scale)
-                            .max(0.0))
-                    .round() as i32
-                };
-                self.control(&r.model.character,"position",json!({"x":coord(0,"w",(i as f64-(self.roles.len() as f64-1.0)/2.0)*48.0),"y":coord(1,"h",0.0)}))?;
+                if let Some([x, y]) =
+                    reset_position(&desktop["screens"][0], &pos, i, self.roles.len())
+                {
+                    self.control(&r.model.character, "position", json!({"x":x, "y":y}))?;
+                } else {
+                    self.control(&r.model.character, "reset", json!({}))?;
+                }
             }
         }
         self.sync_compact(patch)
+    }
+}
+
+fn reset_position(screen: &Value, pos: &Value, index: usize, count: usize) -> Option<[i32; 2]> {
+    let area = screen["available"].as_array().filter(|a| a.len() == 4)?;
+    let scale = screen["scale"].as_f64().filter(|s| *s > 0. && *s < 100.)?;
+    let physical = |i: usize| Some((area[i].as_f64()? * scale).round_ties_even() as i64);
+    let center = |axis: usize, size: &str, offset: f64| {
+        let dim = pos[size].as_i64().filter(|s| *s > 0)?;
+        let slack = (physical(axis + 2)?.checked_sub(dim)?).max(0);
+        let shifted = (slack / 2).checked_add((offset * scale).round_ties_even() as i64)?;
+        let coordinate = physical(axis)?.checked_add(shifted.clamp(0, slack))?;
+        i32::try_from(coordinate).ok()
+    };
+    let offset = (index as f64 - (count as f64 - 1.) / 2.) * 48.;
+    Some([center(0, "w", offset)?, center(1, "h", 0.)?])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn centers_physical_pixels_and_clips_offsets_to_work_area() {
+        let screen = json!({"available":[0,40,1200,800],"scale":1.5});
+        let pos = json!({"w":300,"h":600});
+        assert_eq!(reset_position(&screen, &pos, 0, 2), Some([714, 360]));
+        assert_eq!(reset_position(&screen, &pos, 1, 2), Some([786, 360]));
+        assert_eq!(
+            reset_position(&screen, &json!({"w":1790,"h":2000}), 1, 2),
+            Some([10, 60])
+        );
+        assert!(reset_position(&screen, &json!({}), 0, 1).is_none());
+        assert!(reset_position(&Value::Null, &pos, 0, 1).is_none());
     }
 }

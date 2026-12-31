@@ -216,7 +216,9 @@ impl Runtime {
                 self.open_settings(false, None)?
             }
             if self.install.chat || self.config.value["companion_enabled"] == true {
-                self.chat(None, !self.install.chat)?;
+                if let Err(error) = self.chat(None, !self.install.chat) {
+                    tracing::error!(%error, "cannot open chat at startup");
+                }
             }
         }
         self.start_services()?;
@@ -383,7 +385,9 @@ impl Runtime {
         if let Some(id) = self.children.find(&Kind::Chat) {
             self.plugin_chat_refresh(id);
         }
-        self.sync_windows(&patch)?;
+        if let Err(error) = self.sync_windows(&patch) {
+            tracing::error!(%error, "settings saved but component refresh failed");
+        }
         self.facts();
         self.emit(
             "configuration.changed",
@@ -486,6 +490,7 @@ impl Runtime {
                     self.router.retire_pet(&role.instance, false)?;
                     if !self.stopping {
                         self.retire_ui(&role.model.character)?;
+                        self.sync_music()?;
                     }
                     if !self.stopping && c.active() && (!success || !c.ready) {
                         let n = self
@@ -508,7 +513,7 @@ impl Runtime {
                         }
                     }
                 } else {
-                    self.window_exited(id, &c.kind)?
+                    self.window_exited(id, &c)?
                 }
                 if !self.stopping {
                     self.facts()

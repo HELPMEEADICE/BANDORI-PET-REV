@@ -6,19 +6,13 @@ from pathlib import Path
 import subprocess
 import sys
 import time
-from unittest.mock import Mock
-
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest
-from PySide6.QtCore import QCoreApplication, QProcess
-from bandori_audio.music_bounce import NativeMusicService
+
+from tests.native_runtime import running
+from tests.test_native_pet_services import music_path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-
-@pytest.fixture(scope="module")
-def app():
-    return QCoreApplication.instance() or QCoreApplication([])
 
 
 def native_binary(name, example=False):
@@ -30,14 +24,6 @@ def native_binary(name, example=False):
     if not path.is_file():
         pytest.skip(f"Build native binary first: {path}")
     return path
-
-
-def pump(app, predicate, timeout=6):
-    deadline = time.monotonic() + timeout
-    while not predicate() and time.monotonic() < deadline:
-        app.processEvents()
-        time.sleep(0.005)
-    assert predicate()
 
 
 def trace(samples):
@@ -145,37 +131,55 @@ def test_native_service_exits_after_parent_crashes(tmp_path):
     assert not path.exists()
 
 
-def test_native_manager_restart_disable_and_no_periodic_python_work(app, monkeypatch):
-    binary = native_binary("bandori-pet-native")
-    monkeypatch.setenv("BANDORI_PET_NATIVE", str(binary))
-    monkeypatch.setattr("bandori_audio.music_bounce.music_bounce_supported", lambda: True)
-    changes = []
-    manager = NativeMusicService(None, changes.append)
-    try:
-        manager.set_running(True)
-        pump(app, lambda: manager.path is not None)
-        first, pid = manager.path, manager._process.processId()
-        assert not manager._retry.isActive()
-        assert not manager._stop_timeout.isActive()
-        manager.set_running(True)
-        assert manager._process.processId() == pid
-        manager._process.kill()
-        pump(app, lambda: manager.path is not None and manager.path != first)
-        assert None in changes
-        manager.set_running(False)
-        assert manager.path is None
-        pump(app, lambda: manager._process.state() == QProcess.ProcessState.NotRunning)
-        assert not manager._retry.isActive()
-        assert not Path(first).exists()  # also reclaims producer killed before any consumer attached
-    finally:
-        manager.close()
+def test_native_manager_restart_disable_and_no_periodic_python_work(tmp_path):
+    with running(tmp_path) as host:
+        pet = host.pet()
+        host.call("config.patch", changes={"music_bounce_enabled": True})
+        if os.name != "nt":
+            assert all(c["kind"] != "music" for c in host.status()["children"])
+            return
+        pid = host.child("music")
+        first = music_path(host, pet)
+        host.call("config.patch", changes={"music_bounce_enabled": True})
+        assert host.child("music") == pid
+        host.children[pid].kill()
+        next_pid = host.child("music", different=pid)
+        second = music_path(host, pet, previous=str(first))
+        assert first != second and not first.exists()
+        assert any(json.loads(s.split("\t")[1])["path"] is None
+                   for s in host.recorded(pet, "control", "NATIVE_MUSIC_SOURCE\t"))
+        assert len(host.status()["children"]) == 2
+        assert host.child("music") == next_pid
+        host.call("config.patch", changes={"music_bounce_enabled": False})
+        host.until(lambda s: all(c["kind"] != "music" for c in s["children"]))
+        assert not second.exists() and not host.children[next_pid].is_running()
 
 
-def test_unsupported_platform_starts_no_service(app, monkeypatch):
-    monkeypatch.setattr("bandori_audio.music_bounce.music_bounce_supported", lambda: False)
-    manager = NativeMusicService(None, Mock())
-    manager._start = Mock()
-    manager.set_running(True)
-    manager._start.assert_not_called()
-    assert not manager._retry.isActive()
-    manager.close()
+def test_unsupported_platform_starts_no_service(tmp_path, monkeypatch):
+    from bandori_audio.music_bounce import music_bounce_supported
+
+    for platform in ("linux", "darwin", "win32"):
+        with monkeypatch.context() as context:
+            context.setattr(sys, "platform", platform)
+            assert music_bounce_supported() == (platform == "win32")
+    with running(tmp_path, config=dict(music_bounce_enabled=True, hide_live2d_model=True)) as host:
+        host.pet()
+        assert all(c["kind"] != "music" for c in host.status()["children"])
+
+
+def test_repeated_startup_failure_is_bounded_and_disable_revokes_retries(tmp_path):
+    with running(tmp_path, plans=("music.fail",)) as host:
+        host.pet()
+        host.call("runtime.subscribe", topics=["process.exited"])
+        host.call("config.patch", changes={"music_bounce_enabled": True})
+        if os.name != "nt":
+            assert all(c["kind"] != "music" for c in host.status()["children"])
+            return
+        host.until(lambda _: len(host.events) >= 4, timeout=12)
+        time.sleep(1.2)
+        assert all(c["kind"] != "music" for c in host.status()["children"])
+        assert [e["data"]["kind"] for e in host.events] == ["music"] * 4
+        host.call("config.patch", changes={"music_bounce_enabled": False})
+        (host.fixture / "music.fail").unlink()
+        host.call("config.patch", changes={"music_bounce_enabled": True})
+        assert music_path(host, host.pet()).is_file()
