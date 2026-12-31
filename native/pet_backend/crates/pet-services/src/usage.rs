@@ -4,10 +4,15 @@ use crate::context::Context;
 use pet_db::{Database, Result};
 use serde_json::{json, Value};
 use std::time::Duration;
-use tokio::{sync::oneshot, task::spawn_blocking, time::sleep};
+use tokio::{
+    sync::oneshot,
+    task::spawn_blocking,
+    time::{sleep, Instant},
+};
 
 const START: Duration = Duration::from_millis(1300);
 const HEARTBEAT: Duration = Duration::from_secs(300);
+const LOCK_WAIT: Duration = Duration::from_millis(800);
 
 trait Connection {
     fn call(&self, method: &str, args: &Value) -> Result<Value>;
@@ -68,31 +73,56 @@ impl<D: Connection> Session<D> {
     }
 }
 
+fn start(ctx: Context) -> Result<Session<Database>> {
+    let mut session = Session::new();
+    if !ctx.stopped() {
+        session.start(|| {
+            let db = Database::open_with_busy_timeout(&ctx.data.join("data.db"), LOCK_WAIT)?;
+            if ctx.stopped() {
+                db.close()?;
+                return Err(pet_db::Error::Closed);
+            }
+            Ok(db)
+        })?;
+    }
+    Ok(session)
+}
+
 pub(crate) async fn supervise(ctx: Context, mut stop: oneshot::Receiver<()>) {
     tokio::select! {
         biased;
         _=&mut stop=>return,
         _=sleep(START)=>(),
     }
-    let opened = spawn_blocking(move || {
-        let mut session = Session::new();
-        if !ctx.stopped() {
-            session.start(|| {
-                let db = Database::open(&ctx.data.join("data.db"))?;
-                if ctx.stopped() {
-                    db.close()?;
-                    return Err(pet_db::Error::Closed);
+    // The initial WAL and migration statements can also contend. Only retry
+    // SQLite lock conflicts. A failed start has no committed usage row.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut session = loop {
+        let worker = ctx.clone();
+        match spawn_blocking(move || start(worker)).await {
+            Ok(Ok(session)) => break session,
+            _ if ctx.stopped() => return,
+            Ok(Err(pet_db::Error::Sql(error)))
+                if Instant::now() < deadline
+                    && matches!(
+                        error.sqlite_error_code(),
+                        Some(
+                            pet_db::SqlErrorCode::DatabaseBusy
+                                | pet_db::SqlErrorCode::DatabaseLocked
+                        )
+                    ) =>
+            {
+                tokio::select! {
+                    biased;
+                    _=&mut stop=>return,
+                    _=sleep(Duration::from_millis(50))=>(),
                 }
-                db.with_connection(|c| Ok(c.busy_timeout(Duration::from_millis(800))?))?;
-                Ok(db)
-            })?;
+            }
+            _ => {
+                tracing::error!("usage database unavailable");
+                return;
+            }
         }
-        Ok::<_, pet_db::Error>(session)
-    })
-    .await;
-    let Ok(Ok(mut session)) = opened else {
-        tracing::error!("usage database unavailable");
-        return;
     };
     loop {
         tokio::select! {

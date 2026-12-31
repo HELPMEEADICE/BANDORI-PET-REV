@@ -31,11 +31,23 @@ pub struct Database {
 
 impl Database {
     pub fn open(path: &Path) -> Result<Self> {
+        Self::open_with_busy_timeout(path, Duration::from_secs(10))
+    }
+
+    /// Set the lock wait before the first pragma and schema migration.
+    /// A caller with a shutdown deadline can retry short waits between
+    /// cancellation checks. All other users retain the default ten seconds.
+    pub fn open_with_busy_timeout(path: &Path, wait: Duration) -> Result<Self> {
+        if wait.as_millis() > i32::MAX as u128 {
+            return Err(Error::Invalid(
+                "SQLite busy timeout exceeds supported range".into(),
+            ));
+        }
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;
         }
         let mut c = Connection::open(path)?;
-        c.busy_timeout(Duration::from_secs(10))?;
+        c.busy_timeout(wait)?;
         c.pragma_update(None, "journal_mode", "WAL")?;
         c.pragma_update(None, "foreign_keys", "ON")?;
         c.set_prepared_statement_cache_capacity(64);
