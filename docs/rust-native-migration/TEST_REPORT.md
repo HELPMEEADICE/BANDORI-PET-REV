@@ -48,3 +48,10 @@ wizard3 修复验证成功。已将重新启动判断改为比较旧、新模型
 - test31、test32 先后检出 Windows 子树继承旧标准流、跨通道关停早于回执的问题。d52cbed 的 test34 通过 12 项。重启、设置重启与领导角色再次崩溃的三个真进程测试额外运行 8 轮，restarts1 共 24 例通过。验证旧进程和流均退出，新主机重建会话且没有再开一次性请求的窗口。
 - qa-desktop1 为重建测试目标之前的隔离快照。404.27 秒，1374 项通过、96 项失败、1 项 Unix resource 模块用例在 Windows 不适用，另有 187 个子测试通过。86 项缺失 llm_probe / agent_probe，已补编。旧版插件、渲染二进制与源断言合计 9 项在 qa-plugin-render-repro 重编后所在的 46 项全部通过。聊天音频方向请求在 ai-native-gil3 冻结程序通过，仍待统一全测。各次复测数据有交集，不累加为套件总数。
 - target35 主机单元测试 28 项通过，包含多屏工作区域的负坐标、跨界、缩放及移出屏幕回退。Linux、macOS 桌面验证仍需对应设备。
+
+## 17:27 UTC
+
+- Windows 统一目标目录补编 chat-services 的 llm_probe、pet-agent 的 agent_probe、pet-plugin-host 的 plugin_test_host，重新生成原生工作程序和两个工作区发布程序。qa-desktop2 的 pytest 385.06 秒，1460 项和 213 子测试通过，1 项跳过。启用真实聊天、音频、GPU 和轮盘测试程序。unittest discover -s tests 两个隔离目录分别用时 63.121、68.527 秒，均发现 413 项，412 通过。两套都只有 tests/test_filesystem_mcp_server.py 的 Unix resource 内存上限测试在 Windows 不适用。ruff check . 使用仓库 ruff.toml 通过。
+- qa-select1 在旧字段删除的通知路径有 1 项失败、132 项通过。c007872 验证字段列表不会包含未提交的模型模式，完整对象仍按原语义断言。qa-select2 133 项全通过。新建的真实多进程测试验证无效模型、缺少模型资源、重复角色、坏二进制、重试、原实例继续响应和配置回滚。target38、target39 各通过 31 项主机单元测试。
+- 旧冻结主机在双宠退出时有 1/5 的复现率出现 configuration busy。d9a3868 后 58 项原生控制测试通过，活跃和关停时持锁两个场景再跑 5 轮全部通过。frozendesktop6 在独立安装目录连续八次开双宠、原生聊天和轮盘，16 次设置开关，均无配置忙错误，进程树与动态库检查通过。Qt 仅在设置进程确认载入。05 原包的单独测试与更换主机的 06 不能混同。
+- frozenrecovery2 用系统 PATH 启动三个独立测试会话，每次进行首次宿主强杀、唯一主桌宠恢复、冷却期重复强杀、再次手动启动和原生托盘正常关闭。总计观察 9 棵三进程树，宿主和两个可见 Pixel 窗口未加载 Python/Qt，已核对渲染器父 PID、可重启角色、子进程及队列和会话记录清理。无 --stdio，未向非测试窗口发出输入。
