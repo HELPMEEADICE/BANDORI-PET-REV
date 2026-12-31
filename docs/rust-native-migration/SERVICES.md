@@ -31,8 +31,11 @@
 - `audio.test_speech` 接收 text、character 和只含允许的 TTS、翻译字段的 config。设备接受首个数据包后按请求 ID 发一次私有 `audio.started` 事件，播放完成才回复。取消或断开撤销所属任务，超时上限 120 秒。离线 Qt 通过 `BandoriPet --test-speech <root>` 使用同一协议，单个私有管道只许一个试听请求。此路径不读取主配置，不初始化托盘、数据库和桌宠。进程参数和文件不携带试听文本及密钥。
 - 私有 `facts.outfit_targets` 仅含当前已就绪实例。服装识别默认关闭，显式授权后由渲染器生成模型图像。按实例和精确临时路径验收 `outfit_snapshot`，限制文件类型、8 MiB 文件长度和 1024 像素边长，重新编码 PNG 后回收文件。显式开启辅助视觉时优先尝试辅助模型，失败可以回退主模型。服务通过有前置条件的 Patch 合并描述，旧 `OUTFIT_DESCRIPTION` 仅接受归属当前活动角色的发送者。服装识别和桌面抓屏为独立的授权路径。
 - `facts.characters` 为可选系统通知角色 ID 列表。气泡目标必须可见，定位消息的 instance 必须匹配，宽高必须为正。只有启用屏幕感知且有可用目标时，单个可取消工作线程才会检查前台策略、身份和会话尾部、Windows 活动会话及默认输入桌面。截图之前与模型每次实际写入之前复核。权限撤销再立即恢复也会改变路由代次。沿用已有 pet-screen 的 Scope::Python 选择显示器，该枚举表示抓屏范围，不会调用 Python。原有 Linux 和 macOS 路径只依靠系统抓屏权限，尚无与 Windows 锁屏检查等价的证据。
+- `companion.issue_pairing` 接受 profile_key 和 port，校验当前用户和已启用端口后在私管道回复 uri、expiresAt。签发的令牌有效 120 秒。新请求轮换摘要，完成配对会消费摘要。`companion.revoke` 接受 device_id，移除成功返回 true，已撤销返回 false。诊断管道不能执行这两项操作。设置页等待配置持久化后才发请求。旧版 Python 身份准备与持久化只供独立设置的存储线程调用，托管请求失败不得切换到离线写入。
 
 ## 基准与验证
+
+2026-12-31 18:27 UTC，托管配对、撤销及二维码生成使用设置存储线程，配置保存成功后才发起配对。独立设置在线程中使用独立配置副本。新增防重复、关闭取消、切换用户、撤销确认、离线子线程和私管道失败禁止降级测试。`tests/test_companion_settings_ui.py`、`test_companion_security.py`、`test_companion_runtime.py` 共 18 项通过，Ruff 通过。界面测试使用 offscreen 与模拟设备，实际管理管道测试由 Debug 主机创建受管 RuntimeClient 进程，无外部模型或局域网连接。
 
 2026-12-31 18:25 UTC，新增独立于公开 `--stdio` 的设置配对和撤销服务。签发与撤销串行，TLS 身份、SPKI、地址枚举和随机令牌由 Rust 负责，落盘前复核配置代次、端口和用户，配置只保存摘要与到期时间等元数据。113 项服务单元、6 项 HTTP、2 项 SQL、Windows / Linux x86_64 / macOS arm64 全目标严格 Clippy 均通过。18:25:05 UTC 的 Debug 主机副本与受管 Python RuntimeClient 子进程在显式用户、默认用户和旧用户名三种配置下通过，涵盖未授权入口拒绝、过期、轮换、重复撤销、证书 pin 和配置广播脱敏。临时目录的专用回环监听阻止 WSS 对外开放，未发布真实局域网服务。
 

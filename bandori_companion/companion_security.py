@@ -90,10 +90,11 @@ def _publish_identity(path: Path, data: bytes) -> bytes:
 
 
 class CompanionSecurityStore:
-    """Qt pairing and revocation controls backed by the shared configuration.
+    """Offline pairing, revocation and read-only settings probes.
 
-    Only the token digest and expiry are persisted. The Rust TLS listener
-    consumes the short-lived credential and authenticates paired devices.
+    Managed pages always request pairing and revocation from the private
+    Rust owner. They never retry a failed private call by writing here. The
+    Rust TLS listener consumes the token and authenticates paired devices.
     """
 
     def __init__(self, config):
