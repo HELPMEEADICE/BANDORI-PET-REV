@@ -1,132 +1,64 @@
+import json
 from pathlib import Path
+import shutil
+
 import pytest
 
+from tests.native_runtime import EXT, executable, running
 
-def test_main_process_exports_its_pid_to_owned_helpers():
-    source = Path("main.py").read_text(encoding="utf-8")
-    assert 'os.environ["BANDORI_PET_MAIN_PID"] = str(os.getpid())' in source
+
+def test_main_process_exports_its_pid_to_owned_helpers(tmp_path):
+    with running(tmp_path, options=("--settings", "--chat")) as h:
+        h.call("radial.open", character="anon")
+        for kind in ("pet", "settings", "chat", "radial"):
+            assert h.start(h.child(kind))["owner"] == str(h.proc.pid)
 
 
 def test_tray_exit_defers_quit_until_context_menu_unwinds():
-    source = Path("main.py").read_text(encoding="utf-8")
-    assert "exit_action.triggered.connect(lambda: QTimer.singleShot(0, quit_all))" in source
-
-
-def _run_owned_shutdown(mode):
-    """Fresh QCoreApplication, not main: exercise actual OS children and Qt exit ordering."""
-    import json
-    import sys
-    import threading
-    from PySide6.QtCore import QCoreApplication, QProcess, QTimer
-    from bandori_core.owned_processes import OwnedProcesses
-
-    app = QCoreApplication([])
-    if mode == "external-stalled":
-        def shutdown():
-            owner.shutdown(lambda: None, lambda: None, lambda: False, app.quit)
-        owner = OwnedProcesses.for_application(app, shutdown)
-        owner.WATCHDOG_SECONDS = 0.25
-        app.aboutToQuit.connect(lambda: threading.Event().wait(5))
-        QTimer.singleShot(0, app.quit)
-        return owner.exit_code(app.exec())
-    owner = OwnedProcesses(app)
-    if mode == "stalled":
-        owner.WATCHDOG_SECONDS = 0.15
-        owner.shutdown(lambda: threading.Event().wait(5), lambda: None, lambda: False, app.quit)
-        raise AssertionError("blocked owner returned without watchdog failure")
-
-    out, err, completed = bytearray(), bytearray(), []
-    workers = [mode == "external"]
-    process = QProcess(app)
-    process.setProgram(sys.executable)
-    process.setArguments(["-I", "-u", "-c",
-        "import sys; print('READY'); assert input() == 'shutdown'; "
-        "print('ack', file=sys.stderr); assert input() == 'release'; "
-        "print('terminal output'); print('terminal log', file=sys.stderr)"])
-    if mode == "forced":
-        owner.KILL_AFTER_MS = 80
-
-    def shutdown():
-        owner.shutdown(lambda: process.write(b"shutdown\n"), lambda: None, lambda: workers[0], app.quit)
-
-    def before_quit():
-        shutdown()
-        owner.wait_for_shutdown()
-        completed.append(("drained", len(completed), workers[0]))
-    app.aboutToQuit.connect(before_quit)
-
-    def read_out(p):
-        data = bytes(p.readAllStandardOutput())
-        out.extend(data)
-        if b"READY" in data:
-            QTimer.singleShot(0, app.quit if mode == "external" else shutdown)
-
-    def read_err(p):
-        data = bytes(p.readAllStandardError())
-        err.extend(data)
-        if b"ack" in data and mode != "forced":
-            # Remain alive across a shutdown poll even with no reminder worker.
-            QTimer.singleShot(75, p, lambda: p.write(b"release\n"))
-
-    def finished(p):
-        completed.append((p.state().name, out.decode().splitlines(), err.decode().splitlines()))
-        if workers[0]:
-            QTimer.singleShot(75, lambda: workers.__setitem__(0, False))
-    owner.start(process, finished, read_err, read_out)
-    rc = owner.exit_code(app.exec())
-    print(json.dumps(completed))
-    return rc
+    tray = Path("native/pet_backend/crates/pet-platform/src/win_tray.rs").read_text(encoding="utf-8")
+    owner = Path("native/pet_backend/crates/bandori-host/src/services.rs").read_text(encoding="utf-8")
+    assert "if let Some(action) = state.menu() {" in tray
+    assert "tx.try_send(Event::Tray(action))" in owner
+    assert "Action::Exit => self.stop()" in owner
 
 
 @pytest.mark.parametrize("mode", ["tray", "external", "forced", "stalled", "external-stalled"])
-def test_exit_drains_children_and_reports_escalation(mode):
-    import json
-    import subprocess
-    import sys
-    proc = subprocess.run([sys.executable, "-c",
-        "import sys; from tests.test_main_shutdown_policy import _run_owned_shutdown as run; "
-        "sys.exit(run(sys.argv[1]))", mode], capture_output=True, text=True, timeout=8)
-    assert proc.returncode == int(mode in {"forced", "stalled", "external-stalled"}), (proc.stderr, proc.stdout)
-    if mode in {"stalled", "external-stalled"}:
-        assert proc.stderr.splitlines() == ["Main shutdown did not drain before its deadline; forcing exit."]
-        return
-    end, drained = json.loads(proc.stdout)
-    assert drained == ["drained", 1, False] and end[0] == "NotRunning"
-    if mode == "forced":
-        assert len(proc.stderr.splitlines()) == 1 and proc.stderr.startswith("Forcing owned child to exit:")
-        assert end[1:] == [["READY"], ["ack"]]
-    else:
-        assert proc.stderr == ""
-        assert end[1:] == [["READY", "terminal output"], ["ack", "terminal log"]]
-
-
-def test_failed_start_and_already_finished_are_reaped_once(tmp_path, capsys):
-    import sys
-    from PySide6.QtCore import QCoreApplication, QEvent, QProcess
-    from PySide6.QtWidgets import QApplication
-    from shiboken6 import isValid
-    from bandori_core.owned_processes import OwnedProcesses
-    app = QApplication.instance() or QApplication([])
-    owner = OwnedProcesses()
-    seen = []
-    def done(p):
-        seen.append((p.program(), p.state()))
-        owner.retire(p)  # Reentrant terminal cleanup must not deliver another receipt.
-    absent = str(tmp_path / "nonexistent-program")
-    for program in (absent, sys.executable):
-        p = QProcess()
-        p.setProgram(program)
-        p.setArguments(["-I", "-c", "pass"])
-        owner.start(p, done, lambda _: None)
-        if program == absent:
-            assert not p.waitForStarted(2000)
+def test_exit_drains_children_and_reports_escalation(tmp_path, mode):
+    forced = mode in {"forced", "stalled", "external-stalled"}
+    plan = "chat.stalled" if "stalled" in mode else "chat.ignore" if forced else "chat.slow"
+    with running(tmp_path, options=("--chat",), plans=(plan,)) as h:
+        pet, chat = h.pet(), h.child("chat")
+        h.expected_exit = int(forced)
+        h.call("runtime.subscribe", topics=["process.exited"])
+        if mode.startswith("external"):
+            h.proc.stdin.close()
         else:
-            assert p.waitForFinished(2000)
-        owner.retire(p)
-        QCoreApplication.sendPostedEvents(p, QEvent.Type.DeferredDelete)
-        assert not isValid(p)
-    assert seen == [(program, QProcess.ProcessState.NotRunning) for program in (absent, sys.executable)]
-    assert f"Cannot start {absent}" in capsys.readouterr().err
+            h.call("runtime.shutdown")
+            h.proc.stdin.close()
+    lines = (tmp_path / ".runtime/host.log").read_text(encoding="utf-8").splitlines()
+    assert sum("forced child termination" in line for line in lines) == int(forced)
+    assert sum("reaped" in line and str(chat) in line for line in lines) == 1
+    assert sum("reaped" in line and str(pet) in line for line in lines) == 1
+    assert h.logs(pet, "done") == ["pet"]
+    if "stalled" not in mode:
+        assert h.recorded(chat, "stdin", '{"kind":"shutdown"') == ['{"kind":"shutdown"}']
+    assert h.logs(chat, "done") == ([] if forced else ["chat"])
+
+
+def test_failed_start_and_already_finished_are_reaped_once(tmp_path):
+    with running(tmp_path, missing=("chat_process",)) as h:
+        h.pet()
+        h.call("runtime.subscribe", topics=["process.exited"])
+        dest = tmp_path / ("chat_process"+EXT)
+        dest.write_bytes(b"invalid executable")
+        assert "error" in h.receive(h.request("chat.open"))
+        assert not any(c["kind"] == "chat" for c in h.status()["children"])
+        shutil.copy2(executable("examples/runtime_peer"), dest)
+        h.call("chat.open")
+        pid = h.child("chat")
+        h.write(pid, dict(op="exit"))
+        h.until(lambda _: any(evt["data"]["pid"] == pid for evt in h.events))
+        assert [evt["data"]["pid"] for evt in h.events] == [pid]
 
 
 def test_settings_cleanup_never_force_terminates_workers():
@@ -137,8 +69,8 @@ def test_settings_cleanup_never_force_terminates_workers():
 
 def test_settings_process_handles_shutdown_ipc():
     source = Path("settings_process.py").read_text(encoding="utf-8")
-    assert 'elif line == "SHUTDOWN":' in source
-    shutdown = source.split('            elif line == "SHUTDOWN":', 1)[1].split(
+    assert 'elif line in ("SHUTDOWN", "CLOSE_SETTINGS"):' in source
+    shutdown = source.split('            elif line in ("SHUTDOWN", "CLOSE_SETTINGS"):', 1)[1].split(
         "    def send_ipc_heartbeat", 1
     )[0]
     assert "window._keep_alive_on_close = False" in shutdown
@@ -147,30 +79,30 @@ def test_settings_process_handles_shutdown_ipc():
 
 
 @pytest.mark.parametrize("compact", [False, True])
-def test_chat_shutdown_writes_one_frame_before_closing_channel(compact):
-    from unittest.mock import Mock, call
-    from bandori_core.native_chat import Child
-
-    child = Child(None, compact=compact)
-    pipe = child.process = Mock()
-    pipe.bytesToWrite.return_value = 0
-    pipe.write.side_effect = len
-    child.stop()
-    child.stop()
-    assert child.retired
-    assert not child.post(kind="focus")
-    assert pipe.method_calls == [
-        call.bytesToWrite(),
-        call.write(b'{"kind":"shutdown"}\n'),
-        call.closeWriteChannel(),
-    ]
+def test_chat_shutdown_writes_one_frame_before_closing_channel(tmp_path, compact):
+    config = {"compact_ai_window_enabled": compact, "compact_ai_window_auto_hide": False}
+    with running(tmp_path, options=() if compact else ("--chat",), config=config) as h:
+        h.pet()
+        pid = h.child("compact" if compact else "chat")
+        h.call("runtime.shutdown")
+        h.proc.stdin.close()
+    commands = [json.loads(raw) for raw in h.logs(pid, "stdin")]
+    assert commands.count({"kind": "shutdown"}) == 1
+    assert commands[-1] == {"kind": "shutdown"}
+    assert h.logs(pid, "done")
 
 
-def test_settings_apply_recovers_lost_ack_or_times_out_and_can_retry(tmp_path, monkeypatch):
+@pytest.fixture
+def managed_settings(tmp_path):
+    with running(tmp_path / "owner", options=("--settings",)) as h:
+        yield h, h.child("settings")
+
+
+def test_settings_apply_recovers_lost_ack_or_times_out_and_can_retry(tmp_path, monkeypatch, managed_settings):
     from PySide6.QtCore import QEventLoop, QTimer
     from PySide6.QtWidgets import QApplication
     from bandori_core.config_manager import ConfigManager
-    from bandori_core.settings_bus import SettingsRelay, commit_settings_patch, deliver_screen_reply
+    from bandori_core.settings_bus import deliver_screen_reply
     from settings_window.pages.screen_awareness import ScreenAwarenessPageMixin
     from tests.test_settings_apply_save_semantics import _ApplyHarness
     app = QApplication.instance() or QApplication([])
@@ -182,19 +114,15 @@ def test_settings_apply_recovers_lost_ack_or_times_out_and_can_retry(tmp_path, m
     w._screen_awareness_enabled = True
     w._screen_draft = lambda: {"screen_awareness_enabled": True}
     monkeypatch.setattr("settings_window.pages.screen_awareness._RECEIPT_DELAYS_MS", (5, 5))
-    owner = ConfigManager(tmp_path / "settings.json")
-    emitted = []
-    relay = SettingsRelay(lambda line, **kw: emitted.append(line))
+    h, ui = managed_settings
     def pump():
         loop = QEventLoop()
         QTimer.singleShot(90, loop.quit)
         loop.exec()
     def respond(query):
         assert query.startswith("SCREEN_SETTINGS_QUERY\t")
-        relay.query(query.partition("\t")[2])
-        deliver_screen_reply(w, emitted[-1])
-    def unexpected():
-        raise AssertionError("Apply must not start a paid test")
+        assert "result" in h.managed(ui, *query.split("\t"))
+        deliver_screen_reply(w, h.recorded(ui, "stdin", "SCREEN_SETTINGS_ACK\t")[-1])
     w._show_launch = True
     w._on_apply()
     app.processEvents()
@@ -202,11 +130,16 @@ def test_settings_apply_recovers_lost_ack_or_times_out_and_can_retry(tmp_path, m
     assert not w.closed and not w.launches and not w._launched and not w.model_payloads
     w._ipc_output = respond
     w._on_apply()
-    assert relay.accept(w.settings_payloads[-1].copy(), lambda patch: commit_settings_patch(owner, patch), unexpected)
+    patch = w.settings_payloads[-1].copy()
+    assert not patch.pop("screen_awareness_test_requested")
+    operation = patch.pop("screen_settings_operation")
+    # Never exercise the user's OS login setting in automated tests.
+    patch.pop("auto_start", None)
+    assert h.applied(ui, patch, operation=operation)["accepted"]
     assert not w.closed and not w.launches and not w._cfg.get("screen_awareness_enabled")
     pump()  # Lost original ACK: query must finish the first-run wizard exactly once.
     assert w.closed and w.launches == 1 and w.model_payloads == [("kasumi", "default")]
-    assert w._cfg.get("screen_awareness_enabled") and owner.get("screen_awareness_enabled")
+    assert w._cfg.get("screen_awareness_enabled") and h.saved()["screen_awareness_enabled"]
     respond("SCREEN_SETTINGS_QUERY\t" + w.settings_payloads[-1]["screen_settings_operation"])
     assert w.launches == 1 and len(w.settings_payloads) == 2
     clean = Harness()
@@ -263,35 +196,14 @@ def test_only_current_visible_apply_can_finish(tmp_path, monkeypatch, old_first,
     app.processEvents()
 
 
-def test_shutdown_survives_failed_notification_and_output_callbacks(caplog):
-    import sys
-    from PySide6.QtCore import QProcess
-    from PySide6.QtWidgets import QApplication
-    from bandori_core.owned_processes import OwnedProcesses
-
-    app = QApplication.instance() or QApplication([])
-    owner = OwnedProcesses(app)
-    child = QProcess()
-    child.setProgram(sys.executable)
-    child.setArguments(["-I", "-c", "input()"])
-    seen = []
-
-    def fail(*args):
-        raise RuntimeError("consumer unavailable")
-
-    def stop():
-        child.write(b"quit\n")
-        fail()
-
-    owner.start(child, lambda _: seen.append("reaped"), stderr=fail,
-                stdout=lambda _: seen.append("stdout"), request_stop=stop)
-    assert child.waitForStarted(2000)
-    owner.shutdown(fail, fail, lambda: False, lambda: seen.append("done"))
-    try:
-        assert child.waitForFinished(1000)
-        owner._check_drained()
-        assert seen == ["stdout", "reaped", "done"]
-        assert not owner._children
-        assert sum(r.name == "root" and bool(r.exc_info) for r in caplog.records) == 4
-    finally:
-        owner.exit_code(0)
+def test_shutdown_survives_failed_notification_and_output_callbacks(tmp_path):
+    with running(tmp_path, options=("--chat",)) as h:
+        chat, pet = h.child("chat"), h.pet()
+        h.write(chat, "not-json", "[]", "not-json", dict(op="crash"))
+        h.until(lambda s: all(c["pid"] != chat for c in s["children"]))
+        assert any("runtime event failed" in line for line in h.errors)
+        assert h.pet() == pet
+        h.call("runtime.shutdown")
+        h.proc.stdin.close()
+    assert h.logs(pet, "done") == ["pet"]
+    assert sum("reaped" in line for line in h.errors) == 2

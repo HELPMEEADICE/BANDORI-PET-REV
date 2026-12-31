@@ -1,6 +1,7 @@
 //! A controllable native endpoint for cross-process host tests. The harness
 //! installs this example under each child executable name in a temporary root.
 //! Only this test executable knows about the fixture directory or script files.
+#![cfg_attr(windows, windows_subsystem = "windows")]
 use anyhow::{bail, Context, Result};
 use pet_ipc::{message, Queue};
 use serde_json::{json, Value};
@@ -43,6 +44,16 @@ fn queue(path: &Path) -> Result<Queue> {
 }
 fn main() -> Result<()> {
     let pid = process::id();
+    let owner = env::var("BANDORI_PET_MAIN_PID")?.parse::<u32>()?;
+    #[cfg(windows)]
+    {
+        let parent = pet_process::windows::open(owner)?;
+        thread::spawn(move || {
+            if pet_process::windows::wait(&parent) {
+                process::exit(0);
+            }
+        });
+    }
     let root = PathBuf::from(env::var_os("BANDORI_PET_DATA_DIR").context("data dir")?);
     let folder = root.join("fixture");
     let kind = if flag("--peer-id").is_some() {
@@ -136,6 +147,16 @@ fn main() -> Result<()> {
     let start = Instant::now();
     line(&mut log, "attached", kind)?;
     loop {
+        #[cfg(unix)]
+        {
+            unsafe extern "C" {
+                fn getppid() -> i32;
+            }
+            // SAFETY: POSIX getppid has no arguments or caller preconditions.
+            if (unsafe { getppid() } as u32) != owner {
+                return Ok(());
+            }
+        }
         if start.elapsed() > Duration::from_secs(90) {
             bail!("fixture watchdog")
         }

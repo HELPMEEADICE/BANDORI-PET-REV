@@ -39,7 +39,7 @@ def install(folder, *, roles=("anon",), config=None, missing=(), plans=()):
                 os.link(src, folder / (entry + EXT))
             except OSError:
                 shutil.copy2(src, folder / (entry + EXT))
-    for character in ("anon", "rana", "arisa"):
+    for character in dict.fromkeys((*roles, "anon", "rana", "arisa")):
         for costume in ("live_default", "casual"):
             outfit = folder / "models" / character / costume
             outfit.mkdir(parents=True)
@@ -56,12 +56,19 @@ def install(folder, *, roles=("anon",), config=None, missing=(), plans=()):
 
 
 class Host:
-    def __init__(self, root, options=()):
+    def __init__(self, root, options=(), *, plugin_home=None, session=None):
         self.root = root
         self.fixture = root / "fixture"
         self.cmd = [executable("BandoriPet"), "--root", root, "--data-dir", root,
                     "--stdio", "--no-tray", "--safe-mode", *options]
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("BANDORI_", "OPENAI_", "ANTHROPIC_"))}
+        if plugin_home is not None:
+            assert Path(plugin_home).resolve() == root.resolve() / "plugins"
+            self.cmd.remove("--safe-mode")
+            self.env["BANDORI_PET_PLUGIN_HOME"] = str(plugin_home)
+        if session is not None:
+            self.env["BANDORI_PET_IPC_SERVER_NAME"] = session
+        self.env["RUST_LOG"] = "warn,BandoriPet=info"
         self.env.update(HTTP_PROXY="http://127.0.0.1:1", HTTPS_PROXY="http://127.0.0.1:1", NO_PROXY="localhost,127.0.0.1")
         for key in ("USERPROFILE", "HOME", "XDG_CONFIG_HOME", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "TMPDIR"):
             self.env[key] = str(root)
@@ -224,8 +231,8 @@ class Host:
 
 
 @contextmanager
-def running(folder, *, options=(), **kwargs):
-    host = Host(install(folder, **kwargs), options)
+def running(folder, *, options=(), plugin_home=None, session=None, **kwargs):
+    host = Host(install(folder, **kwargs), options, plugin_home=plugin_home, session=session)
     try:
         yield host
     finally:
