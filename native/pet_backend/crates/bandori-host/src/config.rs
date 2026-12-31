@@ -11,6 +11,7 @@ pub struct Store {
     defaults: Value,
     pub value: Value,
     pub revision: u64,
+    pub selection_changed: bool,
     stamp: Option<(SystemTime, u64)>,
 }
 fn timestamp(path: &std::path::Path) -> Option<(SystemTime, u64)> {
@@ -139,6 +140,24 @@ fn profiles(defaults: &Value, current: &Value, items: &mut Value) -> Result<()> 
     *items = Value::Array(merged);
     Ok(())
 }
+fn model_identity(models: &Value) -> impl Iterator<Item = [&str; 3]> {
+    models
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| m.is_object())
+        .map(|m| ["character", "costume", "path"].map(|k| m[k].as_str().unwrap_or_default().trim()))
+}
+fn needs_relaunch(previous: &Value, current: &Value) -> bool {
+    previous["vsync"] != current["vsync"]
+        || model_identity(&previous["models"]).ne(model_identity(&current["models"]))
+        || (["character", "costume"]
+            .iter()
+            .all(|k| current[k].as_str().is_some_and(|v| !v.trim().is_empty()))
+            && (previous["character"] != current["character"]
+                || previous["costume"] != current["costume"]))
+}
+
 impl Store {
     pub fn open(path: PathBuf) -> Result<Self> {
         let defaults: Value = serde_json::from_str(include_str!("../defaults.json"))?;
@@ -147,6 +166,7 @@ impl Store {
             value: defaults.clone(),
             defaults,
             revision: 0,
+            selection_changed: false,
             stamp: None,
         };
         store.reload()?;
@@ -159,6 +179,12 @@ impl Store {
         let tx = AppConfigTransaction::begin(&self.path)?;
         let mut next = self.defaults.clone();
         overlay(&mut next, document(&tx)?)?;
+        let stamp = timestamp(&self.path);
+        drop(tx);
+        self.adopt(next, stamp)
+    }
+    fn adopt(&mut self, next: Value, stamp: Option<(SystemTime, u64)>) -> Result<Value> {
+        self.selection_changed = needs_relaunch(&self.value, &next);
         let changes: Map<_, _> = next
             .as_object()
             .context("invalid defaults")?
@@ -166,7 +192,7 @@ impl Store {
             .filter(|(k, v)| self.value.get(*k) != Some(*v))
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
-        self.stamp = timestamp(&self.path);
+        self.stamp = stamp;
         if self.value != next {
             self.revision += 1;
             self.value = next
@@ -238,13 +264,10 @@ impl Store {
             }
         }
         overlay(&mut disk, patch.clone())?;
-        overlay(&mut latest, patch.clone())?;
+        overlay(&mut latest, patch)?;
         let bytes = serde_json::to_vec_pretty(&disk)?;
-        tx.commit(&bytes)?;
-        self.value = latest;
-        self.revision += 1;
-        self.stamp = timestamp(&self.path);
-        Ok(patch)
+        let stamp = tx.commit_and_inspect(&bytes, timestamp)?;
+        self.adopt(latest, stamp)
     }
 
     pub fn placement(&mut self, character: &str, costume: &str, mut data: Value) -> Result<()> {

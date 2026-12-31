@@ -2941,7 +2941,8 @@ class SettingsWindow(
                 self._cfg.set("auto_start", False)
             return True
         try:
-            set_startup_enabled(enabled)
+            if getattr(self, "_runtime_client", None) is None:
+                set_startup_enabled(enabled)
             self._auto_start_enabled = enabled
             if self._cfg:
                 self._cfg.set("auto_start", enabled)
@@ -3120,6 +3121,12 @@ class SettingsWindow(
             screen_draft = {}
         if compact_reset_pending:
             settings["compact_ai_window_reset_position"] = True
+        if getattr(self, "_runtime_client", None) is not None:
+            # The deferred page saves only edit the local model. Include every
+            # changed page in the same durable transaction and wait for its receipt.
+            pending = self._cfg.pending_changes() if self._cfg else {}
+            self._request_screen_save({**pending, **settings, **screen_draft}, finish_apply=True)
+            return
         if self._cfg:
             self._cfg.set("language", settings["language"])
             self._cfg.set("fps", settings["fps"])

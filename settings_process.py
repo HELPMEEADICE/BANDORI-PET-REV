@@ -43,6 +43,8 @@ from bandori_core.shared_memory_ipc import (
 
 class _ReplyPipe(QObject):
     line = Signal(str)
+    event = Signal(str, object)
+    disconnected = Signal()
 
 
 def _parse_args():
@@ -81,7 +83,6 @@ def main():
         app_user_model_id = APP_NAME
     set_windows_app_user_model_id(app_user_model_id)
 
-    keep_alive = args.show_launch == "0"
     app = QApplication(sys.argv)
     from wayland.environment import verify_native_wayland_qpa
 
@@ -92,7 +93,7 @@ def main():
     macos_patch.hide_dock_icon_if_needed()
     app.setApplicationName(f"{APP_NAME}Settings")
     app.setOrganizationName(APP_NAME)
-    app.setQuitOnLastWindowClosed(not keep_alive)
+    app.setQuitOnLastWindowClosed(True)
     _apply_app_icon(app)
 
     apply_app_theme(cfg.get("dark_theme", False))
@@ -115,15 +116,46 @@ def main():
         config_manager=cfg,
         vsync=args.vsync == "1",
         live2d_module=None,
-        keep_alive_on_close=keep_alive,
+        keep_alive_on_close=False,
     )
-    window.connect_ipc_output(send_ipc_line)
-    if args.receipt_stdin:
+    client = None
+    if args.receipt_stdin and os.environ.get("BANDORI_RUNTIME_API") == "1":
+        from bandori_core.runtime_client import RuntimeClient
+        pipe = _ReplyPipe(app)
+        # Keep protocol bytes separate from print() calls in settings and plugins.
+        output = os.fdopen(os.dup(1), "wb")
+        sys.stdout = sys.stderr
+        client = RuntimeClient(output, pipe.line.emit, event=pipe.event.emit, disconnected=pipe.disconnected.emit)
+
+        def send_command(line):
+            command, _, body = line.partition("\t")
+            if command in {"SETTINGS", "MODEL", "EXIT", "LAUNCH", "SCREEN_SETTINGS_QUERY"}:
+                return client.request("settings.command", {"command": command, "body": body})
+            return sender.send(line)
+
+        send_ipc_line = send_command
+        window._runtime_client = client
+        timer = QTimer(app)
+        timer.setInterval(500)
+        timer.timeout.connect(client.expire)
+        timer.start()
+        from shiboken6 import isValid
+        pipe.line.connect(lambda line: isValid(window) and deliver_screen_reply(window, line),
+                          Qt.ConnectionType.QueuedConnection)
+        pipe.event.connect(lambda name, data: window.apply_remote_settings(data.get("changes"))
+                           if isValid(window) and name == "configuration.changed" and isinstance(data, dict) else None,
+                           Qt.ConnectionType.QueuedConnection)
+        pipe.disconnected.connect(app.quit, Qt.ConnectionType.QueuedConnection)
+        client.start()
+        client.request("runtime.subscribe", {"topics": ["configuration.changed"]})
+        send_ipc_line("SCREEN_SETTINGS_QUERY\tstatus")
+    elif args.receipt_stdin:
         pipe = _ReplyPipe(app)
         pipe.line.connect(lambda line: deliver_screen_reply(window, line), Qt.ConnectionType.QueuedConnection)
         threading.Thread(target=read_settings_replies, args=(0, pipe.line.emit), daemon=True).start()
         send_ipc_line("SCREEN_SETTINGS_QUERY\tstatus")
 
+    window.connect_ipc_output(send_ipc_line)
     from plugin_system.bridge import PluginComponentBridge
     from plugin_system.native import NativePluginLoader
 
@@ -169,6 +201,9 @@ def main():
                 continue
             line = envelope.line
             if line.startswith("SETTINGS\t"):
+                if client is not None:
+                    # Managed settings receives ordered invalidations on the owner pipe.
+                    continue
                 try:
                     payload = json.loads(line.split("\t", 1)[1])
                 except Exception:
@@ -183,7 +218,7 @@ def main():
                 bring_window_to_front()
             elif line == "FOCUS_SETTINGS":
                 bring_window_to_front()
-            elif line == "SHUTDOWN":
+            elif line in ("SHUTDOWN", "CLOSE_SETTINGS"):
                 for timer in ipc_timers:
                     timer.stop()
                 def close_for_shutdown():
@@ -203,8 +238,7 @@ def main():
     app.aboutToQuit.connect(lambda: [q.close() for q in ipc.values() if q is not None])
     app.aboutToQuit.connect(native_plugin_loader.close)
     app.aboutToQuit.connect(plugin_bridge.close)
-    if not keep_alive:
-        window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+    window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
 
     screen = app.primaryScreen()
     if screen:
@@ -220,7 +254,12 @@ def main():
             QTimer.singleShot(delay, bring_window_to_front)
     else:
         bring_window_to_front()
-    return app.exec()
+    try:
+        return app.exec()
+    finally:
+        if client is not None:
+            client.close()
+            output.close()
 
 
 if __name__ == "__main__":

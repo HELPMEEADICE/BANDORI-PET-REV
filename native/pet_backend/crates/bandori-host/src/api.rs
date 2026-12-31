@@ -95,6 +95,8 @@ enum Method {
 #[derive(Default)]
 pub struct Jobs {
     sequence: u64,
+    settings_topics: Option<(Token, Vec<String>)>,
+    output: Option<Output>,
     running: std::collections::HashMap<(Option<Token>, u64), (u64, tokio::task::JoinHandle<()>)>,
 }
 impl Jobs {
@@ -104,6 +106,13 @@ impl Jobs {
         }
     }
     pub fn disconnect(&mut self, id: Token) {
+        if self
+            .settings_topics
+            .as_ref()
+            .is_some_and(|(peer, _)| *peer == id)
+        {
+            self.settings_topics = None;
+        }
         self.running.retain(|(owner, _), (_, task)| {
             if *owner == Some(id) {
                 task.abort();
@@ -132,38 +141,106 @@ fn audio_devices(root: &std::path::Path, dev: bool) -> std::result::Result<Value
             .collect(),
     ))
 }
-pub fn listen(tx: mpsc::Sender<Event>) -> Result<()> {
-    std::thread::Builder::new()
-        .name("control pipe".into())
-        .spawn(move || {
-            let mut input = io::stdin().lock();
-            loop {
-                let mut line = String::new();
-                match (&mut input).take(MAX_FRAME as u64 + 1).read_line(&mut line) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) if n > MAX_FRAME => break,
-                    _ => {
-                        if tx.blocking_send(Event::Request(line)).is_err() {
-                            return;
+// The optional diagnostic controller can stop reading at any time. Never
+// block the owner or its shutdown path on a full OS pipe.
+struct Output {
+    frames: Option<std::sync::mpsc::SyncSender<String>>,
+    drained: std::sync::mpsc::Receiver<()>,
+}
+impl Output {
+    fn send(&self, frame: Value) -> bool {
+        let line = frame.to_string();
+        line.len() <= MAX_FRAME
+            && self
+                .frames
+                .as_ref()
+                .is_some_and(|tx| tx.try_send(line).is_ok())
+    }
+}
+impl Drop for Output {
+    fn drop(&mut self) {
+        self.frames.take();
+        if self
+            .drained
+            .recv_timeout(std::time::Duration::from_millis(500))
+            .is_err()
+        {
+            tracing::warn!("control pipe did not drain");
+        }
+    }
+}
+impl Jobs {
+    pub fn listen(&mut self, tx: mpsc::Sender<Event>) -> Result<()> {
+        let (output, rx) = std::sync::mpsc::sync_channel::<String>(64);
+        let (done, drained) = std::sync::mpsc::sync_channel(1);
+        let events = tx.clone();
+        std::thread::Builder::new()
+            .name("control replies".into())
+            .spawn(move || {
+                let mut out = io::stdout().lock();
+                for line in rx {
+                    if writeln!(out, "{line}").and_then(|_| out.flush()).is_err() {
+                        let _ = events.blocking_send(Event::Stop);
+                        break;
+                    }
+                }
+                let _ = done.send(());
+            })?;
+        self.output = Some(Output {
+            frames: Some(output),
+            drained,
+        });
+
+        std::thread::Builder::new()
+            .name("control pipe".into())
+            .spawn(move || {
+                let mut input = io::stdin().lock();
+                loop {
+                    let mut line = String::new();
+                    match (&mut input).take(MAX_FRAME as u64 + 1).read_line(&mut line) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) if n > MAX_FRAME => break,
+                        _ => {
+                            if tx.blocking_send(Event::Request(line)).is_err() {
+                                return;
+                            }
                         }
                     }
                 }
-            }
-            let _ = tx.blocking_send(Event::Stop);
-        })?;
-    Ok(())
+                let _ = tx.blocking_send(Event::Stop);
+            })?;
+        Ok(())
+    }
 }
-fn write(frame: &Value) -> io::Result<()> {
-    let mut out = io::stdout().lock();
-    writeln!(out, "{frame}")?;
-    out.flush()
-}
+
 impl Runtime {
     pub fn emit(&self, name: &str, data: Value) {
-        if self.install.stdio && self.subscriptions.iter().any(|s| s == name) {
-            if let Err(e) = write(&json!({"version":1,"event":name,"data":data})) {
-                tracing::warn!(%e,"observer disconnected")
+        let external = self.subscriptions.iter().any(|s| s == name);
+        let settings = self
+            .jobs
+            .settings_topics
+            .as_ref()
+            .filter(|(_, topics)| topics.iter().any(|s| s == name));
+        if !external && settings.is_none() {
+            return;
+        }
+        let frame = json!({"version":1,"event":name,"data":data});
+        if let Some((id, _)) = settings {
+            if let Some(child) = self.children.all.get(id) {
+                if let Err(e) = child.send(format!("RUNTIME\t{frame}")) {
+                    tracing::warn!(%e,"settings subscriber unavailable")
+                }
             }
+        }
+        if external
+            && !self
+                .jobs
+                .output
+                .as_ref()
+                .is_some_and(|output| output.send(frame))
+        {
+            tracing::warn!("observer disconnected or over capacity");
+            let _ = self.tx.try_send(Event::Stop);
         }
     }
     pub fn request(&mut self, line: &str, owner: Option<Token>) {
@@ -174,11 +251,10 @@ impl Runtime {
                     Err("version")
                 } else if req.expires_ms.is_some_and(|e| e <= now_ms()) {
                     Err("timeout")
+                } else if self.jobs.running.contains_key(&(owner, id)) {
+                    Err("busy")
                 } else if owner.is_some()
-                    && matches!(
-                        req.method,
-                        Method::Subscribe | Method::Control | Method::Shutdown
-                    )
+                    && matches!(req.method, Method::Control | Method::Shutdown)
                 {
                     Err("forbidden")
                 } else if matches!(
@@ -190,8 +266,7 @@ impl Runtime {
                         | Method::Audio
                         | Method::Plugins
                 ) {
-                    if self.jobs.running.len() >= 16 || self.jobs.running.contains_key(&(owner, id))
-                    {
+                    if self.jobs.running.len() >= 16 {
                         Err("busy")
                     } else {
                         self.job(owner, req);
@@ -210,7 +285,7 @@ impl Runtime {
                 } else if matches!(req.method, Method::Submit) && owner.is_none() {
                     Err("forbidden")
                 } else {
-                    self.execute(req).map_err(|e| {
+                    self.execute(owner, req).map_err(|e| {
                         let message = e.to_string();
                         tracing::warn!(%e,"request failed");
                         if message.contains("conflict") {
@@ -227,7 +302,12 @@ impl Runtime {
                     Err(code) => json!({"version":1,"id":id,"error":{"code":code}}),
                 }
             }
-            Err(_) => json!({"version":1,"id":null,"error":{"code":"malformed"}}),
+            Err(_) => {
+                let id = serde_json::from_str::<Value>(line)
+                    .ok()
+                    .and_then(|m| m["id"].as_u64());
+                json!({"version":1,"id":id,"error":{"code":"malformed"}})
+            }
         };
         self.respond(owner, response);
     }
@@ -249,7 +329,12 @@ impl Runtime {
                     tracing::warn!(%e,"reply unavailable")
                 }
             }
-        } else if write(&response).is_err() {
+        } else if !self
+            .jobs
+            .output
+            .as_ref()
+            .is_some_and(|output| output.send(response))
+        {
             self.stop()
         }
     }
@@ -321,7 +406,7 @@ impl Runtime {
         });
         self.jobs.running.insert((owner, id), (stamp, task));
     }
-    fn execute(&mut self, req: Request) -> Result<Value> {
+    fn execute(&mut self, owner: Option<Token>, req: Request) -> Result<Value> {
         let p = &req.params;
         let character = p["character"].as_str();
         match req.method {
@@ -397,7 +482,11 @@ impl Runtime {
                         )),
                     "invalid topic"
                 );
-                self.subscriptions = topics;
+                if let Some(id) = owner {
+                    self.jobs.settings_topics = Some((id, topics));
+                } else {
+                    self.subscriptions = topics;
+                }
             }
             Method::Get => {
                 let key = p["key"].as_str().context("key required")?;

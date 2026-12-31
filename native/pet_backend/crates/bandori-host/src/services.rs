@@ -291,12 +291,15 @@ impl Runtime {
                 {
                     "changed"
                 } else {
-                    match data["code"].as_str() {
-                        Some(
-                            s @ ("presented" | "history_failed" | "changed" | "busy" | "timeout"),
-                        ) => s,
-                        _ => "presentation_failed",
-                    }
+                    data["code"]
+                        .as_str()
+                        .filter(|s| {
+                            matches!(
+                                *s,
+                                "presented" | "history_failed" | "changed" | "busy" | "timeout"
+                            )
+                        })
+                        .unwrap_or("presentation_failed")
                 };
                 if result == "presented" && !p.reply.is_closed() {
                     let history = json!({"character":name,"user_key":p.context["user_key"],"conv_id":data.get("conv_id").unwrap_or(&p.context["conv_id"])});

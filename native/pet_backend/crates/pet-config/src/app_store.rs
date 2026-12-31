@@ -73,7 +73,17 @@ impl<'a> AppConfigTransaction<'a> {
     }
 
     pub fn commit(self, bytes: &[u8]) -> Result<(), ConfigError> {
-        write_atomic(self.path, bytes, 25, 200)
+        self.commit_and_inspect(bytes, |_| ())
+    }
+
+    /// Capture the committed file identity before another writer can replace it.
+    pub fn commit_and_inspect<T>(
+        self,
+        bytes: &[u8],
+        inspect: impl FnOnce(&Path) -> T,
+    ) -> Result<T, ConfigError> {
+        write_atomic(self.path, bytes, 25, 200)?;
+        Ok(inspect(self.path))
     }
 }
 

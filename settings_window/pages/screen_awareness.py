@@ -295,7 +295,9 @@ class ScreenAwarenessPageMixin:
         if getattr(self, "_pending_apply_op", None) is not None and not finish_apply:
             self._launched = False
         self._pending_apply_op = op if finish_apply else None
-        keys = data.keys() if import_op else SCREEN_COMMIT_KEYS.intersection(data)
+        managed_apply = finish_apply and getattr(self, "_runtime_client", None) is not None
+        keys = data.keys() if import_op or managed_apply else SCREEN_COMMIT_KEYS.intersection(data)
+        keys = set(keys).difference({"compact_ai_window_reset_position", "reset_pet_positions"})
         pending[op] = ({k: data[k] for k in keys}, after, failed, finish_apply)
 
         def check(index):

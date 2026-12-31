@@ -152,7 +152,7 @@ pub async fn run(mut install: Install) -> Result<bool> {
     };
     let _record = pet_ipc::paths::SessionRecord::publish(&rt.install.data, &rt.install.session)?;
     if rt.install.stdio {
-        api::listen(tx.clone())?;
+        rt.jobs.listen(tx.clone())?;
     }
     let notify = tx.clone();
     let waiter = std::thread::Builder::new()
@@ -170,9 +170,6 @@ pub async fn run(mut install: Install) -> Result<bool> {
     }
     let mut maintenance = tokio::time::interval(Duration::from_millis(500));
     maintenance.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut usage = None;
-    let boot = Instant::now();
-    let mut heartbeat = boot;
     while !rt.stopping || !rt.children.all.is_empty() {
         tokio::select! {
             event=rx.recv()=>if let Some(event)=event{
@@ -180,14 +177,6 @@ pub async fn run(mut install: Install) -> Result<bool> {
             }else{rt.stop()},
             _=maintenance.tick(),if !rt.stopping=>{
                 if let Err(e)=rt.maintain(){tracing::error!(%e,"maintenance failed")}
-                if boot.elapsed()>=Duration::from_millis(1300)&&usage.is_none(){
-                    usage=Some(pet_db::Database::open(&rt.install.data.join("data.db")).and_then(|db|db.call("start_usage_session",&json!({})).map(|id|(db,id))));
-                    if let Some(Err(e))=&usage{tracing::error!(%e,"usage database unavailable")}
-                }
-                if heartbeat.elapsed()>=Duration::from_secs(300){
-                    heartbeat=Instant::now();
-                    if let Some(Ok((db,id)))=&usage{if let Err(e)=db.call("heartbeat_usage_session",&json!({"session_id":id})){tracing::error!(%e,"heartbeat failed")}}
-                }
             }
         }
     }
@@ -199,12 +188,6 @@ pub async fn run(mut install: Install) -> Result<bool> {
     rt.router.close();
     if waiter.join().is_err() {
         tracing::error!("IPC listener failed")
-    }
-    if let Some(Ok((db, id))) = usage {
-        if let Err(e) = db.call("end_usage_session", &json!({"session_id":id})) {
-            tracing::error!(%e,"usage close failed")
-        }
-        db.close()?;
     }
     startup?;
     Ok(rt.restart)
@@ -377,18 +360,8 @@ impl Runtime {
                 .publish(&format!("SETTINGS\t{update}"), source, true)?,
             "settings broadcast failed"
         );
-        if (!self.roles.is_empty() || !self.retries.is_empty())
-            && ["models", "character", "costume", "vsync"]
-                .iter()
-                .any(|k| patch.get(k).is_some())
-        {
-            self.models.scan(&self.install.root, &self.install.data)?;
-            let selected = self.models.selected(&self.config.value);
-            if patch.get("vsync").is_some()
-                || selected.iter().ne(self.roles.iter().map(|r| &r.model))
-            {
-                self.replace(selected)?
-            }
+        if (!self.roles.is_empty() || !self.retries.is_empty()) && self.config.selection_changed {
+            self.reload_pets()?;
         }
         if let Some(service) = &self.bridge.services {
             service.reload(self.config.value.clone());
@@ -546,7 +519,7 @@ impl Runtime {
                 | "LAUNCH"
                 | "EXIT"
                 | "SCREEN_SETTINGS_QUERY"
-                | "SETTINGS_DRAINED" => self.settings_line(sender, kind, raw)?,
+                | "SETTINGS_DRAINED" => self.shared_settings(sender, kind, raw)?,
                 "AI_EVENT" | "CHAT_EVENT" | "POKE_USER" | "REMINDER_EVENT" => {
                     self.overlay_event(kind, serde_json::from_str(raw)?)?
                 }

@@ -356,9 +356,18 @@ class TestConnectionWorker(CancelableNetworkWorker):
         self._api_key = api_key
         self._model_id = model_id
         self._api_mode = api_mode
+        self._runtime = getattr(parent, "_runtime_client", None)
 
     def run(self):
         try:
+            if self._runtime is not None:
+                self._runtime.worker_call("llm.test_connection", {
+                    "api_url": self._api_url, "api_key": self._api_key, "model_id": self._model_id,
+                    "api_mode": self._api_mode,
+                }, self.cancelled)
+                if not self.cancelled():
+                    self.succeeded.emit()
+                return
             headers = openai_compat_headers(self._api_key)
 
             try:
@@ -425,9 +434,17 @@ class FetchModelsWorker(CancelableNetworkWorker):
         super().__init__(parent)
         self._models_url = models_url
         self._api_key = api_key
+        self._runtime = getattr(parent, "_runtime_client", None)
 
     def run(self):
         try:
+            if self._runtime is not None:
+                result = self._runtime.worker_call("llm.list_models", {
+                    "api_url": self._models_url, "api_key": self._api_key,
+                }, self.cancelled)
+                if not self.cancelled():
+                    self.finished.emit(result)
+                return
             headers = openai_compat_headers(
                 self._api_key,
                 include_content_type=False,

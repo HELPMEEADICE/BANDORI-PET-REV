@@ -14,6 +14,8 @@ impl Runtime {
         if let Some(host) = &self.plugins {
             cmd.envs(host.component_env());
         }
+        let enabled = pet_platform::auto_start_enabled(&std::env::current_exe()?);
+        cmd.env("BANDORI_STARTUP_ENABLED", if enabled { "1" } else { "0" });
         let cfg = &self.config.value;
         let peer = format!("owned-settings-{}", nonce()?);
         let flag = if wizard { "1" } else { "0" };
@@ -57,6 +59,16 @@ impl Runtime {
                 .publish(line, "", line.starts_with("SCREEN_STATUS\t"))?,
             "settings reply failed"
         );
+        Ok(())
+    }
+    pub fn shared_settings(&mut self, peer: &str, kind: &str, raw: &str) -> Result<()> {
+        // A visible peer ID is an address, never an authorization token.
+        if kind == "SETTINGS_DRAINED" {
+            return self.settings_line(peer, kind, raw);
+        }
+        if kind == "SETTINGS" && !peer.starts_with("owned-settings-") {
+            return self.submit_settings(peer, serde_json::from_str(raw)?, false);
+        }
         Ok(())
     }
     pub fn settings_line(&mut self, peer: &str, kind: &str, raw: &str) -> Result<()> {
@@ -161,7 +173,34 @@ impl Runtime {
                     self.sync_windows(&json!({(transient):true}))?
                 }
             }
-            self.apply(Value::Object(std::mem::take(obj)), None, import, peer)
+            // Only the inherited settings channel can change the OS login entry.
+            // A regular config reload must never enable it as a side effect.
+            let mut registration = None;
+            if owned {
+                if let Some(enabled) = obj.get("auto_start").and_then(Value::as_bool) {
+                    let exe = std::env::current_exe()?;
+                    let previous = pet_platform::auto_start_enabled(&exe);
+                    if previous != enabled {
+                        pet_platform::set_auto_start(&exe, enabled)?;
+                        registration = Some((exe, previous));
+                    }
+                }
+            }
+            let patch = match self
+                .config
+                .patch(Value::Object(std::mem::take(obj)), None, import)
+            {
+                Ok(update) => update,
+                Err(e) => {
+                    if let Some((exe, previous)) = registration {
+                        if let Err(error) = pet_platform::set_auto_start(&exe, previous) {
+                            tracing::error!(%error,"failed to roll back login setting");
+                        }
+                    }
+                    return Err(e);
+                }
+            };
+            self.committed(patch, import, peer)
         })();
         if !op.is_empty() {
             self.sequence += 1;

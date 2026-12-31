@@ -843,6 +843,11 @@ class ConfigManager:
             self._observed_saved_file = True
         return {key: saved.get(key) for key in keys}
 
+    def pending_changes(self) -> dict:
+        """Snapshot deferred UI edits, including pages not in the basic settings form."""
+        return {key: copy.deepcopy(value) for key, value in self._data.items()
+                if key in DEFAULTS and self._loaded_data.get(key) != value}
+
     def adopt_committed(self, patch: dict):
         """Accept the main writer's receipt without marking those keys locally dirty."""
         self._data.update(patch)
