@@ -63,22 +63,17 @@ esac
 "$PYTHON" installer/package_release.py validate-build --target linux --arch "$target" --directory "$BUILD_DIR"
 
 "$PYTHON" - "$BUILD_DIR" "$ZIP_PATH" "$PACKAGE_NAME" <<'PY'
-import hashlib
 import sys
 from pathlib import Path
 
-from installer.package_release import portable_zip
+from installer.package_release import portable_zip, write_checksums
 
 source = Path(sys.argv[1])
 output = Path(sys.argv[2])
 portable_zip(source, output, wrapper=sys.argv[3])
-hasher = hashlib.sha256()
-with output.open("rb") as archive:
-    while chunk := archive.read(1024 * 1024):
-        hasher.update(chunk)
-digest = hasher.hexdigest()
 checksum = output.with_name(output.name + ".sha256")
-checksum.write_text(f"{digest}  {output.name}\n", encoding="ascii")
+write_checksums(output.parent, [output.name], checksum.name)
+digest = checksum.read_text(encoding="ascii").split()[0]
 print(f"Created: {output}")
 print(f"SHA-256: {digest}")
 print(f"Checksum: {checksum}")

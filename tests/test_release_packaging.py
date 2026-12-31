@@ -215,6 +215,61 @@ def test_packaging_requires_matching_rust_ipc_extension(tmp_path):
         release.validate_build(build, "windows", "x86_64")
 
 
+@pytest.mark.parametrize("wrapper", ["..", ".", "/absolute", "a/../b", r"outside\folder", "E:temp"])
+def test_portable_wrapper_is_one_plain_directory(tmp_path, wrapper):
+    source = tmp_path / "app"
+    source.mkdir()
+    destination = tmp_path / "portable.zip"
+    with pytest.raises(ValueError, match="single directory name"):
+        release.portable_zip(source, destination, wrapper=wrapper)
+    assert not destination.exists()
+
+
+def test_interrupted_zip_preserves_previous_release_and_cleans_private_files(tmp_path, monkeypatch):
+    source = tmp_path / "应用 目录"
+    source.mkdir()
+    (source / "payload").write_bytes(b"content")
+    destination = tmp_path / "portable.zip"
+    destination.write_bytes(b"previous")
+
+    def fail(archive, path, arcname):
+        archive.writestr(arcname, b"incomplete")
+        raise OSError("interrupted")
+
+    monkeypatch.setattr(zipfile.ZipFile, "write", fail)
+    with pytest.raises(OSError, match="interrupted"):
+        release.portable_zip(source, destination, wrapper="便携 包")
+    assert destination.read_bytes() == b"previous"
+    assert set(tmp_path.iterdir()) == {source, destination}
+
+
+def test_missing_or_interrupted_inno_copy_preserves_all_prior_formats(tmp_path, monkeypatch):
+    frozen_windows_tree(tmp_path)
+    monkeypatch.setattr(release, "ROOT", tmp_path)
+    monkeypatch.setattr(release.platform, "machine", lambda: "AMD64")
+    output = tmp_path / "发布 文件"
+    output.mkdir()
+    names = release.installer_names("windows", "x86_64")
+    for name in names:
+        (output / name).write_bytes(b"previous")
+    (tmp_path / "BUILD" / f"BandoriPet-{release.APP_VERSION}-win64.msi").write_bytes(b"msi")
+    with pytest.raises(ValueError, match="Missing or empty installer"):
+        release.package_windows("x86_64", output)
+    (tmp_path / "BUILD" / f"BandoriPet-{release.APP_VERSION}-winamd64-setup.exe").write_bytes(b"inno")
+    copy = release.shutil.copy2
+
+    def fail(src, dst):
+        if src.suffix == ".exe":
+            raise OSError("copy failed")
+        return copy(src, dst)
+
+    monkeypatch.setattr(release.shutil, "copy2", fail)
+    with pytest.raises(OSError, match="copy failed"):
+        release.package_windows("x86_64", output)
+    assert sorted(p.name for p in output.iterdir()) == sorted(names)
+    assert all((output / name).read_bytes() == b"previous" for name in names)
+
+
 def test_checksums_cover_installer_bytes_and_require_every_format(tmp_path):
     names = ["application.zip", "application.msi", "application-setup.exe"]
     for name in names:

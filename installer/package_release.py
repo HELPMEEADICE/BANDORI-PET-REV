@@ -1,6 +1,7 @@
 """Validate frozen builds and collect the exact installer set for a release."""
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 import os
 import platform
@@ -10,6 +11,7 @@ import struct
 import sys
 import zipfile
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -206,26 +208,46 @@ def validate_build(directory, target, arch):
                     raise ValueError(f"Missing executable permission: {path}")
 
 
+def _check_output_path(path):
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise ValueError(f"Invalid release destination: {path.name}")
+
+
+@contextmanager
+def _completed_file(destination):
+    """A failed build or hash calculation must not truncate an existing artifact."""
+    _check_output_path(destination)
+    with TemporaryDirectory(dir=destination.parent, prefix=".bandoripet-") as temporary:
+        output = Path(temporary) / destination.name
+        yield output
+        output.replace(destination)
+
+
 def write_checksums(directory, names, filename):
     lines = []
     for name in sorted(names):
         path = directory / name
-        if not path.is_file() or path.stat().st_size == 0:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size == 0:
             raise ValueError(f"Missing or empty installer: {path}")
         digest = hashlib.sha256()
         with path.open("rb") as stream:
             for block in iter(lambda: stream.read(1024 * 1024), b""):
                 digest.update(block)
         lines.append(f"{digest.hexdigest()}  {name}\n")
-    (directory / filename).write_text("".join(lines), encoding="ascii")
+    with _completed_file(directory / filename) as manifest:
+        manifest.write_text("".join(lines), encoding="ascii")
 
 
 def portable_zip(build, destination, *, wrapper=""):
     """Keep empty resource directories, native executable modes and the update manifest."""
     source = build.resolve(strict=True)
+    if wrapper and (wrapper in (".", "..") or any(c in wrapper for c in ("/", "\\", ":"))):
+        raise ValueError("A portable ZIP wrapper must be a single directory name")
     if destination.resolve().is_relative_to(source):
         raise ValueError("A release ZIP cannot be written inside its source")
-    with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
+    with _completed_file(destination) as output, zipfile.ZipFile(
+        output, "w", zipfile.ZIP_DEFLATED, compresslevel=9,
+    ) as archive:
         for path in sorted(build.rglob("*")):
             if not path.resolve(strict=True).is_relative_to(source):
                 raise ValueError(f"Resource outside the build directory: {path.name}")
@@ -239,13 +261,29 @@ def package_windows(arch, output):
     build = ROOT / "BUILD" / f"BANDORI-PET-REV-RELEASE-WIN-{'AMD64' if arch == 'x86_64' else 'ARM64'}"
     validate_build(build, "windows", arch)
     names = installer_names("windows", arch)
-    output.mkdir(parents=True, exist_ok=True)
-    portable_zip(build, output / names[0])
+    if output.resolve().is_relative_to(build.resolve()):
+        raise ValueError("A release ZIP cannot be written inside its source")
     # Build tools produce their own filenames; publish a consistent architecture suffix.
     msi_arch = "win64" if arch == "x86_64" else "win-arm64"
     inno_arch = "amd64" if arch == "x86_64" else "arm64"
-    shutil.copy2(ROOT / "BUILD" / f"BandoriPet-{APP_VERSION}-{msi_arch}.msi", output / names[1])
-    shutil.copy2(ROOT / "BUILD" / f"BandoriPet-{APP_VERSION}-win{inno_arch}-setup.exe", output / names[2])
+    installers = (
+        ROOT / "BUILD" / f"BandoriPet-{APP_VERSION}-{msi_arch}.msi",
+        ROOT / "BUILD" / f"BandoriPet-{APP_VERSION}-win{inno_arch}-setup.exe",
+    )
+    for source in installers:
+        if source.is_symlink() or not source.is_file() or not source.stat().st_size:
+            raise ValueError(f"Missing or empty installer: {source}")
+    output.mkdir(parents=True, exist_ok=True)
+    for name in names:
+        _check_output_path(output / name)
+    # Complete all copies and compression before replacing any existing artifact.
+    with TemporaryDirectory(dir=output, prefix=".bandoripet-windows-") as temporary:
+        stage = Path(temporary)
+        for source, name in zip(installers, names[1:], strict=True):
+            shutil.copy2(source, stage / name)
+        portable_zip(build, stage / names[0])
+        for name in names:
+            (stage / name).replace(output / name)
 
 
 def main():
