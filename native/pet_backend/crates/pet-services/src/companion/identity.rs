@@ -2,8 +2,11 @@
 //! Never replace an existing private key on read, format, or permission errors.
 use super::{Endpoint, Result};
 use crate::context::regular;
+use base64::{engine::general_purpose::STANDARD, Engine};
 use mdns_sd::{ServiceDaemon, ServiceInfo};
+use rcgen::PublicKeyData;
 use rcgen::{CertificateParams, DistinguishedName, DnType, IsCa, KeyPair, PKCS_ECDSA_P256_SHA256};
+use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::{self, Write},
@@ -70,6 +73,10 @@ fn read(path: &Path) -> Result<Option<Vec<u8>>> {
 }
 
 pub(super) fn load(root: &Path, endpoint: &Endpoint) -> Result<TlsAcceptor> {
+    with_pin(root, endpoint).map(|(tls, _)| tls)
+}
+
+pub(super) fn with_pin(root: &Path, endpoint: &Endpoint) -> Result<(TlsAcceptor, String)> {
     let dir = root.join("companion");
     fs::create_dir_all(&dir).map_err(|_| INVALID)?;
     if !dir
@@ -90,11 +97,14 @@ pub(super) fn load(root: &Path, endpoint: &Endpoint) -> Result<TlsAcceptor> {
             publish(&key_path, &pem)?
         }
     };
+    let pair =
+        KeyPair::from_pem(std::str::from_utf8(&key).map_err(|_| INVALID)?).map_err(|_| INVALID)?;
+    if !pair.is_compatible(&PKCS_ECDSA_P256_SHA256) {
+        return Err(INVALID);
+    }
     let cert = match cert {
         Some(cert) => cert,
         None => {
-            let key = KeyPair::from_pem(std::str::from_utf8(&key).map_err(|_| INVALID)?)
-                .map_err(|_| INVALID)?;
             let mut params =
                 CertificateParams::new(vec![endpoint.hostname()]).map_err(|_| INVALID)?;
             let mut name = DistinguishedName::new();
@@ -108,7 +118,7 @@ pub(super) fn load(root: &Path, endpoint: &Endpoint) -> Result<TlsAcceptor> {
             params.not_after = now + Duration::days(3650);
             params.is_ca = IsCa::ExplicitNoCa;
             let cert = params
-                .self_signed(&key)
+                .self_signed(&pair)
                 .map_err(|_| INVALID)?
                 .pem()
                 .into_bytes();
@@ -123,7 +133,9 @@ pub(super) fn load(root: &Path, endpoint: &Endpoint) -> Result<TlsAcceptor> {
         .with_no_client_auth()
         .with_single_cert(vec![cert], key)
         .map_err(|_| INVALID)?;
-    Ok(TlsAcceptor::from(Arc::new(config)))
+    // rustls validated that this exact key matches the loaded certificate.
+    let pin = STANDARD.encode(Sha256::digest(pair.subject_public_key_info()));
+    Ok((TlsAcceptor::from(Arc::new(config)), pin))
 }
 
 pub(crate) fn provider() -> Arc<rustls::crypto::CryptoProvider> {

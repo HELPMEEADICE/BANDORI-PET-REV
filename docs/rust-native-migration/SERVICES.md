@@ -34,6 +34,8 @@
 
 ## 基准与验证
 
+2026-12-31 18:25 UTC，新增独立于公开 `--stdio` 的设置配对和撤销服务。签发与撤销串行，TLS 身份、SPKI、地址枚举和随机令牌由 Rust 负责，落盘前复核配置代次、端口和用户，配置只保存摘要与到期时间等元数据。113 项服务单元、6 项 HTTP、2 项 SQL、Windows / Linux x86_64 / macOS arm64 全目标严格 Clippy 均通过。18:25:05 UTC 的 Debug 主机副本与受管 Python RuntimeClient 子进程在显式用户、默认用户和旧用户名三种配置下通过，涵盖未授权入口拒绝、过期、轮换、重复撤销、证书 pin 和配置广播脱敏。临时目录的专用回环监听阻止 WSS 对外开放，未发布真实局域网服务。
+
 2026-12-31 18:13 UTC，模拟 mDNS 注册器与单槽阻塞池在修复前证明监听关闭后仍发生发布，重命名后旧端点也仍有效。现按最初身份写入后的配置代次绑定 TLS 准备、连接与发布。重命名或关闭撤销旧代次，关闭监听时取消尚未开始的注册，已开始的工作仍等待并释放。首次配置写入、重命名再改回、排队取消和在途释放 4 个用例各重跑 25 轮均通过。Windows `pet-services` 单元 108、HTTP 6、SQL 2 测及格式通过。Windows、Linux x86_64 与 macOS arm64 的全目标严格 Clippy 通过。未实际广播局域网或接入手机。
 
 2026-12-31 18:11 UTC，`tools/smoke_native_services.py --audio` 复跑 18:10:27 UTC 构建的 Release 主机 Unicode 路径副本。构建含 `2c7aaaa` 与 `1371208`，早于本轮 mDNS 修复。Pixel + Live2D 就绪、HTTP 两端口鉴权、OneBot 去重及断线、提醒仅一次、目标口型归零（31 毫秒）、输入设备枚举 3 个、托管和独立 Qt 试听、主机关闭及 SQLite 使用会话完整关账均通过。回收 3 个子进程，未录音、未接入真实模型。日志 `.runtime/migration/services-post-saturation-release-audio.log`。

@@ -24,7 +24,7 @@ mod usage;
 mod voice;
 
 pub use authority::{Authority, Permit};
-pub use companion::ChatPermit;
+pub use companion::{ChatPermit, CompanionSettings};
 use context::Context;
 use serde_json::{json, Value};
 use std::{
@@ -78,6 +78,7 @@ pub enum Event {
 /// Owner of the service thread. Dropping the owner revokes future callbacks,
 /// stops listeners and waits for the thread even when startup was unsuccessful.
 pub struct Services {
+    companion: CompanionSettings,
     settings: watch::Sender<Arc<Value>>,
     facts: watch::Sender<Arc<Value>>,
     audio: mpsc::Sender<Value>,
@@ -112,6 +113,7 @@ impl Services {
         let context = Context::new(data_dir, assets, cfg, desktop, send, stopping.clone());
         let lip_queue = context.lip_queue.clone();
         let routes = context.routes.clone();
+        let companion = CompanionSettings::new(context.clone());
         let resume = routes.resume_signal();
         let task = thread::Builder::new()
             .name("bandori-services".into())
@@ -122,6 +124,7 @@ impl Services {
                 runtime.shutdown_timeout(Duration::from_secs(1));
             })?;
         Ok(Self {
+            companion,
             settings,
             facts,
             audio,
@@ -137,6 +140,10 @@ impl Services {
 
     pub fn reload(&self, cfg: Value) {
         self.routes.reload(&self.settings, cfg);
+    }
+
+    pub fn companion_settings(&self) -> CompanionSettings {
+        self.companion.clone()
     }
 
     /// Keep the latest low-frequency semantic state only. The position and

@@ -115,6 +115,7 @@ impl Routes {
                 self.companion.revoke();
             }
             if endpoint
+                || profile
                 || [
                     "companion_pairing_token_hash",
                     "companion_pairing_profile_key",
