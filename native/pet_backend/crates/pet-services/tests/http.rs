@@ -164,6 +164,34 @@ fn ai_token_cors_bounded_input_and_shutdown() {
 }
 
 #[test]
+fn stalled_request_body_times_out_on_both_endpoints() {
+    let ai = Endpoint::new(
+        json!({"ai_status_port_enabled":true,"ai_status_token":" keep "}),
+        "ai_status_port",
+    );
+    let chat = Endpoint::new(
+        json!({"chat_integration_enabled":true,"chat_integration_token":" keep "}),
+        "chat_integration_port",
+    );
+    let mut readers = vec![];
+    for (endpoint, route) in [(&ai, "/ai-event"), (&chat, "/chat-events")] {
+        let mut socket = endpoint.socket();
+        write!(&mut socket,"POST {route} HTTP/1.1\r\nHost: localhost\r\nX-Bandori-Token: keep\r\nContent-Length: 5\r\nConnection: close\r\n\r\n{{").unwrap();
+        readers.push(socket);
+    }
+    for mut socket in readers {
+        let mut output = String::new();
+        socket.read_to_string(&mut output).unwrap();
+        assert!(
+            output.starts_with("HTTP/1.1 408"),
+            "unexpected timeout response"
+        );
+    }
+    // Existing tokens are trimmed and reused, never regenerated.
+    assert!(ai.events.try_recv().is_err() && chat.events.try_recv().is_err());
+}
+
+#[test]
 fn generated_token_must_be_persisted_and_rotation_revokes_readers() {
     let mut server = Endpoint::new(json!({"ai_status_port_enabled":true}), "ai_status_port");
     let Event::Patch {

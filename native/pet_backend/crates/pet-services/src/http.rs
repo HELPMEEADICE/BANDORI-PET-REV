@@ -119,16 +119,25 @@ pub(crate) async fn supervise(mut ctx: Context, endpoint: Endpoint) {
     }
 }
 
-async fn serve(mut ctx: Context, bind: Arc<Binding>) -> io::Result<()> {
+async fn serve(mut ctx: Context, mut bind: Arc<Binding>) -> io::Result<()> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, bind.port)).await?;
     let mut tasks = JoinSet::new();
     loop {
         tokio::select! {
             biased;
             changed = ctx.settings.changed() => {
-                if changed.is_err() || bind.kind.binding(&ctx.cfg()).as_ref() != Some(&bind) {
+                let next=bind.kind.binding(&ctx.cfg());
+                let Some(next)=next.filter(|new|changed.is_ok()&&new.port==bind.port&&!new.token.is_empty())else{
+                    drop(listener);
                     tasks.shutdown().await;
                     return Ok(());
+                };
+                if next!=*bind {
+                    // Keep the listener and its OS accept queue. Dropping it
+                    // after aborting the old readers could reset a new caller
+                    // that connected as soon as its previous reader closed.
+                    tasks.shutdown().await;
+                    bind=Arc::new(next);
                 }
             }
             Some(result) = tasks.join_next(), if !tasks.is_empty() => {
@@ -295,7 +304,10 @@ fn db_error(err: pet_db::Error, index: Option<usize>) -> Reply {
     error(status, &message)
 }
 
-async fn chat_events(ctx: &Context, data: Value, binding: &Binding) -> Reply {
+fn prepare_batch(
+    data: Value,
+    normalize: impl FnMut(Value) -> Option<Value>,
+) -> std::result::Result<Vec<Option<Value>>, usize> {
     let events = match data {
         Value::Array(items) => items,
         item => vec![item],
@@ -303,12 +315,21 @@ async fn chat_events(ctx: &Context, data: Value, binding: &Binding) -> Reply {
     // Validate and normalize the complete batch before the first database
     // write. Domain errors during processing still report the committed prefix.
     if let Some(index) = events.iter().position(|e| !e.is_object()) {
-        return error(
-            StatusCode::BAD_REQUEST,
-            &format!("event at index {index} must be an object"),
-        );
+        return Err(index);
     }
-    let prepared: Vec<_> = events.into_iter().map(onebot::normalize).collect();
+    Ok(events.into_iter().map(normalize).collect())
+}
+
+async fn chat_events(ctx: &Context, data: Value, binding: &Binding) -> Reply {
+    let prepared = match prepare_batch(data, onebot::normalize) {
+        Ok(batch) => batch,
+        Err(index) => {
+            return error(
+                StatusCode::BAD_REQUEST,
+                &format!("event at index {index} must be an object"),
+            )
+        }
+    };
     let mut results = Vec::new();
     let mut remaining = RESPONSE_LIMIT;
     for (i, event) in prepared.into_iter().enumerate() {
@@ -413,5 +434,27 @@ async fn dispatch(ctx: Context, binding: &Binding, request: Request<Incoming>) -
         success(json!({"ok":true}))
     } else {
         error(StatusCode::INTERNAL_SERVER_ERROR, "event dispatch failed")
+    }
+}
+
+#[cfg(test)]
+mod batch_contract {
+    use super::*;
+    #[test]
+    fn validate_before_normalizing_and_normalize_before_writing() {
+        let data = json!([{"text":"first"},"invalid"]);
+        assert_eq!(
+            prepare_batch(data, |_| panic!("invalid batch normalized")),
+            Err(1)
+        );
+        let mut seen = 0;
+        let data = json!([{"text":"first"},{"post_type":"notice"}]);
+        let batch = prepare_batch(data, |v| {
+            seen += 1;
+            onebot::normalize(v)
+        })
+        .unwrap();
+        assert_eq!(seen, 2);
+        assert_eq!(batch, [Some(json!({"text":"first"})), None]);
     }
 }

@@ -4,8 +4,8 @@
 
 | 旧模块及职责 | 调用方 → 依赖 | 所有者和生命周期 | 常驻、Qt／Python | 目标模块 | 状态、测试与删除条件 |
 |---|---|---|---|---|---|
-| bandori_services/local_integrations、local_http_server、local_port_security、ai_status_server，bandori_chat/chat_integration_server | main → HTTP、DB、overlay | 主进程持有 loopback listener，授权后惰性开库 | 按配置，HTTP 无 Qt，Python | http、external | [~] token、CORS、批次、超时及重复消息等价且宿主接入后清理 |
-| bandori_services/onebot_message、napcat_adapter、napcat_replies | main → WebSocket、外部历史、LLM | 每连接拥有回复任务，断线全部撤销 | 按配置，Qt + Python | onebot、napcat | [~] 规范化差分、无授权、回环、连接世代和保留规则通过后清理 |
+| bandori_services/local_integrations、local_http_server、local_port_security、ai_status_server，bandori_chat/chat_integration_server | main → HTTP、DB、overlay | 主进程持有 loopback listener，授权后惰性开库 | 按配置，HTTP 无 Qt，Python | http、external | [x] 主机接入，鉴权、批次和超时通过，已清理旧服务 |
+| bandori_services/onebot_message、napcat_adapter、napcat_replies | main → WebSocket、外部历史、LLM | 每连接拥有回复任务，断线全部撤销 | 按配置，Qt + Python | onebot、napcat | [x] 规范化差分及本地 WebSocket + LLM 验证通过，已清理旧服务，未连接外部 QQ |
 | bandori_core/alarm_manager、reminder_core、proactive_care_policy | main → pet-scheduler、提示词、通知、TTS | 服务持有定时器和后台任务，配置由主机合并 | 调度常驻，Qt + Python | schedule、care、voice | [~] 时区、过期、并发、保存冲突、语音取消后移除主控代码，保留设置编辑 |
 | bandori_core/screen_round，bandori_platform/screen_awareness、desktop_state、capture_safety | 提醒 → 现场检查、pet-screen、视觉模型、compact、DB | 每轮独占，退役需取消，展示确认后记历史 | 按配置，Qt + Python | screen、desktop | [~] 拒绝、锁屏、冷却、取消和迟到回执通过再移除已迁移业务 |
 | bandori_core/event_db_manager、special_event_manager | main → 资源 JSON、系统通知 | 首次及本地午夜检查，每日一次 | 常驻，Qt + Python | events | [~] 生日配置、跨年、失败重试测试后清理定时器 |
@@ -27,6 +27,15 @@
 - `facts.characters` 为可选系统通知角色 ID 列表。气泡目标必须可见，定位消息的 instance 必须匹配，宽高必须为正。只有启用屏幕感知且有可用目标时，单个可取消工作线程才会检查前台策略、身份和会话尾部、Windows 活动会话及默认输入桌面。截图之前与模型每次实际写入之前复核。权限撤销再立即恢复也会改变路由代次。沿用已有 pet-screen 的 Scope::Python 选择显示器，该枚举表示抓屏范围，不会调用 Python。原有 Linux 和 macOS 路径只依靠系统抓屏权限，尚无与 Windows 锁屏检查等价的证据。
 
 ## 基准与验证
+
+2026-12-31 15:21 UTC，Rust 42 个单测、4 个 HTTP 集成及 Clippy 严格检查通过。新增 5 秒慢请求超时测试时暴露出更换令牌与重建监听套接字之间的竞态，旧连接刚断时新连接可能被复位。修复后同一端口保留监听器并撤销旧请求，再连续运行 25 次轮换测试通过。下列旧测试先在基线归档运行，37 个用例通过，移植后清理无调用方的 Python 监听器与旧测试绑定。保留的 Python 外部历史查询 10 个测试通过。Python 验证使用隔离目录中的基线 PyO3 模块，打包环境仍需整体回归。
+
+| 旧验证来源 | 迁移后验证位置及断言 |
+|---|---|
+| test_chat_integration_batch_semantics | http::batch_contract 在归一化前拒绝后续非法项，验证完整批次先归一化。tests/http.rs 另核对部分提交索引 |
+| test_local_http_server_lifecycle | tests/http.rs 覆盖关停、超时、CORS、令牌生成持久化及复用、重复消息、显式已读、未读不会因入队丢失 |
+| test_napcat_delivery_semantics | napcat::lifecycle 和 onebot::tests 覆盖 CQ 精确匹配、编码、去重、发送被拒、启动清理、原 Python 差分数据 |
+| test_external_chat_context_privacy | 保留 Python 存储测试，napcat::lifecycle 的真实请求检查隔离不同平台、群、私聊和空 thread_id 的上下文 |
 
 2026-12-31 15:16 UTC，39 个单元和 3 个 HTTP 集成测试通过，Clippy 严格检查通过。`tests/test_main_shutdown_policy.py` 中的 UsageSession 和 NapCat 工作线程用例分别迁入 `src/usage.rs` 与 `src/napcat/lifecycle.rs`。覆盖 UsageSession 的 start / heartbeat / end 失败、双重关闭、提前退出、配置重载不重复建账，以及本地 OneBot + 模型回环上的成功、写入失败、超时、换连接、断线、停用和 SQLite 去重。
 

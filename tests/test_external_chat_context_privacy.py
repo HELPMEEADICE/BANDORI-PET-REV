@@ -1,7 +1,3 @@
-from contextlib import nullcontext
-from types import SimpleNamespace
-from unittest.mock import Mock, patch
-
 import pytest
 
 from bandori_core.database_manager import DatabaseManager
@@ -65,29 +61,3 @@ def test_desktop_aggregate_context_remains_available(database):
     assert "PRIVATE_FRIEND_SECRET" in context
     assert "OTHER_GROUP_SECRET" in context
     assert "OTHER_PLATFORM_SECRET" in context
-
-
-@pytest.mark.parametrize("thread_id", ["shared", ""])
-def test_napcat_auto_reply_passes_only_current_thread_context_to_llm(database, thread_id):
-    from bandori_services.napcat_replies import NapcatReplies
-
-    config = {"llm_api_url": "https://example.invalid", "llm_api_key": "fake", "llm_model_id": "model"}
-    local = SimpleNamespace(database=lambda: nullcontext(database))
-    replies = NapcatReplies(None, config, {"char": "kasumi"}, local, None)
-
-    class PromptCaptured(Exception):
-        pass
-
-    worker = Mock(side_effect=PromptCaptured)
-    with (
-        patch("bandori_llm.llm_manager.build_system_prompt", return_value="system"),
-        patch("bandori_llm.llm_manager.NonStreamWorker", worker),
-        pytest.raises(PromptCaptured),
-    ):
-        replies._napcat_generate_reply({
-            "platform": "qq", "thread_id": thread_id, "chat_type": "group", "text": "hello",
-        })
-
-    prompt = worker.call_args.args[3][1]["content"]
-    assert "SECRET" not in prompt
-    assert ("CURRENT_GROUP_MESSAGE" in prompt) == bool(thread_id)
