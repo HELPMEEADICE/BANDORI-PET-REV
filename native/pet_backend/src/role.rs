@@ -1633,7 +1633,9 @@ mod pixel_memory_tests {
         let width = atlas.width();
         let samples: Vec<_> = atlas
             .rgba()
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .enumerate()
             .step_by(521)
             .map(|(i, pixel)| (i as u32 % width, i as u32 / width, pixel[3]))
