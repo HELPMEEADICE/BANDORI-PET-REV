@@ -16,6 +16,8 @@ use std::{
 };
 use tokio::sync::mpsc;
 
+mod placements;
+
 pub enum Event {
     Tray(pet_platform::tray::Action),
     Service(pet_services::Event),
@@ -69,6 +71,7 @@ pub struct Runtime {
     pub restart: bool,
     failures: HashMap<String, u32>,
     retries: Vec<Retry>,
+    positions: placements::Pending,
     pub settings_peer: String,
     pub wizard: bool,
     pub launched: bool,
@@ -146,6 +149,7 @@ pub async fn run(mut install: Install) -> Result<bool> {
         restart: false,
         failures: HashMap::new(),
         retries: Vec::new(),
+        positions: Default::default(),
         settings_peer: String::new(),
         wizard: false,
         launched: false,
@@ -184,8 +188,11 @@ pub async fn run(mut install: Install) -> Result<bool> {
     }
     let mut maintenance = tokio::time::interval(Duration::from_millis(500));
     maintenance.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    while !rt.stopping || !rt.children.all.is_empty() {
+    while !rt.stopping || !rt.children.all.is_empty() || rt.positions.waiting() {
         tokio::select! {
+            _ = tokio::time::sleep_until(rt.positions.next()), if rt.positions.waiting() => {
+                rt.retry_placements();
+            }
             event=rx.recv()=>if let Some(event)=event{
                 if let Err(e)=rt.handle(event){tracing::error!(%e,"runtime event failed")}
             }else{rt.stop()},
@@ -204,6 +211,10 @@ pub async fn run(mut install: Install) -> Result<bool> {
         tracing::error!("IPC listener failed")
     }
     startup?;
+    ensure!(
+        !rt.positions.failed_at_exit,
+        "failed to save final placement"
+    );
     ensure!(
         !rt.escalated || rt.restart,
         "shutdown required forced termination"
@@ -348,6 +359,7 @@ impl Runtime {
 
     fn release_roles(&mut self, roles: Vec<Role>, close_windows: bool) {
         for r in roles {
+            self.positions.retire(r.id);
             if close_windows {
                 if let Err(e) = self.retire_ui(&r.model.character) {
                     tracing::warn!(%e, "retiring a pet window failed");
@@ -736,9 +748,8 @@ impl Runtime {
             evt["instance"] = json!(sender);
             let char = r.model.character.clone();
             if evt["event"] == "placement" {
-                return self
-                    .config
-                    .placement(&char, &r.model.costume, evt["data"].clone());
+                let pending = placements::Update::new(r, evt["data"].take())?;
+                return self.record_placement(pending);
             }
             if !self.stopping {
                 self.native_event(&char, &evt)?;

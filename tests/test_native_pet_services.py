@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import time
 
+import psutil
 import pytest
 
 from tests.native_runtime import running
@@ -32,6 +33,49 @@ def show_menu(h, pet, count=1, **data):
 def menu_frames(opened, action):
     args = {key: opened[key] for key in ("version", "character_id", "request_id")}
     return ["STATE\t" + json.dumps(dict(args, state="OPEN")), "ACT\t" + json.dumps(dict(args, action=action))]
+
+
+@pytest.mark.parametrize("shutdown", [False, True], ids=["live", "during-shutdown"])
+def test_busy_config_preserves_the_latest_coordinates_of_both_modes_and_roles(tmp_path, shutdown):
+    from bandori_core.config_manager import _config_file_lock
+
+    with running(tmp_path, roles=("anon", "rana")) as h:
+        first, second = h.pet(), h.pet("rana")
+        file = tmp_path / "config.json"
+        with _config_file_lock(file):
+            h.write(first, h.event(first, "placement", dict(x=-21, pet_mode="pixel")),
+                    h.event(first, "placement", dict(x=-20, pet_mode="pixel")),
+                    h.event(first, "placement", dict(x=55, pet_mode="live2d")),
+                    h.event(first, "presentation", dict(visible=True, pressed=True)))
+            h.write(second, h.event(second, "placement", dict(x=500, y=202, pet_mode="live2d")),
+                    h.event(second, "presentation", dict(visible=True, pressed=True)))
+            h.until(lambda s: len(s["pets"]) == 2 and all(p["pressed"] for p in s["pets"]))
+            before = h.saved()
+            assert all("window_x" not in entry for entry in before["models"])
+            before["language"] = "ja"
+            before["models"][1]["default_motion"] = "awake"
+            file.write_text(json.dumps(before), encoding="utf-8")
+            if shutdown:
+                assert h.call("runtime.shutdown")
+                # The children can finish before the editor relinquishes its
+                # lock. The owner is responsible for completing the writes.
+                assert not psutil.wait_procs(list(h.children.values()), timeout=1)[1]
+                assert h.proc.poll() is None
+        if shutdown:
+            assert h.proc.wait(5) == 0
+        else:
+            h.until(lambda _: all("window_x" in model for model in h.saved()["models"])
+                    and h.saved()["models"][0].get("pixel_window_x") == -20)
+            assert h.pet() == first and h.pet("rana") == second
+        saved = h.saved()
+        assert saved["language"] == "ja"
+        assert saved["models"][0]["pixel_window_x"] == -20
+        assert saved["models"][0]["window_x"] == 55
+        assert saved["models"][1]["window_x"] == 500
+        assert saved["models"][1]["window_y"] == 202
+        assert saved["models"][1]["default_motion"] == "awake"
+        assert not any("business event rejected" in message or "unable to save pet position" in message
+                       for message in h.errors)
 
 
 def test_native_placement_updates_only_the_target_models_geometry(tmp_path):

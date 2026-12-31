@@ -11,6 +11,7 @@ enum Writer {
     Client,
     Import,
     Service,
+    Placement,
 }
 
 pub struct Commit {
@@ -338,7 +339,8 @@ impl Store {
         }
         Ok(Value::Object(changes))
     }
-    pub fn patch(&mut self, patch: Value, expected: Option<&Value>, import: bool) -> Result<Value> {
+    #[cfg(test)]
+    fn patch(&mut self, patch: Value, expected: Option<&Value>, import: bool) -> Result<Value> {
         self.commit_patch(patch, expected, import).map(|c| c.delta)
     }
 
@@ -449,7 +451,11 @@ impl Store {
         let bytes = serde_json::to_vec_pretty(&disk)?;
         overlay(&mut latest, disk)?;
         pet_config::normalize::screen_settings(latest.as_object_mut().context("invalid defaults")?);
-        let stamp = tx.commit_and_inspect(&bytes, timestamp)?;
+        let stamp = if writer == Writer::Placement {
+            tx.try_commit_and_inspect(&bytes, timestamp)?
+        } else {
+            tx.commit_and_inspect(&bytes, timestamp)?
+        };
         let delta = self.adopt(latest, stamp)?;
         Ok(Commit {
             delta,
@@ -493,7 +499,7 @@ impl Store {
         Ok(changes)
     }
 
-    pub fn placement(&mut self, character: &str, costume: &str, mut data: Value) -> Result<()> {
+    pub fn placement(&mut self, character: &str, costume: &str, mut data: Value) -> Result<Value> {
         let mode = data
             .as_object_mut()
             .context("invalid placement")?
@@ -507,12 +513,12 @@ impl Store {
                 .iter_mut()
                 .find(|m| m["character"] == character && m["costume"] == costume)
             else {
-                return Ok(());
+                return Ok(json!({}));
             };
             m
         } else {
             if self.value["character"] != character || self.value["costume"] != costume {
-                return Ok(());
+                return Ok(json!({}));
             }
             &mut patch
         };
@@ -540,8 +546,13 @@ impl Store {
         } else {
             json!({"models":[],"character":character,"costume":costume})
         };
-        self.patch(patch, Some(&expected), false)?;
-        Ok(())
+        let result = self.commit(patch, Some(&expected), Writer::Placement)?;
+        let mut delta = result.delta;
+        delta
+            .as_object_mut()
+            .context("invalid delta")?
+            .retain(|k, _| result.accepted.get(k).is_none());
+        Ok(delta)
     }
 }
 

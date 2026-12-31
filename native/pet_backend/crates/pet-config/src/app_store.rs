@@ -96,6 +96,17 @@ impl<'a> AppConfigTransaction<'a> {
         self.commit_and_inspect(bytes, |_| ())
     }
 
+    /// A caller with its own deadline retries after releasing the lock.
+    /// Never sleep through Windows sharing violations on an event loop.
+    pub fn try_commit_and_inspect<T>(
+        self,
+        bytes: &[u8],
+        inspect: impl FnOnce(&Path) -> T,
+    ) -> Result<T, ConfigError> {
+        write_atomic(self.path, bytes, 1, 0)?;
+        Ok(inspect(self.path))
+    }
+
     /// Capture the committed file identity before another writer can replace it.
     pub fn commit_and_inspect<T>(
         self,
