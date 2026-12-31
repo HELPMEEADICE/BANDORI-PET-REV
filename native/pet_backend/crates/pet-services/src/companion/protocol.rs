@@ -143,13 +143,34 @@ impl StatePoll {
     }
 }
 
+/// Private in-process permission for one Chat operation. The host checks
+/// both the profile and the requesting login before forwarding anything.
+#[derive(Clone)]
+pub struct ChatPermit {
+    profile: crate::Permit,
+    device: Option<crate::Permit>,
+}
+
+impl ChatPermit {
+    pub fn valid(&self) -> bool {
+        self.profile.valid() && self.device.as_ref().is_none_or(crate::Permit::valid)
+    }
+}
+
 impl Hub {
-    async fn chat(&self, source: String, method: &str, params: Value) -> Result<Value> {
-        if !self.active() {
+    async fn chat(
+        &self,
+        source: String,
+        method: &str,
+        params: Value,
+        permit: &ChatPermit,
+    ) -> Result<Value> {
+        if !self.active() || !permit.valid() {
             return Err("UNAVAILABLE");
         }
         let (reply, result) = oneshot::channel();
         if !self.ctx.send(Event::Chat {
+            permit: permit.clone(),
             source,
             method: method.to_owned(),
             params,
@@ -161,6 +182,9 @@ impl Hub {
             .await
             .map_err(|_| "TIMEOUT")?
             .map_err(|_| "UNAVAILABLE")?;
+        if !permit.valid() {
+            return Err("PROFILE_UNAVAILABLE");
+        }
         response.map_err(|message| {
             ERRORS
                 .iter()
@@ -180,6 +204,10 @@ impl Hub {
         let mut ticks = interval_at(Instant::now() + POLL, POLL);
         ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
+            let permit = ChatPermit {
+                profile: self.ctx.routes.mobile_profile.issue(),
+                device: None,
+            };
             let profile = pet_agent::user_key(&self.ctx.cfg());
             let active = self.has_clients(&profile);
             if !active || profile != last_user {
@@ -197,12 +225,14 @@ impl Hub {
                     "android:state".to_owned(),
                     "state.get",
                     poll.params(&profile),
+                    &permit,
                 )
                 .await
             else {
                 continue;
             };
-            if changed.has_changed().unwrap_or(true)
+            if !permit.valid()
+                || changed.has_changed().unwrap_or(true)
                 || !self.has_clients(&profile)
                 || pet_agent::user_key(&self.ctx.cfg()) != profile
             {
@@ -241,6 +271,10 @@ impl Session {
     }
 
     async fn call(&self, method: &str, mut params: Value) -> Result<Value> {
+        let permit = ChatPermit {
+            profile: self.hub.ctx.routes.mobile_profile.issue(),
+            device: Some(self.client.permit.clone()),
+        };
         if !self.available() {
             return Err("PROFILE_UNAVAILABLE");
         }
@@ -261,10 +295,10 @@ impl Session {
         let mut result = tokio::select! {
             biased;
             _=close.wait_for(|code|*code!=0)=>return Err("UNAVAILABLE"),
-            _=settings.wait_for(|cfg|!self.client.authorized(cfg)||self.client.profile!=pet_agent::user_key(cfg))=>return Err("PROFILE_UNAVAILABLE"),
-            result=self.hub.chat(source,method,params)=>result?,
+            _=settings.wait_for(|cfg|!permit.valid()||!self.client.authorized(cfg)||self.client.profile!=pet_agent::user_key(cfg))=>return Err("PROFILE_UNAVAILABLE"),
+            result=self.hub.chat(source,method,params,&permit)=>result?,
         };
-        if !self.available() {
+        if !permit.valid() || !self.available() {
             return Err("PROFILE_UNAVAILABLE");
         }
         if result["accepted"] == true && self.hub.ctx.cfg()["tts_enabled"] == true {

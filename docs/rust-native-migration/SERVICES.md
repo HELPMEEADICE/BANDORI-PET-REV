@@ -24,7 +24,7 @@
 - `Broadcast(String)` 向既有可靠或实时 IPC 路由投递。不得把专用 RPC、凭据和二进制音频混入全局广播。
 - `Notify { title, text, permit, reply }` 由主机提交系统通知并回复是否成功。屏幕感知通知和气泡的 permit 随最初的操作发放，在配置授权变化或恢复时同步撤销。主机分派通知、气泡与接收回执时再校验。提醒的屏幕展示不能以入队代替展示回执。
 - `Patch { expected, changes, reply }` 在主机对比所列键并原子合并，失败返回 false。调用后需要经 reload 获得新快照。
-- `Chat { source, method, params, reply }` 经 chat-host 专管道发 kind=request，携带独立 id、来源 android:<uuid> 或 android:state、method、params、expires_ms，3.5 秒超时。回复 result 或 error。断开立即清理未答复项。
+- `Chat { source, method, params, permit, reply }` 经 chat-host 专管道发 kind=request，携带独立 id、来源 android:<uuid> 或 android:state、method、params、expires_ms，3.5 秒超时。permit 仅在 Rust 进程内复核用户及设备授权，不进入任何传输帧。回复 result 或 error。断开立即清理未答复项。
 - `android:state` 是仅限内部状态轮询的来源。120 毫秒内最多发出一个未完成请求，最后一个授权设备退出后暂停。私有 `_ifRevision` 含进程内连接标识、SQLite 本地和外部写入计数、活动会话及生成状态。修订相同时只返回流式文本，跳过完整历史读取。设备传入的内部字段先剥离，变更标识只留在本机。
 - `PresentScreen { context, text, permit, reply }` 请求 compact 展示并等待真实回执，context 含 character、instance、user_key、conv_id、request、expires_ms。compact 在展示后核对消息尾部并保存历史，主机仅在授权有效且 presented 时用回执中的 conv_id 发送 SCREEN_HISTORY。服务依据回执触发语音和冷却。状态通过 `ScreenStatus(Value)` 发布。
 - `set_lip_queue(paths[0])` 在启动后绑定一次当前 main-in 映射。语音工作线程通过 pet-ipc 原生 LipFrame 发送口型和结束归零，UI 线程不转发逐帧数据。
@@ -33,6 +33,8 @@
 - `facts.characters` 为可选系统通知角色 ID 列表。气泡目标必须可见，定位消息的 instance 必须匹配，宽高必须为正。只有启用屏幕感知且有可用目标时，单个可取消工作线程才会检查前台策略、身份和会话尾部、Windows 活动会话及默认输入桌面。截图之前与模型每次实际写入之前复核。权限撤销再立即恢复也会改变路由代次。沿用已有 pet-screen 的 Scope::Python 选择显示器，该枚举表示抓屏范围，不会调用 Python。原有 Linux 和 macOS 路径只依靠系统抓屏权限，尚无与 Windows 锁屏检查等价的证据。
 
 ## 基准与验证
+
+2026-12-31 17:05 UTC，临时目录中两个独立 WSS 客户端测试通过。移除再恢复同一设备时原登录被拒绝，另一设备保持可用，重新认证后的新连接可用。切换用户、禁用端口或撤销设备时，已排队的 Chat 请求在主机分派前失效。90 个服务测试、5 个 HTTP 测试、5 个主机服务测试和严格服务 Clippy 通过。未连接真实 Android 或广播到局域网。
 
 2026-12-31 17:02 UTC，HTTP 双端口在真实 100 Continue 后分别快速关闭再开启，旧请求体连接关闭，新请求可用。SQLite 队列中的过期写入不会开库。NapCat 本地回环新增授权和保留策略往返的撤销测试，语音排队和合成中撤销也通过。88 个服务单测、5 个 HTTP 测试和严格 Clippy 通过。首轮语音测试误将默认的 LoRA 列表 GET 当作合成 POST，现用显式 Irodori 并断言首个合成请求正文。
 

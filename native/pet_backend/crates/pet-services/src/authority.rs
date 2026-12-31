@@ -50,6 +50,9 @@ pub(crate) struct Routes {
     pub napcat: Authority,
     pub http_ai: Authority,
     pub http_chat: Authority,
+    pub companion: Authority,
+    pub mobile_profile: Authority,
+    pub devices: crate::companion::ActiveDevices,
 }
 
 impl Routes {
@@ -75,6 +78,22 @@ impl Routes {
                 if endpoint.changed(old, &cfg) {
                     endpoint.authority(self).revoke();
                 }
+            }
+            let endpoint = [
+                "companion_enabled",
+                "companion_port",
+                "companion_instance_id",
+            ]
+            .iter()
+            .any(|&k| old[k] != cfg[k]);
+            if endpoint {
+                self.companion.revoke();
+            }
+            if endpoint || profile {
+                self.mobile_profile.revoke();
+            }
+            if endpoint || old["companion_paired_devices"] != cfg["companion_paired_devices"] {
+                self.devices.recheck(&cfg);
             }
             *old = Arc::new(cfg);
             true

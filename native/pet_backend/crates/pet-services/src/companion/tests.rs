@@ -134,7 +134,11 @@ impl Fixture {
                             method,
                             params,
                             reply,
+                            permit,
                         } => {
+                            if !permit.valid() {
+                                continue;
+                            }
                             if source != "android:state" {
                                 capture.try_send((source, method.clone(), params)).unwrap();
                             }
@@ -299,6 +303,39 @@ async fn pinned_wss_pair_replay_rate_limit_and_revoke() {
         .tx
         .send_modify(|v| Arc::make_mut(v)["companion_paired_devices"] = json!([]));
     closed(&mut replacement, 4003).await;
+    fixture.stop().await;
+}
+
+#[tokio::test]
+async fn rapid_repair_cannot_restore_the_old_login_or_disconnect_a_second_device() {
+    let mut fixture = Fixture::new(true).await;
+    let mut first = fixture.client(DEVICE).await;
+    let mut other = fixture.client(SECOND).await;
+    for _ in 0..2 {
+        fixture.rpc.recv().await.unwrap();
+    }
+    let old = fixture.ctx.cfg();
+    let mut removed = (*old).clone();
+    removed["companion_paired_devices"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|device| device["id"] != DEVICE);
+    fixture.ctx.routes.reload(&fixture.tx, removed);
+    fixture.ctx.routes.reload(&fixture.tx, (*old).clone());
+    closed(&mut first, 4003).await;
+    send(
+        &mut other,
+        json!({"v":1,"id":"second","method":"state.get"}),
+    )
+    .await;
+    let reply = until(&mut other, "id", "second").await;
+    assert_eq!(reply["result"]["mode"], "private");
+    let (source, method, _) = fixture.rpc.recv().await.unwrap();
+    assert_eq!(
+        (source, method),
+        (format!("android:{SECOND}"), "state.get".to_owned())
+    );
+    let _replacement = fixture.client(DEVICE).await;
     fixture.stop().await;
 }
 

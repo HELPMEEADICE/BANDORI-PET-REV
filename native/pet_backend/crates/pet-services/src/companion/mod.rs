@@ -8,6 +8,8 @@ mod identity;
 pub(crate) use identity::provider as test_provider;
 mod protocol;
 mod socket;
+pub(crate) use auth::ActiveDevices;
+pub use protocol::ChatPermit;
 #[cfg(test)]
 mod tests;
 

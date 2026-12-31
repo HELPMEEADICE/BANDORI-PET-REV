@@ -24,6 +24,7 @@ mod usage;
 mod voice;
 
 pub use authority::{Authority, Permit};
+pub use companion::ChatPermit;
 use context::Context;
 use serde_json::{json, Value};
 use std::{
@@ -58,6 +59,7 @@ pub enum Event {
         reply: oneshot::Sender<bool>,
     },
     Chat {
+        permit: ChatPermit,
         source: String,
         method: String,
         params: Value,

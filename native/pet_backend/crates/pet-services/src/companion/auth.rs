@@ -5,6 +5,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, VecDeque},
     net::IpAddr,
+    sync::{Arc, Mutex, Weak},
     time::{Duration, Instant},
 };
 use subtle::ConstantTimeEq;
@@ -36,22 +37,60 @@ fn devices(cfg: &Value) -> impl Iterator<Item = &Value> {
         .filter(|v| v.is_object())
 }
 
-#[derive(Clone)]
 pub(super) struct Device {
     pub id: String,
     pub profile: String,
     digest: String,
+    access: crate::Authority,
+    pub permit: crate::Permit,
 }
 
 impl Device {
+    pub fn revoke(&self) {
+        self.access.revoke();
+    }
+
     pub fn authorized(&self, cfg: &Value) -> bool {
-        cfg["companion_enabled"] == true
+        self.permit.valid()
+            && cfg["companion_enabled"] == true
             && devices(cfg)
                 .find(|dev| dev["id"] == self.id)
                 .is_some_and(|row| {
                     profile(&row["profile_key"]) == self.profile
                         && matches_hash(&row["credential_hash"], &self.digest)
                 })
+    }
+}
+
+/// Only live logins are tracked. A credential removed and restored in rapid
+/// succession cannot resume its old socket, while last_seen updates and
+/// edits to another paired device leave the other sessions alone.
+#[derive(Default)]
+pub(crate) struct ActiveDevices(Mutex<Vec<Weak<Device>>>);
+
+impl ActiveDevices {
+    fn register(&self, device: &Arc<Device>) -> Option<()> {
+        let mut active = self.0.lock().ok()?;
+        active.retain(|entry| entry.strong_count() > 0);
+        active.push(Arc::downgrade(device));
+        Some(())
+    }
+
+    pub(crate) fn recheck(&self, cfg: &Value) {
+        let mut active = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        active.retain(|entry| {
+            let Some(device) = entry.upgrade() else {
+                return false;
+            };
+            if device.authorized(cfg) {
+                return true;
+            }
+            device.revoke();
+            false
+        });
     }
 }
 
@@ -93,21 +132,31 @@ impl Login {
         }
     }
 
-    pub async fn authenticate(self, ctx: &Context) -> Option<Device> {
+    pub async fn authenticate(self, ctx: &Context) -> Option<Arc<Device>> {
         let Self::Credentials { id, digest } = self else {
             return None;
         };
-        let cfg = ctx.cfg();
-        let mut rows = devices(&cfg).cloned().collect::<Vec<_>>();
-        let device = rows.iter_mut().find(|row| row["id"] == id)?;
-        let client = Device {
-            id,
-            profile: profile(&device["profile_key"]),
-            digest,
+        let (cfg, client) = {
+            // Keep the config read lock until registration. Reload takes
+            // the locks in the same order and cannot miss this login.
+            let cfg = ctx.settings.borrow();
+            let row = devices(&cfg).find(|row| row["id"] == id)?;
+            let access = crate::Authority::default();
+            let client = Arc::new(Device {
+                id,
+                profile: profile(&row["profile_key"]),
+                digest,
+                permit: access.issue(),
+                access,
+            });
+            if !client.authorized(&cfg) {
+                return None;
+            }
+            ctx.routes.devices.register(&client)?;
+            (cfg.clone(), client)
         };
-        if !client.authorized(&cfg) {
-            return None;
-        }
+        let mut rows = devices(&cfg).cloned().collect::<Vec<_>>();
+        let device = rows.iter_mut().find(|row| row["id"] == client.id)?;
         device["last_seen_at"] = json!(now());
         // Only last_seen is best effort. A concurrent revocation always wins.
         let _ = ctx

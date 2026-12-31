@@ -20,6 +20,7 @@ use uuid::Uuid;
 /// bounded, in-memory operations. Never hold a guard across a device send.
 pub(super) struct Hub {
     pub ctx: Context,
+    permit: crate::Permit,
     pub endpoint: Endpoint,
     attempts: Mutex<Attempts>,
     clients: Mutex<HashMap<String, Peer>>,
@@ -37,7 +38,7 @@ pub(super) enum Push {
 
 struct Peer {
     key: Uuid,
-    profile: String,
+    client: Arc<Device>,
     ready: bool,
     events: mpsc::Sender<Push>,
     close: watch::Sender<u16>,
@@ -52,7 +53,7 @@ impl Peer {
 
 pub(super) struct Session {
     pub hub: Arc<Hub>,
-    pub client: Device,
+    pub client: Arc<Device>,
     pub key: Uuid,
     pub events: mpsc::Receiver<Push>,
     pub close: watch::Receiver<u16>,
@@ -61,6 +62,7 @@ pub(super) struct Session {
 impl Hub {
     pub fn new(ctx: Context, endpoint: Endpoint) -> Arc<Self> {
         Arc::new(Self {
+            permit: ctx.routes.companion.issue(),
             ctx,
             endpoint,
             attempts: Mutex::default(),
@@ -74,7 +76,7 @@ impl Hub {
     }
 
     pub fn active(&self) -> bool {
-        !self.ctx.stopped() && self.endpoint.matches(&self.ctx.cfg())
+        self.permit.valid() && !self.ctx.stopped() && self.endpoint.matches(&self.ctx.cfg())
     }
 
     pub fn allow_pair(&self, ip: IpAddr) -> bool {
@@ -95,18 +97,19 @@ impl Hub {
     }
     pub fn has_clients(&self, profile: &str) -> bool {
         self.clients.lock().is_ok_and(|rows| {
-            rows.values()
-                .any(|peer| peer.ready && peer.profile == profile)
+            rows.values().any(|peer| {
+                peer.ready && peer.client.permit.valid() && peer.client.profile == profile
+            })
         })
     }
 
-    pub fn listen(self: &Arc<Self>, client: Device) -> Result<Session> {
+    pub fn listen(self: &Arc<Self>, client: Arc<Device>) -> Result<Session> {
         let (sink, events) = mpsc::channel(16);
         let (signal, close) = watch::channel(0);
         let key = Uuid::new_v4();
         let peer = Peer {
             key,
-            profile: client.profile.clone(),
+            client: client.clone(),
             ready: false,
             events: sink,
             close: signal,
@@ -117,6 +120,7 @@ impl Hub {
             .map_err(|_| "UNAVAILABLE")?
             .insert(client.id.clone(), peer);
         if let Some(previous) = existing {
+            previous.client.revoke();
             previous.close.send_replace(4001);
             self.cancel_audio(previous.key);
         }
@@ -133,7 +137,10 @@ impl Hub {
     pub fn publish(&self, profile: &str, event: &'static str, data: Value) {
         let shared = Arc::new(data);
         if let Ok(clients) = self.clients.lock() {
-            for peer in clients.values().filter(|p| p.ready && p.profile == profile) {
+            for peer in clients
+                .values()
+                .filter(|p| p.ready && p.client.permit.valid() && p.client.profile == profile)
+            {
                 peer.send(Push::Update(event, shared.clone()));
             }
         }
@@ -141,7 +148,10 @@ impl Hub {
 
     pub fn send(&self, key: Uuid, message: Push) {
         if let Ok(clients) = self.clients.lock() {
-            if let Some(peer) = clients.values().find(|p| p.ready && p.key == key) {
+            if let Some(peer) = clients
+                .values()
+                .find(|p| p.ready && p.client.permit.valid() && p.key == key)
+            {
                 peer.send(message);
             }
         }
@@ -150,6 +160,7 @@ impl Hub {
     pub fn close_all(&self) {
         if let Ok(clients) = self.clients.lock() {
             for peer in clients.values() {
+                peer.client.revoke();
                 peer.close.send_replace(1001);
             }
         }
@@ -187,6 +198,7 @@ impl Session {
 }
 impl Drop for Session {
     fn drop(&mut self) {
+        self.client.revoke();
         if let Ok(mut clients) = self.hub.clients.lock() {
             if clients
                 .get(&self.client.id)

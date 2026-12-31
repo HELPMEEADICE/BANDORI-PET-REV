@@ -380,7 +380,12 @@ impl Runtime {
                 method,
                 params,
                 reply,
-            } => self.chat_request(source, method, params, Reply::Service(reply)),
+                permit,
+            } => {
+                if !reply.is_closed() && permit.valid() {
+                    self.chat_request(source, method, params, Reply::Service(reply));
+                }
+            }
             Service::ScreenStatus(state) => {
                 let round = (
                     state["epoch"].as_u64().unwrap_or(0),

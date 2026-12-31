@@ -187,6 +187,37 @@ async fn session() -> (Host, Session) {
 }
 
 #[tokio::test]
+async fn toggles_revoke_queued_device_calls_even_when_settings_reads_coalesce() {
+    for field in [
+        "active_user_profile",
+        "companion_enabled",
+        "companion_paired_devices",
+    ] {
+        let (mut host, session) = session().await;
+        let payload = json!({"v":1,"id":"req","method":"history.list"});
+        let (result, ()) = tokio::join!(session.request(&payload), async {
+            let Event::Chat { permit, reply, .. } = host.event().await else {
+                panic!("missing queued operation");
+            };
+            assert!(permit.valid());
+            let old = host.ctx.cfg();
+            let mut changed = (*old).clone();
+            changed[field] = match field {
+                "active_user_profile" => json!("beta"),
+                "companion_enabled" => json!(false),
+                _ => json!([]),
+            };
+            host.ctx.routes.reload(&host.settings, changed);
+            host.ctx.routes.reload(&host.settings, (*old).clone());
+            assert!(!permit.valid());
+            let _ = reply.send(Ok(json!({"private":true})));
+        });
+        assert_eq!(result, Err("PROFILE_UNAVAILABLE"));
+        assert_eq!(session.available(), field == "active_user_profile");
+    }
+}
+
+#[tokio::test]
 async fn private_requests_cannot_override_origin_or_outlive_an_authorization() {
     let (mut host, session) = session().await;
     let payload = json!({"v":1,"id":"req","method":"chat.send","params":{
@@ -199,10 +230,12 @@ async fn private_requests_cannot_override_origin_or_outlive_an_authorization() {
             method,
             params,
             reply,
+            permit,
         } = host.event().await
         else {
             panic!("missing private RPC")
         };
+        assert!(permit.valid());
         assert_eq!(source, format!("android:{DEVICE}"));
         assert_eq!(method, "chat.send");
         assert_eq!(params, json!({"text":"hello","_profile":"alpha"}));
@@ -266,10 +299,12 @@ async fn polling_is_serial_private_conditional_and_stops_with_last_subscriber() 
         method,
         params,
         reply,
+        permit,
     } = host.event().await
     else {
         panic!("missing state RPC")
     };
+    assert!(permit.valid());
     assert_eq!(source, "android:state");
     assert_eq!(method, "state.get");
     assert_eq!(params, json!({"_profile":"alpha"}));
