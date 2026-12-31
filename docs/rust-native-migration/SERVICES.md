@@ -34,6 +34,8 @@
 
 ## 基准与验证
 
+2026-12-31 17:40 UTC，`_pet_screen` 在生产环境的唯一导入点是仅测试引用的旧抓屏包装。`--runtime-only` 排除该 PyO3 扩展，完整开发构建保留截图编码测试和 `tools/benchmarks/screen_pipeline.py`。Windows、Linux 与 macOS 发行测试均禁止打包开发抓屏绑定。原构建反例的首个模拟 DLL 未落盘，导致未触发预期的第二组件校验。补入真实临时构件并覆盖缺失目录项、缺失文件和多构件三个情形，保留旧文件内容断言。80 项构建和打包测试与 Ruff 通过。
+
 2026-12-31 17:34 UTC，屏幕感知的原始操作同时绑定屏幕和语音授权。展示回执待定期间新开语音、更换服务或关闭再打开均不能把旧回复提交给新服务。已展示文本仍记录冷却。系统恢复撤销在途屏幕朗读，普通闹钟朗读继续。合成截图、模拟回执和本地 HTTP 语音服务覆盖上述情形。99 项服务单测、6 项 HTTP 集成测试、`cargo check --all-targets` 和严格 Clippy 均通过。
 
 2026-12-31 17:25 UTC，20 个设置和服务测试文件在 Debug、Release 主机副本环境各通过 153 个 pytest 用例和 11 个子用例。两轮均使用 Debug `runtime_peer`、`llm_probe`、`agent_probe` 和隔离的 Qt offscreen。首次隔离目录漏复制 `llm_probe`，导致五个本地提醒用例报 FileNotFoundError。按原测试要求补入探针后重跑，无删改断言和跳过。

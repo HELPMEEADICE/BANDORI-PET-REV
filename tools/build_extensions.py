@@ -8,7 +8,7 @@ else:
 
 
 NAMES = ("ipc", "db", "audio", "config", "scheduler", "process", "update", "plugin", "llm", "mcp", "screen")
-RUNTIME_NAMES = tuple(name for name in NAMES if name != "audio")
+RUNTIME_NAMES = tuple(name for name in NAMES if name not in {"audio", "screen"})
 
 
 def main(argv=None):

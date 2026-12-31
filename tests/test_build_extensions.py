@@ -52,11 +52,18 @@ def test_batch_build_validates_and_installs_selected_modules(cargo, tmp_path, mo
     assert (package / ("_pet_db" + suffix)).read_bytes() == b"db"
 
 
-@pytest.mark.parametrize("files", [(), ("one.dll", "two.dylib")])
+@pytest.mark.parametrize("files", [(), ("missing.dll",), ("one.dll", "two.dylib")])
 def test_invalid_artifact_set_keeps_previous_installation(cargo, tmp_path, files):
-    previous = tmp_path / "bandori_core" / "_pet_ipc.pyd"
+    suffix = ".pyd" if sys.platform == "win32" else ".abi3.so"
+    previous = tmp_path / "bandori_core" / ("_pet_ipc" + suffix)
     previous.write_bytes(b"old")
-    cargo.return_value.stdout = _artifact("ipc", "new.dll") + "\n" + _artifact("db", *files)
+    new = tmp_path / "new.dll"
+    new.write_bytes(b"ipc")
+    candidates = [tmp_path / name for name in files]
+    if len(candidates) > 1:
+        for candidate in candidates:
+            candidate.write_bytes(b"db")
+    cargo.return_value.stdout = _artifact("ipc", new) + "\n" + _artifact("db", *candidates)
     with pytest.raises(RuntimeError, match="Expected one pet-db-python"):
         build_extensions.main(["ipc", "db"])
     assert previous.read_bytes() == b"old"
@@ -116,6 +123,7 @@ def test_runtime_selection_never_builds_developer_only_modules(monkeypatch):
     assert [e.module for e in build.call_args.args[0]] == [
         "_pet_" + n for n in build_extensions.RUNTIME_NAMES
     ]
-    assert "audio" in build_extensions.NAMES and "audio" not in build_extensions.RUNTIME_NAMES
-    with pytest.raises(SystemExit):
-        build_extensions.main(["--runtime-only", "audio"])
+    for developer_only in ("audio", "screen"):
+        assert developer_only in build_extensions.NAMES and developer_only not in build_extensions.RUNTIME_NAMES
+        with pytest.raises(SystemExit):
+            build_extensions.main(["--runtime-only", developer_only])

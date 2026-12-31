@@ -70,7 +70,7 @@ def frozen_windows_tree(tmp_path, machine=0x8664, arch="AMD64"):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(header)
     (build / "lib" / "bandori_core" / "_pet_config.pyd").write_bytes(header)
-    for service in ("scheduler", "process", "update", "screen", "plugin", "llm", "mcp"):
+    for service in ("scheduler", "process", "update", "plugin", "llm", "mcp"):
         (build / "lib" / "bandori_core" / f"_pet_{service}.pyd").write_bytes(header)
     return build
 
@@ -124,8 +124,7 @@ def test_windows_zip_unpacks_at_executable_root_and_preserves_resources(
         assert any(name.startswith("lib/_soundfile_data/libsndfile") for name in archive.namelist())
         assert any(name.startswith("lib/_sounddevice_data/portaudio-binaries/libportaudio")
                    for name in archive.namelist())
-        screen = "lib/bandori_core/_pet_screen.pyd"
-        assert archive.read(screen) == (build / screen).read_bytes()
+        assert not any("_pet_screen" in name for name in archive.namelist())
         mcp = "lib/bandori_core/_pet_mcp.pyd"
         assert archive.read(mcp) == (build / mcp).read_bytes()
         assert "models/" in archive.namelist()
@@ -254,14 +253,15 @@ def test_packaging_requires_matching_rust_tts_audio(tmp_path, relative):
         release.validate_build(build, "windows", "x86_64")
 
 
-def test_packaging_rejects_development_audio_binding(tmp_path):
+@pytest.mark.parametrize("name", ["audio", "screen"])
+def test_packaging_rejects_development_bindings(tmp_path, name):
     build = frozen_windows_tree(tmp_path)
-    (build / "lib/bandori_core/_pet_audio.pyd").write_bytes(binary_header("windows", "x86_64"))
-    with pytest.raises(ValueError, match="Developer-only audio binding"):
+    (build / f"lib/bandori_core/_pet_{name}.pyd").write_bytes(binary_header("windows", "x86_64"))
+    with pytest.raises(ValueError, match=f"Developer-only {name} binding"):
         release.validate_build(build, "windows", "x86_64")
 
 
-@pytest.mark.parametrize("service", ["scheduler", "process", "update", "screen", "plugin", "llm", "mcp"])
+@pytest.mark.parametrize("service", ["scheduler", "process", "update", "plugin", "llm", "mcp"])
 def test_packaging_requires_service_extension(tmp_path, service):
     build = frozen_windows_tree(tmp_path)
     extension = build / "lib" / "bandori_core" / f"_pet_{service}.pyd"
@@ -342,10 +342,11 @@ def test_unix_packaging_requires_matching_native_binaries(tmp_path, target, arch
                 assert archive.read("Bandori 测试/" + name) == header
     other = "aarch64" if arch == "x86_64" else "x86_64"
     screen = build / "lib" / "bandori_core" / "_pet_screen.abi3.so"
-    screen.write_bytes(binary_header(target, other))
-    with pytest.raises(ValueError, match="screen extension architecture"):
-        release.validate_build(build, target, arch)
-    screen.write_bytes(header)
+    for platform in (arch, other):
+        screen.write_bytes(binary_header(target, platform))
+        with pytest.raises(ValueError, match="Developer-only screen binding"):
+            release.validate_build(build, target, arch)
+    screen.unlink()
     mcp = build / "lib" / "bandori_core" / "_pet_mcp.abi3.so"
     mcp.write_bytes(binary_header(target, other))
     with pytest.raises(ValueError, match="mcp extension architecture"):
