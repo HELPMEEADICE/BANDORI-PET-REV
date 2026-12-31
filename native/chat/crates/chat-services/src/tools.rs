@@ -315,6 +315,7 @@ impl Tools {
                 ));
                 continue;
             };
+            let before = tools.names.len();
             for item in list["tools"].as_array().into_iter().flatten() {
                 let name = string(&item["name"]);
                 if name.is_empty() || (!scope.is_empty() && !scope.contains(&name)) {
@@ -348,7 +349,9 @@ impl Tools {
                     .insert(key.clone(), (tools.servers.len(), name.to_owned()));
                 tools.specs.push(json!({"name":key,"description":string(&item["description"]),"parameters":schema}));
             }
-            tools.servers.push(server);
+            if tools.names.len() != before {
+                tools.servers.push(server);
+            }
         }
         Ok(tools)
     }
@@ -400,18 +403,22 @@ impl Tools {
         original: &Value,
         cancel: &crate::CancelToken,
     ) -> Result<()> {
-        if !self.native.is_empty() {
+        if !self.native.is_empty() || !self.servers.is_empty() {
             let current = svc.settings()?;
-            if !native_enabled(&current)
+            if (!self.native.is_empty() && !native_enabled(&current))
                 || ["llm_api_url", "llm_api_key", "llm_api_mode", "llm_model_id"]
                     .iter()
                     .any(|key| current[*key] != original[*key])
+                || self
+                    .servers
+                    .iter()
+                    .any(|server| !registered(&current, &server.cfg))
                 || self
                     .native
                     .iter()
                     .any(|(index, _)| !registered(&current, &original["llm_mcp_servers"][*index]))
             {
-                return Err("MCP 原生连接器授权已更改，已停止请求".into());
+                return Err("MCP 服务或模型授权已更改，已停止请求".into());
             }
         }
         if let Some(session) = &self.computer {

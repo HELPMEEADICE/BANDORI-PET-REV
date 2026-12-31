@@ -629,6 +629,14 @@ impl ChatService {
                             return Err("会话已修改，已放弃工具调用".into());
                         }
                         let result = tools.execute(self, &client, call, cancel).await;
+                        // Discovery and calls can block on a remote service.
+                        // Recheck before a late result can enter history or a
+                        // follow-up, even in a batch containing other tools.
+                        if call.name.starts_with("mcp__") {
+                            tools
+                                .verify_outbound(self, &tool_cfg, cancel)
+                                .map_err(|e| format!("{e}。MCP 操作可能已经执行，请勿重复。"))?;
+                        }
                         // Only fixed categories may reach diagnostic messages.
                         // Never reflect provider-controlled names or arguments.
                         if result.is_ok() {

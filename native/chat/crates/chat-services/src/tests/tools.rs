@@ -12,13 +12,13 @@ fn connector(url: &str) -> Value {
     })
 }
 
-#[test]
-fn provider_credentials_are_not_sent_again_after_revocation_during_a_round() {
+fn local_listener() -> TcpListener {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
-    let mut cfg = connector(&format!("http://{}/v1", listener.local_addr().unwrap()));
-    let (dir, svc) = setup(cfg.clone());
-    let (_token, stream) = svc.send(&private(&svc), "time?".into(), vec![]);
+    listener
+}
+
+fn next_request(listener: &TcpListener) -> (TcpStream, Value) {
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     let mut socket = loop {
         match listener.accept() {
@@ -26,7 +26,7 @@ fn provider_credentials_are_not_sent_again_after_revocation_during_a_round() {
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 assert!(
                     std::time::Instant::now() < deadline,
-                    "missing model request"
+                    "missing local request"
                 );
                 thread::sleep(Duration::from_millis(5));
             }
@@ -35,6 +35,151 @@ fn provider_credentials_are_not_sent_again_after_revocation_during_a_round() {
     };
     socket.set_nonblocking(false).unwrap();
     let (_, body) = read_request(&mut socket);
+    (socket, body)
+}
+
+fn respond(mut socket: TcpStream, content_type: &str, reply: &str) {
+    write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{reply}", reply.len()).unwrap();
+}
+
+fn proxy_config(proxy: &TcpListener, model: &TcpListener) -> Value {
+    json!({
+        "llm_api_url":format!("http://{}/v1", model.local_addr().unwrap()),
+        "llm_model_id":"mock", "llm_mcp_enabled":true,
+        "llm_mcp_servers":[{"transport":"http","label":"demo","require_approval":"never",
+            "url":format!("http://{}/mcp", proxy.local_addr().unwrap()), "allowed_tools":["clock"]}]
+    })
+}
+
+fn pending_discovery(proxy: &TcpListener) -> TcpStream {
+    let (socket, init) = next_request(proxy);
+    assert_eq!(init["method"], "initialize");
+    let result = json!({"jsonrpc":"2.0","id":init["id"],"result":{"protocolVersion":"2025-06-18"}});
+    respond(socket, "application/json", &result.to_string());
+    let (socket, initialized) = next_request(proxy);
+    assert_eq!(initialized["method"], "notifications/initialized");
+    respond(socket, "application/json", "");
+    let (socket, list) = next_request(proxy);
+    assert_eq!(list["method"], "tools/list");
+    assert_eq!(list["id"], 3);
+    socket
+}
+
+fn assert_no_requests(listener: &TcpListener) {
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+#[test]
+fn revocation_while_discovering_prevents_contacting_the_next_proxy() {
+    let first = local_listener();
+    let second = local_listener();
+    let model = local_listener();
+    let mut cfg = proxy_config(&first, &model);
+    let mut other = proxy_config(&second, &model)["llm_mcp_servers"][0].take();
+    other["label"] = json!("second");
+    cfg["llm_mcp_servers"].as_array_mut().unwrap().push(other);
+    let (dir, svc) = setup(cfg.clone());
+    let (_token, stream) = svc.send(&private(&svc), "clock".into(), vec![]);
+    let socket = pending_discovery(&first);
+    cfg["llm_mcp_servers"][1]["require_approval"] = json!("always");
+    fs::write(dir.path().join("config.json"), cfg.to_string()).unwrap();
+    respond(
+        socket,
+        "application/json",
+        r#"{"jsonrpc":"2.0","id":3,"result":{"tools":[]}}"#,
+    );
+    assert!(matches!(events(stream).last(), Some(ReplyEvent::Error(e)) if e.contains("MCP")));
+    assert_no_requests(&second);
+    assert_no_requests(&model);
+}
+
+#[test]
+fn cancelled_discovery_releases_the_pending_http_request_without_a_model_call() {
+    let proxy = local_listener();
+    let model = local_listener();
+    let (_dir, svc) = setup(proxy_config(&proxy, &model));
+    let (token, stream) = svc.send(&private(&svc), "clock".into(), vec![]);
+    let mut socket = pending_discovery(&proxy);
+    token.cancel();
+    assert!(matches!(events(stream).last(), Some(ReplyEvent::Cancelled)));
+    match socket.read(&mut [0u8; 1]) {
+        Ok(0) => {}
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
+            ) => {}
+        other => panic!("cancelled proxy remained live: {other:?}"),
+    }
+    assert_no_requests(&model);
+}
+
+#[test]
+fn a_revoked_proxy_result_cannot_leave_the_machine_in_a_follow_up() {
+    let proxy = local_listener();
+    let model = local_listener();
+    let mut cfg = proxy_config(&proxy, &model);
+    let (dir, svc) = setup(cfg.clone());
+    let conv = private(&svc);
+    let (_token, stream) = svc.send(&conv, "clock".into(), vec![]);
+    respond(
+        pending_discovery(&proxy),
+        "application/json",
+        r#"{"jsonrpc":"2.0","id":3,"result":{"tools":[{"name":"clock"}]}}"#,
+    );
+    let (socket, first) = next_request(&model);
+    assert!(first["tools"].to_string().contains("mcp__demo__clock"));
+    respond(
+        socket,
+        "text/event-stream",
+        &tool_call("mcp__demo__clock", json!({})),
+    );
+    let (socket, call) = next_request(&proxy);
+    assert_eq!(call["method"], "tools/call");
+    cfg["llm_mcp_servers"][0]["enabled"] = json!(false);
+    fs::write(dir.path().join("config.json"), cfg.to_string()).unwrap();
+    let result = json!({"jsonrpc":"2.0","id":call["id"],
+        "result":{"content":[{"type":"text","text":"synthetic-private-result"}]}});
+    respond(socket, "application/json", &result.to_string());
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "missing revocation error"
+        );
+        if let Ok((mut socket, _)) = model.accept() {
+            socket.set_nonblocking(false).unwrap();
+            let (_, body) = read_request(&mut socket);
+            assert!(
+                !body.to_string().contains("synthetic-private-result"),
+                "proxy response forwarded to model after revocation"
+            );
+            panic!("unexpected model request after revocation");
+        }
+        match stream.recv_timeout(Duration::from_millis(20)) {
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => panic!("missing revocation error"),
+            Ok(ReplyEvent::Error(e)) => {
+                assert!(e.contains("MCP") && !e.contains("synthetic-private-result"));
+                break;
+            }
+            Ok(event) => assert!(!format!("{event:?}").contains("synthetic-private-result")),
+        }
+    }
+    assert_no_requests(&model);
+    assert_eq!(svc.history(&conv, None, 5).unwrap().len(), 1);
+}
+
+#[test]
+fn provider_credentials_are_not_sent_again_after_revocation_during_a_round() {
+    let listener = local_listener();
+    let mut cfg = connector(&format!("http://{}/v1", listener.local_addr().unwrap()));
+    let (dir, svc) = setup(cfg.clone());
+    let (_token, stream) = svc.send(&private(&svc), "time?".into(), vec![]);
+    let (socket, body) = next_request(&listener);
     assert!(body["tools"].as_array().unwrap().iter().any(|tool| {
         tool["type"] == "mcp"
             && tool["allowed_tools"] == json!(["clock"])
@@ -46,15 +191,11 @@ fn provider_credentials_are_not_sent_again_after_revocation_during_a_round() {
         {"type":"function_call","call_id":"poke-id","name":"poke_user","arguments":"{}"}
     ]}});
     let reply = format!("data: {reply}\n\n");
-    write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{reply}", reply.len()).unwrap();
-    drop(socket);
+    respond(socket, "text/event-stream", &reply);
     let result = events(stream);
     assert!(matches!(result.last(),Some(ReplyEvent::Error(error)) if error.contains("MCP")));
     assert!(!format!("{result:?}").contains("synthetic-token"));
-    assert_eq!(
-        listener.accept().unwrap_err().kind(),
-        std::io::ErrorKind::WouldBlock
-    );
+    assert_no_requests(&listener);
 }
 
 #[tokio::test]
