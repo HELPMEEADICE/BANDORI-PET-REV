@@ -55,7 +55,7 @@ async fn successful_send_posts_overlay_only_after_frame() {
     ws.send(Message::Text(message(1).into())).await.unwrap();
     let request = model.request().await;
     assert!(request.data.contains("fixture"));
-    let Event::Broadcast(incoming) = host.event().await else {
+    let Event::Broadcast(incoming, _) = host.event().await else {
         panic!("missing incoming overlay");
     };
     assert!(incoming.contains("fixture"));
@@ -68,7 +68,7 @@ async fn successful_send_posts_overlay_only_after_frame() {
         .as_str()
         .unwrap()
         .ends_with("reply"));
-    let Event::Broadcast(sent) = host.event().await else {
+    let Event::Broadcast(sent, _) = host.event().await else {
         panic!("missing reply overlay");
     };
     assert!(sent.contains("reply") && sent.contains("napcat"));
@@ -218,7 +218,7 @@ async fn error_cancellation_and_reconnect_discard_pending_generation() {
         let mut ws = accept(&listener).await;
         ws.send(Message::Text(message(4).into())).await.unwrap();
         let req = model.request().await;
-        assert!(matches!(host.event().await, Event::Broadcast(_)));
+        assert!(matches!(host.event().await, Event::Broadcast(_, permit) if permit.valid()));
         if case == "socket_error" {
             drop(ws);
         } else if case == "cancelled" {

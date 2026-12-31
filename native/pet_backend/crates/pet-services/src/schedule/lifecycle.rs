@@ -35,9 +35,10 @@ async fn four_generations_refill_slots_and_profile_change_cancels_pending_models
         .await
         .is_err());
     pending.pop().unwrap().answer("[smile]first done").await;
-    let Event::Broadcast(done) = host.event().await else {
+    let Event::Broadcast(done, grant) = host.event().await else {
         panic!("expected generated reminder");
     };
+    assert!(grant.valid());
     assert!(done.starts_with("REMINDER_EVENT\t") && done.contains("first done"));
     pending.push(model.request().await);
     host.settings
@@ -103,7 +104,7 @@ async fn changing_model_credentials_revokes_the_prompt_but_preserves_the_local_a
     host.ctx.routes.reload(&host.settings, rotated);
     host.ctx.routes.reload(&host.settings, cfg);
     request.disconnected().await;
-    let Event::Broadcast(message) = host.event().await else {
+    let Event::Broadcast(message, _) = host.event().await else {
         panic!("missing fallback alarm");
     };
     assert!(message.starts_with("REMINDER_EVENT\t") && message.contains("fixture reminder"));
@@ -166,7 +167,7 @@ async fn failed_save_warns_once_and_does_not_repeat_a_due_alarm() {
     };
     reply.send(false).unwrap();
     for assertion in ["\"state\":\"error\"", "once only"] {
-        let Event::Broadcast(event) = host.event().await else {
+        let Event::Broadcast(event, _) = host.event().await else {
             panic!("notification missing");
         };
         assert!(event.contains(assertion));
@@ -175,6 +176,7 @@ async fn failed_save_warns_once_and_does_not_repeat_a_due_alarm() {
         host.settings
             .send_modify(|cfg| Arc::make_mut(cfg)["dark_theme"] = json!(!accept));
         let Event::Patch {
+            permit,
             expected,
             changes,
             reply,
@@ -183,7 +185,7 @@ async fn failed_save_warns_once_and_does_not_repeat_a_due_alarm() {
             panic!("expected a persistence retry");
         };
         if accept {
-            assert!(host.patch(&expected, &changes));
+            assert!(permit.valid() && host.patch(&expected, &changes));
         }
         reply.send(accept).unwrap();
         assert!(timeout(Duration::from_millis(90), host.events.recv())

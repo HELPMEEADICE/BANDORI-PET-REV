@@ -116,6 +116,7 @@ pub(crate) async fn supervise(mut ctx: Context, endpoint: Endpoint) {
                         .patch(
                             &cfg,
                             json!({(endpoint.token_key()): URL_SAFE_NO_PAD.encode(bytes)}),
+                            &bind.permit,
                         )
                         .await
                 {
@@ -458,7 +459,7 @@ async fn dispatch(ctx: Context, binding: &Binding, request: Request<Incoming>) -
             Ok(result) => success(json!({"ok":true,"result":result})),
             Err(err) => db_error(err, None),
         }
-    } else if ctx.broadcast("AI_EVENT", &data) {
+    } else if ctx.broadcast("AI_EVENT", &data, &binding.permit) {
         success(json!({"ok":true}))
     } else {
         error(StatusCode::INTERNAL_SERVER_ERROR, "event dispatch failed")

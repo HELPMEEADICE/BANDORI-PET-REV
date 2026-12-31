@@ -49,21 +49,20 @@ impl Host {
             .unwrap()
     }
     pub fn patch(&self, expected: &Value, changes: &Value) -> bool {
-        self.settings.send_if_modified(|cfg| {
-            if !expected
-                .as_object()
-                .unwrap()
-                .iter()
-                .all(|(k, v)| cfg[k] == *v)
-            {
-                return false;
-            }
-            let value = Arc::make_mut(cfg);
-            for (k, v) in changes.as_object().unwrap() {
-                value[k] = v.clone();
-            }
-            true
-        })
+        let mut cfg = (*self.ctx.cfg()).clone();
+        if !expected
+            .as_object()
+            .unwrap()
+            .iter()
+            .all(|(k, v)| cfg[k] == *v)
+        {
+            return false;
+        }
+        for (k, v) in changes.as_object().unwrap() {
+            cfg[k] = v.clone();
+        }
+        self.ctx.routes.reload(&self.settings, cfg);
+        true
     }
 }
 

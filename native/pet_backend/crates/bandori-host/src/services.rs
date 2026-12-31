@@ -336,7 +336,10 @@ impl Runtime {
             return Ok(());
         }
         match event {
-            Service::Broadcast(line) => {
+            Service::Broadcast(line, permit) => {
+                if !permit.valid() {
+                    return Ok(());
+                }
                 self.publish(&line)?;
                 if let Some((kind, body)) = line.split_once('\t') {
                     if matches!(
@@ -367,8 +370,13 @@ impl Runtime {
                 expected,
                 changes,
                 reply,
+                permit,
             } => {
                 if reply.is_closed() {
+                    return Ok(());
+                }
+                if !permit.valid() {
+                    let _ = reply.send(false);
                     return Ok(());
                 }
                 let result = self.apply_service(changes, &expected);

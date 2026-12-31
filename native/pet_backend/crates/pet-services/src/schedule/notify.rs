@@ -9,7 +9,7 @@ use tokio::{
 
 #[derive(Clone)]
 pub(super) struct Permissions {
-    profile: crate::Permit,
+    pub profile: crate::Permit,
     model: crate::Permit,
     speech: crate::Permit,
 }
@@ -192,7 +192,7 @@ async fn deliver(ctx: &Context, reminder: Reminder) {
             "source":"reminder","state":"done","mode":"replace_raw","title":name,
             "text":body,"action":action,"ttl_ms":18000,"anchor_to_pet":true,"character":character
         });
-        ctx.reliable_if("REMINDER_EVENT", &event, Some(&permit.profile))
+        ctx.reliable("REMINDER_EVENT", &event, &permit.profile)
             .await
     };
     if !submitted {

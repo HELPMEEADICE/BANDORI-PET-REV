@@ -21,9 +21,9 @@
 
 `Services::start(data_dir, assets, cfg, send)` 仅启动独立的 Tokio 服务线程。通过 `reload(cfg)` 收取主机已确认的配置，`state(facts)` 覆盖最近桌面事实，`screen_test(operation)` 请求手动检查，`screen_resumed()` 撤销旧轮并延迟恢复，`chat_audio(msg)` 接收 Chat 专管道音频，`shutdown()` 关闭。事实包括 chat_busy、notification_available、screen_busy 和 pets 数组。每只宠物携带 character、instance、visible、pressed、position。回调 `send(Event) -> bool` 必须快速返回队列接收结果。
 
-- `Broadcast(String)` 向既有可靠或实时 IPC 路由投递。不得把专用 RPC、凭据和二进制音频混入全局广播。
+- `Broadcast(String, Permit)` 向既有可靠或实时 IPC 路由投递。主机出队前重新检查授权。不得把专用 RPC、凭据和二进制音频混入全局广播。
 - `Notify { title, text, permit, reply }` 由主机提交系统通知并回复是否成功。屏幕感知通知和气泡的 permit 随最初的操作发放，在配置授权变化或恢复时同步撤销。主机分派通知、气泡与接收回执时再校验。提醒的屏幕展示不能以入队代替展示回执。
-- `Patch { expected, changes, reply }` 在主机对比所列键并原子合并，失败返回 false。调用后需要经 reload 获得新快照。
+- `Patch { expected, changes, permit, reply }` 在主机复核授权、对比所列键并原子合并，失败返回 false。调用后需要经 reload 获得新快照。Permit 只包含当前操作的授权代次，始终留在 Rust 进程内。
 - `Chat { source, method, params, permit, reply }` 经 chat-host 专管道发 kind=request，携带独立 id、来源 android:<uuid> 或 android:state、method、params、expires_ms，3.5 秒超时。permit 仅在 Rust 进程内复核用户及设备授权，不进入任何传输帧。回复 result 或 error。断开立即清理未答复项。
 - `android:state` 是仅限内部状态轮询的来源。120 毫秒内最多发出一个未完成请求，最后一个授权设备退出后暂停。私有 `_ifRevision` 含进程内连接标识、SQLite 本地和外部写入计数、活动会话及生成状态。修订相同时只返回流式文本，跳过完整历史读取。设备传入的内部字段先剥离，变更标识只留在本机。
 - `PresentScreen { context, text, permit, reply }` 请求 compact 展示并等待真实回执，context 含 character、instance、user_key、conv_id、request、expires_ms。compact 在展示后核对消息尾部并保存历史，主机仅在授权有效且 presented 时用回执中的 conv_id 发送 SCREEN_HISTORY。服务依据回执触发语音和冷却。状态通过 `ScreenStatus(Value)` 发布。
@@ -33,6 +33,8 @@
 - `facts.characters` 为可选系统通知角色 ID 列表。气泡目标必须可见，定位消息的 instance 必须匹配，宽高必须为正。只有启用屏幕感知且有可用目标时，单个可取消工作线程才会检查前台策略、身份和会话尾部、Windows 活动会话及默认输入桌面。截图之前与模型每次实际写入之前复核。权限撤销再立即恢复也会改变路由代次。沿用已有 pet-screen 的 Scope::Python 选择显示器，该枚举表示抓屏范围，不会调用 Python。原有 Linux 和 macOS 路径只依靠系统抓屏权限，尚无与 Windows 锁屏检查等价的证据。
 
 ## 基准与验证
+
+2026-12-31 17:17 UTC，主机分派前复核广播和写入授权，保留 apply_service 的配置比较和冲突处理。测试覆盖待定的 HTTP 事件、伴侣配对写入、服装识别写入和屏幕感知状态写入在撤销后失效。97 个服务单测、6 个 HTTP 测试、31 个主机测试和两套严格 Clippy 通过。打包回归另确认 Release 主机在真实打包目录副本连续 5 次无托盘启动未再出现日历告警，曾有一次独立的配置并发争用由主机模块跟进。
 
 2026-12-31 17:12 UTC，提醒在计算到期项时绑定用户、模型和语音授权。用户切换会撤销旧请求，更换模型密钥时仍使用原有本地闹钟文案。附件清理在取出过期文件及清理数据库引用前复核授权，临时目录中的旧授权不会删除副本。94 个服务单测、5 个 HTTP 测试和严格 Clippy 通过。
 

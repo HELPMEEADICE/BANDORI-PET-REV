@@ -94,12 +94,48 @@ impl Endpoint {
         serde_json::from_str(body).unwrap()
     }
     fn broadcast(&self) -> String {
-        let Event::Broadcast(line) = self.events.recv_timeout(Duration::from_secs(2)).unwrap()
+        let Event::Broadcast(line, permit) =
+            self.events.recv_timeout(Duration::from_secs(2)).unwrap()
         else {
             panic!("expected a broadcast")
         };
+        assert!(permit.valid());
         line
     }
+}
+
+#[test]
+fn endpoint_rotation_invalidates_authenticated_events_already_queued_for_the_host() {
+    let server = Endpoint::new(
+        json!({"ai_status_port_enabled":true,"ai_status_token":"fixture"}),
+        "ai_status_port",
+    );
+    server.request(
+        "POST",
+        "/ai-event?token=fixture",
+        "",
+        r#"{"text":"old"}"#,
+        200,
+    );
+    let mut rotated = server.cfg.clone();
+    rotated["ai_status_token"] = json!("replaced");
+    server.service.reload(rotated);
+    server.service.reload(server.cfg.clone());
+    let Event::Broadcast(line, permit) =
+        server.events.recv_timeout(Duration::from_secs(2)).unwrap()
+    else {
+        panic!("missing event");
+    };
+    assert!(line.contains("old"));
+    assert!(!permit.valid());
+    server.request(
+        "POST",
+        "/ai-event?token=fixture",
+        "",
+        r#"{"text":"new"}"#,
+        200,
+    );
+    assert!(server.broadcast().contains("new"));
 }
 
 #[test]
@@ -244,6 +280,7 @@ fn coalesced_revocation_closes_the_authenticated_body_reader_on_both_endpoints()
 fn generated_token_must_be_persisted_and_rotation_revokes_readers() {
     let mut server = Endpoint::new(json!({"ai_status_port_enabled":true}), "ai_status_port");
     let Event::Patch {
+        permit,
         expected,
         changes,
         reply,
@@ -251,6 +288,7 @@ fn generated_token_must_be_persisted_and_rotation_revokes_readers() {
     else {
         panic!("missing token must trigger persistence")
     };
+    assert!(permit.valid());
     assert_eq!(expected, json!({"ai_status_token":null}));
     let token = changes["ai_status_token"].as_str().unwrap();
     assert_eq!(token.len(), 24);

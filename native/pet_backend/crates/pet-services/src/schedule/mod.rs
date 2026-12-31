@@ -87,7 +87,11 @@ async fn schedule(mut ctx: Context, queue: mpsc::Sender<notify::Reminder>) {
         pending.update(&before, &cfg, &mut plan.updates);
         let changes = plan.updates.as_object().is_some_and(|v| !v.is_empty());
         if changes {
-            let saved = ctx.patch(&before, plan.updates).await;
+            let saved = ctx.patch(&before, plan.updates, &permissions.profile).await;
+            if !permissions.profile.valid() {
+                pending = Deferred::default();
+                continue;
+            }
             let current = ctx.cfg();
             if pending.changes.as_object().is_some_and(|map| {
                 map.iter()
@@ -107,7 +111,7 @@ async fn schedule(mut ctx: Context, queue: mpsc::Sender<notify::Reminder>) {
                     "title":ctx.tr("Reminder.save_failed_title","提醒状态保存失败"),
                     "text":ctx.tr("Reminder.save_failed_content","本次会话仍会继续运行，但重启后提醒可能恢复旧状态。请检查配置文件权限或占用。"),
                     "ttl_ms":12000,"anchor_to_pet":true
-                })).await;
+                }),&permissions.profile).await;
             }
         } else {
             pending.warned = false;

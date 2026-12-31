@@ -205,7 +205,7 @@ impl Supervisor {
                 _ => Some(wall + TimeDelta::minutes(2)),
             };
             if !self.ctx.stopped() && code != "disabled" && round.permit.valid() {
-                self.record(&round.user, wall, skip).await;
+                self.record(&round.user, wall, skip, &round.permit).await;
             }
             self.status.next = self.schedule.next(&self.ctx.cfg(), now(), self.probe);
             self.status.publish(
@@ -271,10 +271,13 @@ impl Supervisor {
         }
     }
 
-    async fn record(&self, user: &str, wall: Clock, skip: Code) {
+    async fn record(&self, user: &str, wall: Clock, skip: Code, permit: &crate::Permit) {
         for _ in 0..2 {
             let cfg = self.ctx.cfg();
-            if cfg["screen_awareness_enabled"] != true || pet_agent::user_key(&cfg) != user {
+            if !permit.valid()
+                || cfg["screen_awareness_enabled"] != true
+                || pet_agent::user_key(&cfg) != user
+            {
                 return;
             }
             let mut policy = cfg["proactive_care_policy"].clone();
@@ -282,7 +285,7 @@ impl Supervisor {
             if cfg["proactive_care_policy"] == policy
                 || self
                     .ctx
-                    .patch(&cfg, json!({"proactive_care_policy":policy}))
+                    .patch(&cfg, json!({"proactive_care_policy":policy}), permit)
                     .await
             {
                 return;
@@ -291,7 +294,9 @@ impl Supervisor {
                 break;
             }
         }
-        tracing::warn!("screen care status was not persisted");
+        if permit.valid() {
+            tracing::warn!("screen care status was not persisted");
+        }
     }
 }
 

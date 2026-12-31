@@ -46,7 +46,7 @@ use tokio::{
 /// Private in-process messages. Never log the payload or serialize this enum
 /// wholesale: configuration updates and chat calls may contain credentials.
 pub enum Event {
-    Broadcast(String),
+    Broadcast(String, Permit),
     Notify {
         title: String,
         text: String,
@@ -56,6 +56,7 @@ pub enum Event {
     Patch {
         expected: Value,
         changes: Value,
+        permit: Permit,
         reply: oneshot::Sender<bool>,
     },
     Chat {
@@ -192,6 +193,7 @@ impl Services {
                 .outfits
                 .try_send(outfit::Input::Description {
                     instance: instance.into(),
+                    permit: self.routes.outfit.issue(),
                     entry,
                 })
                 .is_ok()

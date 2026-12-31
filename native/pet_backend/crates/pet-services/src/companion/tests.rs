@@ -121,13 +121,14 @@ impl Fixture {
                 while let Some(event) = host.events.recv().await {
                     match event {
                         Event::Patch {
+                            permit,
                             expected,
                             changes,
                             reply,
                         } => {
                             assert!(!changes.to_string().contains(CREDENTIAL));
                             assert!(!changes.to_string().contains(TOKEN));
-                            let _ = reply.send(host.patch(&expected, &changes));
+                            let _ = reply.send(permit.valid() && host.patch(&expected, &changes));
                         }
                         Event::Chat {
                             source,

@@ -34,7 +34,7 @@ impl Authority {
             issued: self.current(),
         }
     }
-    pub(crate) fn current(&self) -> u64 {
+    fn current(&self) -> u64 {
         self.0.load(Ordering::Acquire)
     }
     pub fn revoke(&self) {
@@ -51,6 +51,7 @@ pub(crate) struct Routes {
     pub http_ai: Authority,
     pub http_chat: Authority,
     pub companion: Authority,
+    pub pairing: Authority,
     pub mobile_profile: Authority,
     pub devices: crate::companion::ActiveDevices,
     pub retention: Authority,
@@ -100,6 +101,17 @@ impl Routes {
             .any(|&k| old[k] != cfg[k]);
             if endpoint {
                 self.companion.revoke();
+            }
+            if endpoint
+                || [
+                    "companion_pairing_token_hash",
+                    "companion_pairing_profile_key",
+                    "companion_pairing_expires_at",
+                ]
+                .iter()
+                .any(|&k| old[k] != cfg[k])
+            {
+                self.pairing.revoke();
             }
             if endpoint || profile {
                 self.mobile_profile.revoke();

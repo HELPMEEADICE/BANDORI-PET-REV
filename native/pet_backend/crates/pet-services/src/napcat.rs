@@ -156,7 +156,7 @@ fn reply_action(raw: &Value, text_out: &str, mention: bool) -> Option<Value> {
     Some(json!({"action":action,"params":params,"echo":Uuid::new_v4().simple().to_string()}))
 }
 
-fn transient(ctx: &Context, event: &Value) {
+fn transient(ctx: &Context, event: &Value, permit: &crate::Permit) {
     let body = external::preview(text(&event["text"]));
     if body.is_empty() {
         return;
@@ -169,7 +169,7 @@ fn transient(ctx: &Context, event: &Value) {
         "text": if sender.is_empty() { body } else { format!("{sender}: {body}") },
         "action":"surprised","ttl_ms":9000,"anchor_to_pet":true,
     });
-    if !ctx.broadcast("CHAT_EVENT", &overlay) {
+    if !ctx.broadcast("CHAT_EVENT", &overlay, permit) {
         tracing::warn!("NapCat overlay rejected");
     }
 }
@@ -314,7 +314,7 @@ async fn ingest(
                 continue;
             }
         } else {
-            transient(ctx, &event);
+            transient(ctx, &event, &route.permit);
         }
         if reply && jobs.send(event).await.is_err() {
             return;
@@ -370,10 +370,7 @@ async fn deliver<S: futures_util::Sink<Message> + Unpin>(
         "text":reply.text,"action":"smile","ttl_ms":9000,
         "anchor_to_pet":true,"character":reply.character,
     });
-    if !ctx
-        .reliable_if("CHAT_EVENT", &overlay, Some(&route.permit))
-        .await
-    {
+    if !ctx.reliable("CHAT_EVENT", &overlay, &route.permit).await {
         tracing::warn!("NapCat reply overlay rejected");
     }
     true

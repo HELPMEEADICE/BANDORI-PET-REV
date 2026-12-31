@@ -59,7 +59,13 @@ impl Endpoint {
             .unwrap_or_else(|_| Uuid::new_v4())
             .to_string();
         if cfg["companion_instance_id"] != id
-            && !ctx.patch(cfg, json!({"companion_instance_id":id})).await
+            && !ctx
+                .patch(
+                    cfg,
+                    json!({"companion_instance_id":id}),
+                    &ctx.routes.companion.issue(),
+                )
+                .await
         {
             return Err("could not persist companion instance id");
         }

@@ -165,28 +165,23 @@ impl Context {
         !self.stopped() && (self.send)(event)
     }
 
-    pub fn broadcast(&self, topic: &str, payload: &Value) -> bool {
-        self.send(Event::Broadcast(format!("{topic}\t{payload}")))
+    pub fn broadcast(&self, topic: &str, payload: &Value, permit: &crate::Permit) -> bool {
+        permit.valid()
+            && self.send(Event::Broadcast(
+                format!("{topic}\t{payload}"),
+                permit.clone(),
+            ))
     }
 
-    pub async fn reliable(&self, topic: &str, payload: &Value) -> bool {
-        self.reliable_if(topic, payload, None).await
-    }
-
-    pub async fn reliable_if(
-        &self,
-        topic: &str,
-        payload: &Value,
-        permit: Option<&crate::Permit>,
-    ) -> bool {
+    pub async fn reliable(&self, topic: &str, payload: &Value, permit: &crate::Permit) -> bool {
         for delay in [0, 40, 100, 250, 500] {
             if delay != 0 {
                 tokio::time::sleep(Duration::from_millis(delay)).await;
             }
-            if self.stopped() || permit.is_some_and(|p| !p.valid()) {
+            if self.stopped() || !permit.valid() {
                 return false;
             }
-            if self.broadcast(topic, payload) {
+            if self.broadcast(topic, payload, permit) {
                 return true;
             }
         }
@@ -214,13 +209,22 @@ impl Context {
 
     /// Compare just the keys touched by this operation. Changes to unrelated
     /// settings such as window geometry must never roll back a reminder.
-    pub async fn patch(&self, before: &Value, changes: Value) -> bool {
-        self.patch_if(before, changes, &[]).await
+    pub async fn patch(&self, before: &Value, changes: Value, permit: &crate::Permit) -> bool {
+        self.patch_if(before, changes, &[], permit).await
     }
 
     /// Also compare authorization or identity fields that must stay current
     /// until the host acquires the interprocess configuration lock.
-    pub async fn patch_if(&self, before: &Value, changes: Value, guards: &[&str]) -> bool {
+    pub async fn patch_if(
+        &self,
+        before: &Value,
+        changes: Value,
+        guards: &[&str],
+        permit: &crate::Permit,
+    ) -> bool {
+        if !permit.valid() {
+            return false;
+        }
         let Some(fields) = changes.as_object() else {
             return false;
         };
@@ -238,6 +242,7 @@ impl Context {
         self.send(Event::Patch {
             expected,
             changes,
+            permit: permit.clone(),
             reply,
         }) && matches!(timeout(Duration::from_secs(4), result).await, Ok(Ok(true)))
     }

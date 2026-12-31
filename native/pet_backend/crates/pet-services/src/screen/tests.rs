@@ -63,11 +63,12 @@ async fn await_status(host: &mut Host, code: &str) -> Value {
                 }
             }
             Event::Patch {
+                permit,
                 expected,
                 changes,
                 reply,
             } => {
-                assert!(host.patch(&expected, &changes));
+                assert!(permit.valid() && host.patch(&expected, &changes));
                 reply.send(true).unwrap();
             }
             _ => panic!("unexpected host operation awaiting {code}"),

@@ -187,6 +187,37 @@ async fn stale_bubble_receipt_cannot_resume_speech_or_change_care_history() {
 }
 
 #[tokio::test]
+async fn stale_screen_policy_patch_cannot_commit_after_consent_is_restored() {
+    let model = Model::bind().await;
+    let (mut host, manual, _resume, task) = setup(&model, FIXTURE);
+    manual.send("probe".into()).await.unwrap();
+    model.request().await.answer("NO_SPEAK").await;
+    loop {
+        match host.event().await {
+            Event::Patch {
+                expected,
+                changes,
+                permit,
+                reply,
+            } => {
+                assert!(permit.valid());
+                assert!(changes["proactive_care_policy"].is_object());
+                toggle_screen(&host);
+                assert!(!permit.valid());
+                let _ = reply.send(permit.valid() && host.patch(&expected, &changes));
+                break;
+            }
+            Event::ScreenStatus(_) => (),
+            _ => panic!("unexpected operation"),
+        }
+    }
+    await_status(&mut host, "no_speak").await;
+    assert!(host.ctx.cfg()["proactive_care_policy"].is_null());
+    drop(manual);
+    task.await.unwrap();
+}
+
+#[tokio::test]
 async fn transient_route_revocation_survives_a_coalesced_reenable() {
     let model = Model::bind().await;
     let host = host(&model);

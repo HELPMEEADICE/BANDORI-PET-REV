@@ -160,7 +160,11 @@ impl Login {
         device["last_seen_at"] = json!(now());
         // Only last_seen is best effort. A concurrent revocation always wins.
         let _ = ctx
-            .patch(&cfg, json!({"companion_paired_devices":rows}))
+            .patch(
+                &cfg,
+                json!({"companion_paired_devices":rows}),
+                &client.permit,
+            )
             .await;
         client.authorized(&ctx.cfg()).then_some(client)
     }
@@ -195,7 +199,10 @@ impl Attempts {
 /// One compare-and-swap covers the grant, profile binding and complete token
 /// consumption. No long-lived device or bootstrap token is sent to the host.
 pub(super) async fn pair(ctx: &Context, params: &Value) -> Result<Value> {
-    let cfg = ctx.cfg();
+    let (cfg, permit) = {
+        let cfg = ctx.settings.borrow();
+        (cfg.clone(), ctx.routes.pairing.issue())
+    };
     let ts = now();
     let token = params["token"].as_str().unwrap_or_default();
     if cfg["companion_enabled"] != true
@@ -230,7 +237,7 @@ pub(super) async fn pair(ctx: &Context, params: &Value) -> Result<Value> {
     }));
     let changes = json!({"companion_paired_devices":rows,"companion_pairing_token_hash":"",
         "companion_pairing_expires_at":0,"companion_pairing_profile_key":profile,"companion_enabled":true});
-    if !ctx.patch(&cfg, changes).await {
+    if !ctx.patch(&cfg, changes, &permit).await {
         return Err("PAIRING_EXPIRED");
     }
     Ok(json!({"deviceId":id,"profileKey":profile,"reconnect":true}))

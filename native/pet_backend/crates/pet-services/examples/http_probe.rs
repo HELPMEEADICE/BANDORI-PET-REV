@@ -29,8 +29,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         isolated.path().into(),
         cfg,
         move |event| {
-            if let Event::Broadcast(msg) = event {
-                if msg.starts_with("AI_EVENT\t") {
+            if let Event::Broadcast(msg, permit) = event {
+                if permit.valid() && msg.starts_with("AI_EVENT\t") {
                     count.fetch_add(1, Ordering::Relaxed);
                 }
             }

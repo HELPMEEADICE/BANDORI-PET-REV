@@ -53,9 +53,10 @@ impl Fixture {
         }
     }
     async fn snapshot(&mut self) -> PathBuf {
-        let Event::Broadcast(line) = self.host.event().await else {
+        let Event::Broadcast(line, permit) = self.host.event().await else {
             panic!("missing snapshot")
         };
+        assert!(permit.valid());
         let command: Value =
             serde_json::from_str(line.strip_prefix("NATIVE_CONTROL\t").unwrap()).unwrap();
         assert_eq!(command["character"], "one");
@@ -93,6 +94,7 @@ impl Fixture {
     }
     async fn commit(&mut self) -> Value {
         let Event::Patch {
+            permit,
             expected,
             changes,
             reply,
@@ -100,6 +102,7 @@ impl Fixture {
         else {
             panic!("missing patch")
         };
+        assert!(permit.valid());
         assert_eq!(expected[ENABLED], true);
         assert_eq!(changes.as_object().unwrap().len(), 1);
         assert!(self.host.patch(&expected, &changes));
@@ -251,6 +254,44 @@ async fn pending_capture_directory_retired_before_late_renderer_return() {
 }
 
 #[tokio::test]
+async fn outfit_consent_is_rechecked_when_the_host_receives_an_older_commit() {
+    let mut f = Fixture::new(true, "live2d").await;
+    f.snapshot().await;
+    let initial = f.host.ctx.cfg();
+    let grant = f.host.ctx.routes.outfit.issue();
+    assert!(f
+        .tx
+        .send(Input::Description {
+            instance: "first".into(),
+            entry: json!({"character":"one","costume":"dress","description":"合成的测试说明"}),
+            permit: grant.clone(),
+        })
+        .await
+        .is_ok());
+    let Event::Patch {
+        expected,
+        changes,
+        permit,
+        reply,
+    } = f.host.event().await
+    else {
+        panic!("missing commit");
+    };
+    assert!(permit.valid());
+    let mut disabled = (*initial).clone();
+    disabled[ENABLED] = json!(false);
+    f.host.ctx.routes.reload(&f.host.settings, disabled);
+    f.host
+        .ctx
+        .routes
+        .reload(&f.host.settings, (*initial).clone());
+    assert!(!permit.valid() && !grant.valid());
+    let _ = reply.send(permit.valid() && f.host.patch(&expected, &changes));
+    assert_eq!(f.host.ctx.cfg()[KEY], json!({}));
+    f.close().await;
+}
+
+#[tokio::test]
 async fn legacy_description_requires_matching_peer_and_preserves_other_edits_on_conflict() {
     let mut f = Fixture::new(true, "live2d").await;
     let path = f.snapshot().await;
@@ -267,6 +308,7 @@ async fn legacy_description_requires_matching_peer_and_preserves_other_edits_on_
             .tx
             .send(Input::Description {
                 instance: instance.into(),
+                permit: f.host.ctx.routes.outfit.issue(),
                 entry: value
             })
             .await
@@ -277,6 +319,7 @@ async fn legacy_description_requires_matching_peer_and_preserves_other_edits_on_
         .tx
         .send(Input::Description {
             instance: "first".into(),
+            permit: f.host.ctx.routes.outfit.issue(),
             entry
         })
         .await

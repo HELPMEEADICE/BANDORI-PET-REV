@@ -24,6 +24,7 @@ pub(crate) enum Input {
     },
     Description {
         instance: String,
+        permit: crate::Permit,
         entry: Value,
     },
 }
@@ -120,13 +121,11 @@ fn descriptions(cfg: &Value) -> Value {
 struct Request {
     ctx: Context,
     target: Target,
-    generation: u64,
+    permit: crate::Permit,
 }
 impl Request {
     fn authorized(&self, cfg: &Value) -> bool {
-        !self.ctx.stopped()
-            && self.generation == self.ctx.routes.outfit.current()
-            && cfg[ENABLED] == true
+        !self.ctx.stopped() && self.permit.valid() && cfg[ENABLED] == true
     }
     async fn revoked(&self) {
         let mut settings = self.ctx.settings.clone();
@@ -158,7 +157,11 @@ impl Request {
                 return;
             }
             rows[&key] = entry.clone();
-            if self.ctx.patch_if(&cfg, json!({(KEY):rows}), ROUTE).await {
+            if self
+                .ctx
+                .patch_if(&cfg, json!({(KEY):rows}), ROUTE, &self.permit)
+                .await
+            {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(80)).await;
@@ -191,7 +194,11 @@ impl Request {
             .map_err(|_| "outfit reservation stopped")?
             .map_err(|_| "could not reserve outfit capture")?;
         let msg = json!({"command":"snapshot","path":file.path(),"character":self.target.character,"instance":self.target.instance});
-        if !self.ctx.reliable("NATIVE_CONTROL", &msg).await {
+        if !self
+            .ctx
+            .reliable("NATIVE_CONTROL", &msg, &self.permit)
+            .await
+        {
             return Err("outfit capture queue unavailable");
         }
         timeout(Duration::from_secs(15), reply)
@@ -236,17 +243,16 @@ struct Pending {
 pub(super) async fn supervise(ctx: Context, mut inbound: mpsc::Receiver<Input>) {
     let mut settings = ctx.settings.clone();
     let mut facts = ctx.facts.clone();
-    let mut generation = ctx.routes.outfit.current();
+    let mut permit = ctx.routes.outfit.issue();
     let mut attempted = HashSet::new();
     let mut jobs = JoinSet::new();
     let mut pending = HashMap::<String, Pending>::new();
     loop {
         let enabled = settings.borrow_and_update()[ENABLED] == true;
         let roles = facts.borrow_and_update()["outfit_targets"].clone();
-        let current = ctx.routes.outfit.current();
-        if current != generation || !enabled {
+        if !permit.valid() || !enabled {
             attempted.clear();
-            generation = current;
+            permit = ctx.routes.outfit.issue();
         }
         let targets: Vec<_> = roles
             .as_array()
@@ -276,7 +282,7 @@ pub(super) async fn supervise(ctx: Context, mut inbound: mpsc::Receiver<Input>) 
                 let req = Request {
                     ctx: ctx.clone(),
                     target: target.clone(),
-                    generation,
+                    permit: permit.clone(),
                 };
                 jobs.spawn(async move{
                     tokio::select!{
@@ -298,10 +304,10 @@ pub(super) async fn supervise(ctx: Context, mut inbound: mpsc::Receiver<Input>) 
                         if let Some(job)=pending.remove(&path){let _=job.done.send(());}
                     }
                 }
-                Some(Input::Description{instance,entry})=>{
-                    if !enabled {continue;}
+                Some(Input::Description{instance,entry,permit})=>{
+                    if !enabled || !permit.valid() {continue;}
                     if let Some(target)=targets.iter().find(|t|t.instance==instance && t.character==entry["character"] && t.costume==entry["costume"]) {
-                        let req=Request{ctx:ctx.clone(),target:target.clone(),generation};
+                        let req=Request{ctx:ctx.clone(),target:target.clone(),permit};
                         let rows=descriptions(&ctx.cfg());
                         tokio::select!{biased;_=req.revoked()=>(),_=req.save(entry,&rows[target.key()])=>()}
                     }

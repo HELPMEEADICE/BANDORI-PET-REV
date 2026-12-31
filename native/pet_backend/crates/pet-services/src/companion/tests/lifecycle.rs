@@ -189,6 +189,7 @@ async fn session() -> (Host, Session) {
     };
     let (client, ()) = tokio::join!(login.authenticate(&ctx), async {
         let Event::Patch {
+            permit,
             expected,
             changes,
             reply,
@@ -196,7 +197,9 @@ async fn session() -> (Host, Session) {
         else {
             panic!("missing authentication")
         };
-        reply.send(host.patch(&expected, &changes)).unwrap();
+        reply
+            .send(permit.valid() && host.patch(&expected, &changes))
+            .unwrap();
     });
     (host, hub.listen(client.unwrap()).unwrap())
 }
@@ -408,6 +411,39 @@ async fn polling_is_serial_private_conditional_and_stops_with_last_subscriber() 
 }
 
 #[tokio::test]
+async fn pairing_write_cannot_commit_after_temporary_token_withdrawal() {
+    let cfg = json!({"companion_enabled":true,
+        "companion_pairing_token_hash":auth::hash(TOKEN),
+        "companion_pairing_expires_at":chrono::Utc::now().timestamp_millis()+60000,
+        "companion_pairing_profile_key":"alpha","companion_paired_devices":[]});
+    let mut host = Host::new(cfg.clone(), Value::Null);
+    let ctx = host.ctx.clone();
+    let parameters = bootstrap()["params"].clone();
+    let (result, ()) = tokio::join!(auth::pair(&ctx, &parameters), async {
+        let Event::Patch {
+            expected,
+            changes,
+            permit,
+            reply,
+        } = host.event().await
+        else {
+            panic!("missing device write");
+        };
+        assert!(permit.valid());
+        let mut revoked = cfg.clone();
+        revoked["companion_pairing_token_hash"] = json!("");
+        host.ctx.routes.reload(&host.settings, revoked);
+        host.ctx.routes.reload(&host.settings, cfg.clone());
+        assert!(!permit.valid());
+        reply
+            .send(permit.valid() && host.patch(&expected, &changes))
+            .unwrap();
+    });
+    assert_eq!(result, Err("PAIRING_EXPIRED"));
+    assert_eq!(*host.ctx.cfg(), cfg);
+}
+
+#[tokio::test]
 async fn pairing_refuses_expired_tokens_invalid_device_and_credential_then_consumes_once() {
     let mut host = Host::new(
         json!({"companion_enabled":true,
@@ -437,6 +473,7 @@ async fn pairing_refuses_expired_tokens_invalid_device_and_credential_then_consu
         let two = host.event().await;
         for command in [one, two] {
             let Event::Patch {
+                permit,
                 expected,
                 changes,
                 reply,
@@ -444,7 +481,9 @@ async fn pairing_refuses_expired_tokens_invalid_device_and_credential_then_consu
             else {
                 panic!("missing atomic registration")
             };
-            reply.send(host.patch(&expected, &changes)).unwrap();
+            reply
+                .send(permit.valid() && host.patch(&expected, &changes))
+                .unwrap();
         }
     });
     assert_ne!(a.is_ok(), b.is_ok());

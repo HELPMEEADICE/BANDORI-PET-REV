@@ -39,7 +39,7 @@ fn format_overlay(summary: &Value) -> String {
     lines.join("\n")
 }
 
-fn broadcast(ctx: &Context, event: &Value, summary: &Value) -> bool {
+fn broadcast(ctx: &Context, event: &Value, summary: &Value, permit: &crate::Permit) -> bool {
     let total = number(&summary["total_unread"], 0);
     if total <= 0 {
         return false;
@@ -57,7 +57,7 @@ fn broadcast(ctx: &Context, event: &Value, summary: &Value) -> bool {
     if !character.is_empty() {
         overlay["character"] = json!(character);
     }
-    ctx.broadcast("CHAT_EVENT", &overlay)
+    ctx.broadcast("CHAT_EVENT", &overlay, permit)
 }
 
 pub(crate) async fn store(ctx: &Context, event: Value, permit: &crate::Permit) -> Result<Value> {
@@ -73,7 +73,7 @@ pub(crate) async fn store(ctx: &Context, event: Value, permit: &crate::Permit) -
         })
         .await?;
     if permit.valid() && result["duplicate"] != true {
-        result["overlay_delivered"] = json!(broadcast(ctx, &event, &result["unread"]));
+        result["overlay_delivered"] = json!(broadcast(ctx, &event, &result["unread"], permit));
     }
     Ok(result)
 }
@@ -106,6 +106,7 @@ pub(crate) async fn mark_read(
         &json!({
             "source":"chat","state":"clear","mode":"replace_raw","text":"","ttl_ms":1
         }),
+        permit,
     );
     Ok(result)
 }
