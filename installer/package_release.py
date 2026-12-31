@@ -13,6 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from bandori_audio.chat_libraries import validate_bundled_audio  # noqa: E402
 from bandori_core.app_info import APP_VERSION  # noqa: E402
 from bandori_core.release_layout import EXECUTABLES, NATIVE_PROGRAMS, PRIVATE_ENTRIES  # noqa: E402
 
@@ -69,8 +70,13 @@ def validate_db_extension(directory, target, arch):
     return validate_native_extension(directory, target, arch, "_pet_db", "database")
 
 
-def validate_audio_extension(directory, target, arch):
-    return validate_native_extension(directory, target, arch, "_pet_audio", "TTS audio")
+def validate_audio_runtime(directory, target, arch):
+    """The native speech engine loads audio libraries directly."""
+    suffix = ".pyd" if target == "windows" else ".so"
+    if any(directory.rglob("*_pet_audio*" + suffix)):
+        raise ValueError("Developer-only audio binding must not be packaged")
+    if target == "windows":
+        validate_bundled_audio(directory, "win-arm64" if arch == "aarch64" else "win-amd64")
 
 
 def validate_config_extension(directory, target, arch):
@@ -151,7 +157,7 @@ def validate_build(directory, target, arch):
         raise ValueError(f"Missing pet-assets library: {assets_library}")
     validate_ipc_extension(directory, target, arch)
     validate_db_extension(directory, target, arch)
-    validate_audio_extension(directory, target, arch)
+    validate_audio_runtime(directory, target, arch)
     validate_config_extension(directory, target, arch)
     validate_service_extensions(directory, target, arch)
     for name in EXECUTABLES:

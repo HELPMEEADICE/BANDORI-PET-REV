@@ -143,7 +143,7 @@ jobs:
       # probe fails early for an interpreter/toolchain architecture mismatch.
       - name: Verify Rust extensions before freezing
         if: runner.os != 'macOS'
-        run: python tools/build_extensions.py
+        run: python tools/build_extensions.py --runtime-only
       - name: Install Inno Setup 6
         if: runner.os == 'Windows'
         shell: pwsh

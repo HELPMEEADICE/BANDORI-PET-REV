@@ -32,6 +32,8 @@
 
 ## 基准与验证
 
+2026-12-31 16:27 UTC，发布入口和冻结构建均改用 `RUNTIME_NAMES`，开发用 `_pet_audio` 仍供差分工具和 ABI 测试编译。包校验拒绝该开发绑定，Windows 还核验 PortAudio、libsndfile 两个 DLL 的实际架构和路径。保留 sounddevice、soundfile 的原生 wheel 资源，Linux 沿用系统库依赖。仓库检索未见 SDK 或示例依赖 aiohttp、zeroconf。移除旧监听器的 zeroconf，aiohttp 仅留开发工具使用。音频库和安装包测试合计 75 项通过，包括合成 x86_64、aarch64 的 PE 文件及缺失和错误架构拒绝，Ruff 通过。完整冻结包由打包任务单独验证。
+
 2026-12-31 16:24 UTC，主机 Release 构建和受控试听、离线 Qt 试听、关闭离线管道的撤销回环均通过。原 companion 网络服务与网关删除后，Rust 82 项服务单测及 4 项 HTTP 测试、Python 配对、设置界面和 RuntimeClient 共 20 项测试、Python Ruff 均通过。新增检查同时配对同一令牌仅一条写入，设备记录仅有摘要，绑定用户、名称和时间戳与授权一致且无明文令牌。Qt 配对验证令牌轮换和有效期、撤销不影响另一设备。此处未连接真实手机或向局域网广播。
 
 2026-12-31 16:22 UTC，主机 Debug 编译和 23 项主机测试、严格 Clippy 通过。Qt 的 RuntimeClient、TTS 设置测试 11 项通过，包含试听按钮恢复、仅响应当前请求一次、窗口关闭撤销及迟到结果丢弃。基线归档中的旧音频、翻译、回退、参考文本、设置及取消测试 40 项和 11 个子测试通过。扩展后的 `tools/smoke_native_services.py --audio` 在 Debug 真机验证受控试听、离线 Qt 工作线程启动独立 Rust 进程、一次性播放、提前关闭标准输入后回环断开，均使用隔离目录和本地模型。

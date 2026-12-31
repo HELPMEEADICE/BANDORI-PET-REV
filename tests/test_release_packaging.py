@@ -32,7 +32,13 @@ def frozen_windows_tree(tmp_path, machine=0x8664, arch="AMD64"):
     (build / "lib" / "bandori_core").mkdir()
     (build / "lib" / "bandori_core" / "_pet_ipc.pyd").write_bytes(header)
     (build / "lib" / "bandori_core" / "_pet_db.pyd").write_bytes(header)
-    (build / "lib" / "bandori_core" / "_pet_audio.pyd").write_bytes(header)
+    arm = machine == 0xAA64
+    sndfile = "libsndfile_arm64.dll" if arm else "libsndfile_x64.dll"
+    portaudio = "libportaudioarm64.dll" if arm else "libportaudio64bit.dll"
+    for path in (build / "lib/_soundfile_data" / sndfile,
+                 build / "lib/_sounddevice_data/portaudio-binaries" / portaudio):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(header)
     (build / "lib" / "bandori_core" / "_pet_config.pyd").write_bytes(header)
     for service in ("scheduler", "process", "update", "screen", "plugin", "llm", "mcp"):
         (build / "lib" / "bandori_core" / f"_pet_{service}.pyd").write_bytes(header)
@@ -84,6 +90,10 @@ def test_windows_zip_unpacks_at_executable_root_and_preserves_resources(
         assert archive.read("bandori-wasm-worker.exe") == (build / "bandori-wasm-worker.exe").read_bytes()
         assert "radial_menu_process.exe" not in archive.namelist()
         assert archive.read("lib/library.zip") == b"frozen python"
+        assert not any("_pet_audio" in name for name in archive.namelist())
+        assert any(name.startswith("lib/_soundfile_data/libsndfile") for name in archive.namelist())
+        assert any(name.startswith("lib/_sounddevice_data/portaudio-binaries/libportaudio")
+                   for name in archive.namelist())
         screen = "lib/bandori_core/_pet_screen.pyd"
         assert archive.read(screen) == (build / screen).read_bytes()
         mcp = "lib/bandori_core/_pet_mcp.pyd"
@@ -201,12 +211,23 @@ def test_packaging_requires_matching_rust_database(tmp_path):
         release.validate_build(build, "windows", "x86_64")
 
 
-def test_packaging_requires_matching_rust_tts_audio(tmp_path):
+@pytest.mark.parametrize("relative", ["lib/_soundfile_data/libsndfile_x64.dll",
+                                      "lib/_sounddevice_data/portaudio-binaries/libportaudio64bit.dll"])
+def test_packaging_requires_matching_rust_tts_audio(tmp_path, relative):
     build = frozen_windows_tree(tmp_path)
-    with pytest.raises(ValueError, match="TTS audio extension architecture"):
-        release.validate_audio_extension(build, "windows", "aarch64")
-    (build / "lib" / "bandori_core" / "_pet_audio.pyd").unlink()
-    with pytest.raises(ValueError, match="Rust TTS audio extension"):
+    dll = build / relative
+    dll.write_bytes(binary_header("windows", "aarch64"))
+    with pytest.raises(ValueError, match="Wrong chat audio DLL architecture"):
+        release.validate_build(build, "windows", "x86_64")
+    dll.unlink()
+    with pytest.raises(ValueError, match="Missing bundled chat audio DLL"):
+        release.validate_build(build, "windows", "x86_64")
+
+
+def test_packaging_rejects_development_audio_binding(tmp_path):
+    build = frozen_windows_tree(tmp_path)
+    (build / "lib/bandori_core/_pet_audio.pyd").write_bytes(binary_header("windows", "x86_64"))
+    with pytest.raises(ValueError, match="Developer-only audio binding"):
         release.validate_build(build, "windows", "x86_64")
 
 

@@ -1,3 +1,4 @@
 # Install alongside requirements.txt to run the same checks as CI.
 pytest==9.1.1
+aiohttp>=3.10.0
 ruff==0.17.3

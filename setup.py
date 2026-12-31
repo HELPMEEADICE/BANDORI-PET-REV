@@ -59,7 +59,7 @@ from bandori_core.release_layout import FROZEN_PROGRAMS, NATIVE_PROGRAMS, PRIVAT
 class BuildExeWithEmptyModels(build_exe):
     def run(self):
         from installer.native_release import build_release, check_output
-        from tools.build_extensions import NAMES
+        from tools.build_extensions import RUNTIME_NAMES
         from tools.build_ipc import Extension, build_many
 
         # cx_Freeze empties this directory recursively. Reject a checkout or
@@ -73,15 +73,12 @@ class BuildExeWithEmptyModels(build_exe):
             if shutil.which("rustup"):
                 subprocess.run(["rustup", "target", "add", rust_target], check=True)
         artifacts = build_release(BASE_DIR, target=rust_target)
-        extensions = [Extension(f"pet-{name}-python", f"_pet_{name}", f"rust-pet-{name}") for name in NAMES]
+        extensions = [Extension(f"pet-{name}-python", f"_pet_{name}", f"rust-pet-{name}") for name in RUNTIME_NAMES]
         build_many(extensions, target=rust_target)
         check_output(Path(self.build_exe), BASE_DIR)
         super().run()
         build_dir = Path(self.build_exe)
         from installer.package_release import validate_build, WAYLAND_RESOURCES
-        if sys.platform == "win32":
-            from bandori_audio.chat_libraries import validate_bundled_audio
-            validate_bundled_audio(build_dir, "win-arm64" if release_arch_name() == "ARM64" else "win-amd64")
         # Load the frozen copy without source/site paths or any desktop access.
         subprocess.run([sys.executable, "-IS", "-c", (
             "import json, sys; sys.path.insert(0, 'lib'); "
@@ -544,15 +541,14 @@ build_exe_options = {
     "build_exe": str(BASE_DIR / "BUILD" / f"BANDORI-PET-REV-RELEASE-{release_platform_name()}-{release_arch_name()}"),
     "include_files": include_files,
     "includes": [
-        "bandori_audio.tts_manager", "bandori_audio.asr_manager", "bandori_core._pet_ipc",
-        "bandori_core._pet_db", "bandori_core._pet_audio", "bandori_core._pet_config",
+        "bandori_audio.preview", "bandori_audio.asr_manager", "bandori_core._pet_ipc",
+        "bandori_core._pet_db", "bandori_core._pet_config",
         "bandori_core._pet_scheduler", "bandori_core._pet_process", "bandori_core._pet_update",
         "bandori_core._pet_screen", "bandori_core._pet_plugin", "bandori_core._pet_llm", "bandori_core._pet_mcp",
     ],
     "packages": [
         "OpenGL",
         "PIL",
-        "aiohttp",
         "PySide6.QtCore",
         "PySide6.QtGui",
         "PySide6.QtNetwork",
@@ -571,13 +567,11 @@ build_exe_options = {
         "qrcode",
         "qfluentwidgets",
         "requests",
-        "sounddevice",
-        "soundfile",
         "sqlite3",
         "zstandard",
-        "zeroconf",
     ],
     "excludes": [
+        "bandori_core._pet_audio",
         "PyQt5",
         "PyQt6",
         "PySide2",
