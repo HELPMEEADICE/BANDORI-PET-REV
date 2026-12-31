@@ -107,6 +107,15 @@ class BuildExeWithEmptyModels(build_exe):
         # The entry point and every always-on process come from Cargo.
         for installed_name, source in artifacts.items():
             shutil.copy2(source, build_dir / installed_name)
+        library, = artifacts.keys() & {"pet_assets.dll", "libpet_assets.so", "libpet_assets.dylib"}
+        # Run through the packaged binding, including its ABI check, buffer
+        # decoding and release. Do not allow fallback to a developer's DLL.
+        subprocess.run([sys.executable, "-IS", "-c", (
+            "import os, sys; sys.path[:0] = ['lib', 'lib/library.zip']; "
+            "os.environ['BANDORI_PET_ASSETS'] = os.path.abspath(sys.argv[1]); "
+            "from bandori_models.native_assets import request; "
+            "presets = request('presets'); assert isinstance(presets, list) and presets"
+        ), library], cwd=build_dir, check=True)
         if sys.platform.startswith("linux"):
             # Required for radial positioning when the user installs the
             # GNOME or KWin companion from Settings in a frozen build.

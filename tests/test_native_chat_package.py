@@ -1,6 +1,7 @@
 """Exercise Cargo artifact selection without building or launching binaries."""
 
 import json
+from pathlib import Path
 import plistlib
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -165,20 +166,27 @@ def test_unix_release_uses_native_executable_and_matches_the_target(tmp_path, mo
 def test_release_collects_exact_artifacts_from_both_locked_builds(tmp_path, monkeypatch, target, suffix, assets):
     folder = tmp_path / "release" / (target or "win")
     folder.mkdir(parents=True)
+    shared = "自定义 release" if target else None
+    if shared:
+        monkeypatch.setenv("CARGO_TARGET_DIR", shared)
+    else:
+        monkeypatch.delenv("CARGO_TARGET_DIR", raising=False)
+    isolated = tmp_path / (shared or "native/pet_backend/target") / "pet-assets-ffi"
+    isolated.mkdir(parents=True)
     outputs = []
-    for programs in (native_release.BACKEND_BINARIES, native_release.CHAT_BINARIES):
+    for programs in (native_release.BACKEND_BINARIES, native_release.CHAT_BINARIES, {}):
         events = []
         for name in programs:
             binary = folder / f"{name}{suffix}"
             binary.touch()
             events.extend([artifact(binary, name, "example"), artifact(binary, name)])
-        if programs is native_release.BACKEND_BINARIES:
-            library = folder / assets
-            library.touch()
-            event = artifact(None, "pet_assets")
-            event.update(executable=None, filenames=[str(library), str(library.with_suffix(".rlib"))])
-            event["target"]["kind"] = ["rlib", "cdylib"]
-            events.append(event)
+        # The shared directory contains a valid, but ambiguous, dependency DLL.
+        library = (folder if programs else isolated) / assets
+        library.touch()
+        event = artifact(None, "pet_assets")
+        event.update(executable=None, filenames=[str(library), str(library.with_suffix(".rlib"))])
+        event["target"]["kind"] = ["rlib", "cdylib"]
+        events.append(event)
         outputs.append(SimpleNamespace(stdout="\n".join(map(json.dumps, events))))
     run = Mock(side_effect=outputs)
     monkeypatch.setattr(native_release.subprocess, "run", run)
@@ -186,14 +194,30 @@ def test_release_collects_exact_artifacts_from_both_locked_builds(tmp_path, monk
     assert set(result) == {name + suffix for name in NATIVE_PROGRAMS} | {assets}
     assert result["BandoriPet" + suffix] == folder / ("BandoriPet" + suffix)
     assert result["chat_process" + suffix] == folder / ("bandori-chat" + suffix)
+    assert result[assets] == isolated / assets
     assert set(EXECUTABLES) - set(NATIVE_PROGRAMS) == {"settings_process", "plugin_worker"}
-    backend, chat = [call.args[0] for call in run.call_args_list]
-    for command in (backend, chat):
+    backend, chat, ffi = [call.args[0] for call in run.call_args_list]
+    for command in (backend, chat, ffi):
         assert {"--locked", "--release", "--message-format=json-render-diagnostics"} <= set(command)
         if target:
             assert command[command.index("--target") + 1] == target
-    assert {"bandori-host", "pet-assets", "bandori-lua-worker", "bandori-wasm-worker"} <= set(backend)
+    assert {"bandori-host", "bandori-lua-worker", "bandori-wasm-worker"} <= set(backend)
     assert chat.count("pet-agent-cli") == 1
+    assert "pet-assets" not in backend and "pet-assets" not in chat
+    assert ffi.count("-p") == 1 and ffi[ffi.index("-p") + 1] == "pet-assets"
+    assert "--lib" in ffi and Path(ffi[ffi.index("--target-dir") + 1]) == isolated.resolve()
+
+
+def test_release_rejects_library_reported_outside_private_target(tmp_path, monkeypatch):
+    old = tmp_path / "stale" / "libpet_assets.so"
+    old.parent.mkdir()
+    old.touch()
+    event = artifact(None, "pet_assets")
+    event.update(executable=None, filenames=[str(old)])
+    event["target"]["kind"] = ["rlib", "cdylib"]
+    cargo_output(monkeypatch, event)
+    with pytest.raises(RuntimeError, match="outside its private release target"):
+        native_release._compile(tmp_path, "pet_backend", {}, None, assets=True)
 
 
 @pytest.mark.parametrize("entry", [*PRIVATE_ENTRIES, "models/custom.model"])

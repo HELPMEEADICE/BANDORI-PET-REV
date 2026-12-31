@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 import filecmp
 import json
+import os
 from pathlib import Path
 import plistlib
 import shutil
@@ -157,7 +158,13 @@ def _compile(root, workspace, programs, target, *, assets=False, only_bin=None):
         command.extend(["-p", package])
     expected = {name: [] for name in programs}
     if assets:
-        command.extend(["-p", "pet-assets"])
+        # Both workspaces also build this crate as an rlib with different
+        # dependency features. Sharing their cdylib output path can make a
+        # fresh Cargo build promote the other workspace's DLL via a hardlink.
+        shared = os.environ.get("CARGO_TARGET_DIR")
+        target_root = root / shared if shared else manifest.parent / "target"
+        asset_target = (target_root / "pet-assets-ffi").resolve()
+        command.extend(["-p", "pet-assets", "--lib", "--target-dir", str(asset_target)])
         expected["pet_assets"] = []
     if only_bin:
         command.extend(["--bin", only_bin])
@@ -181,17 +188,20 @@ def _compile(root, workspace, programs, target, *, assets=False, only_bin=None):
         if len(paths) != 1 or not paths[0].is_file():
             raise RuntimeError(f"Expected one {name} release binary from {manifest}, got {paths}")
         source = paths[0]
+        if name == "pet_assets" and not source.resolve().is_relative_to(asset_target):
+            raise RuntimeError("Unexpected pet-assets library outside its private release target")
         installed = source.name if name == "pet_assets" else programs[name][1] + source.suffix
         artifacts[installed] = source
     return artifacts
 
 
 def build_release(root: Path, *, target: str | None = None) -> dict[str, Path]:
-    backend = _compile(root, "pet_backend", BACKEND_BINARIES, target, assets=True)
+    backend = _compile(root, "pet_backend", BACKEND_BINARIES, target)
     chat = _compile(root, "chat", CHAT_BINARIES, target)
-    if backend.keys() & chat.keys():
+    assets = _compile(root, "pet_backend", {}, target, assets=True)
+    if backend.keys() & chat.keys() or (backend.keys() | chat.keys()) & assets.keys():
         raise RuntimeError("Conflicting native release filenames")
-    return {**backend, **chat}
+    return {**backend, **chat, **assets}
 
 
 def build_host(root: Path, name: str, target: str | None) -> Path:
