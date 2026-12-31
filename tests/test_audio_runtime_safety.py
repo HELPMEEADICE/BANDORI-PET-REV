@@ -119,8 +119,7 @@ class AudioRuntimeSafetyTest(unittest.TestCase):
     def test_tts_native_decoding_matches_companion_wav_and_ogg_contract(self):
         import numpy as np
         import soundfile
-        from bandori_companion.companion_server import CompanionServer
-        from bandori_core._pet_audio import prepare_playback
+        from bandori_core._pet_audio import decode_pcm16, prepare_playback
 
         rate = 48000
         tone = np.sin(np.arange(4800) / 16).astype("float32") * 0.125
@@ -135,7 +134,7 @@ class AudioRuntimeSafetyTest(unittest.TestCase):
                 expected, expected_rate = soundfile.read(io.BytesIO(audio), dtype="float32", always_2d=True)
                 pcm = (np.clip(expected, -1, 1) * 32767).astype("<i2").tobytes()
                 self.assertEqual((expected_rate, 2), prepare_playback(audio).layout)
-                self.assertEqual((pcm, expected_rate, 2), CompanionServer._decode_pcm16(audio))
+                self.assertEqual((pcm, expected_rate, 2), decode_pcm16(audio))
         with self.assertRaises(ValueError):
             prepare_playback(b"invalid audio")
         with self.assertRaisesRegex(ValueError, "Incomplete PCM16"):

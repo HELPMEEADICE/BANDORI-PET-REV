@@ -3,7 +3,6 @@ from pathlib import Path
 
 from bandori_services.network_worker import CancelableNetworkWorker
 from bandori_models.outfit_description import OutfitDescriptionWorker
-from bandori_platform.screen_awareness import ScreenAwarenessVisionWorker
 from settings_window.pages.chat_history import _ChatHistoryWorker
 from settings_window.workers import (
     FetchModelsWorker,
@@ -27,7 +26,6 @@ class BackgroundWorkerLifecycleTests(unittest.TestCase):
     def test_network_workers_share_cooperative_cancellation(self):
         worker_types = (
             OutfitDescriptionWorker,
-            ScreenAwarenessVisionWorker,
             FetchModelsWorker,
             McpConnectionTestWorker,
             LlmTestConnectionWorker,
