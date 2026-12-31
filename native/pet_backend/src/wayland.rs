@@ -11,11 +11,6 @@ pub const APP_ID: &str = "io.github.bandoripet.BandoriPet";
 const INTERFACE: &str = "io.github.bandoripet.NativePet1";
 const PATH: &str = "/io/github/bandoripet/NativePet1";
 
-pub fn session() -> bool {
-    std::env::var_os("WAYLAND_DISPLAY").is_some_and(|s| !s.is_empty())
-        || std::env::var("XDG_SESSION_TYPE").is_ok_and(|s| s.eq_ignore_ascii_case("wayland"))
-}
-
 /// Express every output in the current role's backing-pixel units.
 pub fn monitors(outputs: impl Iterator<Item = MonitorHandle>, scale: f64) -> Vec<MonitorInfo> {
     outputs

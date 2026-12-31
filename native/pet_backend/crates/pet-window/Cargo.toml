@@ -20,7 +20,7 @@ tracing.workspace = true
 windows.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-x11rb.workspace = true
+x11rb = { workspace = true, features = ["resource_manager"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true

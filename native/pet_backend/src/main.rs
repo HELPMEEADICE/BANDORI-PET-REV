@@ -282,7 +282,20 @@ impl App {
                 let mut payload = payload;
                 if role.wayland.is_some() {
                     payload["wayland_scale"] = json!(role.window.scale_factor());
+                } else if let Some(output) = role.window.current_monitor() {
+                    let origin = output.position();
+                    payload["output_origin"] = json!([origin.x, origin.y]);
+                    payload["scale"] = json!(role.window.scale_factor());
                 }
+                payload
+            };
+            #[cfg(target_os = "macos")]
+            let payload = {
+                // AppKit window positions use the window's backing scale
+                // for the entire desktop, including secondary screen origins.
+                let mut payload = payload;
+                payload["output_origin"] = json!([0, 0]);
+                payload["scale"] = json!(role.window.scale_factor());
                 payload
             };
             let _ = self.bus.position(&format!("PEER_POS\t{payload}"));
@@ -1100,7 +1113,7 @@ fn main() {
         let mut builder = EventLoop::builder();
         #[cfg(target_os = "linux")]
         {
-            if wayland::session() {
+            if pet_window::is_wayland_session() {
                 use winit::platform::wayland::EventLoopBuilderExtWayland;
                 builder.with_wayland();
             }

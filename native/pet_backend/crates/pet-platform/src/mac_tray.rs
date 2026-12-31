@@ -22,6 +22,7 @@ use winit::{
 };
 
 enum Command {
+    Desktop(mpsc::SyncSender<pet_window::macos::Desktop>),
     Create(Spec, Dispatch, mpsc::SyncSender<io::Result<()>>),
     Notify(String, String, oneshot::Sender<bool>),
     Update(Spec),
@@ -151,6 +152,11 @@ impl ApplicationHandler<Command> for App {
     fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, _: WindowEvent) {}
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: Command) {
         match event {
+            Command::Desktop(reply) => {
+                if let Some(desktop) = pet_window::macos::desktop() {
+                    let _ = reply.try_send(desktop);
+                }
+            }
             Command::Exit => event_loop.exit(),
             Command::Create(spec, dispatch, ready) => {
                 let result = State::start(spec, dispatch).map(|state| self.0 = Some(state));
@@ -181,6 +187,16 @@ impl ApplicationHandler<Command> for App {
 }
 pub struct Tray(EventLoopProxy<Command>);
 impl Tray {
+    pub(crate) fn desktop() -> Option<pet_window::macos::Desktop> {
+        // Never block AppKit waiting for a message addressed to this thread.
+        if let Some(snapshot) = pet_window::macos::desktop() {
+            return Some(snapshot);
+        }
+        let (reply, result) = mpsc::sync_channel(1);
+        PROXY.get()?.send_event(Command::Desktop(reply)).ok()?;
+        result.recv_timeout(Duration::from_millis(80)).ok()
+    }
+
     pub fn start(spec: Spec, send: impl Fn(Action) + Send + Sync + 'static) -> io::Result<Self> {
         let proxy = PROXY
             .get()

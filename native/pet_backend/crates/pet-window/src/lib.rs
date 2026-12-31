@@ -18,6 +18,15 @@ pub mod macos;
 pub mod x11;
 
 #[cfg(any(target_os = "linux", test))]
+mod x11_scale;
+
+#[cfg(target_os = "linux")]
+pub fn is_wayland_session() -> bool {
+    std::env::var_os("WAYLAND_DISPLAY").is_some_and(|s| !s.is_empty())
+        || std::env::var("XDG_SESSION_TYPE").is_ok_and(|s| s.eq_ignore_ascii_case("wayland"))
+}
+
+#[cfg(any(target_os = "linux", test))]
 mod autostart;
 
 #[cfg(any(target_os = "macos", test))]
