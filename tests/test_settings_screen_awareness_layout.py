@@ -11,7 +11,7 @@ from bandori_core.config_manager import ConfigManager
 from bandori_core.i18n_manager import tr
 from settings_window.pages.reminder import ReminderPageMixin
 from settings_window.pages.screen_awareness import ScreenAwarenessPageMixin
-from bandori_core.settings_bus import SettingsRelay, commit_settings_patch
+from tests.native_settings import settings_runtime as settings_runtime
 from settings_window.settings_window import SettingsWindow
 from tests.test_config_save_result import _block_config_replace
 
@@ -27,12 +27,12 @@ class Card(ScreenAwarenessPageMixin, ReminderPageMixin, QWidget):
         pass
 
 
-def test_card_save_test_and_ordered_snapshot(tmp_path):
+def test_card_save_test_and_ordered_snapshot(settings_runtime):
     app = QApplication.instance() or QApplication([])
     window = Card()
-    path = tmp_path / "settings.json"
+    relay = settings_runtime
+    path = relay.path
     owner = ConfigManager(path)
-    assert owner.save()
     window._cfg = ConfigManager(path)
     card = window._build_screen_awareness_section(window)
     window.show()
@@ -53,12 +53,14 @@ def test_card_save_test_and_ordered_snapshot(tmp_path):
             window.accept_screen_receipt(value)
         elif not kw.get("exclude_peer_id"):
             window.apply_remote_settings(value)
-    relay = SettingsRelay(deliver)
-    def dispatch():
-        calls.append(True)
-        relay.round_status(dict(epoch=10, request=len(calls), revision=1, code="main", next_at=""))
-    window.settings_changed.connect(lambda data: relay.accept(
-        data, lambda patch: commit_settings_patch(owner, patch), dispatch, "settings-peer"))
+    def submit(data):
+        relay.submit(data)
+        for line in relay.replies:
+            deliver(line)
+            if line.startswith("SCREEN_STATUS\t") and json.loads(line.partition("\t")[2])["code"] == "processing":
+                calls.append(True)
+
+    window.settings_changed.connect(submit)
     window._screen_awareness_enabled.setChecked(True)
     before = path.read_bytes()
     with _block_config_replace(path):
@@ -69,35 +71,37 @@ def test_card_save_test_and_ordered_snapshot(tmp_path):
     assert [kind for kind, _ in lines] == ["SCREEN_STATUS", "SCREEN_SETTINGS_ACK"]
     assert tr("ScreenRound.save_failed") in window._screen_status_label.text()
     button.click()
+    owner.load()
     assert calls == [True] and ConfigManager(path).get("screen_awareness_enabled")
     assert window._cfg.get("screen_awareness_enabled") and owner.get("screen_awareness_enabled")
     latest = relay.latest_settings_line
     accepted = json.loads(latest.split("\t", 1)[1])
     assert "last_care_at" not in accepted["proactive_care_policy"]
     assert "screen_awareness_test_requested" not in accepted and "screen_settings_operation" not in accepted
-    first = relay.status["operation"]
+    first = relay.status
     window._screen_awareness_include_window_title.setChecked(True)
     before = path.read_bytes()
     with _block_config_replace(path):
         button.click()
-    failure = relay.status.copy()
-    assert failure["code"] == "save_failed" and failure["operation"] != first
-    relay.round_status(dict(epoch=10, request=1, revision=2, code="presented", next_at=""))
+    failure = relay.status
+    assert failure["code"] == "save_failed" and failure["operation"] != first["operation"]
+    window.apply_screen_status(dict(first, code="presented"))
+    assert window._screen_status == failure
     assert relay.status == failure and relay.latest_settings_line == latest and path.read_bytes() == before
     assert not window._cfg.get("screen_awareness_include_window_title") and not owner.get("screen_awareness_include_window_title")
-    relay.replay()
+    deliver(relay.replay())
     assert window._screen_awareness_include_window_title.isChecked() and calls == [True]
     reopened = Card()
     reopened._cfg = ConfigManager(path)
     reopened._build_screen_awareness_section(reopened)
     window = reopened
-    relay.replay_status()
+    deliver(relay.query('status'))
     assert tr("ScreenRound.save_failed") in reopened._screen_status_label.text()
     assert not reopened._screen_awareness_include_window_title.isChecked() and calls == [True]
     window.close()
 
 
-def test_confirmed_import_waits_for_owner_and_retries_preserved_package(tmp_path, monkeypatch):
+def test_confirmed_import_waits_for_owner_and_retries_preserved_package(tmp_path, monkeypatch, settings_runtime):
     from unittest.mock import Mock
     from PySide6.QtWidgets import QMessageBox
     from settings_window.pages.data import DataManagementPageMixin
@@ -106,9 +110,9 @@ def test_confirmed_import_waits_for_owner_and_retries_preserved_package(tmp_path
         _llm_config_widgets_ready = SettingsWindow._llm_config_widgets_ready
     app = QApplication.instance() or QApplication([])
     page = ImportCard()
-    path = tmp_path / "cfg.json"
+    relay = settings_runtime
+    path = relay.path
     owner = ConfigManager(path)
-    assert owner.save()
     page._cfg = ConfigManager(path)
     page._build_screen_awareness_section(page)
     page.show()
@@ -127,18 +131,12 @@ def test_confirmed_import_waits_for_owner_and_retries_preserved_package(tmp_path
     success = Mock(wraps=InfoBar.success)
     monkeypatch.setattr("settings_window.pages.data.InfoBar.success", success)
     commands = []
-    def broadcast(line, **_):
-        if line.startswith("SETTINGS\t"):
-            accepted = json.loads(line.split("\t", 1)[1])
-            disk = ConfigManager(path)
-            for key, value in dict(receiver, screen_awareness_model_mode="aux").items():
-                assert key in accepted and disk.get(key) == owner.get(key) == value
-        if line.startswith("SCREEN_SETTINGS_ACK\t"):
-            page.accept_screen_receipt(json.loads(line.partition("\t")[2]))
-    relay = SettingsRelay(broadcast)
     def submit(data):
         commands.append(data.copy())
-        relay.accept(data, lambda p: commit_settings_patch(owner, p), lambda: commands.append("charged"))
+        relay.submit(data)
+        for line in relay.replies:
+            if line.startswith("SCREEN_SETTINGS_ACK\t"):
+                page.accept_screen_receipt(json.loads(line.partition("\t")[2]))
     page.settings_changed.connect(submit)
     before = path.read_bytes()
     with _block_config_replace(path):
@@ -152,6 +150,12 @@ def test_confirmed_import_waits_for_owner_and_retries_preserved_package(tmp_path
     retry.click()
     app.processEvents()
     success.assert_called_once()
+    owner.load()
+    accepted = json.loads(relay.latest_settings_line.split("\t", 1)[1])
+    disk = ConfigManager(path)
+    for key, value in dict(receiver, screen_awareness_model_mode="aux").items():
+        assert key in accepted and disk.get(key) == owner.get(key) == relay.value(key) == value
+    assert not relay.test_dispatched
     assert ConfigManager(path).get("screen_awareness_enabled") and page._cfg.get("screen_awareness_enabled")
     assert page._cfg.get("screen_awareness_model_mode") == "aux"
     assert all(page._cfg.get(key) == value for key, value in receiver.items())

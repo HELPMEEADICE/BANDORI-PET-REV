@@ -354,22 +354,68 @@ impl Runtime {
         self.committed(patch, import, source)
     }
     pub fn committed(&mut self, patch: Value, import: bool, source: &str) -> Result<()> {
-        let cfg = &self.config.value;
-        self.router.subscribe(topics(cfg))?;
-        let update = if import {
-            json!(patch
+        let publication = self.broadcast_patch(&patch, import, source);
+        self.sync_committed(&patch)?;
+        publication
+    }
+
+    pub fn committed_settings(
+        &mut self,
+        delta: Value,
+        accepted: Value,
+        import: bool,
+        source: &str,
+    ) {
+        // Disk commit already succeeded. Never tell Qt to retry a confirmed
+        // import just because refreshing a consumer failed afterwards.
+        if let Some(fields) = delta.as_object() {
+            let external: serde_json::Map<_, _> = fields
+                .iter()
+                .filter(|(key, _)| accepted.get(*key).is_none())
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            if !external.is_empty() {
+                if let Err(error) = self.broadcast_patch(&Value::Object(external), false, "") {
+                    tracing::error!(%error, "concurrent settings notification failed");
+                }
+            }
+        }
+        if let Err(error) = self.broadcast_patch(&accepted, import, source) {
+            tracing::error!(%error, "settings saved but broadcast failed");
+        }
+        if let Err(error) = self.sync_committed(&delta) {
+            tracing::error!(%error, "settings saved but component refresh failed");
+        }
+    }
+
+    fn broadcast_patch(&self, patch: &Value, import: bool, source: &str) -> Result<()> {
+        let keys = || -> Result<Value> {
+            Ok(json!(patch
                 .as_object()
                 .context("expected patch")?
                 .keys()
-                .collect::<Vec<_>>())
-        } else {
-            public_patch(&patch)
+                .collect::<Vec<_>>()))
         };
-        ensure!(
-            self.router
-                .publish(&format!("SETTINGS\t{update}"), source, true)?,
-            "settings broadcast failed"
+        let mut update = if import { keys()? } else { public_patch(patch) };
+        let mut line = format!("SETTINGS\t{update}");
+        // A control frame contains an escaped JSON string, sender and
+        // exclusion. Send invalidation keys for large fields. Consumers
+        // already read the committed file for imports and secret settings.
+        if line.len() > (pet_ipc::router::SLOT_BYTES as usize - 4096) / 2 && update.is_object() {
+            update = keys()?;
+            line = format!("SETTINGS\t{update}");
+        }
+        let sent = self.router.publish(&line, source, true);
+        self.emit(
+            "configuration.changed",
+            json!({"revision":self.config.revision,"changes":update}),
         );
+        ensure!(sent?, "settings broadcast failed");
+        Ok(())
+    }
+
+    fn sync_committed(&mut self, patch: &Value) -> Result<()> {
+        self.router.subscribe(topics(&self.config.value))?;
         if (!self.roles.is_empty() || !self.retries.is_empty()) && self.config.selection_changed {
             self.reload_pets()?;
         }
@@ -385,14 +431,10 @@ impl Runtime {
         if let Some(id) = self.children.find(&Kind::Chat) {
             self.plugin_chat_refresh(id);
         }
-        if let Err(error) = self.sync_windows(&patch) {
+        if let Err(error) = self.sync_windows(patch) {
             tracing::error!(%error, "settings saved but component refresh failed");
         }
         self.facts();
-        self.emit(
-            "configuration.changed",
-            json!({"revision":self.config.revision,"changes":update}),
-        );
         Ok(())
     }
     fn maintain(&mut self) -> Result<()> {

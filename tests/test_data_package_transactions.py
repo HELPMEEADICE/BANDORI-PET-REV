@@ -16,9 +16,10 @@ from shiboken6 import isValid
 
 from bandori_core import database_manager as db
 from bandori_core.config_manager import ConfigManager
-from bandori_core.data_package import BUILTIN_LLM_API_PROFILE_NAMES, DATA_PACKAGE_FORMAT, commit_import_patch
+from bandori_core.data_package import BUILTIN_LLM_API_PROFILE_NAMES, DATA_PACKAGE_FORMAT
 from bandori_core.i18n_manager import tr
-from bandori_core.settings_bus import SettingsRelay, deliver_screen_reply
+from bandori_core.settings_bus import deliver_screen_reply
+from tests.native_settings import active_settings, settings_runtime as settings_runtime
 from settings_window.pages.data import DataManagementPageMixin
 from tests.test_config_save_result import _block_config_replace
 from settings_window.settings_window import SettingsWindow
@@ -36,11 +37,10 @@ class ImportPage(DataManagementPageMixin, Card):
 
 
 @pytest.fixture
-def transfer(tmp_path, monkeypatch):
+def transfer(tmp_path, monkeypatch, settings_runtime):
     app = QApplication.instance() or QApplication([])
-    cfg_path, db_path = tmp_path / 'settings.json', tmp_path / 'history.db'
+    cfg_path, db_path = settings_runtime.path, tmp_path / 'history.db'
     owner = ConfigManager(cfg_path)
-    assert owner.save()
     real_import = partial(db.import_relationship_data, db_path=db_path)
     real_export = partial(db.export_relationship_data, db_path=db_path)
     imported = Mock(wraps=real_import)
@@ -51,9 +51,8 @@ def transfer(tmp_path, monkeypatch):
     page._build_screen_awareness_section(page)
     from qfluentwidgets import InfoBar
     page.show()
-    commands, replies, queries = [], [], []
-    relay = SettingsRelay(lambda line, **_: replies.append(line))
-    paid = Mock()
+    commands, replies, queries = [], settings_runtime.replies, []
+    relay = settings_runtime
     page.settings_changed.connect(lambda data: commands.append(dict(data)))
     page._ipc_output = queries.append
     success = Mock(wraps=InfoBar.success)
@@ -63,22 +62,24 @@ def transfer(tmp_path, monkeypatch):
         page._start_data_import(page._prepare_data_import(sections))
 
     def apply():
-        replies.clear()
-        relay.accept(commands[-1].copy(), lambda _: pytest.fail("import routed to ordinary Apply"), paid,
-                     'importer', apply_import=partial(commit_import_patch, owner))
+        assert commands[-1]["screen_settings_operation"].startswith("import:")
+        accepted = relay.submit(commands[-1])
+        if accepted:
+            owner.load()
+        assert not any(json.loads(line.split("\t", 1)[1]).get("code") == "processing"
+                       for line in replies if line.startswith("SCREEN_STATUS\t"))
         ack, = (line for line in replies if line.startswith('SCREEN_SETTINGS_ACK\t'))
         return ack
 
     yield SimpleNamespace(page=page, path=cfg_path, owner=owner, db_path=db_path, rows=real_export,
                           imported=imported, submit=submit, apply=apply, relay=relay, queries=queries,
-                          commands=commands, replies=replies, success=success, paid=paid)
+                          commands=commands, replies=replies, success=success)
     for bar in page.findChildren(InfoBar):
         bar.close()
     page.close()
     page.deleteLater()
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     app.processEvents()
-    paid.assert_not_called()
 
 
 def relationship(text='first'):
@@ -200,7 +201,7 @@ def test_late_configuration_command_cannot_overwrite_new_import(transfer):
     t.submit(package('old'))
     t.submit(package('new'))
     deliver_screen_reply(t.page, t.apply())
-    assert not t.relay.accept(t.commands[0].copy(), partial(commit_import_patch, t.owner), t.paid)
+    assert not t.relay.submit(t.commands[0])
     assert ConfigManager(t.path).get('llm_model_id') == t.page._cfg.get('llm_model_id') == 'new'
     assert [r['content'] for r in t.rows()['character_memories']] == ['new']
     t.success.assert_called_once()
@@ -275,10 +276,11 @@ def test_invalid_empty_or_cancelled_import_has_no_writes(transfer, tmp_path, mon
 
 @pytest.fixture
 def loaded_llm(transfer, monkeypatch):
-    # Real lazy pages and teardown, without a catalog, registry access or running pet.
-    catalog = Mock(characters=[], bands=[])
-    catalog.get_character_band.return_value = catalog.get_default_costume.return_value = ""
-    catalog.get_costumes.return_value = []
+    # Real lazy pages and teardown with the fixture role and no registry access.
+    from bandori_models import model_manager
+
+    monkeypatch.setattr(model_manager, "MODELS_DIR", transfer.path.parent / "models")
+    catalog = model_manager.ModelManager()
     monkeypatch.setattr("settings_window.settings_window.is_startup_supported", lambda: False)
     page = SettingsWindow(catalog, config_manager=ConfigManager(transfer.path), show_launch=False)
     page._build_screen_awareness_section(page).hide()
@@ -327,16 +329,16 @@ def test_profile_edit_between_import_preparation_and_native_write(transfer, monk
     t = transfer
     assert t.owner.save(patch={"llm_api_profiles": [{"name": "same", "llm_api_key": "before"}]})
     t.submit({"llm": {"config": {"llm_api_profiles": [{"name": "same", "llm_model_id": "imported"}]}}})
-    original = t.owner.save
-    def interleaved(**options):
+    original = t.relay.submit
+    def interleaved(data):
         result = subprocess.run([sys.executable, "-c",
             "from bandori_core.config_manager import ConfigManager; import sys; "
             "assert ConfigManager(sys.argv[1]).save(patch={'llm_api_profiles': "
             "[{'name':'same','llm_api_key':'concurrent-key'},{'name':'added'}]})", str(t.path)],
             capture_output=True, timeout=30)
         assert result.returncode == 0 and not result.stderr, result.stderr
-        return original(**options)
-    monkeypatch.setattr(t.owner, "save", interleaved)
+        return original(data)
+    monkeypatch.setattr(t.relay, "submit", interleaved)
     deliver_screen_reply(t.page, t.apply())
     profiles = {p["name"]: p for p in t.page._cfg.get("llm_api_profiles")}
     assert profiles["same"]["llm_api_key"] == "concurrent-key" and "added" in profiles
@@ -359,11 +361,9 @@ def test_registration_replay_after_newer_pipe_ack_preserves_receiver_and_screen_
         t.submit(package("", False))
         deliver_screen_reply(t.page, t.apply())
     else:
-        from bandori_core.settings_bus import commit_settings_patch
         first = {k: v for section in package("", False).values() for k, v in section["config"].items()}
-        assert t.relay.accept(first, partial(commit_settings_patch, t.owner), t.paid)
-    t.relay.replay()
-    old = t.replies[-1]
+        assert t.relay.submit(first)
+    old = t.relay.replay()
     if llm_only:
         t.page._set_screen_awareness_model_mode("aux")
         t.page._screen_awareness_include_window_title.setChecked(True)
@@ -397,8 +397,7 @@ def test_loaded_llm_rejects_invalid_mixed_package_at_ui_and_owner(transfer, load
     page.settings_changed.connect(commands.append)
     page._import_data_package()
     assert not commands and page._llm_api_url.text() == "pending"
-    assert not t.relay.accept({key: value, "screen_settings_operation": f"import:{time.perf_counter_ns()}:bad"},
-                              partial(commit_import_patch, t.owner), t.paid)
+    assert not t.relay.submit({key: value, "screen_settings_operation": f"import:{time.perf_counter_ns()}:bad"})
     assert t.path.read_bytes() == before and not t.imported.called and not t.success.called
 
 
@@ -468,8 +467,7 @@ def _assert_refused_json_number(transfer, tmp_path, monkeypatch, token, section,
     t.page._import_data_package()
     confirm.assert_not_called()
     direct = json.loads(path.read_text(encoding="utf-8"))["sections"][section]["config"]
-    assert not t.relay.accept({**direct, "show_fps": True, "screen_settings_operation": f"import:{time.perf_counter_ns()}:raw"},
-                              partial(commit_import_patch, t.owner), t.paid)
+    assert not t.relay.submit({**direct, "show_fps": True, "screen_settings_operation": f"import:{time.perf_counter_ns()}:raw"})
     assert not t.commands and not t.imported.called and not t.success.called and t.path.read_bytes() == before
     assert not t.db_path.exists() and not t.relay.latest_settings_line
 
@@ -521,19 +519,19 @@ def test_nonfinite_relationship_rejected_before_config_submission(transfer):
 
 
 def test_observed_first_owner_save_prevents_missing_file_export(transfer, loaded_llm, tmp_path):
-    t, page = transfer, loaded_llm
-    path = tmp_path / "new-settings.json"
-    page._cfg = ConfigManager(path)
-    owner = ConfigManager(path)
-    commands = []
-    page.settings_changed.connect(commands.append)
-    page._start_data_import(page._prepare_data_import({"llm": {"config": {"llm_model_id": "first"}}}))
-    assert not path.exists()
-    assert t.relay.accept(commands[-1].copy(), partial(commit_import_patch, owner), t.paid)
-    ack, = (line for line in t.replies if line.startswith("SCREEN_SETTINGS_ACK\t"))
-    deliver_screen_reply(page, ack)
-    assert page._cfg.get("llm_model_id") == "first"
-    committed = path.read_bytes()
+    page = loaded_llm
+    with active_settings(tmp_path / "first-open", first_run=True) as ready:
+        path = ready.path
+        page._cfg = ConfigManager(path)
+        commands = []
+        page.settings_changed.connect(commands.append)
+        page._start_data_import(page._prepare_data_import({"llm": {"config": {"llm_model_id": "first"}}}))
+        assert not path.exists()
+        assert ready.submit(commands[-1])
+        ack, = (line for line in ready.replies if line.startswith("SCREEN_SETTINGS_ACK\t"))
+        deliver_screen_reply(page, ack)
+        assert page._cfg.get("llm_model_id") == "first"
+        committed = path.read_bytes()
     path.unlink()
     page._llm_model_id.setText("unsaved")
     target = tmp_path / "export.json"
@@ -561,14 +559,11 @@ def test_saved_observation_preserves_live_values_and_dirty_base(tmp_path):
 def test_nonempty_model_save_failure_stops_export_before_loaded_llm(transfer, loaded_llm, tmp_path, monkeypatch):
     from qfluentwidgets import InfoBar
     page = loaded_llm
-    model = tmp_path / "models" / "test.model3.json"
-    model.parent.mkdir()
-    model.write_text("{}", encoding="utf-8")
-    page._model_manager.characters = ["synthetic"]
-    page._model_manager.get_model_json_path.return_value = str(model)
-    assert page._cfg.save(patch={"models": [{"character": "synthetic", "costume": "test"}]})
+    model = transfer.path.parent / "models" / "anon" / "casual" / "example.model3.json"
+    assert model.exists()
+    assert page._cfg.save(patch={"models": [{"character": "anon", "costume": "casual"}]})
     page._configured_models = page._load_configured_models()
-    assert page._configured_models[0]["path"] == str(model)
+    assert model.samefile(page._configured_models[0]["path"])
     page._llm_custom_system_prompt.setPlainText("must not be synchronized")
     dialog = Mock(return_value=(str(tmp_path / "out.json"), ""))
     page._get_data_save_file_name = dialog
@@ -607,54 +602,38 @@ def test_full_migration_processing_label_is_localized_on_page(loaded_llm, locale
         set_language(original)
 
 
-def test_large_import_stdout_split_utf8_commits_once_and_notifies_running_consumers(tmp_path, capsysbinary):
+def test_large_import_stdout_split_utf8_commits_once_and_notifies_running_consumers(settings_runtime):
     import time
-    from uuid import uuid4
     from bandori_core.ipc_bus import MAIN_IPC_SLOT_SIZE
-    from bandori_core.settings_owner import apply_owner_settings
-    from bandori_core.settings_bus import SettingsSender, settings_stdout_lines
-    from bandori_core.shared_memory_ipc import SharedMemoryLineQueue, decode_ipc_envelope, encode_ipc_envelope
-
-    path = tmp_path / "config.json"
-    cfg = ConfigManager(path)
+    session = settings_runtime
+    h, ui = session.host, session.pid
     prompt = "测试" * (MAIN_IPC_SLOT_SIZE // 6 + 1)
     op = f"import:{time.perf_counter_ns()}:large"
     command = {"screen_settings_operation": op, "llm_custom_system_prompt": prompt,
                "compact_ai_window_auto_hide_seconds": 700, "show_fps": True}
-    key = f"test-import-{uuid4().hex}"
-    with closing(SharedMemoryLineQueue.create(key, slot_count=4, slot_size=MAIN_IPC_SLOT_SIZE)) as lane:
-        sender = SettingsSender({"reliable_inbound": lane}, "settings", attach=lambda _: True)
-        sender.send("SETTINGS\t" + json.dumps(command, ensure_ascii=False))
-        captured = capsysbinary.readouterr()
-        assert not captured.err
-        raw = captured.out
-        assert len(raw) > lane.slot_size and not lane.read_available()
-        split = raw.index("测".encode()) + 1
-        pending = bytearray()
-        assert not list(settings_stdout_lines(pending, raw[:split]))
-        line, = settings_stdout_lines(pending, raw[split:])
-        owner = partial(apply_owner_settings, cfg, pet_window_ref={}, active=lambda: False, relaunch=None)
-        def broadcast(line, **kw):
-            assert lane.publish(encode_ipc_envelope("main", line, reliable=True, **kw))
-        relay = SettingsRelay(broadcast)
-        cfg.save = Mock(wraps=cfg.save)
-        assert relay.accept(json.loads(line.partition("\t")[2]), owner, None, "settings",
-                            apply_import=partial(owner, importing=True))
-        cfg.save.assert_called_once()
-        update, ack, _ = [decode_ipc_envelope(line).line for line in lane.read_available()]
-        assert json.loads(ack.partition("\t")[2])["accepted"]
-        saved = ConfigManager(path)
-        assert saved.get("llm_custom_system_prompt") == prompt and saved.get("show_fps") is True
-        assert saved.get("compact_ai_window_auto_hide_seconds") == 600
-        command_name, keys = update.split("\t", 1)
-        assert command_name == "SETTINGS"
-        keys = json.loads(keys)
-        assert sorted(keys) == ["compact_ai_window_auto_hide_seconds", "llm_custom_system_prompt", "show_fps"]
-        assert saved.saved_values(keys) == {
-            "llm_custom_system_prompt": prompt,
-            "show_fps": True,
-            "compact_ai_window_auto_hide_seconds": 600,
-        }
+    raw = json.dumps({"version": 1, "id": 9999, "method": "settings.command", "params": {
+        "command": "SETTINGS", "body": json.dumps(command, ensure_ascii=False)}}, ensure_ascii=False)
+    assert len(raw.encode("utf-8")) > MAIN_IPC_SLOT_SIZE
+    before = h.status()["revision"]
+    h.write(ui, dict(op="split_utf8", line="RUNTIME\t" + raw))
+    ack = h.wait_line(ui, "stdin", "SCREEN_SETTINGS_ACK\t")
+    assert json.loads(ack.partition("\t")[2])["accepted"]
+    update = h.wait_line(session.observer, "control", "SETTINGS\t")
+    assert session.submit(command)
+    assert h.status()["revision"] == before + 1
+    assert h.recorded(session.observer, "control", "SETTINGS\t") == [update]
+    saved = ConfigManager(session.path)
+    assert saved.get("llm_custom_system_prompt") == prompt and saved.get("show_fps") is True
+    assert saved.get("compact_ai_window_auto_hide_seconds") == 600
+    command_name, keys = update.split("\t", 1)
+    assert command_name == "SETTINGS"
+    keys = json.loads(keys)
+    assert sorted(keys) == ["compact_ai_window_auto_hide_seconds", "llm_custom_system_prompt", "show_fps"]
+    assert saved.saved_values(keys) == {
+        "llm_custom_system_prompt": prompt,
+        "show_fps": True,
+        "compact_ai_window_auto_hide_seconds": 600,
+    }
 
 
 @pytest.mark.parametrize("allow", [False, True])

@@ -18,7 +18,12 @@ const FIXTURE: Probe = Probe {
 fn setup(
     model: &Model,
     probe: Probe,
-) -> (Host, mpsc::Sender<()>, watch::Sender<u64>, JoinHandle<()>) {
+) -> (
+    Host,
+    mpsc::Sender<String>,
+    watch::Sender<u64>,
+    JoinHandle<()>,
+) {
     let host = Host::new(
         json!({
             "screen_awareness_enabled":true,"screen_awareness_max_screenshot_width":9000,
@@ -136,11 +141,11 @@ async fn locked_or_hidden_desktop_never_captures_or_opens_db() {
         ..FIXTURE
     };
     let (mut host, manual, _resume, task) = setup(&model, locked);
-    manual.send(()).await.unwrap();
+    manual.send("probe".into()).await.unwrap();
     assert_eq!(await_status(&mut host, "safety_unsafe").await["request"], 1);
     host.facts
         .send_modify(|facts| Arc::make_mut(facts)["pets"][0]["visible"] = json!(false));
-    manual.send(()).await.unwrap();
+    manual.send("probe".into()).await.unwrap();
     assert_eq!(await_status(&mut host, "target").await["request"], 2);
     assert!(!host.ctx.data.join("data.db").exists());
     drop(manual);
@@ -151,14 +156,20 @@ async fn locked_or_hidden_desktop_never_captures_or_opens_db() {
 async fn resume_drops_pending_request_and_does_not_present() {
     let model = Model::bind().await;
     let (mut host, manual, resume, task) = setup(&model, FIXTURE);
-    manual.send(()).await.unwrap();
+    manual.send("probe".into()).await.unwrap();
     let req = model.request().await;
     assert!(!req.data.contains("private title"));
     assert!(req.data.contains("sample.exe"));
-    manual.send(()).await.unwrap();
-    await_status(&mut host, "processing").await;
+    manual.send("second".into()).await.unwrap();
+    assert_eq!(
+        await_status(&mut host, "processing").await["operation"],
+        "second"
+    );
     resume.send(1).unwrap();
-    await_status(&mut host, "cancelled").await;
+    assert_eq!(
+        await_status(&mut host, "cancelled").await["operation"],
+        "second"
+    );
     req.disconnected().await;
     let cfg = host.ctx.cfg();
     assert_eq!(
@@ -174,7 +185,7 @@ async fn resume_drops_pending_request_and_does_not_present() {
 async fn display_receipt_precedes_success_and_repeat_filter() {
     let model = Model::bind().await;
     let (mut host, manual, _resume, task) = setup(&model, FIXTURE);
-    manual.send(()).await.unwrap();
+    manual.send("probe".into()).await.unwrap();
     model.request().await.answer("测试内容").await;
     loop {
         match host.event().await {
@@ -203,7 +214,7 @@ async fn display_receipt_precedes_success_and_repeat_filter() {
             .unwrap()
             .is_empty()
     );
-    manual.send(()).await.unwrap();
+    manual.send("probe".into()).await.unwrap();
     let req = model.request().await;
     assert!(req.data.contains("测试内容"));
     req.answer("测试内容！").await;
@@ -216,7 +227,7 @@ async fn display_receipt_precedes_success_and_repeat_filter() {
 async fn disabling_during_pending_receipt_revokes_it() {
     let model = Model::bind().await;
     let (mut host, manual, _resume, task) = setup(&model, FIXTURE);
-    manual.send(()).await.unwrap();
+    manual.send("probe".into()).await.unwrap();
     model.request().await.answer("hello").await;
     loop {
         match host.event().await {

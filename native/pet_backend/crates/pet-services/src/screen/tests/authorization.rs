@@ -232,7 +232,7 @@ async fn late_route_user_target_busy_or_lock_change_drops_the_result() {
             ..FIXTURE
         };
         let (mut host, manual, _resume, task) = setup(&model, probe);
-        manual.send(()).await.unwrap();
+        manual.send("probe".into()).await.unwrap();
         let request = model.request().await;
         match change {
             "instance" => host
@@ -281,7 +281,7 @@ async fn revoked_aux_cannot_forward_to_another_receiver() {
             cfg["llm_aux_api_url"] = json!(aux.url());
             cfg["llm_aux_model_id"] = json!("aux");
         });
-        manual.send(()).await.unwrap();
+        manual.send("probe".into()).await.unwrap();
         let request = aux.request().await;
         assert_eq!(request.authorization, "Bearer local-fixture");
         assert!(request.data.contains("data:image"));
@@ -317,7 +317,7 @@ async fn terminal_auth_failure_is_not_retried_or_exposed() {
             cfg["llm_aux_model_id"] = json!("aux");
             cfg["llm_aux_api_key"] = json!("aux-fixture");
         });
-        manual.send(()).await.unwrap();
+        manual.send("probe".into()).await.unwrap();
         let request = model.request().await;
         assert_eq!(request.authorization, format!("Bearer {token}"));
         request.reject().await;

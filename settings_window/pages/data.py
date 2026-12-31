@@ -502,7 +502,7 @@ class DataManagementPageMixin:
             return
         protected = SCREEN_COMMIT_KEYS | {"llm_api_key", "llm_aux_api_key", "llm_active_api_profile"}
         self._cfg.adopt_committed(self._cfg.saved_values(protected, first_run_defaults=True))
-        if self._configured_models and not self._save_configured_models(show_error=False):
+        if self._configured_models and not self._save_configured_models(emit_update=False, show_error=False):
             _raise_config_save_failed()
         if self._llm_config_widgets_ready():
             if not self._save_llm_config(show_info=False, include_receiver=False):

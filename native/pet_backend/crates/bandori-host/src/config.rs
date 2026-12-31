@@ -105,7 +105,20 @@ pub fn public_patch(patch: &Value) -> Value {
             return json!(obj.keys().collect::<Vec<_>>());
         }
     }
-    patch.clone()
+    let mut safe = patch.clone();
+    if let Some(policy) = safe
+        .get_mut("proactive_care_policy")
+        .and_then(Value::as_object_mut)
+    {
+        for key in [
+            "last_care_at",
+            "last_screen_awareness_at",
+            "last_skip_reason",
+        ] {
+            policy.remove(key);
+        }
+    }
+    safe
 }
 fn normalize(key: &str, v: &mut Value, default: &Value) -> Result<()> {
     if key == "compact_ai_window_auto_hide_seconds" {
@@ -266,12 +279,19 @@ impl Store {
         }
         Ok(Value::Object(changes))
     }
-    pub fn patch(
+    pub fn patch(&mut self, patch: Value, expected: Option<&Value>, import: bool) -> Result<Value> {
+        self.commit_patch(patch, expected, import).map(|c| c.0)
+    }
+
+    // A settings receipt must describe all explicitly accepted fields, even
+    // values already equal to the owner's cache. The delta may also include
+    // a concurrent writer and is used for live component invalidation.
+    pub fn commit_patch(
         &mut self,
         mut patch: Value,
         expected: Option<&Value>,
         import: bool,
-    ) -> Result<Value> {
+    ) -> Result<(Value, Value)> {
         let tx = AppConfigTransaction::try_begin(&self.path)?;
         let mut disk = document(&tx)?;
         let mut latest = self.defaults.clone();
@@ -333,10 +353,11 @@ impl Store {
             }
         }
         overlay(&mut disk, patch.clone())?;
-        overlay(&mut latest, patch)?;
         let bytes = serde_json::to_vec_pretty(&disk)?;
+        overlay(&mut latest, disk)?;
+        pet_config::normalize::screen_settings(latest.as_object_mut().context("invalid defaults")?);
         let stamp = tx.commit_and_inspect(&bytes, timestamp)?;
-        self.adopt(latest, stamp)
+        self.adopt(latest, stamp).map(|delta| (delta, patch))
     }
 
     pub fn placement(&mut self, character: &str, costume: &str, mut data: Value) -> Result<()> {

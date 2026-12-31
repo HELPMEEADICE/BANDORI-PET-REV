@@ -96,6 +96,23 @@ pub struct Bridge {
     pub round: (u64, u64, u64),
 }
 impl Bridge {
+    fn accept_screen_report(&mut self, round: (u64, u64, u64), operation: &str) -> bool {
+        if round <= self.round {
+            return false;
+        }
+        let new_request = (round.0, round.1) > (self.round.0, self.round.1);
+        self.round = round;
+        if !operation.is_empty() {
+            // A newer Apply or a failed save owns the banner, even when a
+            // reply from the old worker reaches the queue afterwards.
+            return operation == self.screen_op;
+        }
+        if new_request && round.1 != 0 {
+            self.screen_op.clear();
+        }
+        self.screen_op.is_empty()
+    }
+
     fn take_receipt(&mut self, name: &str, data: &Value) -> Option<Screen> {
         let screen = self.screens.get(name)?;
         if screen.context["request"] != data["request"]
@@ -313,8 +330,8 @@ impl Runtime {
                     state["request"].as_u64().unwrap_or(0),
                     state["revision"].as_u64().unwrap_or(0),
                 );
-                if round > self.bridge.round {
-                    self.bridge.round = round;
+                let op = state["operation"].as_str().unwrap_or_default();
+                if self.bridge.accept_screen_report(round, op) {
                     self.bridge.screen_revision += 1;
                     self.status = format!(
                         "SCREEN_STATUS\t{}",
@@ -481,6 +498,24 @@ mod tests {
             deadline:Instant::now()+Duration::from_secs(1),reply,
         });
         rx
+    }
+
+    #[test]
+    fn new_operation_rejects_late_status_and_idle_snapshots() {
+        let mut bridge = Bridge {
+            screen_op: "first".into(),
+            ..Bridge::default()
+        };
+        assert!(!bridge.accept_screen_report((10, 0, 1), ""));
+        assert!(bridge.accept_screen_report((10, 1, 2), "first"));
+        bridge.screen_op = "failed".into();
+        assert!(!bridge.accept_screen_report((10, 1, 3), "first"));
+        assert!(!bridge.accept_screen_report((10, 1, 4), ""));
+        assert_eq!(bridge.screen_op, "failed");
+        assert!(bridge.accept_screen_report((10, 2, 5), ""));
+        assert!(bridge.screen_op.is_empty());
+        assert!(!bridge.accept_screen_report((10, 2, 4), ""));
+        assert!(!bridge.accept_screen_report((10, 1, 7), "first"));
     }
 
     #[test]

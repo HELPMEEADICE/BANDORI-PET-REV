@@ -154,6 +154,23 @@ impl Runtime {
         self.submit_settings(&self.settings_peer.clone(), raw, true, true)
     }
 
+    fn screen_feedback(&mut self, operation: &str, code: &str) -> Result<()> {
+        self.bridge.screen_op = operation.to_owned();
+        self.bridge.screen_revision += 1;
+        let next_at = self
+            .status
+            .split_once('\t')
+            .and_then(|(_, s)| serde_json::from_str::<Value>(s).ok())
+            .and_then(|s| s["next_at"].as_str().map(str::to_owned))
+            .unwrap_or_default();
+        self.status = format!(
+            "SCREEN_STATUS\t{}",
+            json!({"epoch":self.epoch,"request":self.sequence,"revision":self.bridge.screen_revision,
+                "operation":operation,"code":code,"next_at":next_at})
+        );
+        self.receipt(&self.status)
+    }
+
     fn submit_settings(&mut self, peer: &str, raw: &str, owned: bool, legacy: bool) -> Result<()> {
         let mut payload: Value = serde_json::from_str(raw)?;
         let obj = payload.as_object_mut().context("invalid settings")?;
@@ -244,57 +261,60 @@ impl Runtime {
                     }
                 }
             }
-            let patch = match self
-                .config
-                .patch(Value::Object(std::mem::take(obj)), None, import)
-            {
-                Ok(update) => update,
-                Err(e) => {
-                    if let Some((exe, previous)) = registration {
-                        if let Err(error) = pet_platform::set_auto_start(&exe, previous) {
-                            tracing::error!(%error,"failed to roll back login setting");
+            let (delta, accepted) =
+                match self
+                    .config
+                    .commit_patch(Value::Object(std::mem::take(obj)), None, import)
+                {
+                    Ok(update) => update,
+                    Err(e) => {
+                        if let Some((exe, previous)) = registration {
+                            if let Err(error) = pet_platform::set_auto_start(&exe, previous) {
+                                tracing::error!(%error,"failed to roll back login setting");
+                            }
                         }
+                        return Err(e);
                     }
-                    return Err(e);
-                }
-            };
-            self.committed(patch, import, peer)
+                };
+            self.committed_settings(delta, accepted, import, peer);
+            Ok(())
         })();
         if !op.is_empty() {
             self.sequence += 1;
+            let rejected = import
+                && result.as_ref().is_err_and(|e| {
+                    !e.is::<std::io::Error>() && !e.is::<pet_config::ConfigError>()
+                });
             let mut ack = json!({"operation":op,"accepted":result.is_ok(),"epoch":self.epoch,"sequence":self.sequence});
             if result.is_err() {
-                ack["reason"] = json!("save_failed")
+                ack["reason"] = json!(if rejected { "rejected" } else { "save_failed" });
             }
             let line = format!("SCREEN_SETTINGS_ACK\t{ack}");
             if self.receipts.len() >= 128 {
                 self.receipts.pop_front();
             }
             self.receipts.push_back((op.into(), line.clone()));
+            if !rejected && result.is_err() {
+                self.screen_feedback(op, "save_failed")?;
+            }
             self.receipt(&line)?;
-            let code = if result.is_err() {
-                "save_failed"
-            } else if test {
-                "processing"
-            } else {
-                "saved"
-            };
-            self.bridge.screen_op = op.into();
-            self.bridge.screen_revision += 1;
-            self.status = format!(
-                "SCREEN_STATUS\t{}",
-                json!({"epoch":self.epoch,"request":self.sequence,"revision":self.bridge.screen_revision,"operation":op,"code":code,"next_at":""})
-            );
-            self.receipt(&self.status)?;
-        }
-        if result.is_ok() && test {
-            ensure!(
-                self.bridge
+            if result.is_ok() {
+                // An ACK confirms disk persistence. A busy or disconnected
+                // testing service must not make a successful save look lost.
+                let code = if !test {
+                    "saved"
+                } else if self
+                    .bridge
                     .services
                     .as_ref()
-                    .is_some_and(|s| s.screen_test()),
-                "screen test unavailable"
-            )
+                    .is_some_and(|s| s.screen_test(op.into()))
+                {
+                    "processing"
+                } else {
+                    "busy"
+                };
+                self.screen_feedback(op, code)?;
+            }
         }
         result
     }

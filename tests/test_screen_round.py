@@ -13,7 +13,7 @@ import pytest
 
 from bandori_core.config_manager import ConfigManager
 from bandori_core.proactive_care_policy import mark_proactive_care_result, screen_eligible_at
-from bandori_core.settings_bus import SettingsRelay, commit_settings_patch
+from tests.native_settings import active_settings, settings_runtime as settings_runtime
 from bandori_platform import capture_safety as safety
 
 
@@ -118,8 +118,11 @@ def test_screen_reply_rechecks_tail_after_another_writer_commits(tmp_path):
         assert [m["content"] for m in writer.get_messages(conv)] == ["existing tail", "new tail", "presented"]
 
 
-def test_settings_failure_replay_and_runtime_field_ownership(tmp_path, monkeypatch):
-    path = tmp_path / "settings.json"
+def test_settings_failure_replay_and_runtime_field_ownership(settings_runtime):
+    from tests.test_config_save_result import _block_config_replace
+
+    relay = settings_runtime
+    path = relay.path
     owner = ConfigManager(path)
     ui = ConfigManager(path)
     owner.set("proactive_care_policy", {"last_care_at": "2026-01-01T12:00:00"})
@@ -131,81 +134,54 @@ def test_settings_failure_replay_and_runtime_field_ownership(tmp_path, monkeypat
     assert owner.save(care_runtime=True)
     assert owner.get("proactive_care_policy")["global_cooldown_minutes"] == 13
     original = owner.get("fps")
-    calls = []
-    lines = []
-    relay = SettingsRelay(lambda line, **kwargs: lines.append(line))
-
-    def apply(patch):
-        return commit_settings_patch(owner, patch)
-
-    with monkeypatch.context() as p:
-        p.setattr(owner, "save", lambda **_: False)
-        assert not relay.accept(
-            {"fps": 21, "screen_awareness_test_requested": True}, apply, lambda: calls.append(1)
-        )
-    assert [json.loads(line.partition("\t")[2])["code"] for line in lines] == ["save_failed"]
-    assert not calls and owner.get("fps") == original
-    assert relay.accept(
-        {"fps": 21, "screen_awareness_test_requested": True}, apply, lambda: calls.append(1)
-    )
-    assert json.loads(lines[-1].partition("\t")[2]) == {"fps": 21} and calls == [1]
+    command = {"fps": 21, "screen_awareness_test_requested": True}
+    with _block_config_replace(path):
+        assert not relay.submit(dict(command, screen_settings_operation="failure"))
+    assert relay.status["code"] == "save_failed"
+    assert not relay.test_dispatched and relay.value("fps") == ConfigManager(path).get("fps") == original
+    assert relay.submit(dict(command, screen_settings_operation="retry"))
+    assert json.loads(relay.latest_settings_line.partition("\t")[2])["fps"] == 21
+    assert relay.test_dispatched
+    assert relay.value("proactive_care_policy")["last_care_at"] == "2026-01-01T13:00:00"
+    assert relay.value("proactive_care_policy")["global_cooldown_minutes"] == 13
 
 
 def test_owner_accepts_normalized_import_before_first_due_round(tmp_path):
     from tests.test_config_save_result import _block_config_replace
 
-    path = tmp_path / "config.json"
-    cfg = ConfigManager(path)
-    cfg.update({
-        "screen_awareness_enabled": True,
-        "screen_awareness_model_mode": "main",
-        "llm_api_key": "fixture",
-        "llm_aux_api_key": "aux-fixture",
-        "llm_model_id": "main",
-    })
     receiver = dict(llm_api_url="https://new-main.invalid/v1", llm_model_id="new-main",
                     llm_aux_api_url="https://new-aux.invalid/v1", llm_aux_model_id="new-aux")
-    cfg.update(receiver)
-    assert cfg.save()  # Owner loaded A.
-    previous_theme = cfg.get("dark_theme")
-    other = ConfigManager(path)
-    other.update(dict(llm_aux_api_url="https://unselected.invalid/v1", llm_aux_model_id="unselected",
-                      screen_awareness_enabled=False, dark_theme=True))
-    assert other.save()  # An independent writer silently saved B.
-    previous = path.read_bytes()
-    events = []
-    routes = []
-
-    def broadcast(line, **_):
-        kind, _, raw = line.partition("\t")
-        events.append((kind, json.loads(raw)))
-        if line.startswith("SETTINGS\t") and not routes:
-            data = json.loads(line.split("\t", 1)[1])
-            assert data["screen_awareness_model_mode"] == "aux"
-            assert all(cfg.get(k) == data[k] == v for k, v in receiver.items())
-            disk = json.loads(path.read_bytes())
-            assert all(disk[k] == v for k, v in receiver.items())
-            assert cfg.get("dark_theme") == disk["dark_theme"] is True and "dark_theme" not in data
-            assert cfg.get("screen_awareness_enabled") == data["screen_awareness_enabled"] == disk["screen_awareness_enabled"] is True
-            routes.append((cfg.get("llm_aux_api_url"), cfg.get("llm_api_url"), cfg.get("screen_awareness_model_mode")))
-
-    relay = SettingsRelay(broadcast)
-    command = dict(receiver, screen_awareness_enabled=True, screen_awareness_model_mode="  AuX ")
-
-    def apply(patch):
-        return commit_settings_patch(cfg, patch)
-
-    with _block_config_replace(path):
-        assert not relay.accept(dict(command, screen_settings_operation="blocked"), apply, None)
-    assert [k for k, _ in events] == ["SCREEN_STATUS", "SCREEN_SETTINGS_ACK"]
-    assert events[-1][1]["operation"] == "blocked" and not events[-1][1]["accepted"]
-    assert not relay.latest_settings_line and path.read_bytes() == previous and not routes
-    assert cfg.get("screen_awareness_model_mode") == "main" and cfg.get("dark_theme") == previous_theme
-    assert cfg.get("llm_aux_api_url") == receiver["llm_aux_api_url"]
-    events.clear()
-    assert relay.accept(dict(command, screen_settings_operation="import"), apply, None)
-    assert [k for k, _ in events[:2]] == ["SETTINGS", "SCREEN_SETTINGS_ACK"]
-    assert events[1][1]["accepted"] and events[1][1]["operation"] == "import"
-    assert routes == [(receiver["llm_aux_api_url"], receiver["llm_api_url"], "aux")]
-    assert relay.accept({"screen_awareness_enabled": "true"}, lambda p: commit_settings_patch(cfg, p), None)
-    assert cfg.get("screen_awareness_enabled") is False
+    initial = dict(receiver, screen_awareness_enabled=True, screen_awareness_model_mode="main",
+                   dark_theme=False)
+    with active_settings(tmp_path / "receiver", config=initial) as relay:
+        path = relay.path
+        other = ConfigManager(path)
+        other.update(dict(llm_aux_api_url="https://unselected.invalid/v1", llm_aux_model_id="unselected",
+                          screen_awareness_enabled=False, dark_theme=True))
+        assert other.save()  # An independent writer silently saved B.
+        previous = path.read_bytes()
+        command = dict(receiver, screen_awareness_enabled=True, screen_awareness_model_mode="  AuX ")
+        with _block_config_replace(path):
+            assert not relay.submit(dict(command, screen_settings_operation="blocked"))
+        events = [(kind, json.loads(raw)) for kind, raw in (line.split("\t", 1) for line in relay.replies)]
+        assert [k for k, _ in events] == ["SCREEN_STATUS", "SCREEN_SETTINGS_ACK"]
+        assert events[-1][1]["operation"] == "blocked" and not events[-1][1]["accepted"]
+        assert path.read_bytes() == previous
+        assert relay.value("screen_awareness_model_mode") == "main"
+        # A live owner can already have observed the external writer. It must
+        # never have applied the uncommitted receiver selection or aux mode.
+        before = relay.latest_settings_line
+        if before:
+            assert json.loads(before.partition("\t")[2]).get("screen_awareness_model_mode") != "aux"
+        assert relay.submit(dict(command, screen_settings_operation="import"))
+        assert relay.replies[0].startswith("SCREEN_SETTINGS_ACK\t")
+        ack = json.loads(relay.replies[0].partition("\t")[2])
+        assert ack["accepted"] and ack["operation"] == "import"
+        data = json.loads(relay.latest_settings_line.partition("\t")[2])
+        disk = json.loads(path.read_bytes())
+        for key, value in dict(receiver, screen_awareness_enabled=True, screen_awareness_model_mode="aux").items():
+            assert data[key] == disk[key] == relay.value(key) == value
+        assert relay.value("dark_theme") == disk["dark_theme"] is True and "dark_theme" not in data
+        assert not relay.test_dispatched
+        assert relay.submit({"screen_awareness_enabled": "true"})
+        assert relay.value("screen_awareness_enabled") is False

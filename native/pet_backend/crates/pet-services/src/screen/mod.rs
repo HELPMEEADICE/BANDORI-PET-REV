@@ -29,6 +29,7 @@ type Code = &'static str;
 type Result<T> = std::result::Result<T, Code>;
 
 struct Status {
+    operation: String,
     epoch: i64,
     request: u64,
     revision: u64,
@@ -47,7 +48,7 @@ impl Status {
         self.revision += 1;
         if ctx.send(Event::ScreenStatus(json!({
             "epoch":self.epoch,"revision":self.revision,"request":self.request,
-            "code":code,"next_at":self.next.map(stamp).unwrap_or_default()
+            "operation":self.operation,"code":code,"next_at":self.next.map(stamp).unwrap_or_default()
         }))) {
             self.last = Some(key);
         }
@@ -98,7 +99,7 @@ impl Schedule {
 
 struct Supervisor {
     ctx: Context,
-    tests: mpsc::Receiver<()>,
+    tests: mpsc::Receiver<String>,
     resume: watch::Receiver<u64>,
     worker: Arc<Semaphore>,
     recent: output::Recent,
@@ -125,7 +126,7 @@ impl Supervisor {
             };
             self.status.publish(&self.ctx, status);
             let delay = next.map(|due| self.schedule.wait(due, wall, care::base(&cfg)));
-            let manual = tokio::select! {
+            let operation = tokio::select! {
                 biased;
                 result=self.resume.changed()=>{
                     if result.is_err(){return;}
@@ -137,12 +138,13 @@ impl Supervisor {
                     if !same_route(&cfg,&settings.borrow()) {self.schedule.retry=None;}
                     continue
                 }
-                item=self.tests.recv()=>{if item.is_none(){return;}true}
+                item=self.tests.recv()=>match item {Some(op)=>Some(op),None=>return},
                 _=sleep(delay.unwrap_or_default()),if delay.is_some()=>{
                     if next.is_none_or(|n|n>now()){continue;}
-                    false
+                    None
                 }
             };
+            let manual = operation.is_some();
             if !manual {
                 let wall = now();
                 if self
@@ -153,6 +155,7 @@ impl Supervisor {
                     continue;
                 }
             }
+            self.status.operation = operation.unwrap_or_default();
             self.status.request += 1;
             self.status.publish(&self.ctx, "checking");
             let deadline = Instant::now() + Duration::from_secs(50);
@@ -236,7 +239,11 @@ impl Supervisor {
                     if reporting {self.status.publish(&self.ctx,*progress.borrow_and_update());}
                 }
                 item=self.tests.recv()=>{
-                    if item.is_none(){return Err("cancelled");}
+                    let Some(op) = item else {return Err("cancelled");};
+                    // Coalesce a second click, including ownership of its
+                    // status. No second capture or network call is issued.
+                    self.status.operation = op;
+                    self.status.last = None;
                     self.status.publish(&self.ctx,"processing");
                 }
             }
@@ -269,7 +276,7 @@ impl Supervisor {
 
 pub(super) async fn supervise(
     ctx: Context,
-    tests: mpsc::Receiver<()>,
+    tests: mpsc::Receiver<String>,
     resume: watch::Receiver<u64>,
 ) {
     create(ctx, tests, resume, round::SYSTEM).run().await;
@@ -277,7 +284,7 @@ pub(super) async fn supervise(
 
 fn create(
     ctx: Context,
-    tests: mpsc::Receiver<()>,
+    tests: mpsc::Receiver<String>,
     resume: watch::Receiver<u64>,
     probe: Probe,
 ) -> Supervisor {
@@ -290,6 +297,7 @@ fn create(
         recent: output::Recent::default(),
         schedule: Schedule::default(),
         status: Status {
+            operation: String::new(),
             epoch: chrono::Utc::now().timestamp_nanos_opt().unwrap_or(1),
             request: 0,
             revision: 0,

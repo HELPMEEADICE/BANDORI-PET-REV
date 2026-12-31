@@ -74,7 +74,7 @@ pub struct Services {
     settings: watch::Sender<Arc<Value>>,
     facts: watch::Sender<Arc<Value>>,
     audio: mpsc::Sender<Value>,
-    manual: mpsc::Sender<()>,
+    manual: mpsc::Sender<String>,
     resumed: watch::Sender<u64>,
     screen_generation: Arc<AtomicU64>,
     outfit_generation: Arc<AtomicU64>,
@@ -162,8 +162,8 @@ impl Services {
         self.lip_queue.set(path).is_ok()
     }
 
-    pub fn screen_test(&self) -> bool {
-        self.manual.try_send(()).is_ok()
+    pub fn screen_test(&self, operation: String) -> bool {
+        self.manual.try_send(operation).is_ok()
     }
 
     pub fn screen_resumed(&self) {
@@ -229,7 +229,7 @@ async fn run(
     ctx: Context,
     mut exit: oneshot::Receiver<()>,
     frames: mpsc::Receiver<Value>,
-    tests: mpsc::Receiver<()>,
+    tests: mpsc::Receiver<String>,
     resume: watch::Receiver<u64>,
     captures: mpsc::Receiver<outfit::Input>,
 ) {

@@ -24,7 +24,7 @@ async fn recipient_name_uses_display_name_and_not_internal_profile_keys() {
             cfg["pov_role_character"] = json!("moca");
             cfg["language"] = json!("zh_CN");
         });
-        manual.send(()).await.unwrap();
+        manual.send("probe".into()).await.unwrap();
         let request = model.request().await;
         assert!(request.data.contains(expected));
         assert!(!request.data.contains("profile-123"));
@@ -49,7 +49,7 @@ async fn each_compact_receipt_controls_cooldown_and_speech() {
         let (mut host, manual, _resume, task) = setup(&model, FIXTURE);
         host.settings
             .send_modify(|cfg| Arc::make_mut(cfg)["tts_enabled"] = json!(true));
-        manual.send(()).await.unwrap();
+        manual.send("probe".into()).await.unwrap();
         model.request().await.answer("hello").await;
         loop {
             match host.event().await {
@@ -105,7 +105,7 @@ async fn system_requires_real_submission_and_deduplicates_only_for_same_profile(
             host.settings
                 .send_modify(|cfg| Arc::make_mut(cfg)["models"] = json!([{"character":"two"}]));
         }
-        manual.send(()).await.unwrap();
+        manual.send("probe".into()).await.unwrap();
         model
             .request()
             .await
@@ -157,7 +157,7 @@ async fn direct_and_auxiliary_output_control_and_prompt_boundaries() {
     ] {
         host.settings
             .send_modify(|cfg| Arc::make_mut(cfg)["screen_awareness_model_mode"] = json!(mode));
-        manual.send(()).await.unwrap();
+        manual.send("probe".into()).await.unwrap();
         if mode == "aux" {
             let request = aux.request().await;
             assert_eq!(request.authorization, "Bearer aux-fixture");
@@ -174,7 +174,7 @@ async fn direct_and_auxiliary_output_control_and_prompt_boundaries() {
         assert_eq!(host.ctx.cfg()["proactive_care_policy"]["last_care_at"], "");
     }
     for answer in ["NO_VISION", "```text\nNO_VISION\n```"] {
-        manual.send(()).await.unwrap();
+        manual.send("probe".into()).await.unwrap();
         aux.request().await.answer(answer).await;
         await_status(&mut host, "vision_unavailable").await;
         assert!(timeout(Duration::from_millis(60), main.0.accept())
@@ -189,7 +189,7 @@ async fn direct_and_auxiliary_output_control_and_prompt_boundaries() {
 async fn changed_conversation_never_receives_a_late_answer() {
     let model = Model::bind().await;
     let (mut host, manual, _resume, task) = setup(&model, FIXTURE);
-    manual.send(()).await.unwrap();
+    manual.send("probe".into()).await.unwrap();
     let request = model.request().await;
     let user = pet_agent::user_key(&host.ctx.cfg());
     let conv = host
