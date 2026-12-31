@@ -1,0 +1,146 @@
+"""End-to-end protocol, cancellation, process ownership and cleanup."""
+from concurrent.futures import ThreadPoolExecutor
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import time
+
+import psutil
+import pytest
+
+from tests.native_runtime import Host, install, running
+
+
+def test_protocol_revision_cas_deadlines_and_private_commands(tmp_path):
+    with running(tmp_path / "测试 Unicode + space") as h:
+        h.pet()
+        for key, patch, code in (
+            (5000, dict(version=3), "version"),
+            (5001, dict(expires_ms=0), "timeout"),
+            (5002, dict(method="settings.command"), "forbidden"),
+            (5003, dict(unknown=True), "malformed"),
+            (5004, dict(method="not.a.method"), "malformed"),
+        ):
+            h.send({"id": key, "version": 1, "method": "runtime.status", **patch})
+            assert h.receive(key)["error"]["code"] == code
+        h.call("runtime.subscribe", topics=["configuration.changed"])
+        previous = h.call("config.get", key="fps")
+        h.call("config.patch", revision=previous["revision"], changes={"fps": 75})
+        stale = h.request("config.patch", revision=previous["revision"], changes={"fps": 76})
+        assert h.receive(stale)["error"]["code"] == "conflict"
+        assert h.saved()["fps"] == 75
+        assert [e["data"]["changes"] for e in h.events] == [{"fps": 75}]
+        assert "error" in h.receive(h.request("config.get", key="llm_api_key"))
+        assert "error" in h.receive(h.request("update.check", channel="https://example.invalid"))
+        assert h.call("update.version")["version"]
+        assert h.call("diagnostics.ipc")["dropped_reliable"] == 0
+
+
+def test_slow_local_llm_is_cancelled_without_starving_owner(tmp_path):
+    with socket.socket() as listener, running(tmp_path) as h:
+        listener.bind(("127.0.0.1", 0))
+        listener.settimeout(4)
+        listener.listen()
+        url = f"http://127.0.0.1:{listener.getsockname()[1]}/v1"
+        job = h.request("llm.list_models", api_url=url, api_key="test-local-only")
+        conn, _ = listener.accept()
+        with conn:
+            conn.settimeout(4)
+            data = bytearray()
+            while b"\r\n\r\n" not in data:
+                packet = conn.recv(4096)
+                assert packet
+                data.extend(packet)
+            assert data.startswith(b"GET /v1/models ")
+            assert h.status()["pid"] == h.proc.pid
+            assert h.call("runtime.cancel", id=job) is True
+            assert h.call("runtime.cancel", id=job) is False
+            try:
+                assert conn.recv(1) == b""
+            except ConnectionResetError as e:
+                assert e.errno in (54, 104, 10054)
+            assert job not in h.replies
+
+
+def test_single_instance_is_scoped_to_data_directory(tmp_path):
+    with running(tmp_path / "first") as h:
+        pid = h.pet()
+        duplicate = subprocess.run(h.cmd, env=h.env, cwd=h.root, capture_output=True, timeout=4)
+        assert duplicate.returncode != 0
+        with running(tmp_path / "second") as other:
+            assert other.pet() != pid
+            assert h.pet() == pid
+
+
+def test_critical_child_restart_has_a_finite_backoff(tmp_path):
+    with running(tmp_path, plans=("pet.fail",)) as h:
+        h.call("runtime.subscribe", topics=["process.exited"])
+        h.until(lambda s: not s["children"] and len(list(h.fixture.glob("*.jsonl"))) == 4)
+        assert len({json.loads(h.logs(p.stem, "start")[0])["id"] for p in h.fixture.glob("*.jsonl")}) == 4
+        assert any("crash limit reached" in message for message in h.errors)
+        (h.fixture / "pet.fail").unlink()
+        h.call("pet.reload")
+        assert h.pet()
+        assert h.call("diagnostics.ipc")["event_overflow"] == 0
+
+
+def test_reopening_settings_disconnects_old_private_channel(tmp_path):
+    with running(tmp_path, options=("--settings",)) as h:
+        pet = h.pet()
+        first = h.child("settings")
+        h.write(first, dict(op="crash"))
+        h.until(lambda s: all(c["pid"] != first for c in s["children"]))
+        h.call("settings.open")
+        second = h.child("settings")
+        assert h.start(second)["id"] != h.start(first)["id"]
+        h.write(second, 'RUNTIME\t{"version":1,"id":9000,"method":"runtime.shutdown"}')
+        h.until(lambda _: any("forbidden" in line for line in h.logs(second, "stdin")))
+        assert h.applied(second, {"fps": 79})["accepted"]
+        assert h.pet() == pet and not h.children[first].is_running()
+
+
+def test_concurrent_clients_keep_independent_sessions(tmp_path):
+    def task(index):
+        with running(tmp_path / str(index), session="test-shared") as h:
+            pid = h.pet()
+            args = h.start(pid)["args"]
+            paths = [Path(args[args.index(flag)+1]) for flag in
+                     ("--inbound", "--reliable-inbound", "--control", "--broadcast")]
+            assert all(p.exists() for p in paths)
+            return paths
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        a, b = pool.map(task, (0, 1))
+    assert set(a).isdisjoint(b)
+    assert all(not p.exists() for p in a + b)
+
+
+def test_abrupt_host_loss_reaps_peers_and_releases_instance(tmp_path):
+    root = install(tmp_path / "crash")
+    h = Host(root, options=("--chat", "--settings"))
+    try:
+        pet = h.pet()
+        h.child("settings")
+        h.child("chat")
+        args = h.start(pet)["args"]
+        mappings = [Path(args[args.index(flag)+1]) for flag in
+                    ("--inbound", "--reliable-inbound", "--control", "--broadcast")]
+        h.proc.kill()
+        assert h.proc.wait(4) != 0
+        gone, alive = psutil.wait_procs(list(h.children.values()), timeout=4)
+        assert not alive and len(gone) == 3
+        if os.name == "nt":
+            deadline = time.monotonic()+2
+            while any(p.exists() for p in mappings) and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert not any(p.exists() for p in mappings)
+    finally:
+        h.expected_exit = h.proc.poll() or 0
+        h.stop()
+    fresh = Host(root)
+    try:
+        assert fresh.pet() != pet
+        assert fresh.call("diagnostics.ipc")["read_errors"] == 0
+    finally:
+        fresh.stop()

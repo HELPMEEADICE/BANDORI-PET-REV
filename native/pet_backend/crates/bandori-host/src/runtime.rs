@@ -102,7 +102,7 @@ pub async fn run(mut install: Install) -> Result<bool> {
     let mut models = Models::default();
     models.scan(&install.root, &install.data)?;
     let start = |install: &Install| {
-        Router::start(
+        Router::start_temporary(
             install.paths.clone(),
             format!("main-{}", std::process::id()),
             topics(&config.value),

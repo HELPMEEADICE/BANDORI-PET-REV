@@ -122,7 +122,16 @@ impl Children {
         ) {
             // SAFETY: the handle is borrowed from our freshly spawned child.
             let handle = child.raw_handle().context("missing process handle")?;
-            match unsafe { pet_process::windows::Job::attach(handle) } {
+            // SAFETY: only the trusted settings process may opt an explicitly
+            // approved installer out of the otherwise inherited lifetime.
+            let assigned = unsafe {
+                if kind == Kind::Settings {
+                    pet_process::windows::Job::attach_settings(handle)
+                } else {
+                    pet_process::windows::Job::attach(handle)
+                }
+            };
+            match assigned {
                 Ok(job) => Some(job),
                 Err(e) => {
                     let _ = child.start_kill();

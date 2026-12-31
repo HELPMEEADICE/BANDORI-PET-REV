@@ -222,10 +222,15 @@ pub struct Router {
     worker: Mutex<Option<JoinHandle<()>>>,
 }
 
-fn create(path: &Path, count: u32) -> Result<Queue> {
+fn create(path: &Path, count: u32, temporary: bool) -> Result<Queue> {
+    let open = if temporary {
+        Queue::create_temporary
+    } else {
+        Queue::create
+    };
     let mut n = count;
     loop {
-        match Queue::create(path, n, SLOT_BYTES) {
+        match open(path, n, SLOT_BYTES) {
             Err(Error::Io(_)) if n > 2 => n /= 2,
             other => return other,
         }
@@ -240,10 +245,37 @@ impl Router {
         topics: Vec<String>,
         slots: [u32; 4],
     ) -> Result<Self> {
-        let inputs = [create(&paths[0], slots[0])?, create(&paths[1], slots[1])?];
+        Self::open(paths, id, topics, slots, false)
+    }
+
+    /// A unique host session. Never replace existing queue files, and let
+    /// Windows remove the mappings after a crash and the last client close.
+    pub fn start_temporary(
+        paths: [PathBuf; 4],
+        id: String,
+        topics: Vec<String>,
+        slots: [u32; 4],
+    ) -> Result<Self> {
+        Self::open(paths, id, topics, slots, true)
+    }
+
+    fn open(
+        paths: [PathBuf; 4],
+        id: String,
+        topics: Vec<String>,
+        slots: [u32; 4],
+        temporary: bool,
+    ) -> Result<Self> {
+        let inputs = [
+            create(&paths[0], slots[0], temporary)?,
+            create(&paths[1], slots[1], temporary)?,
+        ];
         let wake = Arc::new([Wake::listen(&paths[0])?, Wake::listen(&paths[1])?]);
         let waiter = Arc::clone(&wake);
-        let outputs = [create(&paths[2], slots[2])?, create(&paths[3], slots[3])?];
+        let outputs = [
+            create(&paths[2], slots[2], temporary)?,
+            create(&paths[3], slots[3], temporary)?,
+        ];
         let shared = Arc::new(Shared::default());
         *shared.lock() = Some(Session {
             wake,

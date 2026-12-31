@@ -89,7 +89,7 @@ pub mod windows {
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
         SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     };
     use windows_sys::Win32::System::Threading::{
         OpenProcess, WaitForSingleObject, INFINITE, PROCESS_SYNCHRONIZE,
@@ -121,6 +121,27 @@ pub mod windows {
         /// `process` must be a live process handle owned by the caller for
         /// this entire call, with PROCESS_SET_QUOTA and PROCESS_TERMINATE.
         pub unsafe fn attach(process: RawHandle) -> io::Result<Self> {
+            // SAFETY: forward the unchanged handle within its borrow.
+            unsafe { Self::attach_with_limits(process, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE) }
+        }
+
+        /// The trusted settings executable can explicitly start the approved
+        /// installer after shutdown. Other descendants still inherit the job.
+        ///
+        /// # Safety
+        /// As for attach, with a handle to our own trusted settings program.
+        /// This must never be used for a plugin or an inference worker.
+        pub unsafe fn attach_settings(process: RawHandle) -> io::Result<Self> {
+            // SAFETY: forward the unchanged handle within its borrow.
+            unsafe {
+                Self::attach_with_limits(
+                    process,
+                    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+                )
+            }
+        }
+
+        unsafe fn attach_with_limits(process: RawHandle, flags: u32) -> io::Result<Self> {
             // SAFETY: null attributes and name create a new private job.
             let raw = unsafe { CreateJobObjectW(null(), null()) };
             if raw.is_null() {
@@ -129,7 +150,7 @@ pub mod windows {
             // SAFETY: CreateJobObjectW transferred one new handle to us.
             let owner = unsafe { OwnedHandle::from_raw_handle(raw) };
             let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            limits.BasicLimitInformation.LimitFlags = flags;
             // SAFETY: the limits pointer and length match the information
             // class. Both handles remain live until assignment returns.
             unsafe {
