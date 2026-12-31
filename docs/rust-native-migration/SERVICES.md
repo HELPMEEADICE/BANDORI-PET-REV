@@ -35,6 +35,8 @@
 
 ## 基准与验证
 
+2026-12-31 18:35 UTC，`native-backend.yml` 在托管 Runtime API 测试中加入真实配对、撤销和脱敏校验。先等待受管桌宠观测到变更再检查控制环，避免把进程退出误当成广播已送达。本机 `actionlint`、Ruff 通过。Windows 18:29:45 UTC Debug 主机副本复跑工作流对应的 5 个测试文件，36 项通过。18:31:01 UTC Release 主机副本复跑配对、Qt 和安全测试，18 项通过。仅本地检查，未运行远端 CI。
+
 2026-12-31 18:27 UTC，托管配对、撤销及二维码生成使用设置存储线程，配置保存成功后才发起配对。独立设置在线程中使用独立配置副本。新增防重复、关闭取消、切换用户、撤销确认、离线子线程和私管道失败禁止降级测试。`tests/test_companion_settings_ui.py`、`test_companion_security.py`、`test_companion_runtime.py` 共 18 项通过，Ruff 通过。界面测试使用 offscreen 与模拟设备，实际管理管道测试由 Debug 主机创建受管 RuntimeClient 进程，无外部模型或局域网连接。
 
 2026-12-31 18:25 UTC，新增独立于公开 `--stdio` 的设置配对和撤销服务。签发与撤销串行，TLS 身份、SPKI、地址枚举和随机令牌由 Rust 负责，落盘前复核配置代次、端口和用户，配置只保存摘要与到期时间等元数据。113 项服务单元、6 项 HTTP、2 项 SQL、Windows / Linux x86_64 / macOS arm64 全目标严格 Clippy 均通过。18:25:05 UTC 的 Debug 主机副本与受管 Python RuntimeClient 子进程在显式用户、默认用户和旧用户名三种配置下通过，涵盖未授权入口拒绝、过期、轮换、重复撤销、证书 pin 和配置广播脱敏。临时目录的专用回环监听阻止 WSS 对外开放，未发布真实局域网服务。

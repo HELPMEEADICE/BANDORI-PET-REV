@@ -216,7 +216,7 @@ jobs:
         if: runner.os == 'macOS'
         run: cargo run --manifest-path native/pet_backend/Cargo.toml --example window_smoke --locked
       - name: Install native bridge test dependencies
-        run: python -m pip install pytest zstandard psutil PySide6 Pillow platformdirs packaging
+        run: python -m pip install pytest zstandard psutil PySide6 Pillow platformdirs packaging cryptography
       - name: Build Python extensions and non-graphical Rust peers
         run: |
           python tools/build_extensions.py --debug
@@ -231,7 +231,7 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: >-
           python -m pytest -q tests/test_runtime_client.py tests/test_native_runtime_api.py
-          tests/test_native_pet_lifecycle.py tests/test_chat_reopen.py
+          tests/test_companion_runtime.py tests/test_native_pet_lifecycle.py tests/test_chat_reopen.py
       - name: Test pixel menu and placement persistence
         env:
           QT_QPA_PLATFORM: offscreen

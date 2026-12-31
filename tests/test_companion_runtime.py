@@ -132,8 +132,8 @@ def test_managed_pairing_is_private_rotates_and_revokes_without_writing_on_expir
             assert (host.fixture / "pairing-complete").is_file(), host.errors[-8:]
             disk = host.saved()
             assert disk["companion_enabled"] is False
+            host.until(lambda _: any("companion_pairing_token_hash" in line for line in host.logs(pet, "control")))
             control = host.logs(pet, "control")
-            assert any("companion_pairing_token_hash" in line for line in control)
             for log in [json.dumps(host.events), *host.errors, *control]:
                 assert all(value not in log for value in (
                     "bandoripet://pair?", "test-private", disk["companion_pairing_token_hash"],
