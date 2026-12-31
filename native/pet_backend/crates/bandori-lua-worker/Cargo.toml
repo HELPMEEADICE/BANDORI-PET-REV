@@ -9,7 +9,15 @@ rust-version.workspace = true
 pet-plugin-rpc = { workspace = true, features = ["worker"] }
 anyhow = "1"
 serde_json.workspace = true
-mlua = { version = "0.11", features = ["luajit", "vendored", "serde", "error-send"] }
+mlua = { version = "0.11", features = ["vendored", "serde", "error-send"] }
+
+# Linux arm64 can allocate above LuaJIT's 47-bit GC address range, causing
+# mlua to fall back to a VM without memory control. Keep the quota mandatory.
+[target.'cfg(all(target_os = "linux", target_arch = "aarch64"))'.dependencies]
+mlua = { version = "0.11", features = ["lua51"] }
+
+[target.'cfg(not(all(target_os = "linux", target_arch = "aarch64")))'.dependencies]
+mlua = { version = "0.11", features = ["luajit"] }
 
 [dev-dependencies]
 tempfile.workspace = true

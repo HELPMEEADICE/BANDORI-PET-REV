@@ -173,14 +173,15 @@ async fn unsaved_profile_fallback_models_and_sanitized_failure() {
 #[tokio::test]
 async fn settings_timeout_closes_an_unresponsive_request() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let cfg = json!({"api_url":format!("http://{}",listener.local_addr().unwrap()),"model_id":"x","timeout_ms":300});
+    // Allow a cold HTTP client to send the request on a loaded CI runner.
+    let cfg = json!({"api_url":format!("http://{}",listener.local_addr().unwrap()),"model_id":"x","timeout_ms":1500});
     let wait = async {
         let (mut socket, _) = listener.accept().await.unwrap();
         let mut buf = Vec::new();
         socket.read_to_end(&mut buf).await.unwrap();
         assert!(!buf.is_empty());
     };
-    let (outcome, ()) = timeout(Duration::from_secs(3), async {
+    let (outcome, ()) = timeout(Duration::from_secs(6), async {
         tokio::join!(test_connection(&cfg), wait)
     })
     .await

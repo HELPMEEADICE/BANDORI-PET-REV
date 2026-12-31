@@ -18,7 +18,9 @@ lifetimes. See [migration evidence](rust-native-migration/PLUGINS.md).
 - `managed` supports Python, Lua and [WebAssembly](#webassembly-plugins). Each
   plugin runs in a dedicated process and reaches the application through
   permission-checked JSON RPCs. Python uses `plugin_worker`, Lua uses
-  `bandori-lua-worker` with LuaJIT, and WebAssembly uses `bandori-wasm-worker`.
+  `bandori-lua-worker` with LuaJIT (standard Lua 5.1 on Linux ARM64 to enforce
+  memory limits), and WebAssembly uses `bandori-wasm-worker`. For portability,
+  avoid LuaJIT-specific extensions such as the `bit` library.
   Managed
   Python blocks common direct imports and operations, but this is defense in depth,
   not an adversarial Python sandbox.

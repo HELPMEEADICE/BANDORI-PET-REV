@@ -36,11 +36,14 @@ fn source(lua: &Lua, root: &Path, entry: &Path) -> Result<Function> {
 }
 
 fn environment(limit: usize) -> Result<Lua> {
-    let libraries = StdLib::MATH | StdLib::STRING | StdLib::TABLE | StdLib::BIT | StdLib::JIT;
+    let libraries = StdLib::MATH | StdLib::STRING | StdLib::TABLE;
+    #[cfg(not(all(target_os = "linux", target_arch = "aarch64")))]
+    let libraries = libraries | StdLib::BIT | StdLib::JIT;
     let lua = Lua::new_with(libraries, Default::default())?;
     lua.set_memory_limit(limit)?;
     // Disable generated traces before exposing a script: LuaJIT count hooks
     // fire only in the interpreter. No guest may re-enable the compiler.
+    #[cfg(not(all(target_os = "linux", target_arch = "aarch64")))]
     lua.load("jit.off(); jit.flush()").exec()?;
     let globals = lua.globals();
     for key in [

@@ -54,6 +54,7 @@ jobs:
           - { target: macos, arch: aarch64, os: macos-latest, python-arch: arm64, mac-arch: arm64 }
     env:
       PIP_CONSTRAINT: ${{ github.workspace }}/installer/build-constraints.txt
+      VSCMD_ARG_TGT_ARCH: ${{ matrix.msvc-arch }}
       QT_QPA_PLATFORM: offscreen
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6

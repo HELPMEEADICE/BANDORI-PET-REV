@@ -6,7 +6,7 @@
   <a href="https://github.com/HELPMEEADICE/BANDORI-PET-REV/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/HELPMEEADICE/BANDORI-PET-REV?color=yellow"></a>
   <a href="https://github.com/HELPMEEADICE/BANDORI-PET-REV/network/members"><img alt="Forks" src="https://img.shields.io/github/forks/HELPMEEADICE/BANDORI-PET-REV?color=orange"></a>
   <a href="https://www.python.org/"><img alt="Python" src="https://img.shields.io/badge/Python-3.10+-3776AB?logo=python&logoColor=white"></a>
-  <a href="https://www.rust-lang.org/"><img alt="Rust 1.92+" src="https://img.shields.io/badge/Rust-1.92%2B-DEA584?logo=rust&logoColor=white"></a>
+  <a href="https://www.rust-lang.org/"><img alt="Rust 1.95+" src="https://img.shields.io/badge/Rust-1.95%2B-DEA584?logo=rust&logoColor=white"></a>
   <a href="https://www.qt.io/qt-for-python"><img alt="PySide6" src="https://img.shields.io/badge/GUI-PySide6-41CD52?logo=qt&logoColor=white"></a>
   <a href="https://slint.dev/"><img alt="Slint" src="https://img.shields.io/badge/GUI-Slint-2379F4?logo=slint&logoColor=white"></a>
   <a href="https://wgpu.rs/"><img alt="wgpu" src="https://img.shields.io/badge/Renderer-wgpu-4B8BBE"></a>
@@ -55,7 +55,7 @@ QQ群：1033517952
 
 ### 1. 环境要求
 
-- 从源码构建需要 **Python 3.10+** 和 **Rust stable 1.92+**。完整安装包已包含原生程序及设置和插件需要的 Python 环境，运行时无需另装 Rust 或 Python。宠物与预览共用 Neocari，Lua 插件继续使用 LuaJIT 2.1。
+- 从源码构建需要 **Python 3.10+** 和 **Rust stable 1.95+**。完整安装包已包含原生程序及设置和插件需要的 Python 环境，运行时无需另装 Rust 或 Python。宠物与预览共用 Neocari，Lua 插件使用 LuaJIT 2.1，Linux ARM64 使用标准 Lua 5.1 以支持内存限制。
 - Windows、macOS、Linux（原生 Wayland 或 X11）
 - Windows 宠物窗口需要 DirectX 12（支持软件适配器）；Linux 使用 Vulkan，macOS 使用 Metal
 - 宠物进程已使用 Neocari + wgpu 原生渲染，通过共享内存与主程序通信。构建、协议和平台范围见 [Neocari 后端说明](docs/NEOCARI_BACKEND.md)。

@@ -333,6 +333,17 @@ impl Supervisor {
             return Err(denied());
         }
         let mut child = command(&self.options.python_worker);
+        // Native components start QApplication. Managed workers stay headless.
+        for key in [
+            "QT_QPA_PLATFORM",
+            "DISPLAY",
+            "XAUTHORITY",
+            "WAYLAND_DISPLAY",
+        ] {
+            if let Some(value) = std::env::var_os(key) {
+                child.env(key, value);
+            }
+        }
         let token = credential()?;
         child
             .args(&self.options.python_args)
