@@ -1,28 +1,20 @@
 # Neocari 宠物后端
 
-主程序直接启动 `bandori-pet-native`，每个角色一个 Rust 进程。该进程使用 Neocari 加载 `.moc` / `.moc3`，通过 wgpu 和 winit 绘制透明窗口；像素角色也使用同一套原生 GPU 渲染与透明度命中检测。宠物进程不加载 Python、Qt、OpenGL Widgets、LuaJIT 或 Cubism Core。设置预览由 Neocari 离屏生成 PNG，Qt 仅显示图像。
+[BandoriPet](../native/pet_backend/crates/bandori-host/src/main.rs) 是 Rust 主程序。每个活跃角色由独立的 `bandori-pet-native` 进程绘制。Live2D、VRM 和 Pixel 使用本地模型、wgpu 和 winit，透明区域参与命中检测。渲染进程不加载 Python 或 Qt。Qt 设置使用独立的 PNG 预览。历史基准和测试计数对应当时的后端，当前架构、实测及尚未验证的设备见[渲染验收记录](rust-native-migration/RENDERER.md)。
 
 ## 构建和运行
 
-安装 Rust stable、对应平台的 C/C++ 构建工具，以及原有 Python 界面依赖：
+安装 Rust stable 和对应平台的 C/C++ 构建工具。完整环境与资源准备见 [README](../README.md)。以下命令从仓库根目录执行。
 
 ```sh
 git submodule update --init --recursive
-cargo build --release --manifest-path native/pet_backend/Cargo.toml -p bandori-pet-native -p pet-assets --locked
-cargo build --release --locked --manifest-path native/chat/Cargo.toml -p bandori-chat -p bandori-radial
-python tools/build_ipc.py
-python tools/build_db.py
-python tools/build_audio.py
-python tools/build_config.py
-python tools/build_scheduler.py
-python tools/build_process.py
-python tools/build_update.py
-python tools/build_plugin.py
-python tools/build_screen.py
-python main.py
+cargo build --locked --release --manifest-path native/pet_backend/Cargo.toml -p bandori-host -p bandori-pet-native -p pet-assets -p bandori-wasm-worker -p bandori-lua-worker
+cargo build --locked --release --manifest-path native/chat/Cargo.toml -p bandori-chat -p bandori-radial -p pet-agent-cli
 ```
 
-源码运行自动查找 `native/pet_backend/target/release/`、`target/debug/`；发行包从主程序目录查找 `bandori-pet-native[.exe]`。`BANDORI_PET_NATIVE` 可以指定可执行文件。找不到后端时会提示构建命令，不会退回 Qt 宠物窗口。`pet_process.py` 是兼容命令行入口，实际启动的仍是 Rust 后端。
+若需使用首次启动向导、Qt 设置或 Python 插件，开发环境中先执行 `python -m pip install -r requirements.txt` 和 `python tools/build_extensions.py --runtime-only --side-by-side`。发行版随包提供这些组件。
+
+Windows 入口为 `native\pet_backend\target\release\BandoriPet.exe`，Linux 与 macOS 使用 `./native/pet_backend/target/release/BandoriPet`。开发构建按当前构建类型探测 Cargo 目标目录，允许通过 `BANDORI_PET_NATIVE` 指定渲染程序。安装后由宿主定位同目录组件。旧命令 `python main.py` 和 `python pet_process.py` 分别委托 Rust 主机和渲染器。
 
 设置窗口通过 `pet-assets` 导入 Live2D 文件夹、ZIP 和 VRM。ZIP 最多包含 10,000 个条目，解压总量上限为 2 GiB。资源校验和复制完成后，才将整个角色目录发布到 `models/`。修改导入代码后，使用上面的 Cargo 命令重新构建 `pet-assets`。
 
@@ -57,7 +49,7 @@ cargo run --release --manifest-path native/pet_backend/Cargo.toml --example fram
 包围框，检查 100%／130%／200% 和不同 DPR 下的宽度相差不超过 3%，且 MOC3 全身
 高度超过 MOC 半身的 1.5 倍；原有舞台道具、动画留白、纹理上限和比例测试继续通过。
 
-本次 `cargo fmt`、workspace Clippy 和完整 Rust 测试通过（470 passed、5 ignored）；
+早期 MOC3 调整时的 `cargo fmt`、workspace Clippy 和完整 Rust 测试通过（470 passed、5 ignored）；
 Python 为 802 passed、2 skipped，跳过项为当前解释器缺少 py7zr 和 Windows 无 Unix
 resource 模块。重建 release 后端后，tomorin casual_spring_01 和 houka live_01
 均实际通过 GPU／窗口／IPC 冒烟测试。
@@ -74,10 +66,10 @@ resource 模块。重建 release 后端后，tomorin casual_spring_01 和 houka 
 
 ## 进程边界
 
-- Rust：模型及纹理、动作/表情/物理/眨眼/呼吸、TTS 口型、头部追踪与角色对视、区域点击、拖动、联动拖动、DPI/缩放/裁腿、音乐形变、透明区域穿透、置顶和 OBS 窗口样式。
-- Python 主进程负责托盘、插件服务、服装识别任务、配置持久化和原生窗口进程的生命周期。
-- Rust + Slint 子进程分别负责聊天主窗、迷你气泡和[环形菜单](rust-radial.md)。所有角色共享同一个菜单进程。
-- 设置进程：异步调用 Neocari 离屏预览命令，由 Qt 显示 PNG；不加载旧渲染运行时。
+- Rust 渲染器负责模型、纹理、动作、表情、物理、口型、头部追踪、区域点击、拖动、DPI、音乐形变、透明穿透和窗口样式。
+- Rust 主机持有进程句柄、托盘、配置、热键、IPC、服务与插件宿主，分发位置并验证角色与进程代号。
+- 原生聊天、迷你气泡和[环形菜单](rust-radial.md)由 Rust 主机按需启动。各角色共享轮盘进程。
+- 设置进程按需启动 Qt，异步调用原生离屏预览并显示 PNG。
 
 Rust 在启动时读取配置，收到 `SETTINGS` 对象后合并增量。数据包导入则发送已提交的字段名列表，各进程从同一配置文件读取对应值；大提示词和预设不占用共享内存消息槽。两个入口都通过 `pet-config` 读取当前角色的显示、服装动作和窗口位置，支持旧版坐标。连续位置由 Rust 直接分发给其他桌宠和气泡。需要保存的 placement 事件才交给主程序加载最新配置并只修改对应角色的几何字段。保留已有模型路径、服装动作方案以及 `.zst::member` 路径，归档按服装解压到 `.cache/neocari/`。
 
@@ -93,7 +85,7 @@ Rust 在启动时读取配置，收到 `SETTINGS` 对象后合并增量。数据
 
 底层由 Qt `QSharedMemory` 改为操作系统文件内存映射。映射位于当前用户的私有临时目录，名称来自现有队列 key 的 SHA-256。Windows 使用兼容的字节范围锁，Unix 使用 `flock`，Rust 侧对应 `fs2`。独立 owner 锁避免重置存活队列，进程异常退出后可重新创建。正常分离时尝试删除映射，锁文件保留以避免并发创建时分裂锁。
 
-保留四个通道：`main-in`、`main-reliable-in`、`main-out`、`main-control`。位置/拖动更新使用有界通道；设置、生命周期、聊天事件、原生控制事件使用独立控制通道。消费者保留独立游标，溢出跳过旧的完整消息。升级后应一起重启所有进程，旧 Qt 共享内存进程不能与新版本混用。
+保留 `main-in`、`main-reliable-in`、`main-out` 和 `main-control` 四个通道。注册后首条有效位置和每条拖动结束消息走可靠通道，连续位置与拖动采样走有界实时通道。接收端按手势保留最近 32 个累计值，迟到的结束消息只补最后一段位移。控制和生命周期消息独立传输。消费者各自持有游标。
 
 新增 `NATIVE_EVENT\t<json>` 用于就绪、位置保存、菜单、点击及帧捕获回报；`NATIVE_CONTROL\t<json>` 用于主程序到原生角色的控制。现有 `ACTION`、`LIP`、`EMOTION`、`PREVIEW_MOTION`、`PEER_*`、`SETTINGS`、`SHUTDOWN` 继续使用。
 
@@ -133,7 +125,7 @@ cargo run --manifest-path native/pet_backend/Cargo.toml --example window_smoke -
 
 2026-11-17 更新 Neocari 至 `0bc5c78094fac02b186d2617e075f1b0007cd35a`。GPU 网格缓冲将每顶点 16 字节的位置/UV 与每网格 28 字节的透明度及颜色数据分开存储；几何和材质变化独立上传，连续变化区间合并写入，未变化帧不上传网格数据。现有遮罩、模型、预览与 FPS 绘制接口自动选择对应管线，保留透明网格的绘制顺序。上游同时复用合成 uniform 缓冲与绑定组，并按需分配离屏组遮罩纹理；这些合成优化仅在调用上游模型合成接口时生效，不代表本项目已新增完整 Cubism 5.3 离屏组合成支持。
 
-本次更新在 Windows 上通过格式检查、workspace Clippy 和完整 Rust 测试（497 passed、5 ignored）。额外启用的 GPU 动画缓冲像素对比、嵌套遮罩合成像素对比、47 项上游渲染器集成测试及 DirectComposition 交换链重配置回归均通过。重建 release 后端后，Kasumi MOC（含 FPS）、Tomori MOC3 和 Arisa 像素角色均通过真实 GPU／窗口／IPC 冒烟测试，Python 后端通信测试 5 项通过。
+早期渲染更新在 Windows 上通过格式检查、workspace Clippy 和完整 Rust 测试（497 passed、5 ignored）。额外启用的 GPU 动画缓冲像素对比、嵌套遮罩合成像素对比、47 项上游渲染器集成测试及 DirectComposition 交换链重配置回归均通过。重建 release 后端后，Kasumi MOC（含 FPS）、Tomori MOC3 和 Arisa 像素角色均通过真实 GPU／窗口／IPC 冒烟测试，Python 后端通信测试 5 项通过。
 
 动画顶点按连续变化的网格合并上传，未变化的网格仍跳过；遮罩计划在边界变化时复用分组，只在显隐或拓扑变化时重建。`.moc` 的口型覆盖在物理和姿态之后、网格求值之前应用，避免同一帧重复求值。
 
@@ -166,7 +158,10 @@ cargo run --release --manifest-path native/pet_backend/Cargo.toml --example rend
 ```sh
 cargo run --manifest-path native/pet_backend/Cargo.toml --example window_smoke --locked
 python tools/smoke_native_backend.py --pixel-roundtrip --character arisa --costume live_default --model models/arisa.zst::live_default/model.json
+python tools/smoke_native_interaction.py --pixel --character arisa --model models/arisa.zst::live_default/model.json
 ```
+
+Windows 上可用 `python tools/smoke_native_host_interaction.py --right-clicks 45` 在私有临时目录检查托盘、热键注册、右键释放点和轮盘，随后点击聊天、关闭并重开，再切换角色和退出。请先按上方命令构建 Release，并准备有咲、爱音两份本地资源。真实窗口测试只向受测进程自己的 HWND 投递消息。
 
 ## 鼠标检测与像素动画开销
 

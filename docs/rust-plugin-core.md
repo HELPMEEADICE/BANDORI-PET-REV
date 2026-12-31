@@ -1,9 +1,14 @@
 # Plugin host policy and state
 
+The [Rust runtime](rust-native-migration/ARCHITECTURE.md) starts at `BandoriPet`.
+The historical Qt supervisor has been removed. For the current worker
+lifecycle and acceptance evidence, see [plugin migration](rust-native-migration/PLUGINS.md).
+
 [pet-plugin-core](../native/pet_backend/crates/pet-plugin-core/src/lib.rs)
 runs in the host. It has no dependency on Qt, PyO3, worker processes or a
-network client. The Python bridge supplies platform, architecture and app version
-to the manifest parser. The package crate uses the same parser and policy
+network client. The host supplies platform, architecture and app version
+to the manifest parser. Python tools use the same parser through their bridge.
+The package crate uses the same parser and policy
 when installing or enabling a release. Version constraints use PEP 440.
 An empty host version requests metadata inspection without compatibility
 checks. Installation and activation must supply the actual host version.
@@ -22,12 +27,13 @@ stateDiagram-v2
     Stopping --> Stopped: finish
 ```
 
-The enabled flag persists across sessions. The process phase lives in a
-per-supervisor Lifecycle. The Qt adapter owns QProcess, timers and sockets
-and filters delayed signals from replaced process objects before calling
-finish. A reload stops the old worker before starting the replacement.
-Exception reports and exits within two seconds count as one fault. Three
-faults in ten minutes disable a managed worker.
+The enabled flag persists across sessions. The Rust supervisor in
+[pet-plugin-host](../native/pet_backend/crates/pet-plugin-host/src/process.rs)
+owns the child handles, deadlines and control channels. It discards
+stale replies from replaced instances. Reload stops the previous worker
+before starting its replacement. An exception and its own process exit
+count once. Independent restarts each count toward the limit of three
+faults in ten minutes.
 
 The host verifies the handshake credential and binds the transport handle
 to a role and an identity in Sessions. Subsequent calls derive the plugin
@@ -36,9 +42,10 @@ plugin session. A worker retiring during an update can still save storage,
 unsubscribe and release references. It cannot register a fresh session or
 use incoming grants. Disconnect removes the binding. Component sessions
 use separate service owners and may act for enabled native plugins.
-Native Python retains full host access. The managed Python restrictions
-are defense in depth. A native process or an external program with direct
-access to the same files is outside this boundary.
+Native Python code is trusted code. The host still checks the component's
+identity and operation for each RPC. Direct access to another process's
+private Rust objects is unavailable. A Python process with the user's
+filesystem access is outside the scope of the RPC permission model.
 
 ## Grants and routing
 

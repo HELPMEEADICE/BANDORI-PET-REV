@@ -1,12 +1,12 @@
 # Rust 插件 RPC v1
 
-插件和桌宠之间的请求、事件与回调使用独立的本地字节流协议。它与 [pet-ipc](rust-ipc.md) 的共享内存队列分开。没有新增进程或监听端口。
+插件和桌宠之间的请求、事件与回调使用独立的本地字节流协议。它与 [pet-ipc](rust-ipc.md) 的共享内存队列分开。旧 Qt 监督器已退出正常路径。现在 [BandoriPet](../native/pet_backend/crates/bandori-host/src/main.rs) 内的 [pet-plugin-host](../native/pet_backend/crates/pet-plugin-host/src/supervisor.rs) 持有宿主端连接和身份。Qt 只在需要它的独立组件中运行。历史编解码测量保留在本文末尾，当前实测见[插件验收记录](rust-native-migration/PLUGINS.md)。
 
 ```mermaid
 sequenceDiagram
     participant W as Python / Lua / Wasmi Worker
     participant R as pet-plugin-rpc
-    participant H as Qt 宿主
+    participant H as Rust 插件宿主
     W->>R: auth 请求（插件 ID、令牌）
     R->>H: 校验帧和信封
     H-->>W: ok、identity
@@ -33,9 +33,11 @@ sequenceDiagram
 先照项目构建说明安装 Rust 扩展。以下命令从仓库根目录执行。
 
 ```shell
-cargo test --locked --manifest-path native/pet_backend/Cargo.toml -p pet-plugin-rpc -p bandori-wasm-worker
-cargo build --release --locked --manifest-path native/pet_backend/Cargo.toml -p bandori-wasm-worker
-cargo build --release --manifest-path examples/plugins/wasm_managed/Cargo.toml --target wasm32-unknown-unknown
+cargo test --locked --manifest-path native/pet_backend/Cargo.toml -p pet-plugin-rpc -p pet-plugin-host -p bandori-lua-worker -p bandori-wasm-worker
+cargo build --release --locked --manifest-path native/pet_backend/Cargo.toml -p bandori-lua-worker -p bandori-wasm-worker
+cargo build --release --locked --manifest-path native/pet_backend/Cargo.toml -p pet-plugin-host --example plugin_test_host
+rustup target add wasm32-unknown-unknown
+cargo build --release --locked --manifest-path examples/plugins/wasm_managed/Cargo.toml --target wasm32-unknown-unknown
 python -m pytest -q tests/test_plugin_rpc.py tests/test_wasm_plugins.py -rs
 python docs/benchmarks/rpc.py
 cargo run --release --manifest-path native/pet_backend/Cargo.toml -p pet-plugin-rpc --example rpc_bench

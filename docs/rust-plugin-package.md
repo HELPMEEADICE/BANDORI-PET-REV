@@ -1,6 +1,8 @@
 # Rust 插件包管理
 
-`pet-plugin-package` 依赖 `pet-plugin-core` 的 Manifest、授权规则和状态文件接口。它不依赖 Qt、Python 或网络客户端。Python 的 `PluginInstaller` 仍负责下载、确认交互、临时目录和预览令牌。下载继续使用 `open_public_url`，更新描述文件必须经 HTTPS 获取。Rust 解析最多 256 KiB 的描述文件，检查 ID、版本、下载地址字段及 64 位十六进制 SHA-256，并按 PEP 440 比较版本。宿主将下载包的预期摘要和 Rust 实际读取的 ZIP 快照摘要进行比较。
+历史版本使用 Python 的 `PluginInstaller` 组织安装。现由 [BandoriPet](../native/pet_backend/crates/bandori-host/src/main.rs) 内的 [pet-plugin-host](../native/pet_backend/crates/pet-plugin-host/src/admin.rs) 持有在线安装事务、临时目录、预览令牌和确认状态。Qt 设置展示预览与权限，发出明确的确认或取消。离线工具和 SDK 的 Python 适配器继续复用原生规则。当前回归见[插件验收记录](rust-native-migration/PLUGINS.md)。
+
+`pet-plugin-package` 依赖 `pet-plugin-core` 的 Manifest、授权规则和状态文件接口，不加载 Qt、Python 或网络客户端。宿主的[网络模块](../native/pet_backend/crates/pet-plugin-host/src/network.rs) 校验下载目标和重定向。更新描述文件必须经 HTTPS 获取。Rust 解析最多 256 KiB 的描述文件，检查 ID、版本、下载地址字段及 64 位十六进制 SHA-256，并按 PEP 440 比较版本。宿主将下载包的预期摘要和 Rust 实际读取的 ZIP 快照摘要进行比较。
 
 ## 发现与安全扫描
 
