@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
+import shutil
 import socket
 import subprocess
 import time
@@ -56,6 +57,14 @@ def test_runtime_preconditions_cannot_override_service_metadata_or_disclose_priv
         h.wait_line(pet, "control", "SETTINGS\t", count=3)
         assert not any("hidden-" in line or "opaque" in line for line in h.logs(pet, "control"))
         assert h.saved()["future_field"] == "opaque"
+        next_config = h.saved()
+        del next_config["future_field"]
+        staged = tmp_path / "next.json"
+        staged.write_text(json.dumps(next_config), encoding="utf-8")
+        staged.replace(tmp_path / "config.json")
+        assert json.loads(h.wait_line(pet, "control", "SETTINGS\t", count=4).partition("\t")[2]) == ["future_field"]
+        h.until(lambda _: len(h.events) == 4)
+        assert h.events[-1]["data"]["changes"] == ["future_field"]
 
 
 def test_slow_local_llm_is_cancelled_without_starving_owner(tmp_path):
@@ -122,6 +131,61 @@ def test_renderer_recovery_keeps_the_leader_and_follower_slots(tmp_path):
                 assert h.pet(character) == previous[character]
                 args = h.start(previous[character])["args"]
                 assert args[args.index("--index") + 1] == str(index)
+
+
+def test_unavailable_or_duplicate_model_cannot_displace_a_running_generation(tmp_path):
+    with running(tmp_path, roles=("anon", "rana"), options=("--settings",)) as h:
+        previous = [h.pet(name) for name in ("anon", "rana")]
+        settings = h.child("settings")
+        before = h.saved()
+        for models in ([dict(character="missing", costume="bad")],
+                       [dict(character="anon"), dict(character="anon", costume="casual")],
+                       [dict(character="rana", costume=7)]):
+            key = h.request("config.patch", changes=dict(models=models, fps=54))
+            assert h.receive(key)["error"]["code"] == "invalid_request"
+            assert not h.applied(settings, dict(models=models))["accepted"]
+            assert h.saved() == before
+        manifest = tmp_path / "models" / "rana" / "live_default" / "example.model3.json"
+        previous_bytes = manifest.read_bytes()
+        manifest.unlink()
+        assert "error" in h.receive(h.request("pet.reload"))
+        assert [h.pet(name) for name in ("anon", "rana")] == previous
+        manifest.write_bytes(previous_bytes)
+        assert h.call("pet.reload")
+        assert all(h.pet(name) != p for name, p in zip(("anon", "rana"), previous))
+
+
+def test_failed_renderer_spawn_keeps_old_process_routes_until_retry(tmp_path, monkeypatch):
+    from tests.native_runtime import EXT, executable
+
+    root = install(tmp_path, roles=("anon", "rana"), dev=True, missing=("bandori-pet-native",))
+    target = root / "build"
+    monkeypatch.setenv("CARGO_TARGET_DIR", str(target))
+    # The dev target is valid when the host starts. Drop a broken local
+    # override into the disposable installation for the next real spawn.
+    packed = root / ("bandori-pet-native" + EXT)
+    built = target / "debug" / packed.name
+    built.parent.mkdir(parents=True)
+    shutil.copy2(executable("examples/runtime_peer"), built)
+    h = Host(root)
+    try:
+        first = [h.pet(name) for name in ("anon", "rana")]
+        packed.write_bytes(b"invalid binary")
+        snapshot = h.saved()
+        assert "error" in h.receive(h.request("models.switch", character="arisa", costume="casual"))
+        assert h.saved() == snapshot
+        assert "error" in h.receive(h.request("config.patch", changes={"fps": 77, "vsync": False}))
+        assert h.saved() == snapshot
+        assert "error" in h.receive(h.request("pet.reload"))
+        assert [h.pet(name) for name in ("anon", "rana")] == first
+        assert all(not c["retired"] for c in h.status()["children"])
+        h.call("pet.control", character="anon", command="status")
+        assert '"command":"status"' in h.wait_line(first[0], "control", "NATIVE_CONTROL\t")
+        packed.unlink()
+        h.call("pet.reload")
+        assert all(h.pet(name) != pid for name, pid in zip(("anon", "rana"), first))
+    finally:
+        h.stop()
 
 
 def test_reopening_settings_disconnects_old_private_channel(tmp_path):

@@ -96,6 +96,38 @@ impl Models {
             path: item.path.clone(),
         })
     }
+    pub fn validate_selection(&self, cfg: &Value) -> Result<()> {
+        let mut seen = HashSet::new();
+        let entries = cfg["models"]
+            .as_array()
+            .ok_or_else(|| anyhow::anyhow!("invalid model list"))?;
+        for entry in entries {
+            let name = entry["character"].as_str().unwrap_or_default().trim();
+            let costume = match entry.get("costume") {
+                Some(value) => value
+                    .as_str()
+                    .ok_or_else(|| anyhow::anyhow!("invalid costume"))?,
+                None => "",
+            };
+            ensure!(seen.insert(name), "duplicate pet character");
+            ensure!(
+                self.resolve(name, costume).is_some(),
+                "model is unavailable"
+            );
+        }
+        if entries.is_empty() {
+            let name = cfg["character"].as_str().unwrap_or_default();
+            let costume = cfg["costume"].as_str().unwrap_or_default();
+            if !name.is_empty() && !costume.is_empty() {
+                ensure!(
+                    self.resolve(name, costume).is_some(),
+                    "model is unavailable"
+                );
+            }
+        }
+        Ok(())
+    }
+
     pub fn selected(&self, cfg: &Value) -> Vec<Model> {
         let mut seen = HashSet::new();
         let mut models = cfg["models"]

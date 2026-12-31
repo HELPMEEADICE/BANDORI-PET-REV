@@ -248,6 +248,9 @@ impl Runtime {
                     self.sync_windows(&json!({(transient):true}))?
                 }
             }
+            if !import {
+                self.check_selection(obj)?;
+            }
             // Only the inherited settings channel can change the OS login entry.
             // A regular config reload must never enable it as a side effect.
             let mut registration = None;
@@ -262,10 +265,7 @@ impl Runtime {
                 }
             }
             let (delta, accepted) =
-                match self
-                    .config
-                    .commit_patch(Value::Object(std::mem::take(obj)), None, import)
-                {
+                match self.commit_client(Value::Object(std::mem::take(obj)), None, import) {
                     Ok(update) => update,
                     Err(e) => {
                         if let Some((exe, previous)) = registration {

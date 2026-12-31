@@ -294,7 +294,7 @@ impl Runtime {
         data["command"] = json!(command);
         self.publish(&format!("NATIVE_CONTROL\t{data}"))
     }
-    fn launch(&mut self, model: Model, index: usize) -> Result<()> {
+    fn spawn_role(&mut self, model: Model, index: usize, previous: Option<Token>) -> Result<Role> {
         let mut cmd = self.install.native("bandori-pet-native")?;
         cmd.arg("--config")
             .arg(self.install.data.join("config.json"))
@@ -317,9 +317,14 @@ impl Runtime {
                 tracing::warn!("renderer recovery requires UTF-8 installation paths");
             }
         }
-        let id = self
-            .children
-            .spawn(Kind::Pet(model.character.clone()), cmd)?;
+        let id = match previous {
+            Some(token) => self
+                .children
+                .stage_pet(model.character.clone(), cmd, token)?,
+            None => self
+                .children
+                .spawn(Kind::Pet(model.character.clone()), cmd)?,
+        };
         let instance = format!("native-pet-{}", self.children.all[&id].pid);
         if let Err(e) = self.router.own_pet(
             instance.clone(),
@@ -329,53 +334,102 @@ impl Runtime {
             self.children.retire(id, Duration::ZERO);
             return Err(e.into());
         }
-        let slot = self.roles.partition_point(|r| r.index < index);
-        self.roles.insert(
-            slot,
-            Role {
-                index,
-                model,
-                instance,
-                id,
-                mode: String::new(),
-                visible: false,
-                pressed: false,
-                music: true,
-            },
-        );
-        Ok(())
+        Ok(Role {
+            index,
+            model,
+            instance,
+            id,
+            mode: String::new(),
+            visible: false,
+            pressed: false,
+            music: true,
+        })
     }
-    fn replace(&mut self, models: Vec<Model>) -> Result<()> {
-        ensure!(!self.stopping, "stopping");
-        self.failures.clear();
-        self.retries.clear();
-        for name in self
-            .roles
-            .iter()
-            .map(|r| r.model.character.clone())
-            .collect::<Vec<_>>()
-        {
-            self.retire_ui(&name)?;
-        }
-        for r in std::mem::take(&mut self.roles) {
+
+    fn release_roles(&mut self, roles: Vec<Role>, close_windows: bool) {
+        for r in roles {
+            if close_windows {
+                if let Err(e) = self.retire_ui(&r.model.character) {
+                    tracing::warn!(%e, "retiring a pet window failed");
+                }
+            }
             let data =
                 json!({"character":r.model.character,"instance":r.instance,"command":"shutdown"});
             if let Err(e) = self.publish(&format!("NATIVE_CONTROL\t{data}")) {
                 tracing::warn!(%e,"pet shutdown failed")
             }
             self.children.retire(r.id, Duration::from_millis(1200));
-            self.router.retire_pet(&r.instance, true)?;
+            if let Err(e) = self.router.retire_pet(&r.instance, true) {
+                tracing::error!(%e,"retiring a renderer route failed");
+            }
         }
+    }
+
+    fn replace(&mut self, models: Vec<Model>) -> Result<()> {
+        ensure!(!self.stopping, "stopping");
+        // Keep the live generation and its UI until all OS handles and IPC
+        // routes have been acquired. No other owner event can interleave here.
+        let mut next = Vec::with_capacity(models.len());
         for (index, model) in models.into_iter().enumerate() {
-            self.launch(model, index)?;
+            let previous = self
+                .roles
+                .iter()
+                .find(|r| r.model.character == model.character)
+                .map(|r| r.id);
+            match self.spawn_role(model, index, previous) {
+                Ok(role) => next.push(role),
+                Err(error) => {
+                    self.release_roles(next, false);
+                    return Err(error);
+                }
+            }
         }
+        self.failures.clear();
+        self.retries.clear();
+        let old = std::mem::replace(&mut self.roles, next);
+        self.release_roles(old, true);
         Ok(())
     }
     pub fn reload_pets(&mut self) -> Result<()> {
         self.models.scan(&self.install.root, &self.install.data)?;
         let selected = self.models.selected(&self.config.value);
+        if !self.roles.is_empty() || !self.retries.is_empty() {
+            self.models.validate_selection(&self.config.value)?;
+            ensure!(
+                !selected.is_empty(),
+                "no installed pet matches the selection"
+            );
+        }
         self.replace(selected)
     }
+
+    pub fn check_selection(&mut self, patch: &serde_json::Map<String, Value>) -> Result<()> {
+        if !["models", "character", "costume"]
+            .iter()
+            .any(|k| patch.get(*k).is_some())
+        {
+            return Ok(());
+        }
+        let selection = json!({
+            "models": patch.get("models").unwrap_or(&self.config.value["models"]),
+            "character": patch.get("character").unwrap_or(&self.config.value["character"]),
+            "costume": patch.get("costume").unwrap_or(&self.config.value["costume"]),
+        });
+        if self.models.validate_selection(&selection).is_err() {
+            // A user may just have installed a new costume from Settings.
+            self.models.scan(&self.install.root, &self.install.data)?;
+            self.models.validate_selection(&selection)?;
+        }
+        if !self.roles.is_empty() || !self.retries.is_empty() {
+            ensure!(
+                !self.models.selected(&selection).is_empty(),
+                "empty model selection"
+            );
+            self.install.executable("bandori-pet-native")?;
+        }
+        Ok(())
+    }
+
     pub fn apply(
         &mut self,
         patch: Value,
@@ -384,9 +438,43 @@ impl Runtime {
         source: &str,
     ) -> Result<()> {
         ensure!(!self.stopping, "stopping");
-        let patch = self.config.patch(patch, expected, import)?;
-        self.committed(patch, import, source)
+        if !import {
+            self.check_selection(patch.as_object().context("expected patch")?)?;
+        }
+        let (delta, _) = self.commit_client(patch, expected, import)?;
+        self.committed(delta, import, source)
     }
+
+    pub fn commit_client(
+        &mut self,
+        patch: Value,
+        expected: Option<&Value>,
+        import: bool,
+    ) -> Result<(Value, Value)> {
+        let change = self.config.commit_patch(patch, expected, import)?;
+        if change.rollback.is_some()
+            && self.config.selection_changed
+            && (!self.roles.is_empty() || !self.retries.is_empty())
+        {
+            if let Err(start_error) = self.reload_pets() {
+                match self.config.rollback(&change) {
+                    Ok(delta) if delta != json!({}) => {
+                        if let Err(error) = self.committed(delta, false, "") {
+                            tracing::error!(%error, "could not propagate concurrent changes after rollback");
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        tracing::error!(%error, "renderer launch failed and the selection could not be rolled back")
+                    }
+                }
+                return Err(start_error);
+            }
+            self.config.selection_changed = false;
+        }
+        Ok((change.delta, change.accepted))
+    }
+
     pub fn apply_service(&mut self, patch: Value, expected: &Value) -> Result<()> {
         ensure!(!self.stopping, "stopping");
         let delta = self.config.service_patch(patch, expected)?;
@@ -499,7 +587,9 @@ impl Runtime {
         let now = Instant::now();
         while let Some(idx) = self.retries.iter().position(|r| now >= r.when) {
             let retry = self.retries.remove(idx);
-            self.launch(retry.model, retry.index)?;
+            let role = self.spawn_role(retry.model, retry.index, None)?;
+            let slot = self.roles.partition_point(|r| r.index < role.index);
+            self.roles.insert(slot, role);
         }
         if self.config.changed() {
             let changes = self.config.reload()?;

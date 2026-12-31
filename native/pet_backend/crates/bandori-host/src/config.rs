@@ -13,6 +13,13 @@ enum Writer {
     Service,
 }
 
+pub struct Commit {
+    pub delta: Value,
+    pub accepted: Value,
+    // Original keys only. Absence is distinct from an explicit null.
+    pub rollback: Option<Map<String, Value>>,
+}
+
 pub struct Store {
     path: PathBuf,
     defaults: Value,
@@ -332,7 +339,7 @@ impl Store {
         Ok(Value::Object(changes))
     }
     pub fn patch(&mut self, patch: Value, expected: Option<&Value>, import: bool) -> Result<Value> {
-        self.commit_patch(patch, expected, import).map(|c| c.0)
+        self.commit_patch(patch, expected, import).map(|c| c.delta)
     }
 
     // A settings receipt must describe all explicitly accepted fields, even
@@ -343,7 +350,7 @@ impl Store {
         patch: Value,
         expected: Option<&Value>,
         import: bool,
-    ) -> Result<(Value, Value)> {
+    ) -> Result<Commit> {
         self.commit(
             patch,
             expected,
@@ -357,7 +364,7 @@ impl Store {
 
     pub fn service_patch(&mut self, patch: Value, expected: &Value) -> Result<Value> {
         self.commit(patch, Some(expected), Writer::Service)
-            .map(|c| c.0)
+            .map(|c| c.delta)
     }
 
     fn commit(
@@ -365,7 +372,7 @@ impl Store {
         mut patch: Value,
         expected: Option<&Value>,
         writer: Writer,
-    ) -> Result<(Value, Value)> {
+    ) -> Result<Commit> {
         let import = writer == Writer::Import;
         let tx = AppConfigTransaction::try_begin(&self.path)?;
         let mut disk = document(&tx)?;
@@ -427,12 +434,63 @@ impl Store {
                 *v = original;
             }
         }
+        let rollback = (writer == Writer::Client
+            && changes.iter().any(|(k, v)| {
+                matches!(k.as_str(), "models" | "character" | "costume" | "vsync")
+                    && disk.get(k) != Some(v)
+            }))
+        .then(|| {
+            changes
+                .keys()
+                .filter_map(|k| disk.get(k).map(|v| (k.clone(), v.clone())))
+                .collect()
+        });
         overlay(&mut disk, patch.clone())?;
         let bytes = serde_json::to_vec_pretty(&disk)?;
         overlay(&mut latest, disk)?;
         pet_config::normalize::screen_settings(latest.as_object_mut().context("invalid defaults")?);
         let stamp = tx.commit_and_inspect(&bytes, timestamp)?;
-        self.adopt(latest, stamp).map(|delta| (delta, patch))
+        let delta = self.adopt(latest, stamp)?;
+        Ok(Commit {
+            delta,
+            accepted: patch,
+            rollback,
+        })
+    }
+
+    /// An OS spawn can fail after writing the file the new renderer must
+    /// read. Revert only this transaction, never a concurrent editor's work.
+    pub fn rollback(&mut self, commit: &Commit) -> Result<Value> {
+        let previous = commit.rollback.as_ref().context("no checkpoint")?;
+        let tx = AppConfigTransaction::try_begin(&self.path)?;
+        let mut disk = document(&tx)?;
+        let fields = disk.as_object_mut().context("invalid config")?;
+        let accepted = commit.accepted.as_object().context("expected patch")?;
+        ensure!(
+            accepted.iter().all(|(k, v)| fields.get(k) == Some(v)),
+            "configuration conflict during rollback"
+        );
+        fields.retain(|k, _| !accepted.contains_key(k));
+        fields.extend(previous.clone());
+        let bytes = serde_json::to_vec_pretty(&disk)?;
+        let mut next = self.defaults.clone();
+        overlay(&mut next, disk)?;
+        pet_config::normalize::screen_settings(next.as_object_mut().context("invalid defaults")?);
+        let stamp = tx.commit_and_inspect(&bytes, timestamp)?;
+        let restored = self.adopt(next, stamp)?;
+        // The failed generation never took ownership. Still deliver unrelated
+        // edits both before and after the initial commit.
+        let mut changes = commit.delta.clone();
+        overlay(&mut changes, restored)?;
+        changes
+            .as_object_mut()
+            .context("invalid delta")?
+            .retain(|k, _| !accepted.contains_key(k));
+        self.selection_changed = changes.get("models").is_some()
+            || changes.get("vsync").is_some()
+            || changes.get("character").is_some()
+            || changes.get("costume").is_some();
+        Ok(changes)
     }
 
     pub fn placement(&mut self, character: &str, costume: &str, mut data: Value) -> Result<()> {
@@ -552,6 +610,29 @@ mod tests {
             .is_none());
         Ok(())
     }
+    #[test]
+    fn rollback_keeps_unrelated_writes_and_never_overwrites_a_second_selection() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("config.json");
+        fs::write(&path, br#"{"character":"anon","extra":null}"#)?;
+        let mut owner = Store::open(path.clone())?;
+        let patch = json!({"character":"rana","costume":"casual","fps":99});
+        let pending = owner.commit_patch(patch.clone(), None, false)?;
+        let mut editor = Store::open(path.clone())?;
+        editor.patch(json!({"show_fps":true}), None, false)?;
+        assert_eq!(owner.rollback(&pending)?, json!({"show_fps":true}));
+        let disk: Value = serde_json::from_slice(&fs::read(&path)?)?;
+        assert_eq!(
+            disk,
+            json!({"character":"anon","extra":null,"show_fps":true})
+        );
+        let next = owner.commit_patch(patch, None, false)?;
+        editor.patch(json!({"costume":"different"}), None, false)?;
+        assert!(owner.rollback(&next).is_err());
+        assert_eq!(Store::open(path)?.value["costume"], "different");
+        Ok(())
+    }
+
     #[test]
     fn cas_preconditions_do_not_authorize_service_fields() -> Result<()> {
         let dir = tempfile::tempdir()?;

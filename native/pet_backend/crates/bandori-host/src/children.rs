@@ -121,7 +121,22 @@ impl Children {
             .collect()
     }
     pub fn spawn(&mut self, kind: Kind, cmd: Command) -> Result<Token> {
-        ensure!(self.find(&kind).is_none(), "component already running");
+        self.spawn_component(kind, cmd, None)
+    }
+
+    /// Only the current owner may stage a replacement of its own renderer.
+    /// Other children and unrelated generations remain single instance.
+    pub fn stage_pet(&mut self, character: String, cmd: Command, previous: Token) -> Result<Token> {
+        self.spawn_component(Kind::Pet(character), cmd, Some(previous))
+    }
+
+    fn spawn_component(
+        &mut self,
+        kind: Kind,
+        cmd: Command,
+        previous: Option<Token>,
+    ) -> Result<Token> {
+        ensure!(self.find(&kind) == previous, "component ownership changed");
         self.next = self
             .next
             .checked_add(1)
