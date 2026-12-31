@@ -140,14 +140,33 @@ impl Gpu {
                 descriptor.backend_options.dx12.presentation_system =
                     wgpu::Dx12SwapchainKind::DxgiFromVisual;
             }
+            // On Windows 10 WARP, an older DXC on PATH can cause an access
+            // violation while constructing wgpu's indirect validation shader.
+            // Keep validation enabled and use the system compiler for WARP.
+            if !allow_hardware {
+                descriptor.backend_options.dx12.shader_compiler = wgpu::Dx12Compiler::Fxc;
+            }
             descriptor
         };
         let instance = wgpu::Instance::new(descriptor);
         let surface = window
-            .map(|window| instance.create_surface(window))
+            .as_ref()
+            .map(|window| instance.create_surface(Arc::clone(window)))
             .transpose()
             .map_err(|error| RenderError::Adapter(error.to_string()))?;
-        let gpu = Self::new_from(instance, allow_hardware, surface.as_ref())?;
+        let adapter = Self::request_adapter(&instance, allow_hardware, surface.as_ref())?;
+        #[cfg(windows)]
+        if allow_hardware {
+            let info = adapter.get_info();
+            if info.backend == wgpu::Backend::Dx12 && info.device_type == wgpu::DeviceType::Cpu {
+                // The normal search selected WARP on a software-only machine.
+                // A surface is bound to its instance, so recreate both before
+                // requesting a device, at most once.
+                drop((adapter, surface, instance));
+                return Self::create_on_backends(false, window, wgpu::Backends::DX12);
+            }
+        }
+        let gpu = Self::from_adapter(instance, adapter)?;
         Ok((gpu, surface))
     }
 
@@ -157,7 +176,16 @@ impl Gpu {
         allow_hardware: bool,
         compatible_surface: Option<&wgpu::Surface<'static>>,
     ) -> Result<Self, RenderError> {
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        let adapter = Self::request_adapter(&instance, allow_hardware, compatible_surface)?;
+        Self::from_adapter(instance, adapter)
+    }
+
+    fn request_adapter(
+        instance: &wgpu::Instance,
+        allow_hardware: bool,
+        compatible_surface: Option<&wgpu::Surface<'static>>,
+    ) -> Result<wgpu::Adapter, RenderError> {
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: if allow_hardware {
                 wgpu::PowerPreference::HighPerformance
             } else {
@@ -167,8 +195,10 @@ impl Gpu {
             compatible_surface,
             apply_limit_buckets: false,
         }))
-        .map_err(|error| RenderError::Adapter(error.to_string()))?;
+        .map_err(|error| RenderError::Adapter(error.to_string()))
+    }
 
+    fn from_adapter(instance: wgpu::Instance, adapter: wgpu::Adapter) -> Result<Self, RenderError> {
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("bandori-pet.device"),
             required_features: wgpu::Features::empty(),
