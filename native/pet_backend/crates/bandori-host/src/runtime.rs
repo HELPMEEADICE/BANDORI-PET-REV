@@ -403,9 +403,21 @@ impl Runtime {
         Ok(())
     }
     pub fn reload_pets(&mut self) -> Result<()> {
+        self.refresh_models(false)
+    }
+    pub fn rescan_pets(&mut self) -> Result<()> {
+        // Legacy character/costume fallback is derived from the live catalog.
+        // An explicit rescan after uninstalling it clears that instance. A
+        // transaction or an explicit models[] generation is all-or-nothing.
+        let fallback = self.config.value["models"]
+            .as_array()
+            .is_some_and(Vec::is_empty);
+        self.refresh_models(fallback)
+    }
+    fn refresh_models(&mut self, allow_missing_fallback: bool) -> Result<()> {
         self.models.scan(&self.install.root, &self.install.data)?;
         let selected = self.models.selected(&self.config.value);
-        if !self.roles.is_empty() || !self.retries.is_empty() {
+        if !allow_missing_fallback && (!self.roles.is_empty() || !self.retries.is_empty()) {
             self.models.validate_selection(&self.config.value)?;
             ensure!(
                 !selected.is_empty(),

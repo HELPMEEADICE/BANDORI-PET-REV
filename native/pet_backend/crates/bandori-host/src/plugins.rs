@@ -224,7 +224,7 @@ impl Runtime {
             }
             "windows.open_chat" => self.chat(p["character"].as_str(), p["show"] == false)?,
             "windows.open_settings" => self.open_settings(false, None)?,
-            "pet.reload" => self.reload_pets()?,
+            "pet.reload" => self.rescan_pets()?,
             "models.list" => {
                 return Ok(serde_json::to_value(
                     self.models.selected(&self.config.value),

@@ -557,7 +557,7 @@ impl Runtime {
                     self.reload_pets()?;
                 }
             }
-            Method::Reload => self.reload_pets()?,
+            Method::Reload => self.rescan_pets()?,
             Method::Control => {
                 let cmd = p["command"].as_str().context("command required")?;
                 ensure!(
