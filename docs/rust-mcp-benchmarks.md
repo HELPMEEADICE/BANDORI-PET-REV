@@ -1,5 +1,7 @@
 # MCP 客户端 Release 实测
 
+> 本文记录早期 Python 代理与 Rust 扩展的历史测量，版本和环境限定在下文的提交。当前桌面进程由 Rust 主机启动，使用原生 `pet-mcp` 客户端和 `pet-agent-cli` 内置服务。现行协议与验证入口见[迁移文档](rust-mcp-migration.md)及[原生 AI 实测](rust-native-migration/AI.md)。本页数字不能用于估计当前主机的性能变化。
+
 对比 Windows 上的旧 Python 代理与 Rust Release。所有网络服务在回环地址运行，工具为无外部副作用的 echo、list 和 hang。协议与资源边界见 [迁移文档](rust-mcp-migration.md)。原始结果位于 [benchmarks/mcp](benchmarks/mcp/)。
 
 ## 复现条件

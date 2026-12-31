@@ -4,28 +4,30 @@
 
 ## 从源码启动
 
-主程序和设置页沿用 Python 环境及原生扩展，安装方法见[快速开始](../README.md)。在仓库根目录构建独立的聊天工作区，首次运行和更新聊天代码后都需要执行构建。Linux 源码构建需要 pkg-config 和 Fontconfig 开发文件，在 Ubuntu 上可以用 `sudo apt install pkg-config libfontconfig1-dev` 安装。以下是 Windows PowerShell 示例。
+`BandoriPet` 和聊天进程都是 Rust 程序。首次向导、设置窗口及 Python 插件按需使用独立的 Python 环境，开发依赖和原生绑定安装方法见[快速开始](../README.md)。Linux 源码构建需要 pkg-config 和 Fontconfig 开发文件。下面的 Windows PowerShell 示例从仓库根目录构建两个工作区，并通过主机的 `--chat` 选项请求打开聊天窗口。
 
 ```powershell
-cargo build --release --locked --manifest-path native/chat/Cargo.toml -p bandori-chat
-python main.py
+cargo build --locked --release --manifest-path native/pet_backend/Cargo.toml -p bandori-host -p bandori-pet-native -p pet-assets -p bandori-wasm-worker -p bandori-lua-worker
+cargo build --locked --release --manifest-path native/chat/Cargo.toml -p bandori-chat -p bandori-radial -p pet-agent-cli
+.\native\pet_backend\target\release\BandoriPet.exe --chat
 ```
 
-源码启动器默认在 `native/chat/target` 下依次查找 `release` 和 `debug`，设置 `CARGO_TARGET_DIR` 后会改用指定目录。调试时可显式指定程序。
+源码模式下，主机默认在 `native/chat/target` 下优先选择与自身构建模式一致的程序。设置 `CARGO_TARGET_DIR` 后，主机及聊天程序都从指定目录运行，主机需加上 `--root` 指向仓库根目录。上例采用 Cargo 默认路径。调试时可单独替换聊天程序。
 
 ```powershell
 cargo build --locked --manifest-path native/chat/Cargo.toml -p bandori-chat
 $env:BANDORI_RUST_CHAT_EXE = (Resolve-Path native/chat/target/debug/bandori-chat.exe).Path
-python main.py
+.\native\pet_backend\target\release\BandoriPet.exe --chat
 ```
 
 聊天只使用 Rust 入口。程序缺失时，启动器会提示如何构建或重新安装。打包流程自动从聊天工作区构建发布程序，Windows 发布包使用 `chat_process.exe`，其他平台使用 `chat_process`。发布包只使用随包提供的程序。主窗、附属弹窗和迷你气泡均已移除旧的 Python 实现。
 
 ## 进程边界
 
-- 主窗可用 `--headless` 启动，收到 `FOCUS_CHAT` 后显示。主窗和气泡各持有单独的锁。设置页导入聊天库前会检查两把锁。
+- 主窗可用 `--headless` 启动，收到焦点请求后显示。主窗和气泡各持有单独的锁。设置页导入聊天库前会检查两把锁。
 - [环形菜单](rust-radial.md#从菜单打开聊天)把有效点击作为 `ACT` 返回 Rust 主机。主机统一管理菜单和托盘发起的聊天请求，在已有聊天进程上发送 `focus`，否则以 `--start-private-chat` 启动独立主窗。主窗与菜单为同级进程，菜单崩溃不会关闭现有聊天窗口。
-- 启动器传递资源目录、数据目录、父进程 PID 与四条共享队列路径。角色动作、焦点、设置变化、聊天交互状态和历史更新沿用 [现有共享队列](rust-ipc.md)。历史通知只包含角色、用户标识和会话编号，接收端从 SQLite 读取。
+- 主窗在 `ready` 中声明 `focus_ack`。Rust 主机为每次 `focus` 分配序号，窗口实际呈现后返回同序号的 `focused`。窗口隐藏前会发送 `closing`，主机只重发尚未确认的最新聚焦请求。若旧进程正在退出，主机等待旧进程释放锁后再创建新窗口。插件调用和外部消息等具有副作用的操作不会自动重发。
+- 主机传递资源目录、数据目录、父进程 PID 与四条共享队列路径。角色动作、设置变化、聊天交互状态和历史更新沿用[现有共享队列](rust-ipc.md)。历史通知只包含角色、用户标识和会话编号，接收端从 SQLite 读取。
 - `--stdio` 启用私有管道，收发以换行分隔的 UTF-8 JSON，每帧最多 2 MiB。气泡展示结果按请求编号确认，只有成功显示后才计入冷却和朗读。已显示但未保存的回复会在发送下一条消息前检查会话和历史尾部，再尝试补写。
 - 桌面主程序保留 Android 的 TLS、配对、设备撤销和权限检查。聊天进程核对当前用户，拒绝读取其他用户的历史。仅有已连接的设备时才轮询状态。支持 `state.get`、`history.list`、`history.messages`、`history.delete_conversation`、`chat.select`、`chat.new`、`chat.send`、`chat.stop`、`chat.retry` 和 `tts.replay`。
 - 手机消息与桌面消息共用角色记忆和关系更新。手机端不能执行桌面插件命令、上传附件或启用模型工具。保存回复后，仅处理回复中的角色动作标签。手机语音使用一次性流标识绑定到已认证设备，先在 Rust 进程合成完整 WAV，再由伴侣服务器分段发送 PCM。单次 WAV 限 16 MiB。手机发起对话时，`companion_tts_routing=both` 也会在桌面排队朗读，两个播放端各自缓冲。
@@ -42,11 +44,14 @@ python main.py
 | `chat-ui` | Slint 组件、图标、头像和离线截图示例 |
 | `chat-core` | 按身份和对话管理草稿、气泡位置和显示计时 |
 | `chat-host` | 进程锁、父进程监测、共享队列和私有管道 |
-| `chat-services` | SQLite 历史、附件、消息生成、上下文、记忆、工具和语音 |
+| `chat-services` | SQLite 历史、附件、消息生成、对话上下文、工具权限和会话状态 |
+| `pet-agent` | 角色提示、情绪、记忆、视觉、用量、模型测试和外部消息 |
+| `pet-agent-cli` | AI 事件、Codex 交接和两个内置 MCP 服务 |
+| `pet-speech` | 语音请求、解码、播放及口型更新 |
 
 聊天程序直接链接固定版本的 [SenseVKoice](https://github.com/HELPMEEADICE/SenseVKoice)。普通聊天和迷你气泡从 PortAudio 采集语音，转换为 16 kHz 单声道 PCM 后交给进程内的推理线程。流式预览按语段更新，只有最终结果能写入输入框。自动发送的语音消息没有电脑操作权限。模型按需加载，空闲两分钟后释放。
 
-设置页通过私有匿名管道调用同一个程序。`--asr-devices --stdio` 返回 SenseVKoice 枚举的 Vulkan 显卡，无需加载模型或打开麦克风。`--asr-test --stdio` 收发试录参数、停止和取消指令、设备名及识别事件。`--asr-microphones --stdio` 从 PortAudio 查询录音设备，无需打开录音流。三种模式都不打开聊天窗口和数据库。
+设置页在线时通过主机的 `audio.list_devices` 查询录音设备，离线时可用独立的 `--asr-microphones --stdio` 进程直接查询 PortAudio。两种方式都无需打开录音流。另有两种启动模式通过私有管道提供测试功能。`--asr-devices --stdio` 返回 SenseVKoice 枚举的 Vulkan 显卡，无需加载模型或打开麦克风。`--asr-test --stdio` 收发试录参数、停止和取消指令、设备名及识别事件。这些模式均不打开聊天窗口和数据库。
 
 `asr_microphone` 默认为 `default`，也可以保存设备列表返回的 `mic:…` 标识。Windows 优先列出 WASAPI 录音端点，使用端点 ID 匹配。缺少端点 ID 的后端按音频接口、设备名和同名设备顺序区分。每次录音时解析输入，切换麦克风无需重新加载识别模型。试录读取界面当前选择，两种聊天窗口读取已保存的配置。指定设备打开失败时，采样率和声道重试仍限定在同一设备上。
 
@@ -54,7 +59,7 @@ python main.py
 
 语音识别无需监听端口，模型由用户在设置页单独下载。见 [语音输入指南](../ASR_VOICE_INPUT_GUIDE.md)。
 
-实际播放和录音仍需原项目的音频动态库和设备。Windows 源码启动时，主程序会从当前 Python 环境的 `soundfile` 和 `sounddevice` 安装包定位 libsndfile 与 PortAudio，将完整路径传给两个 Rust 子进程。依赖安装在启动桌宠的同一个环境中。更新主程序或音频依赖后，请完全退出桌宠再启动，让两个子进程获取新路径。正式安装包直接使用自身 `lib` 目录内的动态库。
+实际播放和录音需要音频动态库和设备。Windows 源码模式下，Rust 主机检查仓库内 `venv` 或 `.venv` 的 `soundfile` 和 `sounddevice` 所带的 libsndfile 与 PortAudio，核对路径和 PE 架构后将 DLL 路径传给原生子进程。此过程无需启动解释器。也可以按 `pet-speech/src/voice/windows_audio.rs` 列出的布局放置独立 DLL。正式安装包直接使用自身 `lib` 目录内的动态库。更新动态库后需重启桌宠。
 
 ## 附件
 
@@ -87,9 +92,15 @@ Rust 进程只从公网下载，不携带浏览器的登录信息。每次重定
 ## 隔离验证
 
 ```powershell
-cargo test --locked --manifest-path native/chat/Cargo.toml -p chat-core -p chat-host -p chat-services -p chat-ui -p bandori-chat
-cargo test --locked --manifest-path native/chat/Cargo.toml -p bandori-chat chat_window_interactions -- --ignored
-python -m pytest -q tests/test_native_chat.py tests/test_chat_runtime.py tests/test_screen_round.py
+python tools/build_test_artifacts.py
+cargo build --locked --manifest-path native/chat/Cargo.toml -p bandori-chat
+cargo test --locked --manifest-path native/chat/Cargo.toml --workspace --all-targets
+# Windows 要求每个 Slint 事件循环运行在独立进程内
+foreach ($case in "interactions", "dictation", "direct_composition", "resize_grip", "interrupted_resize") {
+    cargo test --locked --manifest-path native/chat/Cargo.toml -p bandori-chat "desktop::windows_tests::chat_window_$case" -- --ignored --exact
+    if ($LASTEXITCODE) { throw $case }
+}
+python -m pytest -q tests/test_native_chat.py tests/test_chat_runtime.py tests/test_screen_round.py tests/test_chat_reopen.py
 $env:BANDORI_CHAT_TEST_EXE = (Resolve-Path native/chat/target/debug/bandori-chat.exe).Path
 python -m pytest -q tests/test_native_chat_processes.py
 ```
