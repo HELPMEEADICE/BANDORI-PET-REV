@@ -140,6 +140,8 @@ def test_private_invalidation_read_is_restricted_to_watched_settings(tmp_path, g
         assert result.result() == {"alarms": [], "screen_awareness_enabled": False}
         h = session.host
         assert h.receive(h.request("settings.values", keys=["alarms"]))["error"]["code"] == "forbidden"
+        for method in ("companion.issue_pairing", "companion.revoke"):
+            assert h.receive(h.request(method))["error"]["code"] == "forbidden"
         rejected = page._config_writer.read(["llm_api_key"])
         reply(2)
         pump(gui, rejected.done)

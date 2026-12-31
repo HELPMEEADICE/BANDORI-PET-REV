@@ -52,6 +52,10 @@ enum Method {
     SettingsValues,
     #[serde(rename = "settings.command")]
     Submit,
+    #[serde(rename = "companion.issue_pairing")]
+    IssuePairing,
+    #[serde(rename = "companion.revoke")]
+    Revoke,
     #[serde(rename = "llm.test_connection")]
     Test,
     #[serde(rename = "llm.list_models")]
@@ -108,6 +112,18 @@ enum Method {
     Stats,
     #[serde(rename = "platform.displays")]
     Displays,
+}
+
+impl Method {
+    // A pairing reply contains a one-use URI. Check the channel before
+    // allocating a task or consulting the service, even when it is offline.
+    fn permits(&self, settings: bool) -> bool {
+        match self {
+            Self::IssuePairing | Self::Revoke | Self::Submit | Self::SettingsValues => settings,
+            Self::Control | Self::Shutdown => !settings,
+            _ => true,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -266,13 +282,13 @@ impl Runtime {
                     Err("timeout")
                 } else if self.jobs.running.contains_key(&(owner, id)) {
                     Err("busy")
-                } else if owner.is_some()
-                    && matches!(req.method, Method::Control | Method::Shutdown)
-                {
+                } else if !req.method.permits(owner.is_some()) {
                     Err("forbidden")
                 } else if matches!(
                     req.method,
                     Method::Test
+                        | Method::IssuePairing
+                        | Method::Revoke
                         | Method::CheckUpdate
                         | Method::List
                         | Method::Memory
@@ -297,10 +313,6 @@ impl Runtime {
                     } else {
                         Ok(json!(false))
                     }
-                } else if matches!(req.method, Method::Submit | Method::SettingsValues)
-                    && owner.is_none()
-                {
-                    Err("forbidden")
                 } else if matches!(req.method, Method::Shutdown | Method::Restart)
                     || (matches!(req.method, Method::Submit) && req.params["command"] == "EXIT")
                 {
@@ -383,11 +395,19 @@ impl Runtime {
         let db_path = self.install.data.join("data.db");
         let root = self.install.root.clone();
         let plugins = self.plugins.as_ref().map(|h| h.client());
+        let companion = self
+            .bridge
+            .services
+            .as_ref()
+            .filter(|_| matches!(req.method, Method::IssuePairing | Method::Revoke))
+            .map(pet_services::Services::companion_settings);
         let task = tokio::spawn(async move {
             let progress = tx.clone();
             let work = async move {
                 let p = req.params;
                 match req.method {
+                    Method::IssuePairing => companion.ok_or("unavailable")?.issue_pairing(p).await,
+                    Method::Revoke => companion.ok_or("unavailable")?.revoke(p).await,
                     Method::CheckUpdate => {
                         let channel = p["channel"].as_str().ok_or("invalid_request")?;
                         ensure_channel(channel)?;
@@ -501,6 +521,8 @@ impl Runtime {
                     .collect::<Vec<_>>()))
             }
             Method::Test
+            | Method::IssuePairing
+            | Method::Revoke
             | Method::CheckUpdate
             | Method::List
             | Method::Usage
