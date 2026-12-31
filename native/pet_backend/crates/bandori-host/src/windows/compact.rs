@@ -36,7 +36,10 @@ fn logical_rect(pos: &Value) -> ([i32; 4], [i32; 2], f64) {
 }
 
 fn geometry(pos: &Value) -> Value {
-    let mut desktop = pet_platform::desktop();
+    place_on_desktop(pet_platform::desktop(), pos)
+}
+
+fn place_on_desktop(mut desktop: Value, pos: &Value) -> Value {
     let (rect, origin, scale) = logical_rect(pos);
     for (field, n) in ["x", "y", "w", "h"].into_iter().zip(rect) {
         desktop[field] = json!(n);
@@ -44,9 +47,25 @@ fn geometry(pos: &Value) -> Value {
     desktop["origin"] = json!(origin);
     desktop["scale"] = json!(scale);
     if let Some(screens) = desktop["screens"].as_array() {
+        // A global coordinate system (e.g. AppKit) can have the same
+        // reported origin on every output. Test the pet's logical center.
+        let contains = |screen: &&Value| {
+            let area = &screen["geometry"];
+            (0..2).all(|i| {
+                let (Some(start), Some(length)) = (area[i].as_i64(), area[i + 2].as_i64()) else {
+                    return false;
+                };
+                let center = i64::from(rect[i]) + i64::from(rect[i + 2]).div_euclid(2);
+                start <= center && center < start.saturating_add(length)
+            })
+        };
+        let same_origin =
+            |s: &&Value| s["geometry"][0] == origin[0] && s["geometry"][1] == origin[1];
         if let Some(screen) = screens
             .iter()
-            .find(|s| s["geometry"][0] == origin[0] && s["geometry"][1] == origin[1])
+            .find(|s| same_origin(s) && contains(s))
+            .or_else(|| screens.iter().find(contains))
+            .or_else(|| screens.iter().find(same_origin))
             .or_else(|| screens.first())
         {
             desktop["bounds"] = screen["bounds"].clone();
@@ -237,5 +256,34 @@ impl Runtime {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn select_work_area_by_logical_center_before_origin_or_primary() {
+        let desktop = json!({"screens": [
+            {"geometry": [0,0,1920,1080], "bounds": [0,28,1920,1052]},
+            {"geometry": [-1440,-100,1440,900], "bounds": [-1440,-75,1440,875]}
+        ]});
+        let on_left = place_on_desktop(
+            desktop.clone(),
+            &json!({"x":-500,"y":0,"w":400,"h":800,"scale":2,"output_origin":[0,0]}),
+        );
+        assert_eq!(on_left["bounds"], json!([-1440, -75, 1440, 875]));
+        assert_eq!(on_left["x"], -250);
+        let boundary = place_on_desktop(
+            desktop.clone(),
+            &json!({"x":-200,"y":0,"w":400,"h":400,"scale":1,"output_origin":[-1440,-100]}),
+        );
+        assert_eq!(boundary["bounds"], json!([0, 28, 1920, 1052]));
+        let outside = place_on_desktop(
+            desktop,
+            &json!({"x":-4200,"y":0,"w":400,"h":400,"scale":1,"output_origin":[-1440,-100]}),
+        );
+        assert_eq!(outside["bounds"], on_left["bounds"]);
     }
 }
