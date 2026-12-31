@@ -125,9 +125,25 @@ impl Probe {
     }
 
     fn create_hidden_role(&mut self, event_loop: &ActiveEventLoop) {
-        let previous = self.role.take().unwrap();
+        let mut previous = self.role.take().unwrap();
         let gpu = Arc::clone(previous.renderer.gpu());
+        if self.entry.pet_mode == PetMode::Pixel {
+            assert!(previous.model.play_motion("waving"));
+            let retired = Arc::downgrade(&previous.textures);
+            previous
+                .swap_model(&self.entry, &self.cache, &self.config)
+                .unwrap();
+            assert!(retired.upgrade().is_none());
+            assert!(previous.model.textures().is_empty());
+            let pet_live2d::ModelHandle::Sprite(current) = &previous.model else {
+                panic!("expected replacement sprite");
+            };
+            assert_eq!(current.player.active(), "idle");
+            assert!(!current.player.triggered());
+        }
+        let retired = Arc::downgrade(&previous.textures);
         drop(previous);
+        assert!(retired.upgrade().is_none());
         self.config.hide_live2d_model = true;
         let mut role = role::Role::create(
             event_loop,

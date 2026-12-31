@@ -36,7 +36,7 @@ struct Clip {
 
 impl Clip {
     fn interval(&self) -> f64 {
-        // Match PixelPetWidget's three beats per frame, rounded down to ms.
+        // Legacy sprite sheets use three beats per frame, rounded down to ms.
         let fps = self.fps.filter(|&f| f > 0).unwrap_or(8);
         (3000 / fps).max(1) as f64 / 1000.0
     }

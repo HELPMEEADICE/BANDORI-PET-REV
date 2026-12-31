@@ -1595,6 +1595,66 @@ fn tracking_reference(scale_percent: f32, dpr: f64) -> (f32, f32) {
 }
 
 #[cfg(test)]
+mod pixel_memory_tests {
+    use super::{ModelHandle, Role};
+    use std::{path::Path, sync::Arc};
+
+    fn sprite() -> ModelHandle {
+        ModelHandle::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../pixels/arisa.webp"))
+            .unwrap()
+    }
+
+    #[test]
+    fn pixel_renderer_keeps_one_decoded_atlas_and_only_alpha_after_upload() {
+        let mut model = sprite();
+        assert_eq!(model.textures().len(), 1);
+        let atlas = &model.textures()[0];
+        let bytes = atlas.rgba().len();
+        assert!(bytes > 10 * 1024 * 1024);
+        let width = atlas.width();
+        let samples: Vec<_> = atlas
+            .rgba()
+            .chunks_exact(4)
+            .enumerate()
+            .step_by(521)
+            .map(|(i, pixel)| (i as u32 % width, i as u32 / width, pixel[3]))
+            .collect();
+        assert!(samples.iter().any(|&(_, _, alpha)| alpha > 0));
+        assert!(samples.iter().any(|&(_, _, alpha)| alpha == 0));
+
+        // The production upload path transfers the single CPU image to
+        // hit testing. Subsequent animation must not recreate the RGBA copy.
+        let hit = Role::take_hit_textures(&mut model);
+        assert_eq!(hit.len(), 1);
+        assert!(hit[0].byte_len() <= bytes / 4);
+        for (x, y, expected) in samples {
+            assert_eq!(hit[0].texel_alpha(x, y), expected);
+        }
+        for _ in 0..16 {
+            assert!(model.update(0.375));
+            assert!(model.textures().is_empty());
+        }
+    }
+
+    #[test]
+    fn retiring_an_animating_sprite_releases_its_hit_data() {
+        let mut model = sprite();
+        let textures = Role::take_hit_textures(&mut model);
+        let retired = Arc::downgrade(&textures);
+        assert!(model.play_motion("waving"));
+        assert!(model.update(0.1));
+        let ModelHandle::Sprite(sprite) = &model else {
+            panic!("WebP did not load as a pixel sprite");
+        };
+        assert!(sprite.player.triggered());
+        assert!(retired.upgrade().is_some());
+        // Player and Wander are fields of the model, with no timer owner.
+        drop((model, textures));
+        assert!(retired.upgrade().is_none());
+    }
+}
+
+#[cfg(test)]
 mod drag_tests {
     use super::DragState;
 

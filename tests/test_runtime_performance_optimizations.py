@@ -1,5 +1,8 @@
-from pathlib import Path
-import os
+"""Usage estimates retain Python differential checks.
+
+Pixel texture ownership and release moved to role::pixel_memory_tests and
+the native window_smoke example, alongside the renderer they exercise.
+"""
 
 from tests.native_usage import (
     estimate_messages_tokens,
@@ -65,32 +68,3 @@ def test_linear_token_usage_estimator_preserves_legacy_results():
             input_overhead=17,
             history_limit=history_limit,
         ) == expected
-
-
-def test_pixel_renderer_keeps_only_one_uncompressed_sprite_backing_store():
-    source = Path("bandori_ui/pixel_pet_widget.py").read_text(encoding="utf-8")
-
-    assert "self._sheet = QPixmap()" not in source
-    assert "pixmap.toImage()" not in source
-    assert "painter.drawImage(self.rect(), self._sheet_image, source)" in source
-
-
-def test_pixel_sprite_memory_can_be_released_while_inactive():
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
-    from bandori_ui.pixel_pet_widget import PixelPetWidget, load_pixel_frames
-
-    app = QApplication.instance() or QApplication([])
-    widget = PixelPetWidget()
-    assert widget.load_sprite("pixels/arisa.webp", load_pixel_frames())
-    assert not widget._sheet_image.isNull()
-    assert widget._sheet_image.sizeInBytes() > 10 * 1024 * 1024
-
-    widget.release_sprite()
-
-    assert widget._sheet_image.isNull()
-    assert widget._frames == {}
-    assert not widget._anim_timer.isActive()
-    assert not widget._wander_timer.isActive()
-    widget.close()
-    app.processEvents()
