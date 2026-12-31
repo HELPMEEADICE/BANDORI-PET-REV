@@ -274,9 +274,9 @@ def test_size_limit_and_truncated_tools(endpoint):
 
 
 def test_endpoint_paths_and_history():
-    from bandori_llm.llm_api_compat import chat_completions_api_url, models_api_url, supports_openai_responses_api
+    from bandori_llm.llm_api_compat import models_api_url, supports_openai_responses_api
     url = "https://example.org/custom/responses?version=test"
-    assert chat_completions_api_url(url) == "https://example.org/custom/chat/completions?version=test"
+    assert _pet_llm.api_url(url, "chat/completions") == "https://example.org/custom/chat/completions?version=test"
     assert models_api_url(url) == "https://example.org/custom/models?version=test"
     assert not supports_openai_responses_api("https://api.openai.com.example.org")
     rules, items = _pet_llm.responses_input([

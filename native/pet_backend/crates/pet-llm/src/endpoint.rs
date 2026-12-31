@@ -139,7 +139,13 @@ impl Endpoint {
         Ok(text)
     }
 
-    pub fn body(&self, mut messages: Vec<Value>) -> Value {
+    pub fn body(&self, messages: Vec<Value>) -> Value {
+        self.body_with_continuation(messages, "")
+    }
+
+    /// A Gemini-compatible request cannot end in an assistant prefill.
+    /// Preserve the caller's localized group instruction when supplied.
+    pub fn body_with_continuation(&self, mut messages: Vec<Value>, continuation: &str) -> Value {
         let mut body = json!({"model":self.model,"stream":true});
         if self.responses {
             let mut system = if messages.is_empty() {
@@ -179,12 +185,31 @@ impl Endpoint {
                 body["reasoning"] = json!({"effort":if enabled{"medium"}else{"none"}})
             }
         } else {
+            if self.google
+                && messages.last().is_some_and(|last| {
+                    last["role"] == "assistant" && !string(&last["content"]).is_empty()
+                })
+            {
+                let content = match continuation.trim() {
+                    "" => "请自然承接上面的对话继续回复。",
+                    text => text,
+                };
+                messages.push(json!({"role":"user","content":content}));
+            }
+            let deepseek = self.model.to_ascii_lowercase().contains("deepseek");
+            if !deepseek {
+                for message in &mut messages {
+                    if let Some(fields) = message.as_object_mut() {
+                        fields.remove("reasoning_content");
+                    }
+                }
+            }
             body["messages"] = Value::Array(messages);
             if self.url.host_str() == Some("api.openai.com") {
                 body["stream_options"] = json!({"include_usage":true})
             }
             if let Some(enabled) = self.thinking.filter(|_| !self.google) {
-                if !self.model.to_lowercase().contains("deepseek") {
+                if !deepseek {
                     body["enable_thinking"] = json!(enabled)
                 }
                 body["thinking"] = json!({"type":if enabled{"enabled"}else{"disabled"}});

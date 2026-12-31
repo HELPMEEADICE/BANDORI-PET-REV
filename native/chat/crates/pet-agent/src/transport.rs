@@ -85,13 +85,6 @@ pub(crate) fn nonstream(
     if let Some(obj) = body.as_object_mut() {
         obj.remove("stream_options");
     }
-    if !ep.model.to_ascii_lowercase().contains("deepseek") {
-        for item in body["messages"].as_array_mut().into_iter().flatten() {
-            if let Some(obj) = item.as_object_mut() {
-                obj.remove("reasoning_content");
-            }
-        }
-    }
     let mut req = ep.request(body)?;
     let thinking = if aux {
         "llm_aux_enable_thinking"

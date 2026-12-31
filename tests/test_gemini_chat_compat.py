@@ -1,6 +1,10 @@
 import unittest
 
-from bandori_llm.llm_api_compat import append_google_chat_continuation
+from tests.native_llm import agent
+
+
+def prepared_messages(messages, endpoint, continuation):
+    return agent("body", messages, endpoint, "fixture", continuation)["messages"]
 
 
 class GeminiChatCompatTests(unittest.TestCase):
@@ -11,7 +15,7 @@ class GeminiChatCompatTests(unittest.TestCase):
             {"role": "assistant", "content": "【千早爱音】你好呀！"},
         ]
 
-        prepared = append_google_chat_continuation(
+        prepared = prepared_messages(
             messages,
             "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
             "请由要乐奈自然承接上面的群聊内容继续发言。",
@@ -24,24 +28,24 @@ class GeminiChatCompatTests(unittest.TestCase):
     def test_does_not_change_other_providers(self):
         messages = [{"role": "assistant", "content": "上一位角色的回复"}]
 
-        prepared = append_google_chat_continuation(
+        prepared = prepared_messages(
             messages,
             "https://api.openai.com/v1/chat/completions",
             "请继续回复。",
         )
 
-        self.assertIs(messages, prepared)
+        self.assertEqual(messages, prepared)
 
     def test_does_not_append_when_gemini_request_already_ends_with_user(self):
         messages = [{"role": "user", "content": "你们好"}]
 
-        prepared = append_google_chat_continuation(
+        prepared = prepared_messages(
             messages,
             "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
             "请继续回复。",
         )
 
-        self.assertIs(messages, prepared)
+        self.assertEqual(messages, prepared)
 
 
 if __name__ == "__main__":

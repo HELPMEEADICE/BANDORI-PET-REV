@@ -134,6 +134,15 @@ fn probe(prompts: &PromptStore, case: Value) -> Value {
             result
         }
         "messages" => json!(usage::messages(case[1].as_array().unwrap())),
+        "body" => {
+            let cfg = json!({"llm_api_url":case[2],"llm_model_id":case[3],"llm_api_key":"fixture","llm_enable_thinking":true});
+            pet_llm::Endpoint::new(&cfg, false)
+                .unwrap()
+                .body_with_continuation(
+                    case[1].as_array().unwrap().clone(),
+                    case[4].as_str().unwrap_or(""),
+                )
+        }
         "bench" => benchmark(prompts, case[1].as_u64().unwrap().clamp(1, 10000) as usize),
         _ => panic!("unsupported fixture"),
     }
