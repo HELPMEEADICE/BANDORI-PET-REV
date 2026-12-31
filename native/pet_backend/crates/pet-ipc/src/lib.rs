@@ -65,6 +65,17 @@ impl Queue {
     /// Create an empty v1 ring, refusing live owners or surviving participants.
     /// The caller supplies the legacy queue file path; parents must exist.
     pub fn create(path: &Path, count: u32, size: u32) -> Result<Self> {
+        Self::create_inner(path, count, size, false)
+    }
+
+    /// Create a private ring at a fresh random path. Never replace existing
+    /// data. Windows removes the file when the final handle closes, even
+    /// when a job terminates both the creator and all its readers.
+    pub fn create_temporary(path: &Path, count: u32, size: u32) -> Result<Self> {
+        Self::create_inner(path, count, size, true)
+    }
+
+    fn create_inner(path: &Path, count: u32, size: u32, temporary: bool) -> Result<Self> {
         let extent = memory_size(count, size)?;
         let storage = Storage::create(
             path,
@@ -74,6 +85,7 @@ impl Queue {
                 next: 0,
             },
             extent,
+            temporary,
         )?;
         Ok(Self {
             storage,
@@ -150,6 +162,12 @@ impl Queue {
     /// returns an error rather than wrapping into an ambiguous generation.
     pub fn publish(&mut self, line: &str) -> Result<()> {
         self.publish_inner(line, false)
+    }
+
+    /// Like publish, but fail with Error::InUse instead of blocking an
+    /// owning event loop if a peer holds the transaction lock.
+    pub fn try_publish(&mut self, line: &str) -> Result<()> {
+        self.publish_inner(line, true)
     }
 
     fn publish_inner(&mut self, line: &str, nonblocking: bool) -> Result<()> {

@@ -101,11 +101,20 @@ pub(crate) struct Storage {
 }
 
 impl Storage {
-    pub fn create(path: &Path, header: Header, size: usize) -> Result<Self> {
-        Self::create_region(path, size, Some(header))
+    pub fn create(path: &Path, header: Header, size: usize, temporary: bool) -> Result<Self> {
+        Self::create_inner(path, size, Some(header), temporary)
     }
 
     pub fn create_region(path: &Path, size: usize, header: Option<Header>) -> Result<Self> {
+        Self::create_inner(path, size, header, false)
+    }
+
+    fn create_inner(
+        path: &Path,
+        size: usize,
+        header: Option<Header>,
+        temporary: bool,
+    ) -> Result<Self> {
         if !(1..=MAX_MAPPING_SIZE).contains(&size) {
             return Err(Error::InvalidExtent);
         }
@@ -114,7 +123,24 @@ impl Storage {
         let lease = open(&sidecar(path, ".lease"), true)?;
         // Never truncate a crashed owner's queue while survivors still map it.
         try_exclusive(&lease)?;
-        let file = open(path, true)?;
+        let file = if temporary {
+            let mut options = OpenOptions::new();
+            options.read(true).write(true).create_new(true);
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+                options.custom_flags(FILE_FLAG_DELETE_ON_CLOSE);
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            options.open(path)?
+        } else {
+            open(path, true)?
+        };
         let map = {
             let _lock = Lock::exclusive(&file)?;
             if header.is_some() {
