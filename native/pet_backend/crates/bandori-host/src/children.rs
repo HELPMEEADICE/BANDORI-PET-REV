@@ -300,3 +300,47 @@ impl Children {
         child
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn chat() -> (Child, mpsc::Receiver<Frame>) {
+        let (tx, rx) = mpsc::channel(PIPE_FRAMES);
+        let (stop, _) = oneshot::channel();
+        let child = Child {
+            kind: Kind::Chat,
+            pid: 123,
+            ready: true,
+            started: Instant::now(),
+            input: Some(tx),
+            budget: std::sync::Arc::new(Semaphore::new(PIPE_BUDGET)),
+            stop: Some(stop),
+        };
+        (child, rx)
+    }
+
+    #[test]
+    fn chat_pipe_enforces_size_count_and_a_reserved_exit_slot() {
+        let (child, mut rx) = chat();
+        assert!(child.send("a".repeat(MAX_FRAME + 1)).is_err());
+        assert!(child.send("bad\nframe".into()).is_err());
+        for _ in 0..2 {
+            child.send("a".repeat(MAX_FRAME)).unwrap();
+        }
+        assert!(child.send("b".repeat(4096)).is_err());
+        drop(rx.try_recv().unwrap());
+        child.send("b".repeat(4096)).unwrap();
+        while rx.try_recv().is_ok() {}
+        assert_eq!(child.budget.available_permits(), PIPE_BUDGET);
+        for _ in 1..PIPE_FRAMES {
+            child.send("event".into()).unwrap();
+        }
+        assert!(child.send("event".into()).is_err());
+        child.send(r#"{"kind":"shutdown"}"#.into()).unwrap();
+        assert_eq!(rx.len(), PIPE_FRAMES);
+        drop(rx);
+        assert!(child.send("late".into()).is_err());
+        assert_eq!(child.budget.available_permits(), PIPE_BUDGET);
+    }
+}

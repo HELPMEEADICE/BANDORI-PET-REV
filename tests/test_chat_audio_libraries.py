@@ -1,17 +1,17 @@
 """Exercise native chat DLL discovery without initializing PortAudio or any device."""
 import site
+import platform
 import struct
 import sys
 import sysconfig
 from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import Mock
 
 import pytest
 from PySide6.QtCore import QProcessEnvironment
 
 from bandori_audio.chat_libraries import configure_chat_audio, validate_bundled_audio
 from bandori_core import native_chat
+from tests.native_runtime import running
 
 
 SNDFILE = "BANDORI_CHAT_SNDFILE_DLL"
@@ -28,9 +28,8 @@ def _wheel_files(root, arm=False):
     return sndfile, portaudio
 
 
-@pytest.mark.parametrize("compact", [False, True])
 @pytest.mark.parametrize("arm", [False, True])
-def test_child_uses_installed_wheels_only_and_does_not_modify_path(tmp_path, monkeypatch, compact, arm):
+def test_child_uses_installed_wheels_only_and_does_not_modify_path(tmp_path, monkeypatch, arm):
     install = tmp_path / "开发 环境" / "Lib" / "site-packages"
     user = tmp_path / "user" / "site-packages"
     unrelated = tmp_path / "project" / "site-packages"
@@ -48,13 +47,10 @@ def test_child_uses_installed_wheels_only_and_does_not_modify_path(tmp_path, mon
     monkeypatch.setenv(SNDFILE, str(unrelated / "foreign.dll"))
     monkeypatch.setenv(PORTAUDIO, "relative.dll")
     original = QProcessEnvironment.systemEnvironment()
-    monkeypatch.setattr(native_chat, "app_base_dir", lambda: tmp_path)
-    monkeypatch.setattr(native_chat, "program_and_args", lambda *a, **kw: ("bandori-chat.exe", []))
-
-    child = native_chat.Child(None, compact=compact)
-    child.runtime = SimpleNamespace(children=Mock())
-    child.start([])
-    env = child.process.processEnvironment()
+    monkeypatch.setenv("BANDORI_PLUGIN_COMPONENT_TOKEN", "fixture-only")
+    monkeypatch.setenv("BANDORI_PLUGIN_RPC_TOKEN", "fixture-only")
+    env = native_chat.child_environment()
+    assert not env.contains("BANDORI_PLUGIN_COMPONENT_TOKEN") and not env.contains("BANDORI_PLUGIN_RPC_TOKEN")
     assert Path(env.value(SNDFILE)) == sndfile
     assert Path(env.value(PORTAUDIO)) == portaudio
     assert env.value("PATH") == original.value("PATH")
@@ -99,3 +95,24 @@ def test_windows_frozen_audio_requires_both_bundled_dlls_for_target(tmp_path, ar
     portaudio.unlink()
     with pytest.raises(ValueError, match="Missing bundled"):
         validate_bundled_audio(tmp_path, platform)
+
+
+@pytest.mark.parametrize("dev", [True, False])
+@pytest.mark.parametrize("broken", [False, True])
+def test_rust_owner_sanitizes_both_child_environments_and_validates_pe_headers(tmp_path, dev, broken):
+    arm = platform.machine().lower() in ("arm64", "aarch64")
+    root = tmp_path / "开发 环境"
+    sndfile, port = _wheel_files(root / ".venv" / "Lib" / "site-packages", arm)
+    if broken:
+        sndfile.write_bytes(sndfile.read_bytes()[:-2] + bytes(2))
+        port.write_bytes(b"MZ")
+    with running(root, dev=dev) as h:
+        h.pet()
+        h.call("chat.open", character="anon")
+        h.call("config.patch", changes={"compact_ai_window_enabled": True})
+        for kind in ("chat", "compact"):
+            hints = h.start(h.child(kind))["audio_hints"]
+            if dev and not broken and sys.platform == "win32" and sys.maxsize > 2**32:
+                assert list(map(Path, hints)) == [sndfile, port]
+            else:
+                assert hints == [None, None]

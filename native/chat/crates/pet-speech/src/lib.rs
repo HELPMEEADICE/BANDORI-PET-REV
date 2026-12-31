@@ -4,6 +4,17 @@ mod realtime;
 mod voice;
 
 pub use realtime::{input, Source, SpeechInput};
+#[cfg(windows)]
+pub use voice::configure_chat_audio;
+#[cfg(not(windows))]
+pub fn configure_chat_audio(
+    cmd: &mut std::process::Command,
+    _assets: &std::path::Path,
+    _dev: bool,
+) {
+    cmd.env_remove("BANDORI_CHAT_SNDFILE_DLL")
+        .env_remove("BANDORI_CHAT_PORTAUDIO_DLL");
+}
 pub use voice::{decode_audio, play_voice, portaudio, synthesize_wav};
 
 use serde_json::Value;

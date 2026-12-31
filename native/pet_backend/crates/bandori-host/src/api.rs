@@ -136,16 +136,8 @@ impl Jobs {
         });
     }
 }
-fn audio_devices(root: &std::path::Path, dev: bool) -> std::result::Result<Value, &'static str> {
-    let audio = pet_speech::portaudio(root)
-        .or_else(|e| {
-            if dev && cfg!(windows) {
-                pet_speech::portaudio(&root.join("venv/Lib/site-packages"))
-            } else {
-                Err(e)
-            }
-        })
-        .map_err(|_| "audio_unavailable")?;
+fn audio_devices(root: &std::path::Path) -> std::result::Result<Value, &'static str> {
+    let audio = pet_speech::portaudio(root).map_err(|_| "audio_unavailable")?;
     let devices = audio.microphones().map_err(|_| "audio_unavailable")?;
     Ok(Value::Array(
         devices
@@ -368,7 +360,6 @@ impl Runtime {
         let cfg = matches!(req.method, Method::Memory).then(|| self.config.value.clone());
         let db_path = self.install.data.join("data.db");
         let root = self.install.root.clone();
-        let dev = self.install.dev;
         let plugins = self.plugins.as_ref().map(|h| h.client());
         let task = tokio::spawn(async move {
             let work = async move {
@@ -394,7 +385,7 @@ impl Runtime {
                         .request_async("component.plugins.status", json!({}), timeout)
                         .await
                         .map_err(|_| "unavailable"),
-                    Method::Audio => tokio::task::spawn_blocking(move || audio_devices(&root, dev))
+                    Method::Audio => tokio::task::spawn_blocking(move || audio_devices(&root))
                         .await
                         .map_err(|_| "unavailable")?,
                     Method::Usage | Method::Memory => tokio::task::spawn_blocking(move || {

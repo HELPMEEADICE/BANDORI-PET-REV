@@ -37,7 +37,56 @@ const PORTAUDIO: AudioDll = AudioDll {
     alternate: "portaudio.dll",
 };
 
+fn valid_machine(path: &Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let machine: u16 = match std::env::consts::ARCH {
+        "aarch64" => 0xaa64,
+        "x86_64" => 0x8664,
+        "x86" => 0x014c,
+        _ => return false,
+    };
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut header = [0u8; 64];
+    if file.read_exact(&mut header).is_err() || !header.starts_with(b"MZ") {
+        return false;
+    }
+    let [a, b, c, d] = [header[60], header[61], header[62], header[63]];
+    let offset = u32::from_le_bytes([a, b, c, d]);
+    let mut pe = [0u8; 6];
+    offset >= 64
+        && file.seek(SeekFrom::Start(u64::from(offset))).is_ok()
+        && file.read_exact(&mut pe).is_ok()
+        && pe.starts_with(b"PE\0\0")
+        && pe[4..] == machine.to_le_bytes()
+}
+
 impl AudioDll {
+    fn source_wheel(&self, assets: &Path) -> Option<PathBuf> {
+        if !matches!(assets.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)))
+            || !assets.is_absolute()
+        {
+            return None;
+        }
+        let base = assets.canonicalize().ok()?;
+        for env in ["venv", ".venv"] {
+            let relative = Path::new(env)
+                .join("Lib/site-packages")
+                .join(self.directory)
+                .join(self.name);
+            let file = assets.join(&relative);
+            // Reject junctions or links beneath the trusted source checkout.
+            if file.is_file()
+                && file.canonicalize().is_ok_and(|v| v == base.join(relative))
+                && valid_machine(&file)
+            {
+                return Some(file);
+            }
+        }
+        None
+    }
+
     fn candidates(&self, exe: &Path, assets: &Path, hint: Option<PathBuf>) -> Vec<PathBuf> {
         let bin = exe.parent().unwrap_or(assets);
         let wheel = Path::new(self.directory).join(self.name);
@@ -78,10 +127,37 @@ impl AudioDll {
     }
 }
 
+/// Limit source builds to wheels from this checkout. Installed children use
+/// their own bundled libraries, even if launched from an activated shell.
+pub fn configure_chat_audio(cmd: &mut std::process::Command, assets: &Path, dev: bool) {
+    for dll in [SNDFILE, PORTAUDIO] {
+        cmd.env_remove(dll.hint);
+        if dev {
+            if let Some(file) = dll.source_wheel(assets) {
+                cmd.env(dll.hint, file);
+            }
+        }
+    }
+}
+
 pub(super) fn library(assets: &Path, device: bool) -> Result<(Library, PathBuf)> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let dll = if device { &PORTAUDIO } else { &SNDFILE };
-    let hint = std::env::var_os(dll.hint).map(PathBuf::from);
+    let owner = exe
+        .file_name()
+        .is_some_and(|n| n.eq_ignore_ascii_case("BandoriPet.exe"));
+    let hint = if owner {
+        // The owner has no parent launcher to validate an inherited path.
+        if assets.join("settings_process.py").is_file()
+            && !assets.join("settings_process.exe").is_file()
+        {
+            dll.source_wheel(assets)
+        } else {
+            None
+        }
+    } else {
+        std::env::var_os(dll.hint).map(PathBuf::from)
+    };
     let mut error = None;
     for path in dll.candidates(&exe, assets, hint) {
         if !path.is_file() {

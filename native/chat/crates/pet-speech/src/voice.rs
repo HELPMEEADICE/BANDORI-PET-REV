@@ -16,6 +16,8 @@ use std::{path::Path, sync::OnceLock, time::Duration};
 #[cfg(windows)]
 mod windows_audio;
 #[cfg(windows)]
+pub use windows_audio::configure_chat_audio;
+#[cfg(windows)]
 use windows_audio::library;
 
 #[cfg(unix)]

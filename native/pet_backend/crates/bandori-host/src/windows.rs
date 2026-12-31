@@ -101,24 +101,7 @@ impl Runtime {
                     .join(".runtime")
                     .join(format!("{name}-chat.{suffix}")),
             );
-        for (key, path) in [
-            (
-                "BANDORI_CHAT_SNDFILE_DLL",
-                "_soundfile_data/libsndfile_x64.dll",
-            ),
-            (
-                "BANDORI_CHAT_PORTAUDIO_DLL",
-                "_sounddevice_data/portaudio-binaries/libportaudio64bit.dll",
-            ),
-        ] {
-            cmd.env_remove(key);
-            if self.install.dev && cfg!(all(windows, target_arch = "x86_64")) {
-                let dll = self.install.root.join("venv/Lib/site-packages").join(path);
-                if dll.is_file() && !dll.is_symlink() {
-                    cmd.env(key, dll);
-                }
-            }
-        }
+        pet_speech::configure_chat_audio(&mut cmd, &self.install.root, self.install.dev);
         Ok(cmd)
     }
 
