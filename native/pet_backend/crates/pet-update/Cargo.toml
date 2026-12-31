@@ -5,7 +5,16 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+release-check = ["dep:reqwest", "dep:tokio"]
+
 [dependencies]
+serde_json.workspace = true
+reqwest = { version = "0.12", optional = true, default-features = false, features = ["rustls-tls", "rustls-tls-native-roots", "system-proxy"] }
+tokio = { version = "1", optional = true, features = ["time"] }
 sha2 = "0.10.9"
 tempfile.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+tokio = { version = "1", features = ["time", "rt", "macros"] }

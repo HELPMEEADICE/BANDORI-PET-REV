@@ -1,5 +1,10 @@
 //! Stage each write beside its destination. Failed writes and cancelled
 //! downloads drop the temporary file without touching the previous version.
+#[cfg(feature = "release-check")]
+mod check;
+#[cfg(feature = "release-check")]
+pub use check::check;
+pub mod release;
 use sha2::{Digest, Sha256};
 use std::{
     io::{self, Write},

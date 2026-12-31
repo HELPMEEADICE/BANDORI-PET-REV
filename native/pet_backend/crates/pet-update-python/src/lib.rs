@@ -1,10 +1,64 @@
-use pet_update::{Download, Error};
+use pet_update::{release, Download, Error};
 use pyo3::{
     exceptions::{PyRuntimeError, PyValueError},
     prelude::*,
     types::{PyDict, PyFloat, PyInt, PyList, PyTuple},
 };
+use serde_json::Value;
 use std::path::PathBuf;
+
+/// First-run or offline settings use the same selection and integrity
+/// policy as the native host, without a second network entry point.
+#[pyfunction]
+fn release_plan(encoded: &str) -> PyResult<String> {
+    let meta: Value = serde_json::from_str(encoded)
+        .map_err(|_| PyValueError::new_err("invalid release metadata"))?;
+    let get = |key: &str| meta[key].as_str().unwrap_or_default();
+    let target = release::ReleaseTarget {
+        channel: get("channel"),
+        platform: get("platform"),
+        arch: get("arch"),
+        current: get("current"),
+    };
+    let plan = target.plan(&meta["latest"], &meta["recent"], get("checksum"));
+    Ok(serde_json::json!({
+        "info":plan.info, "fetch_recent":plan.fetch_recent, "checksum_url":plan.checksum_url,
+    })
+    .to_string())
+}
+
+#[pyfunction]
+fn select_asset(
+    encoded: &str,
+    channel: &str,
+    platform: &str,
+    arch: &str,
+) -> PyResult<Option<usize>> {
+    let assets: Value =
+        serde_json::from_str(encoded).map_err(|_| PyValueError::new_err("invalid asset list"))?;
+    Ok(release::ReleaseTarget {
+        channel,
+        platform,
+        arch,
+        current: "",
+    }
+    .select(&assets))
+}
+
+#[pyfunction]
+fn asset_action(name: &str, channel: &str) -> &'static str {
+    release::asset_action(name, channel)
+}
+
+#[pyfunction]
+fn parse_checksum_file(content: &str, filename: &str) -> String {
+    release::parse_checksum_file(content, filename)
+}
+
+#[pyfunction]
+fn normalize_sha256(raw: &str) -> String {
+    release::normalize_sha256(raw)
+}
 
 fn error(err: Error) -> PyErr {
     match err {
@@ -84,5 +138,10 @@ fn _pet_update(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("BACKEND", "rust-pet-update")?;
     module.add_class::<Writer>()?;
     module.add_function(wrap_pyfunction!(validate_numbers, module)?)?;
-    module.add_function(wrap_pyfunction!(save_package, module)?)
+    module.add_function(wrap_pyfunction!(save_package, module)?)?;
+    module.add_function(wrap_pyfunction!(release_plan, module)?)?;
+    module.add_function(wrap_pyfunction!(select_asset, module)?)?;
+    module.add_function(wrap_pyfunction!(asset_action, module)?)?;
+    module.add_function(wrap_pyfunction!(parse_checksum_file, module)?)?;
+    module.add_function(wrap_pyfunction!(normalize_sha256, module)?)
 }
