@@ -118,6 +118,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="Bandori 服装 test ") as tmp, HTTPServer(("127.0.0.1", 0), Vision) as web:
         root = Path(tmp)
         env = prepare(root, None)
+        (root / "events/festival_db.json").write_text('{"festivals":{}}', encoding="utf-8")
         web.received = queue.Queue()
         web.fallback = args.fallback
         thread = threading.Thread(target=web.serve_forever, daemon=True)

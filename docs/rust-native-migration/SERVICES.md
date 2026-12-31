@@ -31,6 +31,10 @@
 
 ## 基准与验证
 
+2026-12-31 16:09 UTC，Release `pet-services` 通过 82 个单元及 4 个 HTTP 集成测试。Debug、Release 真实 Windows 主机都通过 `venv/Scripts/python tools/smoke_native_services.py --program native/pet_backend/target/release/BandoriPet.exe`（Debug 替换对应目录）。驱动仅提供回环 HTTP、OneBot 和模拟模型。验证了双 HTTP 鉴权、重复消息只回复一次、无关线程内容不进入请求、保存和显式已读、单次闹钟经辅助模型生成并启动原生 compact、一个 usage_sessions 记录从打开到结束、停用后监听口关闭和 SQLite 完整性。两次主机进程树均为 BandoriPet、bandori-pet-native、bandori-chat，进程及映射库未见 Python 或 Qt，退出后两个子进程均回收。
+
+同一 Release 主机也通过 `tools/smoke_native_outfit.py` 的辅助模型优先及 `--fallback` 两条分支。两轮均收到 279×317 的角色图像且重开未发送额外请求，临时文件全部回收。以上均以隔离模型和临时 SQLite 运行，不代表实网 QQ、计费服务或移动设备互通已经验证。
+
 2026-12-31 16:06 UTC，服务端与设置页分别用 8 个并发线程验证 TLS 身份初始化。两个进程都先写临时文件，再以不覆盖方式发布，已有私钥可用于补建缺失证书。缺少匹配私钥或证书不匹配时拒绝配对。共享文件检查拒绝符号链接与 Windows 重解析点。Qt 配对与安全测试 9 项及 Ruff 通过。中断后首次 Debug 链接缺少多个 Rust 内部符号，在单独的 services-target 中仅清理 pet-services 的 dev 编译产物后重建，82 个单元、4 个集成、Rustfmt 及严格 Clippy 通过。
 
 2026-12-31 15:52 UTC，pet-services 81 单元、4 HTTP 集成、严格 Clippy 通过。旧 test_special_event_manager_errors 的重复失败及恢复断言移入 events::tests，同时检验损坏日历恢复时不会重复提交另一份已完成日历。日历延用原启动后 1150 毫秒执行，系统恢复时复查日期。模拟日期和文件验证通过，未对实机执行休眠。
