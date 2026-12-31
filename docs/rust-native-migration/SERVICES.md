@@ -34,6 +34,8 @@
 
 ## 基准与验证
 
+2026-12-31 18:08 UTC，四个共享阻塞槽均被合成任务占用时，原使用会话在 1.5106824 秒后仍未结束，临时 SQLite 的记录与已结束数为 (1, 0)。改为启动、每 300 秒心跳和结束时串行调用专用短期线程，等待 SQL 完成后回收。空闲时没有新增常驻线程。异常释放最后一个所有者时也只结束一次。原场景在未让出任何共享槽的 1.5 秒时限内通过，断言 (1, 1)。8 项 pet-db、105 项服务单元、6 项 HTTP 和 2 项 SQL 争用测试均通过。Windows、Linux x86_64 和 macOS arm64 的严格全目标 Clippy 通过，未连接真实数据库。
+
 2026-12-31 18:04 UTC，无托盘或恢复广播丢失时，屏幕感知在原有计时器与授权检查点对比系统时间、活动时长和定时器延后量。Windows 读取 `QueryUnbiasedInterruptTime`，其他平台以单调时钟作比较。偏差超过 2 秒时撤销旧操作，自动触发至少冷却 60 秒。无新线程或定时器。四项新增测试覆盖两类时钟、无广播自动截止、调整时钟、更换配置与布局探测中断。Windows `pet-services` 单测 103、HTTP 6、数据库集成 2、格式、全目标检查及严格 Clippy 通过。Linux x86_64 和 macOS arm64 上 `pet-services`、`pet-screen`、`pet-db` 的全目标严格 Clippy 交叉检查通过。未实际挂起设备。相同速率推进的两种时钟且未错过回调时，无法证明发生过短暂停顿。
 
 2026-12-31 17:54 UTC，移除仅旧测试导入的 `bandori_platform/capture_safety.py` 和 `screen_capture.py`。`pet-screen/src/safety.rs` 覆盖 WTS 结构偏移、缺失或截断数据、锁屏、非默认桌面、句柄释放、Win7 标记和 Linux / macOS 旧证据级别。`tests/capture.rs`、`src/geometry.rs` 及 `chat-services::computer` 覆盖原来的采集锁等待、布局查询期间撤权、取整、尺寸、边界、隐藏底层错误和回退元数据。真实 `_pet_screen` 合成图像、Qt 和主机共 30 测及 3 子测。`pet-screen` Debug 17 项通过，另 1 项原手动基准在 Release 连同常规测试共 18 项通过。服务包 99 + 6 + 2 项通过。聊天电脑工具 8 测通过，完整 chat-services 74 通过，2 个既有 SenseVoice 模型样本测试未运行。相关严格 Clippy、Ruff、Linux x86_64 与 macOS arm64 的 pet-screen 全目标交叉检查通过。未采集真实桌面。

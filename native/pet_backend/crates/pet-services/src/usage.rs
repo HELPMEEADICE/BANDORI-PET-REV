@@ -6,7 +6,6 @@ use serde_json::{json, Value};
 use std::time::Duration;
 use tokio::{
     sync::oneshot,
-    task::spawn_blocking,
     time::{sleep, Instant},
 };
 
@@ -27,7 +26,7 @@ impl Connection for Database {
     }
 }
 
-struct Session<D> {
+struct Session<D: Connection> {
     active: Option<(D, Value)>,
     closed: bool,
 }
@@ -73,6 +72,38 @@ impl<D: Connection> Session<D> {
     }
 }
 
+impl<D: Connection> Drop for Session<D> {
+    fn drop(&mut self) {
+        // A failed thread creation or unexpected task cancellation still owns
+        // the only database handle. An ordinary close has consumed it already.
+        if self.active.is_some() && self.close().is_err() {
+            tracing::error!("usage database close on drop failed");
+        }
+    }
+}
+
+/// Startup, the five-minute heartbeat, and finalization are serialized by
+/// supervise. Keep their SQL independent of DNS or capture work occupying
+/// every shared blocking slot. There is no idle worker between operations.
+async fn database_job<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> std::io::Result<T> {
+    let (done, ready) = oneshot::channel();
+    let thread = std::thread::Builder::new()
+        .name("bandori-usage".into())
+        .spawn(move || {
+            let value = work();
+            let _ = done.send(());
+            value
+        })?;
+    // The channel also closes if the worker unwinds. Join only after SQL has
+    // finished, so other service futures keep running while SQLite is busy.
+    let _ = ready.await;
+    thread
+        .join()
+        .map_err(|_| std::io::Error::other("usage worker failed"))
+}
+
 fn start(ctx: Context) -> Result<Session<Database>> {
     let mut session = Session::new();
     if !ctx.stopped() {
@@ -99,7 +130,7 @@ pub(crate) async fn supervise(ctx: Context, mut stop: oneshot::Receiver<()>) {
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut session = loop {
         let worker = ctx.clone();
-        match spawn_blocking(move || start(worker)).await {
+        match database_job(move || start(worker)).await {
             Ok(Ok(session)) => break session,
             _ if ctx.stopped() => return,
             Ok(Err(pet_db::Error::Sql(error)))
@@ -130,7 +161,7 @@ pub(crate) async fn supervise(ctx: Context, mut stop: oneshot::Receiver<()>) {
             _=&mut stop=>break,
             _=sleep(HEARTBEAT)=>(),
         }
-        let task = spawn_blocking(move || {
+        let task = database_job(move || {
             if session.heartbeat().is_err() {
                 tracing::warn!("usage heartbeat failed");
             }
@@ -145,7 +176,7 @@ pub(crate) async fn supervise(ctx: Context, mut stop: oneshot::Receiver<()>) {
             }
         }
     }
-    if !matches!(spawn_blocking(move || session.close()).await, Ok(Ok(()))) {
+    if !matches!(database_job(move || session.close()).await, Ok(Ok(()))) {
         tracing::error!("usage database close failed");
     }
 }
@@ -173,6 +204,73 @@ mod tests {
             self.history.borrow_mut().push("close".into());
             Ok(())
         }
+    }
+
+    #[test]
+    fn unrelated_blocking_work_cannot_delay_usage_close() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(4)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let host = crate::test_support::Host::new(json!({}), json!({}));
+            let db = Database::open(&host.ctx.data.join("data.db")).unwrap();
+            let (shutdown, stop) = oneshot::channel();
+            let mut task = tokio::spawn(supervise(host.ctx.clone(), stop));
+            tokio::time::timeout(Duration::from_secs(8), async {
+                while counts(&db).0 == 0 {
+                    sleep(Duration::from_millis(25)).await;
+                }
+            }).await.unwrap();
+            // Simulate every shared slot waiting on an unrelated OS operation.
+            // No real DNS, network, or hardware is involved.
+            let mut occupied = Vec::new();
+            for _ in 0..4 {
+                let (ready, started) = oneshot::channel();
+                let (release, wait) = std::sync::mpsc::channel();
+                let job = tokio::task::spawn_blocking(move || {
+                    ready.send(()).unwrap();
+                    wait.recv_timeout(Duration::from_secs(8)).unwrap()
+                });
+                started.await.unwrap();
+                occupied.push((release, job));
+            }
+            shutdown.send(()).unwrap();
+            let started = Instant::now();
+            let result = tokio::time::timeout(Duration::from_millis(1500), &mut task).await;
+            let elapsed = started.elapsed();
+            let rows = counts(&db);
+            for (release, job) in occupied {
+                release.send(()).unwrap();
+                job.await.unwrap();
+            }
+            if result.is_err() {
+                task.await.unwrap();
+                panic!("closing blocked behind unrelated jobs for {elapsed:?}, session counts {rows:?}");
+            }
+            result.unwrap().unwrap();
+            assert_eq!(rows, (1, 1));
+            db.close().unwrap();
+        });
+    }
+    #[test]
+    fn dropping_the_last_usage_owner_finishes_the_record_once() {
+        let history = Rc::new(RefCell::new(vec![]));
+        let mut session = Session::new();
+        session
+            .start(|| {
+                Ok(Mock {
+                    failure: "",
+                    history: history.clone(),
+                })
+            })
+            .unwrap();
+        drop(session);
+        assert_eq!(
+            *history.borrow(),
+            ["start_usage_session", "end_usage_session", "close"]
+        );
     }
 
     #[test]
@@ -251,16 +349,18 @@ mod tests {
         signal.send(()).unwrap();
         task.await.unwrap();
         let db = Database::open(&path).unwrap();
-        let counts = db
-            .with_connection(|c| {
-                Ok(c.query_row(
-                    "SELECT COUNT(*), COUNT(end_time) FROM usage_sessions",
-                    [],
-                    |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
-                )?)
-            })
-            .unwrap();
-        assert_eq!(counts, (1, 1));
+        assert_eq!(counts(&db), (1, 1));
         db.close().unwrap();
+    }
+
+    fn counts(db: &Database) -> (i64, i64) {
+        db.with_connection(|c| {
+            Ok(c.query_row(
+                "SELECT COUNT(*), COUNT(end_time) FROM usage_sessions",
+                [],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+            )?)
+        })
+        .unwrap()
     }
 }
