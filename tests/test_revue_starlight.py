@@ -10,7 +10,6 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QApplication
 
-from bandori_audio.tts_manager import TTSRequestWorker
 from bandori_models.collections_data import CROSSOVER, REVUE_PACKS, is_revue
 from bandori_models.model_manager import ModelManager
 from settings_window.settings_window import SettingsWindow
@@ -35,8 +34,7 @@ def test_school_cast_and_local_resources():
         assert is_revue(key)
         assert mgr.get_display_name(key) == outfits[key]["display"]
         assert mgr.has_advanced_roleplay(key)
-        worker = TTSRequestWorker(0, 0, "", key, {})
-        with wave.open(worker._reference_audio_path()) as audio:
+        with wave.open(str(ROOT / "revue_starlight_audio_reference" / f"{key}.wav")) as audio:
             assert audio.getnchannels() == 1
             assert 3 <= audio.getnframes() / audio.getframerate() <= 10
 
@@ -48,12 +46,10 @@ def test_japanese_reference_text_follows_reference_audio():
     assert dialog.keys() == sources.keys() == REVUE_PACKS.keys()
     for key, line in dialog.items():
         assert line.strip()
-        worker = TTSRequestWorker(0, 0, "", key, {})
-        assert worker._reference_prompt_text("Japanese") == line
-        assert worker._reference_prompt_text("Chinese") == ""
-    worker = TTSRequestWorker(0, 0, "", "rui", {"tts_reference_character": "rs_204"})
-    assert Path(worker._reference_audio_path()) == folder / "rs_204.wav"
-    assert worker._reference_prompt_text("ja") == dialog["rs_204"]
+        assert (folder / f"{key}.wav").is_file()
+    assert (folder / "rs_204.wav").is_file()
+    # The native request and language choice are asserted in
+    # pet-speech/voice/compatibility.rs against these same assets.
 
 
 def test_wizard_keeps_crossover_costumes_in_base_packages():

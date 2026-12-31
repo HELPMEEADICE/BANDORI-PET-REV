@@ -1,6 +1,12 @@
-"""Measure first-packet onset and streaming CPU on the default Windows output."""
+"""Compare the historical Qt playback ABIs on the default Windows output.
+
+The "native" backend uses the current development binding through the original
+Qt harness. This is a binding comparison, not a native host measurement.
+"""
 
 import argparse
+import ast
+from contextlib import suppress
 import ctypes
 import importlib.util
 import io
@@ -145,6 +151,22 @@ def measure_cpu(player, app, audio, media_type, cadence, duration):
     return percent, million_cycles
 
 
+def playback_class(revision):
+    """Read only the historical playback class, without its removed AI imports."""
+    from PySide6.QtCore import QObject, QTimer, Signal
+
+    source = subprocess.check_output(
+        ["git", "show", f"{revision}:bandori_audio/tts_manager.py"], cwd=ROOT)
+    tree = ast.parse(source)
+    tree.body = [item for item in tree.body if isinstance(item, (ast.FunctionDef, ast.ClassDef))
+                 and item.name in {"TTSPlayer", "TTSPlaybackUnavailable", "_sounddevice", "_soundfile"}]
+    scope = dict(__name__="benchmark_playback", QObject=QObject, QTimer=QTimer, Signal=Signal,
+                 suppress=suppress, io=io, _SOUNDDEVICE_MODULE=None, _SOUNDFILE_MODULE=None,
+                 QWEN_PCM_MEDIA_TYPE="pcm_s16le", SAMPLE_RATE=RATE)
+    exec(compile(tree, "benchmark_playback.py", "exec"), scope)
+    return scope["TTSPlayer"]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--backend", choices=("legacy", "native"), required=True)
@@ -160,7 +182,6 @@ def main():
         parser.error("Measurement durations and counts must be positive")
 
     from PySide6.QtCore import QCoreApplication
-    from bandori_audio.tts_manager import TTSPlayer
 
     if options.backend == "legacy":
         if options.legacy_extension is not None:
@@ -168,12 +189,9 @@ def main():
             extension = importlib.util.module_from_spec(spec)
             sys.modules[spec.name] = extension
             spec.loader.exec_module(extension)
-        source = subprocess.check_output(["git", "show", f"{options.baseline}:bandori_audio/tts_manager.py"], cwd=ROOT)
-        former_module = {"__name__": "legacy_tts"}
-        exec(compile(source, "legacy_tts.py", "exec"), former_module)
-        TTSPlayer = former_module["TTSPlayer"]
+    player_class = playback_class(options.baseline if options.backend == "legacy" else "1dbf09b")
     app = QCoreApplication([])
-    player = TTSPlayer()
+    player = player_class()
     errors = []
     player.error.connect(errors.append)
     packets = make_packets()

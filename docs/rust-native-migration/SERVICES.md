@@ -10,7 +10,7 @@
 | bandori_core/screen_round，bandori_platform/screen_awareness、screen_transport、desktop_state、capture_safety | 提醒 → 现场检查、pet-screen、视觉模型、compact、DB | 每轮独占，退役需取消，展示确认后记历史 | 按配置，Qt + Python | screen、desktop | [x] 合成场景和 TLS 回环测试通过，已移除旧服务。capture_safety 由电脑工具保留。实机权限未验 |
 | bandori_core/event_db_manager、special_event_manager | main → 资源 JSON、系统通知 | 首次及本地午夜检查，每日一次 | 常驻，Qt + Python | events | [x] 生日开关、跨年、失败重试、挂起恢复调度通过，已清理 Qt 定时器。提示词所用 event_db_manager 随 LLM 迁移 |
 | bandori_companion/companion_server、companion_controller、companion_security，bandori_core/native_chat_gateway | Chat gateway → TLS、WebSocket、chat-host 私管道 | 仅启用后绑定局域网端口，设备认证与 profile 隔离 | 按配置，Qt + Python | companion | [x] 配对、撤销、权限、音频分片和回执回环测试通过，已清理 Python 网络服务、网关和身份认证逻辑，保留 Qt 配对与撤销控件 |
-| bandori_audio/tts_manager、tts_realtime、tts_common | 提醒、屏幕、设置试听 → TTS 和 pet-audio | 最新一次语音独占，取消清口型。试听请求由设置进程持有 | 按需，Qt + Python | voice → pet-speech，Qt → audio.test_speech | [~] 语音、双宠口型、原生和离线试听及断线关闭已验证，旧单测迁移后清理 |
+| bandori_audio/tts_manager、tts_realtime、tts_common | 提醒、屏幕、设置试听 → TTS 和 pet-audio | 最新一次语音独占，取消清口型。试听请求由设置进程持有 | 按需，Qt + Python | voice → pet-speech，Qt → audio.test_speech | [x] 语音、双宠口型、原生和离线试听及断线关闭已验证。移植测试，删除旧 Python 请求、翻译、流式消费和播放实现 |
 | bandori_models/outfit_description，bandori_ui/native_pet_services，bandori_core/main_events | 就绪模型 → NATIVE_CONTROL → 渲染器 → pet-agent → 配置 | 单独临时目录，按实例绑定，最多两路并发，关闭或换角色取消 | 按配置，Qt + Python | outfit、outfit/capture | [x] 真机 Live2D、Pixel、回环模型与缓存通过。清理旧提示词调用方和 Python Worker 后，独立设置规范化及生命周期共 5 项测试通过 |
 | bandori_services/usage_session | main → pet-db | 启动后 1.3 秒建立独立连接，300 秒心跳，关闭时结束一次 | 常驻，Qt + Python | usage | [x] 故障注入、提前退出和真实 SQLite 关账验证通过，已删除旧模块 |
 | main.apply_chat_attachment_retention | main → bandori_chat/chat_attachment_manager → pet-db | 显式启用才在启动后 2.5 秒及每 6 小时清理受管副本和数据库引用，修改设置时立即重新评估 | 定时，Qt + Python | attachments | [x] 临时目录、时间边界、禁止递归和引用清理通过，设置页保留手动清理入口 |
@@ -31,6 +31,15 @@
 - `facts.characters` 为可选系统通知角色 ID 列表。气泡目标必须可见，定位消息的 instance 必须匹配，宽高必须为正。只有启用屏幕感知且有可用目标时，单个可取消工作线程才会检查前台策略、身份和会话尾部、Windows 活动会话及默认输入桌面。截图之前与模型每次实际写入之前复核。权限撤销再立即恢复也会改变路由代次。沿用已有 pet-screen 的 Scope::Python 选择显示器，该枚举表示抓屏范围，不会调用 Python。原有 Linux 和 macOS 路径只依靠系统抓屏权限，尚无与 Windows 锁屏检查等价的证据。
 
 ## 基准与验证
+
+2026-12-31 16:39 UTC，`pet-speech` 21 个单测、Rustfmt 及严格 Clippy 通过，旧 Python 语音模块清理后 34 个 Python 用例和 5 个子测试通过，Ruff 通过。Debug 实机 `smoke_native_services.py --audio` 还覆盖整段 WAV 代替分片响应、模拟 500 后仍尝试流式、415 后常规播放成功再缓存。协议拒绝缓存只保留最多 16 个端点摘要，5 分钟后失效，不留原始地址。开发工具 `smoke_reminder_lip.py` 在 Python GIL 被阻塞时实际收发 18 帧，零丢弃、零拒收、零读写错误。`tts_playback_benchmark.py` 以 Git 历史中的 Qt 播放类对比开发绑定，两种类的初始化与关闭已验证，未将该工具用作原生主机的性能证据。
+
+| 旧验证来源 | 新验证位置及断言 |
+|---|---|
+| test_tts_reference_text、test_revue_starlight | Qt 仍测控件布局、预设联动、配置落盘和资源完整性。pet-speech 的 voice/compatibility 验证各角色、跨作品选择、日语参考文本开关、情感、协议、媒体类型和语言 |
+| test_model_request_headers、test_worker_helper_deduplication、test_worker_cancellation | voice/compatibility 使用真实回环校验用户代理、鉴权、动作和推理文本过滤、共用翻译决策、翻译失败时禁止直接合成、取消会关闭模型连接。Python 保留前置取消及非语音用例 |
+| test_tts_realtime | realtime/markup 逐字符验证分裂的动作和来源元数据，voice/realtime_tests 和 voice/compatibility 覆盖 4096 字符分段、首包、缺少能力、握手被拒、消息终止、断线和收到首包后禁止回退重播 |
+| test_audio_runtime_safety | 开发绑定直接验证设备库缺失、时钟回收及 PCM / WAV / Ogg 差分。lip_delta 验证累计文本增量、重复音频不重复附带口型和切换布局先重置。实际输出及结束信号分别由主机回环和 test_tts_settings_ui 观察 |
 
 2026-12-31 16:27 UTC，发布入口和冻结构建均改用 `RUNTIME_NAMES`，开发用 `_pet_audio` 仍供差分工具和 ABI 测试编译。包校验拒绝该开发绑定，Windows 还核验 PortAudio、libsndfile 两个 DLL 的实际架构和路径。保留 sounddevice、soundfile 的原生 wheel 资源，Linux 沿用系统库依赖。仓库检索未见 SDK 或示例依赖 aiohttp、zeroconf。移除旧监听器的 zeroconf，aiohttp 仅留开发工具使用。音频库和安装包测试合计 75 项通过，包括合成 x86_64、aarch64 的 PE 文件及缺失和错误架构拒绝，Ruff 通过。完整冻结包由打包任务单独验证。
 

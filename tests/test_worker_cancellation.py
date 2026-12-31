@@ -2,7 +2,6 @@ import unittest
 from unittest.mock import patch
 
 from bandori_llm import native
-from bandori_audio.tts_manager import TTSRequestWorker, TTSTranslationWorker
 from bandori_services.network_worker import CancelableNetworkWorker
 from tests.native_llm import Turn, chat_call, sse
 
@@ -53,13 +52,14 @@ class WorkerCancellationTests(unittest.TestCase):
                 self.assertIsNone(worker.open_url(request, 1))
         send.assert_not_called()
 
-    def test_speech_workers_close_the_active_response_when_cancelled(self):
-        for worker in (TTSRequestWorker(0, 1, "text", "character", {}),
-                       TTSTranslationWorker(0, 1, "text", "character", {})):
-            response = _ClosableResponse()
-            self.assertTrue(worker._track_response(response))
-            worker.cancel()
-            self.assertTrue(response.closed)
+    def test_cancelled_preview_does_not_open_a_speech_request(self):
+        from bandori_audio.preview import SpeechPreview
+        worker = SpeechPreview("text", "character", {}, None)
+        worker.cancel()
+        with patch("bandori_audio.preview._offline") as offline:
+            worker.run()
+        offline.assert_not_called()
+        self.assertTrue(worker.cancelled())
 
     def test_cancel_stops_remaining_tool_calls_in_same_round(self):
         frame = chat_call("mcp__pet__bandori_health", call_id="first")

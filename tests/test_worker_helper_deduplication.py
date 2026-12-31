@@ -1,8 +1,5 @@
-from types import SimpleNamespace
-
 import pytest
 
-from bandori_audio.tts_manager import _CancelableTTSWorker, TTSRequestWorker, TTSTranslationWorker
 from tests.native_llm import Turn, chat_call, chat_frame, sse
 
 
@@ -22,14 +19,3 @@ def test_no_unrequested_prefetch_or_auto_continuation():
     assert len(turn.requests) == 1
     names = {tool["function"]["name"] for tool in turn.bodies[0]["tools"]}
     assert "web_search" not in names and "continue_conversation" not in names
-
-
-def test_tts_workers_inherit_one_translation_decision():
-    enabled = SimpleNamespace(_config={"tts_translate_to_selected_language": True})
-    disabled = SimpleNamespace(_config={"tts_translate_to_selected_language": False})
-
-    assert _CancelableTTSWorker._should_translate(enabled, "Japanese")
-    assert not _CancelableTTSWorker._should_translate(enabled, "Chinese")
-    assert not _CancelableTTSWorker._should_translate(disabled, "Japanese")
-    assert "_should_translate" not in TTSTranslationWorker.__dict__
-    assert "_should_translate" not in TTSRequestWorker.__dict__
