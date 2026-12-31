@@ -8,6 +8,7 @@ import queue
 import shutil
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import threading
 import time
@@ -229,7 +230,9 @@ def exercise(host, args):
     host.native()
     stats = host.call("diagnostics.ipc")
     print("stats", stats)
-    assert not any(stats[k] for k in ("dropped_reliable", "read_errors", "publish_errors", "event_overflow"))
+    assert not any(stats[k] for k in ("dropped_reliable", "read_errors", "publish_errors", "event_overflow",
+                                      "rejected_malformed", "rejected_route"))
+    assert stats["rejected"] == stats["rejected_retired"]
 
 
 def main():
@@ -247,8 +250,10 @@ def main():
     if not args.program:
         args.program = args.project / "native/pet_backend/target/release" / (
             "BandoriPet.exe" if os.name == "nt" else "BandoriPet")
-    if not args.extensions and (args.project / ".runtime/extensions/bandori_core").is_dir():
-        args.extensions = args.project / ".runtime/extensions/bandori_core"
+    tag = f"{sys.implementation.cache_tag}-{sysconfig.get_platform()}"
+    side = args.project / ".runtime" / "python-extensions" / tag / "bandori_core"
+    if not args.extensions and side.is_dir():
+        args.extensions = side
     with tempfile.TemporaryDirectory(prefix="Bandori 主机 test ") as tmp:
         folder = Path(tmp)
         env = prepare(folder, args.extensions, args.project)

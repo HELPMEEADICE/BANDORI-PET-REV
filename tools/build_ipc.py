@@ -30,7 +30,12 @@ def build(*, release=True, target=None, crate="pet-ipc-python", module="_pet_ipc
     return build_many([Extension(crate, module, backend)], release=release, target=target)[0]
 
 
-def build_many(extensions: list[Extension], *, release=True, target=None) -> list[Path]:
+def development_directory():
+    tag = f"{sys.implementation.cache_tag}-{sysconfig.get_platform()}"
+    return ROOT / ".runtime" / "python-extensions" / tag / "bandori_core"
+
+
+def build_many(extensions: list[Extension], *, release=True, target=None, side_by_side=False) -> list[Path]:
     libraries = {ext.module: [] for ext in extensions}
     if not extensions or len(libraries) != len(extensions):
         raise ValueError("Expected a nonempty set of distinct extensions")
@@ -67,13 +72,21 @@ def build_many(extensions: list[Extension], *, release=True, target=None) -> lis
         found = libraries[ext.module]
         if len(found) != 1:
             raise RuntimeError(f"Expected one {ext.crate} extension artifact, got {found}")
-    return [_install(ext, libraries[ext.module][0]) for ext in extensions]
+    package = development_directory() if side_by_side else ROOT / "bandori_core"
+    if side_by_side:
+        if package.resolve() != package:
+            raise RuntimeError("Development extension directory must not be redirected")
+        package.mkdir(parents=True, exist_ok=True)
+        if any(p.is_symlink() or not p.is_file() or not p.name.startswith("_pet_")
+               or p.suffix not in {".pyd", ".so"} for p in package.iterdir()):
+            raise RuntimeError("Development extension directory contains unexpected files")
+    return [_install(ext, libraries[ext.module][0], package) for ext in extensions]
 
 
-def _install(ext: Extension, library: Path) -> Path:
+def _install(ext: Extension, library: Path, package: Path) -> Path:
     module, backend = ext.module, ext.backend
     suffix = ".pyd" if sys.platform == "win32" else ".abi3.so"
-    destination = ROOT / "bandori_core" / (module + suffix)
+    destination = package / (module + suffix)
     # Do not let an older interpreter-specific extension mask the fresh build.
     for extension in importlib.machinery.EXTENSION_SUFFIXES:
         stale = destination.parent / (module + extension)
@@ -88,8 +101,10 @@ def _install(ext: Extension, library: Path) -> Path:
             from smoke_frozen_ipc import smoke
         smoke(destination, extension=True)
     else:
-        subprocess.run([sys.executable, "-c", (
-            f"from bandori_core import {module}; "
+        subprocess.run([sys.executable, "-ISB", "-c", (
+            "import importlib.util; "
+            f"spec = importlib.util.spec_from_file_location({module!r}, {str(destination)!r}); "
+            f"{module} = importlib.util.module_from_spec(spec); spec.loader.exec_module({module}); "
             f"assert {module}.BACKEND == {backend!r}; print({module}.__file__)"
         )], cwd=ROOT, check=True)
     return destination

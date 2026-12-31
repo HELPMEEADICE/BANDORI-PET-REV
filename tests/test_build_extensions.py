@@ -90,3 +90,32 @@ def test_macos_uses_interpreter_architecture(cargo, tmp_path, monkeypatch, machi
     cargo.return_value.stdout = _artifact("db", db)
     build_extensions.main(["--debug", "db"])
     assert cargo.call_args_list[0].args[0][-2:] == ["--target", f"{target}-apple-darwin"]
+
+
+def test_side_by_side_build_keeps_existing_extensions_and_rejects_python_sources(cargo, tmp_path, monkeypatch):
+    monkeypatch.setattr(smoke_frozen_ipc, "smoke", Mock())
+    library = tmp_path / "ipc.dll"
+    library.write_bytes(b"new")
+    existing = tmp_path / "bandori_core" / "_pet_ipc.pyd"
+    existing.write_bytes(b"existing")
+    cargo.return_value.stdout = _artifact("ipc", library)
+    build_extensions.main(["--side-by-side", "ipc"])
+    side = build_ipc.development_directory()
+    assert list(side.iterdir())[0].read_bytes() == b"new"
+    assert existing.read_bytes() == b"existing"
+    (side / "config_manager.py").touch()
+    with pytest.raises(RuntimeError, match="unexpected files"):
+        build_extensions.main(["--side-by-side", "ipc"])
+    assert existing.read_bytes() == b"existing"
+
+
+def test_runtime_selection_never_builds_developer_only_modules(monkeypatch):
+    build = Mock()
+    monkeypatch.setattr(build_extensions, "build_many", build)
+    build_extensions.main(["--runtime-only"])
+    assert [e.module for e in build.call_args.args[0]] == [
+        "_pet_" + n for n in build_extensions.RUNTIME_NAMES
+    ]
+    assert "audio" in build_extensions.NAMES and "audio" not in build_extensions.RUNTIME_NAMES
+    with pytest.raises(SystemExit):
+        build_extensions.main(["--runtime-only", "audio"])

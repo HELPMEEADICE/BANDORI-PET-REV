@@ -46,7 +46,13 @@ def _check(path, *, extension=False):
     found = [p.resolve() for p in candidates if p.is_file()]
     if len(found) != 1 or (extension and found[0] != path):
         raise RuntimeError(f"Expected one _pet_ipc extension at {path}, found {found}")
-    sys.path.insert(0, str(root))
+    if extension:
+        source = Path(__file__).resolve().parents[1]
+        sys.path.insert(0, str(source))
+        import bandori_core
+        bandori_core.__path__ = [str(package), str(source / "bandori_core")]
+    else:
+        sys.path.insert(0, str(root))
     from bandori_core import _pet_ipc as native
     loaded = Path(native.__file__).resolve()
     if native.BACKEND != "rust-pet-ipc" or loaded != found[0]:
