@@ -38,7 +38,7 @@ struct Peer {
     announced: bool,
 }
 
-#[derive(Default, Clone, Debug)]
+#[derive(Default, Clone, Debug, serde::Serialize)]
 pub struct Stats {
     pub received: u64,
     pub forwarded: u64,

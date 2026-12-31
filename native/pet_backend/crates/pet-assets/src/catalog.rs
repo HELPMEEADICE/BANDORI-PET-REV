@@ -17,14 +17,14 @@ const INDEX_FILE: &str = ".bandori_model_index.json";
 const INDEX_VERSION: u32 = 1;
 
 #[derive(Deserialize)]
-pub(crate) struct CatalogRoot {
-    path: PathBuf,
-    override_folders: bool,
+pub struct CatalogRoot {
+    pub path: PathBuf,
+    pub override_folders: bool,
 }
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum CatalogMode {
+pub enum CatalogMode {
     Full,
     Keys,
 }
@@ -116,9 +116,9 @@ impl Record {
 // Preserve character insertion order across roots, and costume ID order within
 // each character. The bridge returns each model path only once.
 #[derive(Default, Serialize)]
-pub(crate) struct Catalog {
-    characters: Vec<(String, BTreeMap<String, Costume>)>,
-    images: BTreeMap<String, String>,
+pub struct Catalog {
+    pub characters: Vec<(String, BTreeMap<String, Costume>)>,
+    pub images: BTreeMap<String, String>,
     #[serde(skip)]
     positions: BTreeMap<String, usize>,
 }
@@ -220,7 +220,7 @@ pub(super) fn sorted_children(root: &Path) -> Vec<PathBuf> {
 }
 
 impl ArchiveCache {
-    pub(crate) fn catalog(&mut self, roots: &[CatalogRoot], mode: CatalogMode) -> Catalog {
+    pub fn catalog(&mut self, roots: &[CatalogRoot], mode: CatalogMode) -> Catalog {
         let mut catalog = Catalog::default();
         for root in roots {
             if !root.path.is_dir() {

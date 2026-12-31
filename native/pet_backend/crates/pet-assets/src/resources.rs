@@ -6,7 +6,7 @@ use crate::virtual_path::ModelPath;
 use crate::{ArchiveCache, CacheError};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub(crate) struct Costume {
+pub struct Costume {
     pub id: String,
     pub path: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]

@@ -1,6 +1,8 @@
 mod archive;
 mod cache;
 mod catalog;
+pub use catalog::{Catalog, CatalogMode, CatalogRoot};
+pub use resources::Costume;
 mod ffi;
 mod import;
 mod manifest;

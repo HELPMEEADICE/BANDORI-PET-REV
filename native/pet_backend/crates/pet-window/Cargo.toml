@@ -6,9 +6,13 @@ rust-version.workspace = true
 license.workspace = true
 description = "winit window, wgpu surface, transparency, click-through, DPI, placement, z-order."
 
+[features]
+default = ["sizing"]
+sizing = ["dep:neocari"]
+
 [dependencies]
 pet-config.workspace = true
-neocari.workspace = true
+neocari = { workspace = true, optional = true }
 winit.workspace = true
 tracing.workspace = true
 

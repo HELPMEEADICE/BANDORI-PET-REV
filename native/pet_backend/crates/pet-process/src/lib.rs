@@ -84,7 +84,13 @@ impl Lifecycle {
 #[cfg(windows)]
 pub mod windows {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::{io, os::windows::io::RawHandle, ptr::null};
     use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
     use windows_sys::Win32::System::Threading::{
         OpenProcess, WaitForSingleObject, INFINITE, PROCESS_SYNCHRONIZE,
     };
@@ -101,6 +107,45 @@ pub mod windows {
     pub fn wait(handle: &OwnedHandle) -> bool {
         // SAFETY: handle remains borrowed until the wait completes.
         unsafe { WaitForSingleObject(handle.as_raw_handle(), INFINITE) == WAIT_OBJECT_0 }
+    }
+
+    /// An unnamed, non-inheritable job. Closing its last handle terminates the
+    /// remaining descendants, including interpreter redirectors and workers.
+    #[derive(Debug)]
+    pub struct Job {
+        _owner: OwnedHandle,
+    }
+
+    impl Job {
+        /// # Safety
+        /// `process` must be a live process handle owned by the caller for
+        /// this entire call, with PROCESS_SET_QUOTA and PROCESS_TERMINATE.
+        pub unsafe fn attach(process: RawHandle) -> io::Result<Self> {
+            // SAFETY: null attributes and name create a new private job.
+            let raw = unsafe { CreateJobObjectW(null(), null()) };
+            if raw.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: CreateJobObjectW transferred one new handle to us.
+            let owner = unsafe { OwnedHandle::from_raw_handle(raw) };
+            let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            // SAFETY: the limits pointer and length match the information
+            // class. Both handles remain live until assignment returns.
+            unsafe {
+                if SetInformationJobObject(
+                    raw,
+                    JobObjectExtendedLimitInformation,
+                    std::ptr::from_ref(&limits).cast(),
+                    std::mem::size_of_val(&limits) as u32,
+                ) == 0
+                    || AssignProcessToJobObject(raw, process) == 0
+                {
+                    return Err(io::Error::last_os_error());
+                }
+            }
+            Ok(Self { _owner: owner })
+        }
     }
 }
 

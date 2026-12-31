@@ -5,6 +5,7 @@
 //! native window behaviour (spec §2.1, §2.4, §2.8).
 
 pub mod placement;
+#[cfg(feature = "sizing")]
 pub mod sizing;
 
 #[cfg(windows)]
@@ -25,6 +26,7 @@ mod launch_agent;
 pub use placement::{
     auto_start_enabled, resolve_position, set_auto_start, MonitorInfo, PositionDecision,
 };
+#[cfg(feature = "sizing")]
 pub use sizing::{content_size, fit_matrix, Bounds, ModelLayout};
 
 #[cfg(windows)]

@@ -7,6 +7,7 @@
 pub mod level;
 pub mod lip;
 pub mod message;
+pub mod paths;
 mod protocol;
 mod region;
 pub mod router;

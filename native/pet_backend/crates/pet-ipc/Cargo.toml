@@ -6,6 +6,8 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+sha1 = "0.10"
+sha2 = "0.10"
 memmap2.workspace = true
 fs2.workspace = true
 serde.workspace = true

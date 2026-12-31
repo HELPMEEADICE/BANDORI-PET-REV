@@ -15,6 +15,7 @@ pub fn is_control(line: &str) -> bool {
             "NATIVE_MUSIC_SOURCE\t",
             "FOCUS_CHAT",
             "FOCUS_SETTINGS",
+            "CLOSE_SETTINGS",
             "OPEN_CHAT",
             "SHOW_COSTUMES",
         ]
