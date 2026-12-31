@@ -38,6 +38,15 @@ struct Pending {
     deadline: Instant,
     reply: Reply,
 }
+// A displayed line is scoped to the compact process and the conversation
+// that actually received it. Keep identities only, never the screen text.
+struct Displayed {
+    child: Token,
+    request: u64,
+    user: String,
+    conversation: Option<i64>,
+}
+
 struct Screen {
     child: Token,
     context: Value,
@@ -51,9 +60,9 @@ impl Screen {
         data: &Value,
         current: Option<&str>,
         publish: impl FnOnce(Value),
-    ) {
+    ) -> Option<Displayed> {
         if self.reply.is_closed() {
-            return;
+            return None;
         }
         let result = if current.is_none() || current != self.context["instance"].as_str() {
             "changed"
@@ -70,15 +79,20 @@ impl Screen {
                 })
                 .unwrap_or("presentation_failed")
         };
-        if result == "presented" {
-            let conv = data.get("conv_id").unwrap_or(&self.context["conv_id"]);
-            if conv.is_i64() {
-                publish(
-                    json!({"character":name,"user_key":self.context["user_key"],"conv_id":conv}),
-                );
-            }
+        let conv = data.get("conv_id").unwrap_or(&self.context["conv_id"]);
+        if result == "presented" && conv.is_i64() {
+            publish(json!({"character":name,"user_key":self.context["user_key"],"conv_id":conv}));
         }
-        let _ = self.reply.send(result.into());
+        self.reply.send(result.into()).ok()?;
+        if !matches!(result, "presented" | "history_failed") {
+            return None;
+        }
+        Some(Displayed {
+            child: self.child,
+            request: self.context["request"].as_u64()?,
+            user: self.context["user_key"].as_str()?.to_owned(),
+            conversation: conv.as_i64(),
+        })
     }
 }
 
@@ -87,6 +101,7 @@ pub struct Bridge {
     next: u64,
     pending: HashMap<u64, Pending>,
     screens: HashMap<String, Screen>,
+    displayed: HashMap<String, Displayed>,
     pub tray: Option<tray::Tray>,
     pub tray_items: Vec<(String, Action, bool)>,
     pub radial_items: Vec<Value>,
@@ -128,7 +143,34 @@ impl Bridge {
     pub fn has_screen(&self, name: &str) -> bool {
         self.screens.contains_key(name)
     }
+    fn withdraw(
+        &mut self,
+        matches: impl Fn(&str, &str, Option<i64>) -> bool,
+    ) -> Vec<(Token, String, u64)> {
+        let mut withdrawn = Vec::new();
+        for (name, item) in self
+            .displayed
+            .extract_if(|name, item| matches(name, &item.user, item.conversation))
+        {
+            withdrawn.push((item.child, name, item.request));
+        }
+        for (name, item) in self.screens.extract_if(|name, item| {
+            matches(
+                name,
+                item.context["user_key"].as_str().unwrap_or_default(),
+                item.context["conv_id"].as_i64(),
+            )
+        }) {
+            if let Some(request) = item.context["request"].as_u64() {
+                withdrawn.push((item.child, name, request));
+            }
+            let _ = item.reply.send("changed".into());
+        }
+        withdrawn
+    }
+
     pub fn cancel_screen(&mut self, name: &str) {
+        self.displayed.remove(name);
         if let Some(screen) = self.screens.remove(name) {
             let _ = screen.reply.send("changed".into());
         }
@@ -146,6 +188,7 @@ impl Bridge {
             }
         }
         if *kind == Kind::Compact {
+            self.displayed.retain(|_, item| item.child != id);
             for (_, s) in self.screens.extract_if(|_, s| s.child == id) {
                 let _ = s.reply.send("presentation_failed".into());
             }
@@ -158,6 +201,7 @@ impl Bridge {
         for (_, s) in self.screens.drain() {
             let _ = s.reply.send("changed".into());
         }
+        self.displayed.clear();
         self.services.take();
         self.tray.take();
     }
@@ -393,12 +437,41 @@ impl Runtime {
             .iter()
             .find(|r| r.model.character == name && r.visible && !r.pressed)
             .map(|r| r.instance.as_str());
-        pending.complete(name, data, instance, |history| {
+        let child = pending.child;
+        let displayed = pending.complete(name, data, instance, |history| {
             if let Err(e) = self.publish(&format!("SCREEN_HISTORY\t{history}")) {
                 tracing::warn!(%e,"screen history broadcast failed")
             }
         });
+        if let Some(identity) = displayed {
+            self.bridge.displayed.insert(name.to_owned(), identity);
+        } else if let Some(request) = data["request"].as_u64() {
+            self.invalidate_screen(child, name, request);
+        }
     }
+
+    fn invalidate_screen(&self, child: Token, name: &str, request: u64) {
+        // Never reopen a closed bubble or invalidate a new generation.
+        let Some(c) = self
+            .children
+            .all
+            .get(&child)
+            .filter(|c| c.active() && c.kind == Kind::Compact)
+        else {
+            return;
+        };
+        let frame = json!({"kind":"compact","character":name,"command":"invalidate","data":{"request":request}});
+        if let Err(error) = c.send(frame.to_string()) {
+            tracing::warn!(%error, "screen invalidation not delivered");
+        }
+    }
+
+    pub fn withdraw_screens(&mut self, matches: impl Fn(&str, &str, Option<i64>) -> bool) {
+        for (id, name, request) in self.bridge.withdraw(matches) {
+            self.invalidate_screen(id, &name, request);
+        }
+    }
+
     pub fn chat_request(&mut self, source: String, method: String, params: Value, reply: Reply) {
         if self.bridge.pending.len() >= 64 {
             return reply.send(Err("BUSY".into()));
@@ -477,9 +550,8 @@ impl Runtime {
             .collect();
         for name in names {
             if let Some(s) = self.bridge.screens.remove(&name) {
-                if self.windows.compact.contains_key(&name) {
-                    let _ =
-                        self.bubble(&name, "invalidate", json!({"request":s.context["request"]}));
+                if let Some(request) = s.context["request"].as_u64() {
+                    self.invalidate_screen(s.child, &name, request);
                 }
                 let _ = s.reply.send("timeout".into());
             }
@@ -536,7 +608,7 @@ mod tests {
             let data = json!({"request":8,"code":code,"conv_id":42});
             let p = b.take_receipt("a", &data).unwrap();
             let mut history = vec![];
-            p.complete("a", &data, Some("pet"), |v| {
+            let visible = p.complete("a", &data, Some("pet"), |v| {
                 assert!(matches!(
                     rx.try_recv(),
                     Err(oneshot::error::TryRecvError::Empty)
@@ -553,6 +625,21 @@ mod tests {
             );
             assert!(b.take_receipt("a", &data).is_none());
             assert_eq!(history.len(), usize::from(code == "presented"));
+            assert_eq!(
+                visible.is_some(),
+                matches!(code, "presented" | "history_failed")
+            );
+            if let Some(item) = visible {
+                assert_eq!(item.conversation, Some(42));
+                b.displayed.insert("a".to_owned(), item);
+                assert!(b.withdraw(|_, u, _| u != "u").is_empty());
+                assert!(b.withdraw(|_, _, id| id == Some(13)).is_empty());
+                assert_eq!(
+                    b.withdraw(|name, u, id| name == "a" && u == "u" && id == Some(42)),
+                    [(1, "a".to_owned(), 8)]
+                );
+                assert!(b.displayed.is_empty());
+            }
             if code == "presented" {
                 assert_eq!(
                     history[0],
@@ -560,6 +647,20 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn leaving_a_pending_conversation_cancels_before_late_receipt() {
+        let mut b = Bridge::default();
+        let mut rx = start(&mut b, 3);
+        assert!(b.withdraw(|_, u, _| u == "other").is_empty());
+        assert_eq!(
+            b.withdraw(|name, u, conv| name == "a" && u == "u" && conv == Some(13)),
+            [(3, "a".to_owned(), 8)]
+        );
+        assert_eq!(rx.try_recv().unwrap(), "changed");
+        assert!(b.take_receipt("a", &json!({"request":8})).is_none());
+        assert!(b.withdraw(|_, _, _| true).is_empty());
     }
 
     #[test]

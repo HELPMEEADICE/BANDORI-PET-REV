@@ -426,6 +426,21 @@ impl Runtime {
 
     fn sync_committed(&mut self, patch: &Value) -> Result<()> {
         self.router.subscribe(topics(&self.config.value))?;
+        if patch["screen_awareness_enabled"] == false {
+            self.withdraw_screens(|_, _, _| true);
+        } else if [
+            "pov_mode",
+            "pov_role_character",
+            "active_user_profile",
+            "user_profiles",
+            "user_name",
+        ]
+        .iter()
+        .any(|k| patch.get(*k).is_some())
+        {
+            let active = pet_agent::user_key(&self.config.value);
+            self.withdraw_screens(|_, user, _| user != active);
+        }
         if (!self.roles.is_empty() || !self.retries.is_empty()) && self.config.selection_changed {
             self.reload_pets()?;
         }
@@ -615,7 +630,13 @@ impl Runtime {
                         self.position_compact(&role.model.character.clone())?;
                     }
                 }
-                "PEER_OFFLINE" | "CHAT_INTERACTION" | "CONVERSATION_LEFT" => self.facts(),
+                "PEER_OFFLINE" | "CHAT_INTERACTION" => self.facts(),
+                "CONVERSATION_LEFT" => {
+                    let (user, name, conversation): (String, String, Option<i64>) =
+                        serde_json::from_str(raw)?;
+                    self.withdraw_screens(|n, u, id| n == name && u == user && id == conversation);
+                    self.facts();
+                }
                 "OUTFIT_DESCRIPTION" => {
                     let Some(role) = self.roles.iter().find(|r| r.instance == sender) else {
                         return Ok(());
