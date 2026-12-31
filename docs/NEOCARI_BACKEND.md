@@ -188,4 +188,4 @@ cargo run --release --manifest-path native/pet_backend/Cargo.toml --example hit_
 
 原生组件参考 [BANDORI-PET-LITE](https://github.com/HELPMEEADICE/BANDORI-PET-LITE) 的 `b102c3123f1e74262b4155237d2b2ad31d5c7c6a`：模型适配、渲染、窗口、输入、行为和配置公共类型在此基础上调整，采用 GPL-3.0-only。Neocari 使用子模块固定在 `e581889`，参见其 `LICENSE` 和 `LICENSES/`。发布包携带这些许可；本项目不在安装包中附带角色模型。
 
-Lua 插件仍使用 `lupa.luajit21`；安装包保留该插件运行时。旧 Live2D Lua 适配器、命中区域脚本、字节码编译和渲染源码打包已移除。
+Lua 插件由 [bandori-lua-worker](../native/pet_backend/crates/bandori-lua-worker/Cargo.toml) 通过 mlua 运行 LuaJIT，具体依赖版本见 [Cargo.lock](../native/pet_backend/Cargo.lock)。旧 Live2D Lua 适配器、命中区域脚本、字节码编译和渲染源码打包已移除。

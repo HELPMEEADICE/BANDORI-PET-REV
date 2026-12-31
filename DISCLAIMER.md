@@ -66,7 +66,7 @@ BandoriPet **与以下任何实体均无任何关联、授权、赞助或背书�
 
 - [PyQt-Fluent-Widgets](https://github.com/zhiyiYo/PyQt-Fluent-Widgets) — Fluent Design UI 组件库
 - [PySide6 / Qt](https://www.qt.io/) — GUI 框架
-- [lupa](https://github.com/scoder/lupa) — LuaJIT 插件运行时
+- [mlua](https://github.com/mlua-rs/mlua) 与 [LuaJIT](https://luajit.org/) — 原生 Lua 插件运行时
 - 其他详见 [requirements.txt](requirements.txt) 及 [README.md](README.md)
 
 上述组件的功能、安全性及合规性由各自作者及社区维护，**本项目作者不对第三方组件的问题承担责任**。
