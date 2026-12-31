@@ -39,13 +39,7 @@ from qfluentwidgets.components.widgets.menu import (
 from qfluentwidgets.common.config import qconfig
 
 from bandori_core.i18n_manager import tr as _tr, set_language, available_languages, current_language, normalize_language
-from bandori_llm.llm_api_compat import (
-    chat_completions_api_url,
-    is_google_generative_language_url,
-    models_api_url,
-    responses_api_url,
-    sanitize_chat_body_for_url,
-)
+from bandori_llm.llm_api_compat import models_api_url
 from bandori_core.process_utils import app_base_dir, app_icon_path
 from bandori_models.model_manager import MODELS_DIR, ModelManager
 from bandori_core.app_info import APP_LICENSE_URL, APP_QQ_GROUP_URL, APP_REPO_URL, APP_VERSION

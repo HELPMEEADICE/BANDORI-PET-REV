@@ -1,3 +1,4 @@
+mod settings;
 use pet_llm::{runtime, Cancel, Decoder, Delta, Event, Output, Request, Stream};
 use pet_python_json::{from_python, to_python};
 use pyo3::{
@@ -149,6 +150,7 @@ fn api_url(url: &str, mode: &str) -> PyResult<String> {
 #[pymodule]
 fn _pet_llm(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("BACKEND", "rust-pet-llm")?;
+    settings::register(m)?;
     m.add_function(wrap_pyfunction!(start, m)?)?;
     m.add_function(wrap_pyfunction!(api_url, m)?)?;
     m.add_function(wrap_pyfunction!(responses_input, m)?)?;

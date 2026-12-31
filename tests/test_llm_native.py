@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 from bandori_core import _pet_llm
-from bandori_llm import native
+from tests.native_llm import stream_events
 
 
 @pytest.fixture
@@ -97,7 +97,7 @@ def test_isolation_and_configuration(endpoint):
 
     def generate(i):
         name = f"model-{i}"
-        events = list(native.events(stream(url, name)))
+        events = list(stream_events(stream(url, name)))
         assert events[-1][0] == "finished" and events[-1][1]["finish_reason"] == "stop"
         return "".join(text for kind, batch in events if kind == "delta" for text, _ in batch)
 
@@ -108,7 +108,7 @@ def test_isolation_and_configuration(endpoint):
 
 def test_get_retry_but_no_generation_retry_or_echo(endpoint):
     url, counts, *_ = endpoint
-    assert native.read_json(_pet_llm.start(url, {}, None, 3)) == {}
+    assert _pet_llm.start(url, {}, None, 3).receive() == ("json", {})
     request = stream(url, "reject", key="dummy-secret")
     kind, (status, hint) = request.receive()
     assert kind == "http" and status == 429 and "dummy-secret" not in hint
@@ -124,23 +124,110 @@ def test_drop_releases_stalled_request(endpoint):
     assert disconnected.wait(2)
 
 
+def test_offline_profile_probe_cancels_before_dispatch_and_drops_stalled_socket(endpoint):
+    url, counts, started, disconnected = endpoint
+    cfg = {"api_url": url, "api_key": "private", "model_id": "stall"}
+    unopened = _pet_llm.ProfileProbe(cfg, False)
+    assert "private" not in repr(unopened)
+    unopened.close()
+    assert unopened.wait() is None
+    assert not counts
+    probe = _pet_llm.ProfileProbe(cfg, False)
+    with ThreadPoolExecutor(1) as pool:
+        waiting = pool.submit(probe.wait)
+        assert started.wait(3)
+        probe.close()
+        probe.close()
+        assert waiting.result(timeout=2) is None
+    assert disconnected.wait(2)
+    assert counts == ["stall"]
+    with pytest.raises(RuntimeError, match="consumed"):
+        probe.wait()
+
+
+def test_offline_settings_test_and_fetch_share_provider_mapping_and_hide_errors():
+    from tests.native_llm import fixture, plain
+    from settings_window.workers import TestConnectionWorker, FetchModelsWorker
+
+    replies = [
+        plain({"error": {"message": "secret"}}, 404),
+        plain({"choices": [{"message": {"content": "ok"}}]}),
+        plain({"data": [{"id": "c"}, {"id": "a"}, None, {"id": 7}]}),
+        plain({"error": {"message": "secret"}}, 401),
+    ]
+    with fixture(*replies) as (port, requests):
+        base = f"http://127.0.0.1:{port}/v1"
+        seen, errors = [], []
+        probe = TestConnectionWorker(base, "secret", "fixture", "responses")
+        probe.succeeded.connect(lambda: seen.append(True))
+        probe.error.connect(errors.append)
+        probe.run()
+        listing = FetchModelsWorker(base + "/models", "secret")
+        listing.finished.connect(seen.append)
+        listing.error.connect(errors.append)
+        listing.run()
+        listing.run()
+    assert seen == [True, ["a", "c"]]
+    assert len(errors) == 1 and "401" in errors[0] and "secret" not in errors[0]
+    assert [path for path, _, _ in requests] == [
+        "/v1/responses", "/v1/chat/completions", "/v1/models", "/v1/models",
+    ]
+    assert all(headers["User-Agent"] == _pet_llm.OPENAI_COMPAT_USER_AGENT for _, headers, _ in requests)
+    assert all(headers["Authorization"] == "Bearer secret" for _, headers, _ in requests)
+    assert all(body is None for _, _, body in requests[2:])
+
+
+def test_connected_settings_do_not_retry_locally_on_owner_failure(monkeypatch):
+    from PySide6.QtCore import QObject
+    from settings_window.workers import TestConnectionWorker, FetchModelsWorker
+
+    calls = []
+
+    class Owner:
+        def worker_call(self, method, profile, cancelled):
+            calls.append((method, profile, cancelled()))
+            if method == "llm.list_models":
+                raise RuntimeError("owner disconnected")
+            return True
+
+    def unexpected(*args):
+        raise AssertionError("Offline profile must never run after an owner failure")
+
+    monkeypatch.setattr(_pet_llm, "ProfileProbe", unexpected)
+    parent = QObject()
+    parent._runtime_client = Owner()
+    url = "http://127.0.0.1:1/v1"
+    probe = TestConnectionWorker(url, "dummy", "model", parent=parent)
+    listing = FetchModelsWorker(url + "/models", "dummy", parent=parent)
+    failures = []
+    listing.error.connect(failures.append)
+    probe.run()
+    listing.run()
+    assert failures == ["owner disconnected"]
+    assert [call[0] for call in calls] == ["llm.test_connection", "llm.list_models"]
+    assert calls[0][1]["model_id"] == "model"
+    assert calls[1][1]["api_url"] == url + "/models"
+    assert all(not cancelled for _, _, cancelled in calls)
+
+
 def test_worker_cancel_and_signal_thread(endpoint):
     # A separate process avoids installing a QCoreApplication before GUI tests.
     url, _, started, disconnected = endpoint
     subprocess.run([sys.executable, "-c", """
 from PySide6.QtCore import QCoreApplication, QObject, QThread, QTimer, Signal, Slot
 from bandori_services.network_worker import CancelableNetworkWorker
-from bandori_llm import native
+from bandori_core import _pet_llm
+from tests.native_llm import stream_events
 import sys
 app = QCoreApplication([])
 seen = []
 class Probe(CancelableNetworkWorker):
     chunk = Signal(str,str)
     def run(self):
-        request = native.Request(sys.argv[1], {"Authorization":"Bearer qt"}, {"model":"qt", "stream":True})
-        handle = self.open_url(request, 3)
+        handle = _pet_llm.start(sys.argv[1], {"Authorization":"Bearer qt"}, {"model":"qt", "stream":True}, 3)
+        assert self._track_response(handle)
         try:
-            for kind, batch in native.events(handle):
+            for kind, batch in stream_events(handle):
                 if kind == "delta":
                     for text, reasoning in batch:
                         self.chunk.emit(text, reasoning)
@@ -163,7 +250,8 @@ assert worker.wait(2000) and seen==[('qt', True)], seen
     from bandori_services.network_worker import CancelableNetworkWorker
 
     worker = CancelableNetworkWorker()
-    response = worker.open_url(native.Request(url, {}, {"model": "stall", "stream": True}), 5)
+    response = _pet_llm.start(url, {}, {"model": "stall", "stream": True}, 5)
+    assert worker._track_response(response)
     try:
         assert started.wait(3)
     finally:
@@ -176,7 +264,7 @@ assert worker.wait(2000) and seen==[('qt', True)], seen
 def test_size_limit_and_truncated_tools(endpoint):
     url, *_ = endpoint
     with pytest.raises(RuntimeError, match="too large"):
-        list(native.events(stream(url, "oversize")))
+        list(stream_events(stream(url, "oversize")))
     incomplete = {"type": "response.output_item.added", "output_index": 0,
                   "item": {"type": "function_call", "name": "a", "arguments": "{}"}}
     partial = {"choices": [{"delta": {"tool_calls": [{"function": {"name": "a", "arguments": "{"}}]}}]}
@@ -202,15 +290,14 @@ def test_endpoint_paths_and_history():
 
 
 def test_ordinary_json_instead_of_stream(endpoint):
-    events = list(native.events(stream(endpoint[0], "plain")))
+    events = list(stream_events(stream(endpoint[0], "plain")))
     assert events[0] == ("delta", [("plain", "")])
     assert events[-1][0] == "finished" and events[-1][1]["id"] == "json"
 
 
 def test_cancel_has_one_terminal_event_and_request_repr_is_private(endpoint):
-    request = native.Request(endpoint[0], {"Authorization": "Bearer dummy-secret"}, {"model": "stall"})
-    assert "dummy-secret" not in repr(request) and "stall" not in repr(request)
-    handle = native.open_request(request, 3)
+    handle = _pet_llm.start(endpoint[0], {"Authorization": "Bearer dummy-secret"}, {"model": "stall"}, 3)
+    assert "dummy-secret" not in repr(handle) and "stall" not in repr(handle)
     handle.close()
     handle.close()
     assert handle.receive() == ("cancelled", None)

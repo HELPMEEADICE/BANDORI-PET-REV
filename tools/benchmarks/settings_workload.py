@@ -96,7 +96,7 @@ def measure(scratch: Path, runs: int, wizard: bool) -> dict:
             result["metadata_pending_after_navigation"] = panel._model_detail_metadata_timer.isActive()
             panel._llm_api_url.setText("https://test.invalid/v1")
             panel._llm_api_key.setText("fixture")
-            with patch("settings_window.workers.native.request_json", return_value={"data": []}):
+            with patch.object(FetchModelsWorker, "_request", return_value=[]):
                 for _ in range(20):
                     panel._fetch_models()
                     if not panel._fetch_worker.wait(3000):

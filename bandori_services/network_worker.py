@@ -1,5 +1,4 @@
 import threading
-import urllib.request
 
 from PySide6.QtCore import QThread, QTimer
 
@@ -64,15 +63,3 @@ class CancelableNetworkWorker(QThread):
         with self._response_lock:
             if self._active_response is response:
                 self._active_response = None
-
-    def open_url(self, request, *args, **kwargs):
-        if self.cancelled():
-            return None
-        from bandori_llm import native
-        if isinstance(request, native.Request):
-            response = native.open_request(request, *args, **kwargs)
-        else:
-            response = urllib.request.urlopen(request, *args, **kwargs)
-        if not self._track_response(response):
-            return None
-        return response

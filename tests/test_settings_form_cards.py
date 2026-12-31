@@ -463,17 +463,24 @@ def test_model_lists_can_be_reused_independently_and_empty_response_is_visible(w
     assert main.text() == "second"
 
 
-def test_model_results_follow_main_and_inherited_auxiliary_credentials(window, monkeypatch):
+@pytest.fixture
+def local_model_listing():
+    from tests.native_llm import fixture, plain
+
+    reply = plain({"data": [{"id": "test"}, None, {"id": 7}]})
+    with fixture(*([reply] * 6)) as (port, requests):
+        yield f"http://127.0.0.1:{port}", requests
+
+
+def test_model_results_follow_main_and_inherited_auxiliary_credentials(window, local_model_listing):
     from settings_window.workers import FetchModelsWorker
 
+    base, requests = local_model_listing
     window._on_nav_selected("llm")
-    window._llm_api_url.setText("https://example.invalid/v1")
+    window._llm_api_url.setText(base + "/v1")
     window._llm_api_key.setText("first")
     window._llm_aux_api_url.clear()
     window._llm_aux_api_key.clear()
-    monkeypatch.setattr("settings_window.workers.native.request_json", lambda *_: {
-        "data": [{"id": "test"}, None, {"id": 7}],
-    })
 
     def fetch(target, before_delivery=None):
         window._fetch_models(target)
@@ -491,7 +498,7 @@ def test_model_results_follow_main_and_inherited_auxiliary_credentials(window, m
     fetch(window._llm_model_id, lambda: window._on_nav_selected("behavior"))
     assert not window._llm_primary_model_list_layout.count()
     window._on_nav_selected("llm")
-    window._llm_aux_api_url.setText("https://aux.example.invalid/v1")
+    window._llm_aux_api_url.setText(base + "/aux/v1")
     window._llm_aux_api_key.setText("independent")
     fetch(window._llm_aux_model_id)
     for _ in range(3):
@@ -500,6 +507,10 @@ def test_model_results_follow_main_and_inherited_auxiliary_credentials(window, m
     assert not window._llm_primary_model_list_layout.count()
     assert window._llm_aux_model_list_layout.itemAt(0).widget().text() == "test"
     assert window._llm_aux_model_list_layout.count() == 2  # One valid item and a spacer.
+    assert [path for path, _, _ in requests] == ["/v1/models"] * 2 + ["/aux/v1/models"] + ["/v1/models"] * 3
+    assert [headers["Authorization"] for _, headers, _ in requests] == [
+        "Bearer first", "Bearer second", "Bearer independent", "Bearer second", "Bearer second", "Bearer second"
+    ]
 
 
 def test_network_worker_outlives_its_result_and_is_released_only_on_thread_exit(window, monkeypatch):

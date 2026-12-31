@@ -61,6 +61,14 @@ def completed(**response):
     return {"type": "response.completed", "response": response}
 
 
+def stream_events(handle):
+    while True:
+        event = handle.receive()
+        yield event
+        if event[0] != "delta":
+            return
+
+
 def sse(*events):
     return (200, ("".join(f"data: {json.dumps(event)}\n\n" for event in events) + "data: [DONE]\n\n").encode())
 
@@ -78,8 +86,14 @@ def fixture(*replies):
             pass
 
         def do_POST(self):
+            self.respond(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+
+        def do_GET(self):
+            self.respond(None)
+
+        def respond(self, body):
             index = len(requests)
-            requests.append((self.path, self.headers, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+            requests.append((self.path, self.headers, body))
             status, data = replies[index] if index < len(replies) else (500, b"unexpected request")
             self.send_response(status)
             self.send_header("Content-Length", str(len(data)))

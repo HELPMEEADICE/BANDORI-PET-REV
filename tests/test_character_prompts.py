@@ -1,5 +1,4 @@
 import json
-from pathlib import Path
 
 from bandori_llm import character_prompts as prompts
 from bandori_llm.character_prompts import default_character_persona_prompt
@@ -17,26 +16,12 @@ def test_read_and_invalidate_only_selected_character(tmp_path, monkeypatch):
     directory = tmp_path / "characters" / "香澄"
     directory.mkdir(parents=True)
     (directory / "b.md").write_text("B", encoding="utf-8")
-    scanned = []
-    reads = []
-    glob = Path.glob
-    read = Path.read_text
-
-    def trace_glob(path, pattern):
-        scanned.append((path, pattern))
-        return glob(path, pattern)
-
-    def trace_read(path, **kwargs):
-        reads.append(path)
-        return read(path, **kwargs)
-
-    monkeypatch.setattr(Path, "glob", trace_glob)
-    monkeypatch.setattr(Path, "read_text", trace_read)
+    # The underlying cache hit is checked by Arc::ptr_eq in the Rust
+    # persona_cache_is_versioned_and_cannot_escape_the_catalog test.
+    store = prompts._store(tmp_path)
     assert default_character_persona_prompt("kasumi") == "B"
-    reads.clear()
     assert default_character_persona_prompt("kasumi") == "B"
-    assert not reads
-    assert scanned == [(directory, "*.md")] * 2
+    assert prompts._store(tmp_path) is store
     (directory / "a.md").write_text("A", encoding="utf-8")
     assert default_character_persona_prompt("kasumi") == "A\n\nB"
     (directory / "b.md").write_text("Changed", encoding="utf-8")
@@ -45,6 +30,8 @@ def test_read_and_invalidate_only_selected_character(tmp_path, monkeypatch):
     assert default_character_persona_prompt("kasumi") == "Changed"
     write_catalog(tmp_path, "kasumi", "Other")
     assert default_character_persona_prompt("kasumi") == ""
+    write_catalog(tmp_path, "custom", "原创角色")
+    assert "角色名：原创角色" in default_character_persona_prompt("custom")
 
 
 def test_optional_collection_can_appear_and_disappear(tmp_path, monkeypatch):

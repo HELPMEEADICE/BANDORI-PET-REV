@@ -14,6 +14,8 @@ doctest = false
 [dependencies]
 pet-python-json.workspace = true
 pet-llm.workspace = true
+pet-agent = { path = "../../../chat/crates/pet-agent" }
+tokio = { version = "1", features = ["macros", "sync", "time"] }
 serde_json.workspace = true
 pyo3 = { version = "0.29", features = ["abi3-py310", "generate-import-lib"] }
 

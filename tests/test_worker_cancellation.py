@@ -1,8 +1,8 @@
 import unittest
 from unittest.mock import patch
 
-from bandori_llm import native
 from bandori_services.network_worker import CancelableNetworkWorker
+from settings_window.workers import FetchModelsWorker, TestConnectionWorker as ConnectionWorker
 from tests.native_llm import Turn, chat_call, sse
 
 
@@ -29,27 +29,26 @@ class WorkerCancellationTests(unittest.TestCase):
         self.assertIsNone(worker._active_response)
 
     def test_cancelled_worker_rejects_a_late_result(self):
-        for stream in (False, True):
-            worker = CancelableNetworkWorker()
+        for worker in (FetchModelsWorker("http://127.0.0.1:1/v1", ""),
+                       ConnectionWorker("http://127.0.0.1:1/v1", "", "mock")):
             response = _ClosableResponse()
-            request = native.Request("http://127.0.0.1:1/v1", {}, {"stream": stream})
 
             def open_then_cancel(*_):
                 worker.cancel()
                 return response
 
-            with patch.object(native, "open_request", side_effect=open_then_cancel):
-                self.assertIsNone(worker.open_url(request, 1))
+            with patch("settings_window.workers._pet_llm.ProfileProbe", side_effect=open_then_cancel):
+                worker.run()
             self.assertTrue(response.closed)
+            self.assertEqual(response.closes, 1)
             self.assertIsNone(worker._active_response)
 
     def test_cancelled_worker_does_not_open_a_new_response(self):
-        worker = CancelableNetworkWorker()
-        worker.cancel()
-        with patch.object(native, "open_request") as send:
-            for stream in (False, True):
-                request = native.Request("http://127.0.0.1:1/v1", {}, {"stream": stream})
-                self.assertIsNone(worker.open_url(request, 1))
+        with patch("settings_window.workers._pet_llm.ProfileProbe") as send:
+            for worker in (FetchModelsWorker("http://127.0.0.1:1/v1", ""),
+                           ConnectionWorker("http://127.0.0.1:1/v1", "", "mock")):
+                worker.cancel()
+                worker.run()
         send.assert_not_called()
 
     def test_cancelled_preview_does_not_open_a_speech_request(self):

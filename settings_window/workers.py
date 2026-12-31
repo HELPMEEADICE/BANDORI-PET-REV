@@ -3,7 +3,7 @@ import sys
 import threading
 import time
 import urllib.parse
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed
 
 from PySide6.QtCore import QObject, SIGNAL
 from PySide6.QtGui import QImage
@@ -16,8 +16,7 @@ from bandori_live2d.click_motion_presets import (
 )
 from settings_window.images import read_scaled_image
 from settings_window.model_actions import profile_actions, read_action_names
-from bandori_llm import native
-from bandori_llm.llm_api_compat import openai_compat_headers
+from bandori_core import _pet_llm
 from bandori_services.network_worker import CancelableNetworkWorker
 
 
@@ -356,130 +355,62 @@ class ModelDetailMetadataWorker(QThread):
         return ""
 
 
-class TestConnectionWorker(CancelableNetworkWorker):
-    succeeded = Signal()
+class _ProfileWorker(CancelableNetworkWorker):
     error = Signal(str)
+
+    def __init__(self, parent, profile):
+        super().__init__(parent)
+        self._profile = profile
+        self._runtime = getattr(parent, "_runtime_client", None)
+
+    def _request(self, *, models=False):
+        if self.cancelled():
+            return None
+        if self._runtime is not None:
+            method = "llm.list_models" if models else "llm.test_connection"
+            return self._runtime.worker_call(method, self._profile, self.cancelled)
+        # Standalone settings use the same Rust profile logic. Register
+        # cancellation before any DNS lookup, connection or payload write.
+        probe = _pet_llm.ProfileProbe(self._profile, models)
+        if not self._track_response(probe):
+            return None
+        try:
+            return probe.wait()
+        finally:
+            self._release_response(probe)
+            probe.close()
+
+
+class TestConnectionWorker(_ProfileWorker):
+    succeeded = Signal()
 
     def __init__(self, api_url: str, api_key: str, model_id: str, api_mode: str = "chat_completions", parent=None):
-        super().__init__(parent)
-        self._api_url = api_url.rstrip("/")
-        self._api_key = api_key
-        self._model_id = model_id
-        self._api_mode = api_mode
-        self._runtime = getattr(parent, "_runtime_client", None)
+        super().__init__(parent, {
+            "api_url": api_url.rstrip("/"), "api_key": api_key,
+            "model_id": model_id, "api_mode": api_mode,
+        })
 
     def run(self):
         try:
-            if self._runtime is not None:
-                self._runtime.worker_call("llm.test_connection", {
-                    "api_url": self._api_url, "api_key": self._api_key, "model_id": self._model_id,
-                    "api_mode": self._api_mode,
-                }, self.cancelled)
-                if not self.cancelled():
-                    self.succeeded.emit()
-                return
-            headers = openai_compat_headers(self._api_key)
-
-            try:
-                if self._api_mode == "responses" and not is_google_generative_language_url(self._api_url):
-                    self._test_responses_request(headers)
-                else:
-                    self._test_chat_completions_request(headers)
-                if not self.cancelled():
-                    self.succeeded.emit()
-            except urllib.error.HTTPError as e:
-                if self._api_mode == "responses" and e.code in (400, 403, 404, 422):
-                    self._test_chat_completions_request(headers)
-                    if not self.cancelled():
-                        self.succeeded.emit()
-                    return
-                raise
-        except urllib.error.HTTPError as e:
-            try:
-                err_body = json.loads(e.read().decode("utf-8"))
-                msg = err_body.get("error", {}).get("message", str(e))
-            except Exception:
-                msg = str(e)
+            self._request()
             if not self.cancelled():
-                self.error.emit(f"HTTP {e.code}: {msg}")
-        except urllib.error.URLError as e:
+                self.succeeded.emit()
+        except (OSError, RuntimeError, ValueError, TypeError, CancelledError) as exc:
             if not self.cancelled():
-                self.error.emit(f"Network error: {e.reason}")
-        except Exception as e:
-            if not self.cancelled():
-                self.error.emit(str(e))
-
-    def _test_responses_request(self, headers: dict):
-        url = responses_api_url(self._api_url)
-        body = {
-            "model": self._model_id,
-            "input": [{"role": "user", "content": [{"type": "input_text", "text": "Hi"}]}],
-        }
-        data = native.request_json(self, native.Request(url, headers, body), 30)
-        if data is None:
-            return
-        if not data.get("id"):
-            raise ValueError("Unexpected response format")
-
-    def _test_chat_completions_request(self, headers: dict):
-        url = chat_completions_api_url(self._api_url)
-        body = {
-            "model": self._model_id,
-            "messages": [{"role": "user", "content": "Hi"}],
-        }
-        sanitize_chat_body_for_url(body, url)
-
-        data = native.request_json(self, native.Request(url, headers, body), 30)
-        if data is None:
-            return
-        if not data.get("choices", []):
-            raise ValueError("Unexpected response format")
+                self.error.emit(str(exc))
 
 
-class FetchModelsWorker(CancelableNetworkWorker):
+class FetchModelsWorker(_ProfileWorker):
     finished = Signal(object)
-    error = Signal(str)
 
     def __init__(self, models_url: str, api_key: str, parent=None):
-        super().__init__(parent)
-        self._models_url = models_url
-        self._api_key = api_key
-        self._runtime = getattr(parent, "_runtime_client", None)
+        super().__init__(parent, {"api_url": models_url, "api_key": api_key})
 
     def run(self):
         try:
-            if self._runtime is not None:
-                result = self._runtime.worker_call("llm.list_models", {
-                    "api_url": self._models_url, "api_key": self._api_key,
-                }, self.cancelled)
-                if not self.cancelled():
-                    self.finished.emit(result)
-                return
-            headers = openai_compat_headers(
-                self._api_key,
-                include_content_type=False,
-            )
-
-            data = native.request_json(self, native.Request(self._models_url, headers), 30)
-            if data is None:
-                return
-            models = data.get("data", [])
-            if not isinstance(models, list):
-                raise ValueError("Unexpected response format")
-            ids = [m["id"] for m in models if isinstance(m, dict) and isinstance(m.get("id"), str) and m["id"]]
+            result = self._request(models=True)
             if not self.cancelled():
-                self.finished.emit(sorted(ids))
-        except urllib.error.HTTPError as e:
-            try:
-                err_body = json.loads(e.read().decode("utf-8"))
-                msg = err_body.get("error", {}).get("message", str(e))
-            except Exception:
-                msg = str(e)
+                self.finished.emit(result)
+        except (OSError, RuntimeError, ValueError, TypeError, CancelledError) as exc:
             if not self.cancelled():
-                self.error.emit(f"HTTP {e.code}: {msg}")
-        except urllib.error.URLError as e:
-            if not self.cancelled():
-                self.error.emit(f"Network error: {e.reason}")
-        except Exception as e:
-            if not self.cancelled():
-                self.error.emit(str(e))
+                self.error.emit(str(exc))
