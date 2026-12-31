@@ -24,12 +24,14 @@ fn main() -> Result<(), Box<dyn Error>> {
                     "Reminder.",
                     "ReminderCore.",
                     "ChatIntegration.",
+                    "ChatCommand.",
                     "ProactiveCare.",
                 ]
                 .iter()
                 .any(|prefix| k.starts_with(prefix))
                 || k.starts_with("AiEvent.")
                 || k.starts_with("LLMErrorHint.")
+                || k == "SettingsWindow.llm_history_message_limit_unlimited"
         });
         translations.insert(key.to_owned(), Value::Object(data));
     }

@@ -2,19 +2,21 @@ import os
 import tempfile
 import unittest
 
-from bandori_chat.chat_commands import handle_command
 from bandori_core.database_manager import DatabaseManager
 from bandori_core import _pet_llm
-from bandori_llm.token_usage import (
+from tests.native_usage import (
     estimate_messages_tokens,
     estimate_text_tokens,
     estimate_untracked_history_usage,
+    merge_token_usage,
+    normalize_token_usage,
+    token_summary,
+)
+from bandori_llm.token_usage import (
     history_message_limit_from_slider,
     history_message_limit_to_slider,
     history_message_query_limit,
-    merge_token_usage,
     normalize_history_message_limit,
-    normalize_token_usage,
 )
 
 
@@ -198,10 +200,8 @@ class TokenUsageTests(unittest.TestCase):
         self.assertEqual(1, usage["request_count"])
 
     def test_tokens_command_uses_resolver(self):
-        result = handle_command(
-            object(),
-            "@tokens",
-            token_usage_resolver=lambda: {
+        result = token_summary(
+            {
                 "input_tokens": 1200,
                 "output_tokens": 300,
                 "total_tokens": 1500,
@@ -215,27 +215,24 @@ class TokenUsageTests(unittest.TestCase):
                 "next_history_tokens": 350,
                 "next_context_tokens": 1000,
             },
-            publish=False,
         )
 
         self.assertIsNotNone(result)
-        self.assertIn("1,500", result["message"])
-        self.assertIn("1,350", result["message"])
-        self.assertIn("350", result["message"])
-        self.assertIn("1,000", result["message"])
-        self.assertIn("46", result["message"])
+        self.assertIn("1,500", result)
+        self.assertIn("1,350", result)
+        self.assertIn("350", result)
+        self.assertIn("1,000", result)
+        self.assertIn("46", result)
         self.assertTrue(
             any(
-                label in result["message"]
+                label in result
                 for label in ("不限", "Unlimited", "無制限")
             )
         )
 
     def test_tokens_command_tolerates_malformed_stat_fields(self):
-        result = handle_command(
-            object(),
-            "@tokens",
-            token_usage_resolver=lambda: {
+        result = token_summary(
+            {
                 "input_tokens": "unknown",
                 "output_tokens": float("inf"),
                 "total_tokens": {},
@@ -249,22 +246,18 @@ class TokenUsageTests(unittest.TestCase):
                 "next_history_tokens": "bad",
                 "next_context_tokens": "bad",
             },
-            publish=False,
         )
 
         self.assertIsNotNone(result)
-        self.assertIn("0", result["message"])
+        self.assertIn("0", result)
 
     def test_tokens_command_tolerates_non_mapping_stats(self):
-        result = handle_command(
-            object(),
-            "@tokens",
-            token_usage_resolver=lambda: ["invalid"],
-            publish=False,
+        result = token_summary(
+            ["invalid"],
         )
 
         self.assertIsNotNone(result)
-        self.assertIn("0", result["message"])
+        self.assertIn("0", result)
 
     def test_chat_stream_worker_reads_usage_chunk(self):
         _, meta = _pet_llm.Replay().feed(

@@ -1,60 +1,43 @@
+"""Run the model-free local command path with a private directory and DB."""
 import unittest
-from unittest.mock import patch
 
-from bandori_chat.chat_commands import handle_command
-from bandori_core.reminder_core import ALARM_CONFIG_KEY, POMODORO_CONFIG_KEY
-
-
-class _ConfigStub:
-    def __init__(self, data=None, save_result=True):
-        self.data = dict(data or {})
-        self.save_result = save_result
-
-    def get(self, key, default=None):
-        return self.data.get(key, default)
-
-    def set(self, key, value):
-        self.data[key] = value
-
-    def save(self):
-        return self.save_result
+from tests.native_llm import Turn
 
 
 class ChatCommandSaveSemanticsTests(unittest.TestCase):
     def test_toggle_save_false_restores_value_and_does_not_publish(self):
-        cfg = _ConfigStub({"llm_show_reasoning": True}, save_result=False)
-
-        with patch("bandori_chat.chat_commands._publish") as publish:
-            result = handle_command(cfg, "@cot off")
-
-        self.assertTrue(cfg.get("llm_show_reasoning"))
-        publish.assert_not_called()
-        self.assertTrue(result.get("save_failed"))
+        result = Turn(text="@cot off", llm_show_reasoning=True, config_failure=True)
+        self.assertTrue(result.show_reasoning)
+        self.assertFalse(result.published)
+        self.assertIn("保存失败", result.terminal["error"])
+        self.assertFalse(result.requests)
 
     def test_pomodoro_save_false_restores_lists_and_does_not_publish(self):
         alarms = [{"id": "existing-alarm"}]
         pomodoros = [{"id": "existing-pomodoro"}]
-        cfg = _ConfigStub({
-            ALARM_CONFIG_KEY: alarms,
-            POMODORO_CONFIG_KEY: pomodoros,
-        }, save_result=False)
-
-        with patch("bandori_chat.chat_commands._publish") as publish:
-            result = handle_command(cfg, "@pomodoro 2 focus")
-
-        self.assertEqual(alarms, cfg.get(ALARM_CONFIG_KEY))
-        self.assertEqual(pomodoros, cfg.get(POMODORO_CONFIG_KEY))
-        publish.assert_not_called()
-        self.assertTrue(result.get("save_failed"))
+        result = Turn(text="@pomodoro 2 focus", alarms=alarms, pomodoros=pomodoros, config_failure=True)
+        self.assertEqual(alarms, result.alarms)
+        self.assertEqual(pomodoros, result.pomodoros)
+        self.assertFalse(result.published)
+        self.assertIn("保存失败", result.terminal["error"])
+        self.assertFalse(result.requests)
 
     def test_toggle_publish_failure_reports_restart_fallback(self):
-        cfg = _ConfigStub({"llm_show_reasoning": True})
+        result = Turn(text="@cot off", llm_show_reasoning=True, publish_failure=True)
+        self.assertFalse(result.show_reasoning)
+        self.assertIn("重启", result.warnings[0])
+        self.assertEqual(result.published, ['SETTINGS\t["llm_show_reasoning"]'])
+        self.assertFalse(result.requests)
 
-        with patch("bandori_chat.chat_commands._publish", return_value=False):
-            result = handle_command(cfg, "@cot off")
-
-        self.assertFalse(cfg.get("llm_show_reasoning"))
-        self.assertTrue(result.get("runtime_sync_failed"))
+    def test_localized_commands_require_no_provider_or_history(self):
+        for language, prefix in [("en_US", "Cumulative token"), ("zh_CN", "当前聊天累计")]:
+            result = Turn(text="@tokens", language=language)
+            self.assertEqual(result.terminal, "done")
+            self.assertFalse(result.requests)
+            self.assertFalse(result.history)
+            self.assertIn(prefix, result.events[0]["local"])
+        result = Turn(text="/sys-instruction on", language="zh_CN")
+        self.assertIn("内容为空", result.events[0]["local"])
 
 
 if __name__ == "__main__":

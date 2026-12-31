@@ -202,7 +202,7 @@ enum Input {
 }
 
 #[derive(Copy, Clone, PartialEq)]
-enum Source {
+pub(crate) enum Source {
     Local,
     Desktop,
     Compact,
@@ -411,7 +411,7 @@ impl ChatService {
         if let Input::Send(text, attachments) = &input {
             if source != Source::Companion && attachments.is_empty() {
                 self.args(conv)?;
-                match self.command(conv, text)? {
+                match self.command(conv, text, &cfg, source, cancel)? {
                     Command::Message => {}
                     Command::Notify { text, settings } => {
                         return emit(tx, ReplyEvent::Local { text, settings }).await

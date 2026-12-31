@@ -93,6 +93,46 @@ fn probe(prompts: &PromptStore, case: Value) -> Value {
         "text" => json!(usage::text(case[1].as_str().unwrap())),
         "value" => json!(usage::value(&case[1])),
         "usage" => json!(usage::Usage::normalize(&case[1])),
+        "merge" => {
+            let mut total = usage::Usage::normalize(&case[1]);
+            total.merge(usage::Usage::normalize(&case[2]));
+            json!(total)
+        }
+        "summary" => json!(usage::summary(
+            case[1].as_str().unwrap_or("zh_CN"),
+            &case[2]
+        )),
+        "untracked" => {
+            let mut estimate = usage::HistoryUsage::new(
+                case[2].as_u64().unwrap_or_default(),
+                case[3].as_u64().unwrap_or(1) as usize,
+            );
+            for m in case[1]
+                .as_array()
+                .unwrap()
+                .iter()
+                .rev()
+                .filter(|m| m.is_object())
+            {
+                let decoded: Option<Value> = m["tool_trace_json"]
+                    .as_str()
+                    .and_then(|raw| serde_json::from_str(raw).ok());
+                let trace = if m["tool_trace"].is_object() {
+                    &m["tool_trace"]
+                } else {
+                    decoded.as_ref().unwrap_or(&Value::Null)
+                };
+                estimate.add(
+                    m["role"].as_str().unwrap_or(""),
+                    usage::value(&m["content"]),
+                    m["reasoning_content"].as_str().unwrap_or(""),
+                    trace["llm_usage"].is_object(),
+                );
+            }
+            let mut result = json!(estimate.estimate);
+            result["request_count"] = json!(estimate.requests);
+            result
+        }
         "messages" => json!(usage::messages(case[1].as_array().unwrap())),
         "bench" => benchmark(prompts, case[1].as_u64().unwrap().clamp(1, 10000) as usize),
         _ => panic!("unsupported fixture"),

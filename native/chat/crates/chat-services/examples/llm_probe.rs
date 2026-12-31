@@ -71,6 +71,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "llm_auto_continue_enabled",
         "llm_auto_continue_max_turns",
         "llm_custom_system_prompt",
+        "llm_show_reasoning",
+        "alarms",
+        "pomodoros",
         "language",
     ] {
         if let Some(value) = fixture.get(field) {
@@ -180,7 +183,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "{}",
         json!({
         "events":events,"terminal":terminal,"cancel_ms":cancel_ms,"history":history,"mcp_calls":mcp_calls,
-        "alarms":saved["alarms"], "pomodoros":saved["pomodoros"]
+        "alarms":saved["alarms"], "pomodoros":saved["pomodoros"], "show_reasoning":saved["llm_show_reasoning"]
         })
     );
     Ok(())

@@ -2,6 +2,7 @@
 //! existing mixed-language estimator, not a vendor's billing tokenizer.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::VecDeque;
 
 #[derive(Debug, Default, Copy, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Usage {
@@ -159,6 +160,132 @@ pub fn request(body: &Value) -> u64 {
         value(&body["input"]) + str_tokens(&body["instructions"])
     };
     input + value(&body["tools"])
+}
+
+/// Visit newest to oldest. Each earlier message contributes to all pending
+/// untracked replies. Unlimited history needs only a counter, and a rolling
+/// limit needs one flag per message in that window. No copies of chat text.
+#[derive(Debug)]
+pub struct HistoryUsage {
+    limit: usize,
+    overhead: u64,
+    pending: u64,
+    recent: VecDeque<bool>,
+    pub estimate: Usage,
+    pub requests: u64,
+}
+
+impl HistoryUsage {
+    pub fn new(overhead: u64, limit: usize) -> Self {
+        Self {
+            limit,
+            overhead,
+            pending: 0,
+            recent: VecDeque::new(),
+            estimate: Usage::default(),
+            requests: 0,
+        }
+    }
+
+    pub fn add(&mut self, role: &str, content_tokens: u64, reasoning: &str, tracked: bool) {
+        let cost = (3 + text(role)).saturating_add(content_tokens);
+        let input = &mut self.estimate.input_tokens;
+        *input = input.saturating_add(cost.saturating_mul(self.pending));
+        if self.limit > 0
+            && self.recent.len() == self.limit
+            && self.recent.pop_front() == Some(true)
+        {
+            self.pending -= 1;
+        }
+        let missing = role == "assistant" && !tracked;
+        if self.limit > 0 {
+            self.recent.push_back(missing);
+        }
+        if missing {
+            *input = input.saturating_add(self.overhead).saturating_add(3);
+            self.estimate.output_tokens = self
+                .estimate
+                .output_tokens
+                .saturating_add(content_tokens)
+                .saturating_add(text(reasoning));
+            self.requests += 1;
+            self.pending += 1;
+            self.estimate.estimated = true;
+        }
+        self.estimate.total_tokens = input.saturating_add(self.estimate.output_tokens);
+    }
+}
+
+pub fn history_limit(cfg: &Value, compact: bool) -> usize {
+    let (key, default) = if compact {
+        ("llm_compact_history_message_limit", 12)
+    } else {
+        ("llm_chat_history_message_limit", 40)
+    };
+    match cfg[key].as_u64().unwrap_or(default) {
+        0 => 0,
+        n => n.clamp(2, 100) as usize,
+    }
+}
+
+fn decimal(n: u64) -> String {
+    let mut digits = n.to_string();
+    let mut index = digits.len();
+    while index > 3 {
+        index -= 3;
+        digits.insert(index, ',');
+    }
+    digits
+}
+
+pub fn summary(language: &str, stats: &Value) -> String {
+    let tr = |key: &str| crate::translation(language, key).unwrap_or("");
+    let number = |field: &str| decimal(count(&stats[field]));
+    let mut note = String::new();
+    for (field, key) in [
+        (
+            "estimated_request_count",
+            "ChatCommand.tokens_estimated_requests",
+        ),
+        ("untracked_count", "ChatCommand.tokens_untracked"),
+    ] {
+        if count(&stats[field]) != 0 {
+            note.push('\n');
+            note.push_str(&tr(key).replace("{count}", &number(field)));
+        }
+    }
+    let mut out = tr("ChatCommand.tokens_result")
+        .replace(
+            "{estimated_note}",
+            if stats["estimated"] == true {
+                tr("ChatCommand.tokens_contains_estimate")
+            } else {
+                ""
+            },
+        )
+        .replace("{untracked_note}", &note)
+        .replace(
+            "{history_message_limit}",
+            &match stats["history_message_limit"].as_u64() {
+                Some(0) => tr("SettingsWindow.llm_history_message_limit_unlimited").to_owned(),
+                Some(n) => decimal(n),
+                None => "-".to_string(),
+            },
+        );
+    for (key, field) in [
+        ("total", "total_tokens"),
+        ("input", "input_tokens"),
+        ("output", "output_tokens"),
+        ("message_count", "message_count"),
+        ("next_history_message_count", "next_history_message_count"),
+        ("next_input", "next_input_tokens"),
+        ("next_history_tokens", "next_history_tokens"),
+        ("next_context_tokens", "next_context_tokens"),
+        ("requests", "request_count"),
+    ] {
+        out = out.replace(&format!("{{{key}}}"), &number(field));
+    }
+    out
 }
 
 /// A zero limit preserves the user's unlimited setting. System instructions

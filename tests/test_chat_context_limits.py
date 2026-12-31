@@ -11,9 +11,8 @@ from bandori_core.config_manager import DEFAULTS, _normalize_llm_api_profile
 from bandori_core.database_manager import DatabaseManager
 from bandori_core.i18n_manager import current_language, set_language
 from settings_window.pages.llm import LLMPageMixin
+from tests.native_usage import estimate_messages_tokens, estimate_untracked_history_usage
 from bandori_llm.token_usage import (
-    estimate_messages_tokens,
-    estimate_untracked_history_usage,
     history_message_query_limit,
     normalize_history_message_limit,
 )

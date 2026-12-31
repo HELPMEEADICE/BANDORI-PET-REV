@@ -108,6 +108,7 @@ class Turn:
         self.warnings = [e["warning"] for e in self.events if "warning" in e]
         self.alarms = result["alarms"]
         self.pomodoros = result["pomodoros"]
+        self.show_reasoning = result["show_reasoning"]
         self.deltas = [e["delta"] for e in self.events if "delta" in e]
         self.messages = [e["assistant"] for e in self.events if "assistant" in e]
         self.history = result["history"]

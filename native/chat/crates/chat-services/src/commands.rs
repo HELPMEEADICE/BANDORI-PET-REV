@@ -1,7 +1,11 @@
 //! Local desktop and compact commands are dispatched before checking for a
 //! configured model. They are never interpreted for a remote companion request.
-use crate::{config::string, storage::unique_suffix, ChatService, Conversation, Result};
+use crate::{
+    config::string, model::Source, storage::unique_suffix, tools::Tools, CancelToken, ChatService,
+    Conversation, Result,
+};
 use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
+use pet_agent::usage;
 use serde_json::{json, Value};
 
 pub(crate) enum Command {
@@ -16,12 +20,24 @@ pub(crate) enum Command {
 /// A completed transaction publishes the changed key only. The owner reloads
 /// its current value from disk. Never disclose reminder text on a shared ring.
 #[derive(Debug, Clone, Copy)]
-pub struct SavedSetting(&'static str);
+pub struct SavedSetting {
+    key: &'static str,
+    warning: &'static str,
+}
+
+fn tr(cfg: &Value, key: &str) -> &'static str {
+    pet_agent::translation(string(&cfg["language"]), key).unwrap_or("")
+}
 
 impl SavedSetting {
+    fn new(cfg: &Value, key: &'static str) -> Self {
+        Self {
+            key,
+            warning: tr(cfg, "ChatCommand.runtime_sync_failed"),
+        }
+    }
     pub fn publish(self, send: impl FnOnce(&str) -> Result<()>) -> Result<()> {
-        send(&format!("SETTINGS\t{}", json!([self.0])))
-            .map_err(|_| "设置已保存，但未能通知宿主。若设置未生效，请重启应用。".to_owned())
+        send(&format!("SETTINGS\t{}", json!([self.key]))).map_err(|_| self.warning.to_owned())
     }
 }
 
@@ -83,39 +99,203 @@ fn days(value: &Value) -> Result<Vec<u8>> {
 }
 
 impl ChatService {
-    pub(crate) fn reminder(&self, name: &str, args: &Value) -> Result<(String, SavedSetting)> {
-        self.modify_config(|cfg|{
-            let now=Local::now().naive_local();
-            let character=[string(&args["character"]),string(&cfg["models"][0]["character"]),string(&cfg["character"])]
-                .into_iter().find(|s|!s.is_empty()).unwrap_or("").to_owned();
-            let desc=string(&args["description"]).chars().take(240).collect::<String>();
-            let (key,entry,reply)=if name=="create_alarm" {
-                let t=clock_time(string(&args["time"]))?;
-                let days=days(if args["repeat_days"].is_null(){&args["repeat"]}else{&args["repeat_days"]})?;
-                let date=if string(&args["date"]).is_empty(){None}else{
-                    let date=NaiveDate::parse_from_str(string(&args["date"]),"%Y-%m-%d").map_err(|_|"日期格式应为 YYYY-MM-DD")?;
-                    Some((date-now.date()).num_days() as i32)
-                };
-                let offset=pet_scheduler::alarm_day(now.weekday().num_days_from_monday() as u8,(now.num_seconds_from_midnight()/60)as u16,(t.num_seconds_from_midnight()/60)as u16,&days,date)
-                    .ok_or("闹钟时间已过")?;
-                let next=now.date().and_time(t)+Duration::days(offset as i64);
-                let entry=json!({"id":format!("alarm_{}",unique_suffix()),"enabled":true,"time":t.format("%H:%M").to_string(),
-                    "repeat_days":days,"description":desc,"character":character,"created_at":timestamp(now),"next_at":timestamp(next),"last_triggered_at":""});
-                ("alarms",entry,format!("已为 {} 添加闹钟，下次响铃 {next}。{desc}",self.display_name(&character)))
-            }else{
-                let n=args["repeat_count"].as_i64().unwrap_or(1).clamp(1,24);
-                let entry=json!({"id":format!("pomodoro_{}",unique_suffix()),"status":"running","repeat_count":n,"completed_focus_count":0,
-                    "phase":"focus","phase_started_at":timestamp(now),"phase_duration_sec":1500,"next_at":timestamp(now+Duration::minutes(25)),
-                    "description":desc,"character":character,"created_at":timestamp(now),"updated_at":timestamp(now)});
-                ("pomodoros",entry,format!("已为 {} 启动番茄钟：{n} 次专注循环。{desc}",self.display_name(&character)))
-            };
-            if cfg[key].is_null(){cfg[key]=json!([])}
-            cfg[key].as_array_mut().ok_or("已有提醒配置格式无效")?.push(entry);
-            Ok((reply,SavedSetting(key)))
-        })
+    /// Scan original rows in bounded, reverse-ID pages. This is deliberately
+    /// a local estimate: @tokens must not read attachment contents, discover
+    /// MCP tools, contact the model or submit the user's next message.
+    pub(crate) fn context_usage(
+        &self,
+        conv: &Conversation,
+        cfg: &Value,
+        source: Source,
+        cancel: &CancelToken,
+    ) -> Result<Value> {
+        let character = conv.members.first().ok_or("缺少聊天角色")?;
+        let compact = source == Source::Compact;
+        let limit = usage::history_limit(cfg, compact);
+        let mut system = self.system_prompt(cfg, conv, character)?;
+        let mut tool_cfg = std::borrow::Cow::Borrowed(cfg);
+        if conv.is_group() {
+            tool_cfg.to_mut()["llm_auto_continue_enabled"] = json!(false);
+        }
+        let mut tools = Tools::builtins(&tool_cfg);
+        if source == Source::Local && cfg["computer_use_enabled"] == true {
+            system.push_str("\n\n");
+            system.push_str(&crate::computer::instructions(cfg));
+            tools.bind_computer(cfg);
+        } else if !compact {
+            tools.bind_desktop_plugins(self);
+        }
+        let mut body = json!({"messages":[{"role":"system","content":system}]});
+        tools.apply(&mut body, cfg["llm_api_mode"] == "responses");
+        let context = usage::request(&body);
+        let budget = cfg["llm_context_token_budget"].as_u64().unwrap_or(0);
+        let mut remaining = if budget == 0 {
+            u64::MAX
+        } else {
+            budget.saturating_sub(context)
+        };
+        let before = self.companion_revision()?;
+        let mut history = usage::HistoryUsage::new(context, limit);
+        let mut next_tokens = 0u64;
+        let mut next_count = 0usize;
+        let mut next_done = false;
+        let mut tracked = usage::Usage::default();
+        let mut tracked_count = 0u64;
+        let mut count = 0usize;
+        let mut cursor = None;
+        loop {
+            if cancel.is_cancelled() {
+                return Err("已取消".into());
+            }
+            let rows = self.history(conv, cursor, 128)?;
+            let Some(first) = rows.first() else { break };
+            cursor = Some(first.id);
+            for message in rows.into_iter().rev() {
+                count += 1;
+                let tokens = usage::text(&message.content);
+                let reported = &message.tool_trace["llm_usage"];
+                if message.role == "assistant" && reported.is_object() {
+                    tracked.merge(usage::Usage::normalize(reported));
+                    tracked_count += 1;
+                }
+                history.add(
+                    &message.role,
+                    tokens,
+                    &message.reasoning,
+                    reported.is_object(),
+                );
+                if !next_done && (limit == 0 || next_count < limit) {
+                    let cost = 3 + usage::text(&message.role) + tokens;
+                    if cost > remaining {
+                        next_done = true;
+                    } else {
+                        next_count += 1;
+                        next_tokens += cost;
+                        remaining -= cost;
+                    }
+                }
+            }
+        }
+        if self.companion_revision()? != before {
+            return Err("聊天记录已变更，请重新查询。".into());
+        }
+        tracked.merge(history.estimate);
+        Ok(json!({
+            "input_tokens":tracked.input_tokens,"output_tokens":tracked.output_tokens,
+            "total_tokens":tracked.total_tokens,"estimated":tracked.estimated,
+            "request_count":tracked_count+history.requests,"estimated_request_count":history.requests,
+            "untracked_count":0,"message_count":count,"next_history_message_count":next_count,
+            "history_message_limit":limit,"next_history_tokens":next_tokens,
+            "next_context_tokens":context,"next_input_tokens":context+next_tokens
+        }))
     }
 
-    pub(crate) fn command(&self, conv: &Conversation, text: &str) -> Result<Command> {
+    pub(crate) fn reminder(&self, name: &str, args: &Value) -> Result<(String, SavedSetting)> {
+        self.modify_config(|cfg| self.insert_reminder(cfg, name, args))
+    }
+
+    fn insert_reminder(
+        &self,
+        cfg: &mut Value,
+        name: &str,
+        args: &Value,
+    ) -> Result<(String, SavedSetting)> {
+        let now = Local::now().naive_local();
+        let character = [
+            string(&args["character"]),
+            string(&cfg["models"][0]["character"]),
+            string(&cfg["character"]),
+        ]
+        .into_iter()
+        .find(|s| !s.is_empty())
+        .unwrap_or("")
+        .to_owned();
+        let display = if character.is_empty() {
+            tr(cfg, "ChatCommand.default_character")
+        } else {
+            self.display_name(&character)
+        };
+        let desc = string(&args["description"])
+            .chars()
+            .take(240)
+            .collect::<String>();
+        let (key, entry, reply) = match name {
+            "create_alarm" => {
+                let t = clock_time(string(&args["time"]))
+                    .map_err(|_| tr(cfg, "ChatCommand.clock_usage"))?;
+                let days = days(if args["repeat_days"].is_null() {
+                    &args["repeat"]
+                } else {
+                    &args["repeat_days"]
+                })?;
+                let date = if string(&args["date"]).is_empty() {
+                    None
+                } else {
+                    let date = NaiveDate::parse_from_str(string(&args["date"]), "%Y-%m-%d")
+                        .map_err(|_| "日期格式应为 YYYY-MM-DD")?;
+                    Some((date - now.date()).num_days() as i32)
+                };
+                let offset = pet_scheduler::alarm_day(
+                    now.weekday().num_days_from_monday() as u8,
+                    (now.num_seconds_from_midnight() / 60) as u16,
+                    (t.num_seconds_from_midnight() / 60) as u16,
+                    &days,
+                    date,
+                )
+                .ok_or_else(|| tr(cfg, "ChatCommand.clock_range"))?;
+                let next = now.date().and_time(t) + Duration::days(offset as i64);
+                let time = t.format("%H:%M").to_string();
+                let entry = json!({"id":format!("alarm_{}",unique_suffix()),"enabled":true,"time":time,
+                        "repeat_days":days,"description":desc,"character":character,"created_at":timestamp(now),"next_at":timestamp(next),"last_triggered_at":""});
+                let key = if desc.is_empty() {
+                    "ChatCommand.clock_added_no_desc"
+                } else {
+                    "ChatCommand.clock_added"
+                };
+                let text = tr(cfg, key)
+                    .replace("{time}", &time)
+                    .replace("{next_at}", &next.to_string());
+                ("alarms", entry, text)
+            }
+            "start_pomodoro" => {
+                let n = args["repeat_count"].as_i64().unwrap_or(1).clamp(1, 24);
+                let entry = json!({"id":format!("pomodoro_{}",unique_suffix()),"status":"running","repeat_count":n,"completed_focus_count":0,
+                        "phase":"focus","phase_started_at":timestamp(now),"phase_duration_sec":1500,"next_at":timestamp(now+Duration::minutes(25)),
+                        "description":desc,"character":character,"created_at":timestamp(now),"updated_at":timestamp(now)});
+                let key = if desc.is_empty() {
+                    "ChatCommand.pomodoro_added_no_desc"
+                } else {
+                    "ChatCommand.pomodoro_added"
+                };
+                (
+                    "pomodoros",
+                    entry,
+                    tr(cfg, key).replace("{count}", &n.to_string()),
+                )
+            }
+            _ => return Err("不支持的提醒类型".into()),
+        };
+        if cfg[key].is_null() {
+            cfg[key] = json!([])
+        }
+        cfg[key]
+            .as_array_mut()
+            .ok_or("已有提醒配置格式无效")?
+            .push(entry);
+        let reply = reply
+            .replace("{character}", display)
+            .replace("{desc}", &desc);
+        Ok((reply, SavedSetting::new(cfg, key)))
+    }
+
+    pub(crate) fn command(
+        &self,
+        conv: &Conversation,
+        text: &str,
+        cfg: &Value,
+        source: Source,
+        cancel: &CancelToken,
+    ) -> Result<Command> {
         let Some(text) = text.trim().strip_prefix(['@', '/']) else {
             return Ok(Command::Message);
         };
@@ -123,26 +303,56 @@ impl ChatService {
         let lower = verb.to_lowercase();
         let verb = lower.as_str();
         let toggle = match verb {
-            "cot" | "思维链" | "reasoning" => Some(("llm_show_reasoning", true, "思维链显示")),
-            "websearch" | "web" | "联网" | "联网搜索" => {
-                Some(("llm_web_search_enabled", false, "联网搜索"))
+            "cot" | "思维链" | "reasoning" => {
+                Some(("llm_show_reasoning", true, "ChatCommand.label_cot"))
             }
+            "websearch" | "web" | "联网" | "联网搜索" => Some((
+                "llm_web_search_enabled",
+                false,
+                "ChatCommand.label_websearch",
+            )),
             "sys-instruction" | "sysinstruction" | "系统提示" | "系统指令" => Some((
                 "llm_custom_system_prompt_enabled",
                 true,
-                "最高优先级系统提示词",
+                "ChatCommand.label_sys_instruction",
             )),
             _ => None,
         };
         let mut settings = None;
         let reply = if let Some((key, default, label)) = toggle {
-            let enabled = self.modify_config(|cfg| {
-                let next = bool_arg(rest, cfg[key].as_bool().unwrap_or(default))?;
+            let label = tr(cfg, label);
+            let state = |enabled| {
+                tr(
+                    cfg,
+                    if enabled {
+                        "ChatCommand.state_on"
+                    } else {
+                        "ChatCommand.state_off"
+                    },
+                )
+            };
+            let (enabled, hint) = self.modify_config(|cfg| {
+                let current = cfg[key].as_bool().unwrap_or(default);
+                let next = bool_arg(rest, current).map_err(|_| {
+                    tr(cfg, "ChatCommand.toggle_bad_arg")
+                        .replace("{label}", label)
+                        .replace("{state}", state(current))
+                })?;
                 cfg[key] = json!(next);
-                Ok(next)
+                let hint = key == "llm_custom_system_prompt_enabled"
+                    && next
+                    && string(&cfg["llm_custom_system_prompt"]).is_empty();
+                Ok((next, hint))
             })?;
-            settings = Some(SavedSetting(key));
-            format!("已{}{label}。", if enabled { "开启" } else { "关闭" })
+            settings = Some(SavedSetting::new(cfg, key));
+            let mut message = tr(cfg, "ChatCommand.toggle_done")
+                .replace("{state}", state(enabled))
+                .replace("{label}", label);
+            if hint {
+                message.push('\n');
+                message.push_str(tr(cfg, "ChatCommand.sys_instruction_empty"));
+            }
+            message
         } else {
             match verb {
                 "clock" | "时钟" | "闹钟" | "pomodoro" | "番茄" | "番茄钟" => {
@@ -164,9 +374,8 @@ impl ChatService {
                     message
                 }
                 "tokens" | "token" | "令牌" | "令牌用量" | "token消耗" => {
-                    let usage = self.token_usage(conv)?;
-                    format!("当前聊天累计 Token 消耗\n总计：{}\n输入：{}\n输出：{}\n请求数：{}\n未统计历史回复：{}",
-                    usage["total_tokens"],usage["input_tokens"],usage["output_tokens"],usage["request_count"],usage["untracked_count"])
+                    let stats = self.context_usage(conv, cfg, source, cancel)?;
+                    usage::summary(string(&cfg["language"]), &stats)
                 }
                 "auto" | "自动" => {
                     if !conv.is_group() {

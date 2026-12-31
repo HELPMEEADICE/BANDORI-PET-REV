@@ -3,6 +3,62 @@ use crate::{tools::Tools, CancelToken};
 use pet_llm::Call;
 use reqwest::Client;
 
+#[test]
+fn token_summary_paginates_without_model_or_mcp_and_keeps_profiles_separate() {
+    use crate::model::Source;
+    let cfg = json!({
+        "llm_chat_history_message_limit":0, "llm_compact_history_message_limit":9,
+        "llm_mcp_enabled":true,"llm_mcp_servers":[{"enabled":true,"require_approval":"never","command":"invalid"}]
+    });
+    let (_tmp, svc) = setup(cfg.clone());
+    let conv = private(&svc);
+    let other = group(&svc);
+    let token = CancelToken::new();
+    for i in 0..144 {
+        if i % 2 == 0 {
+            user(&svc, &conv, "用户");
+        } else {
+            svc.insert(
+                &conv,
+                Message {
+                    role: "assistant".into(),
+                    content: "猫".into(),
+                    tool_trace: if i == 1 {
+                        json!({"llm_usage":{"total_tokens":77,"input_tokens":75,"output_tokens":2}})
+                    } else {
+                        Value::Null
+                    },
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        }
+    }
+    let view = svc
+        .context_usage(&conv, &cfg, Source::Desktop, &token)
+        .unwrap();
+    assert_eq!(view["message_count"], 144);
+    assert_eq!(view["next_history_message_count"], 144);
+    assert_eq!(view["request_count"], 72);
+    assert_eq!(view["estimated_request_count"], 71);
+    assert_eq!(view["output_tokens"], 73);
+    assert_eq!(view["estimated"], true);
+    let small = svc
+        .context_usage(&conv, &cfg, Source::Compact, &token)
+        .unwrap();
+    assert_eq!(small["next_history_message_count"], 9);
+    assert!(small["input_tokens"].as_u64().unwrap() < view["input_tokens"].as_u64().unwrap());
+    assert_eq!(
+        svc.context_usage(&other, &cfg, Source::Desktop, &token)
+            .unwrap()["message_count"],
+        0
+    );
+    token.cancel();
+    assert!(svc
+        .context_usage(&conv, &cfg, Source::Desktop, &token)
+        .is_err());
+}
+
 fn call(name: &str, args: &str) -> Call {
     Call {
         name: name.into(),

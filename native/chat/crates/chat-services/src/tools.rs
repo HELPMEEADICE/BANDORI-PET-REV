@@ -211,11 +211,10 @@ pub(crate) struct Tools {
 }
 
 impl Tools {
-    pub async fn new(cfg: &Value, assets: &Path, remote: bool, responses: bool) -> Result<Self> {
+    /// Token estimates only inspect static schemas. A local command must
+    /// never start an MCP program or send discovery traffic.
+    pub(crate) fn builtins(cfg: &Value) -> Self {
         let mut tools = Self::default();
-        if remote {
-            return Ok(tools);
-        }
         if cfg["llm_web_search_enabled"] == true {
             tools.specs.push(json!({"name":"web_search","description":"Search the public web only when the user needs current or external information.","parameters":{"type":"object","properties":{"query":{"type":"string"},"max_results":{"type":"integer"}},"required":["query"]}}))
         }
@@ -233,6 +232,14 @@ impl Tools {
         tools.specs.push(json!({"name":"create_alarm","description":"Create a local alarm only at the user's request. Time uses HH:MM, date is YYYY-MM-DD, Monday is day 0.","parameters":{"type":"object","properties":{"time":{"type":"string"},"date":{"type":"string"},"description":{"type":"string"},"character":{"type":"string"},"repeat_days":{"type":"array","items":{"type":"integer"}}},"required":["time"]}}));
         tools.specs.push(json!({"name":"start_pomodoro","description":"Start a 25-minute Pomodoro timer only at the user's request.","parameters":{"type":"object","properties":{"repeat_count":{"type":"integer"},"description":{"type":"string"},"character":{"type":"string"}}}}));
         tools.specs.push(json!({"name":"poke_user","description":"Playfully nudge the user, for instance when returning a poke.","parameters":{"type":"object","properties":{"message":{"type":"string","description":"An optional short line for the poke."}}}}));
+        tools
+    }
+
+    pub async fn new(cfg: &Value, assets: &Path, remote: bool, responses: bool) -> Result<Self> {
+        if remote {
+            return Ok(Self::default());
+        }
+        let mut tools = Self::builtins(cfg);
         if cfg["llm_mcp_enabled"] != true {
             return Ok(tools);
         }

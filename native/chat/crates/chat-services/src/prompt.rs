@@ -170,7 +170,12 @@ impl ChatService {
             .join("\n"))
     }
 
-    fn system_prompt(&self, cfg: &Value, conv: &Conversation, character: &str) -> Result<String> {
+    pub(crate) fn system_prompt(
+        &self,
+        cfg: &Value,
+        conv: &Conversation,
+        character: &str,
+    ) -> Result<String> {
         let name = self.display_name(character);
         let mut parts = Vec::new();
         let custom = string(&cfg["llm_custom_system_prompt"]);
@@ -308,13 +313,7 @@ impl ChatService {
         user_id: i64,
         observation: Option<&str>,
     ) -> Result<Vec<Value>> {
-        let (key, default) = if compact {
-            ("llm_compact_history_message_limit", 12)
-        } else {
-            ("llm_chat_history_message_limit", 40)
-        };
-        let n = cfg[key].as_u64().unwrap_or(default);
-        let n = if n == 0 { 0 } else { n.clamp(2, 100) as usize };
+        let n = pet_agent::usage::history_limit(cfg, compact);
         let mut messages =
             vec![json!({"role":"system","content":self.system_prompt(cfg,conv,character)?})];
         for msg in self.history(conv, None, n)? {

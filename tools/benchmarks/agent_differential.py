@@ -80,6 +80,22 @@ def cases(baseline):
                     {"role": "tool", "tool_call_id": "id", "content": "ok"}]
         yield ["value", content], token_usage.estimate_value_tokens(content)
         yield ["messages", messages], token_usage.estimate_messages_tokens(messages)
+    # The new reader visits pages newest-first and keeps bounded history.
+    # Compare both pagination boundaries and unlimited context to the old
+    # forward prefix sums, including malformed and already tracked replies.
+    history = [
+        {
+            "role": "assistant" if i % 3 else "user",
+            "content": "こんにちは 🐈" if i % 5 else [{"type": "input_image", "image_url": "data:test"}],
+            "reasoning_content": "fixture" if i % 7 else "",
+            "tool_trace_json": ['{"llm_usage":{"total_tokens":17}}', "null", "[]", "bad", ""][i % 5],
+        }
+        for i in range(257)
+    ]
+    for n in (0, 1, 2, 127, 128, 129, 257):
+        for limit in (0, 2, 12, 40, 100):
+            expected = token_usage.estimate_untracked_history_usage(history[:n], input_overhead=17, history_limit=limit)
+            yield ["untracked", history[:n], 17, limit], expected
 
 
 def main():
