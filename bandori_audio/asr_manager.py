@@ -3,7 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from PySide6.QtCore import QLockFile, QObject, QProcess, QThread, QTimer, Signal
+from PySide6.QtCore import QLockFile, QObject, QProcess, Qt, QThread, QTimer, Signal, Slot
 
 from bandori_core.process_utils import app_base_dir, app_data_dir, app_runtime_dir
 
@@ -255,6 +255,13 @@ class ASRDeviceQuery(_ASRPipe):
         try:
             data = bytes(self._process.readAllStandardOutput()).decode("utf-8")
             items = json.loads(data)["devices"]
+        except (ValueError, TypeError, KeyError, RecursionError):
+            self.error.emit("SenseVKoice: invalid device list")
+        else:
+            self._publish(items)
+
+    def _publish(self, items):
+        try:
             if not isinstance(items, list):
                 raise ValueError
             devices = []
@@ -273,10 +280,96 @@ class ASRDeviceQuery(_ASRPipe):
             self.devices.emit(devices)
 
 
+class _DeviceReply(QObject):
+    """A reader callback can outlive the combo box. Only Qt invokes its receiver."""
+    ready = Signal(object)
+
+    def __init__(self, client):
+        super().__init__()
+        self.client = client
+        self.key = None
+
+    def forward(self, future):
+        self.ready.emit(future)
+
+    @Slot()
+    def cancel(self):
+        key, self.key = self.key, None
+        if key is not None:
+            self.client.cancel(key)
+
+
 class ASRMicrophoneQuery(ASRDeviceQuery):
-    """Enumerate PortAudio input devices without starting a recording."""
+    """Use the running owner's PortAudio inventory or the offline native pipe."""
     _command = "--asr-microphones"
     _prefix = "mic:"
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        window = parent.window() if hasattr(parent, "window") else parent
+        client = getattr(window, "_runtime_client", None)
+        self._reply = None
+        if client is not None:
+            self._reply = _DeviceReply(client)
+            self._reply.ready.connect(self._received, Qt.ConnectionType.QueuedConnection)
+            self.destroyed.connect(self._reply.cancel)
+
+    def start(self):
+        if self._reply is None:
+            return super().start()
+        if self._running:
+            return
+        self._running = True
+        try:
+            self._reply.key, self._result = self._reply.client.request("audio.list_devices", timeout=15)
+        except (ConnectionError, RuntimeError, ValueError) as exc:
+            self._complete(error=str(exc))
+            return
+        self._timer.start(15_000)
+        self._result.add_done_callback(self._reply.forward)
+
+    @Slot(object)
+    def _received(self, future):
+        if future is not self._result:
+            return
+        self._reply.key = None
+        if future.cancelled():
+            self._complete(cancelled=True)
+            return
+        try:
+            items = future.result()
+        except TimeoutError:
+            self._complete(error="SenseVKoice: timeout")
+        except (ConnectionError, RuntimeError) as exc:
+            self._complete(error=str(exc))
+        else:
+            self._complete(items)
+
+    def _complete(self, items=None, *, error=None, cancelled=False):
+        if not self._running:
+            return
+        self._timer.stop()
+        self._running = False
+        self._result = None
+        self._reply.cancel()
+        if error is not None:
+            self.error.emit(error)
+        elif not cancelled:
+            self._publish(items)
+        self.finished.emit()
+
+    def cancel(self):
+        if self._reply is None:
+            return super().cancel()
+        self._complete(cancelled=True)
+
+    def _timeout(self):
+        if self._reply is None:
+            return super()._timeout()
+        self._complete(error="SenseVKoice: timeout")
+
+    def wait(self, ms):
+        return super().wait(ms) if self._reply is None else not self._running
 
 
 class ASRTestSession(_ASRPipe):

@@ -216,6 +216,12 @@ def playback(host, folder):
 
 
 async def preview(host, binary, folder, env, peers, url):
+    devices = await asyncio.to_thread(host.call, "audio.list_devices")
+    assert isinstance(devices, list)
+    assert all(device["id"].startswith("mic:") and device["id"][4:].strip()
+               and device["name"].strip() for device in devices)
+    assert len({device["id"] for device in devices}) == len(devices)
+    print("OK input device enumeration without recording, count", len(devices), flush=True)
     # Complete one audition through the controller and one via the exact
     # offline pipe adapter used by Qt. Neither route updates the active pet.
     character = PIXEL["character"]

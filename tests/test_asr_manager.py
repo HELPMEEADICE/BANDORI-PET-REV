@@ -1,20 +1,23 @@
 """Exercise model storage and the private settings pipe without a microphone or network."""
 import hashlib
+import io
 import json
 import os
 import sys
+import threading
 from unittest.mock import Mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import QProcess
+from PySide6.QtCore import QEvent, QProcess
 from PySide6.QtTest import QSignalSpy
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QWidget
 
 from bandori_audio import asr_manager as asr
 from bandori_core import native_chat
 from bandori_core.data_package import DATA_CATEGORY_ASR, DATA_CONFIG_KEYS, import_fields
+from bandori_core.runtime_client import RuntimeClient
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -280,3 +283,96 @@ def test_query_timeout_stops_the_driver_probe(monkeypatch):
     assert finished.wait(5000)
     assert not query.isRunning()
     assert events == ["SenseVKoice: timeout", "finished"]
+
+
+@pytest.fixture
+def managed_query(monkeypatch):
+    monkeypatch.setattr(native_chat, "executable", lambda _: pytest.fail("unexpected offline probe"))
+    window = QWidget()
+    combo = QWidget(window)
+    client = window._runtime_client = RuntimeClient(io.BytesIO(), lambda _: None)
+    query = asr.ASRMicrophoneQuery(combo)
+    events = []
+    query.devices.connect(events.append)
+    query.error.connect(events.append)
+    query.finished.connect(lambda: events.append("finished"))
+    try:
+        yield client, query, events
+    finally:
+        client.close()
+        window.deleteLater()
+        QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+def reply_in_reader(client, key, **response):
+    line = "RUNTIME\t" + json.dumps(dict(version=1, id=key, **response))
+    reader = threading.Thread(target=client.receive, args=(line,))
+    reader.start()
+    reader.join(timeout=2)
+    assert not reader.is_alive()
+
+
+@pytest.mark.parametrize("response,expected", [
+    ({"result": [{"id": "mic:0", "name": "设备 1"}]}, [("mic:0", "设备 1")]),
+    ({"result": []}, []),
+    ({"result": [{"id": "mic:", "name": "声卡"}]}, "SenseVKoice: invalid device list"),
+    ({"result": [{"id": "mic:1", "name": "A"}, {"id": "mic:1", "name": "B"}]},
+     "SenseVKoice: invalid device list"),
+    ({"error": {"code": "audio_unavailable"}}, "audio_unavailable"),
+])
+def test_managed_probe_uses_owner_and_validates_reply_on_ui_thread(application, managed_query, response, expected):
+    client, query, events = managed_query
+    query.start()
+    query.start()
+    assert [item[2] for item in client._pending.values()] == ["audio.list_devices"]
+    reply_in_reader(client, 1, **response)
+    assert not events and query.isRunning()
+    application.processEvents()
+    assert events == [expected, "finished"]
+    assert not query.isRunning() and query.wait(0)
+    assert not query._timer.isActive()
+
+
+def test_managed_cancel_ignores_already_queued_reply_after_restart(application, managed_query):
+    client, query, events = managed_query
+    query.start()
+    reply_in_reader(client, 1, result=[{"id": "mic:1", "name": "late"}])
+    query.cancel()
+    query.cancel()
+    assert query.wait(0)
+    query.start()
+    reply_in_reader(client, 2, result=[])
+    application.processEvents()
+    assert events == ["finished", [], "finished"]
+
+
+def test_managed_timeout_requests_owner_cancellation_exactly_once(application, managed_query):
+    client, query, events = managed_query
+    query.start()
+    query._timeout()
+    query.cancel()
+    assert [item[2] for item in client._pending.values()] == ["runtime.cancel"]
+    reply_in_reader(client, 1, result=[])
+    application.processEvents()
+    assert events == ["SenseVKoice: timeout", "finished"]
+
+
+def test_managed_disconnect_and_closed_client_do_not_start_private_probe(application, managed_query):
+    client, query, events = managed_query
+    query.start()
+    client.close()
+    application.processEvents()
+    query.start()
+    assert events == ["Runtime disconnected", "finished"] * 2
+    assert not query.isRunning()
+
+
+def test_managed_destroyed_widget_drops_result_and_releases_ticket(application, managed_query):
+    client, query, events = managed_query
+    query.start()
+    query.parent().deleteLater()
+    application.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert [item[2] for item in client._pending.values()] == ["runtime.cancel"]
+    reply_in_reader(client, 1, result=[])
+    application.processEvents()
+    assert not events

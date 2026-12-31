@@ -11,6 +11,7 @@
 | bandori_core/event_db_manager、special_event_manager | main → 资源 JSON、系统通知 | 首次及本地午夜检查，每日一次 | 常驻，Qt + Python | events | [x] 生日开关、跨年、失败重试、挂起恢复调度通过，已清理 Qt 定时器。提示词所用 event_db_manager 随 LLM 迁移 |
 | bandori_companion/companion_server、companion_controller、companion_security，bandori_core/native_chat_gateway | Chat gateway → TLS、WebSocket、chat-host 私管道 | 仅启用后绑定局域网端口，设备认证与 profile 隔离 | 按配置，Qt + Python | companion | [x] 配对、撤销、权限、音频分片和回执回环测试通过，已清理 Python 网络服务、网关和身份认证逻辑，保留 Qt 配对与撤销控件 |
 | bandori_audio/tts_manager、tts_realtime、tts_common | 提醒、屏幕、设置试听 → TTS 和 pet-audio | 最新一次语音独占，取消清口型。试听请求由设置进程持有 | 按需，Qt + Python | voice → pet-speech，Qt → audio.test_speech | [x] 语音、双宠口型、原生和离线试听及断线关闭已验证。移植测试，删除旧 Python 请求、翻译、流式消费和播放实现 |
+| bandori_audio/asr_manager.ASRMicrophoneQuery | Qt 设置 → RuntimeClient → PortAudio | 页面显示或手动刷新时一次，关闭取消 | 按需，Qt + Python | audio.list_devices → pet-speech → pet-audio | [x] 托管设置通过私管道查询，不启用录音，独立设置保留原生 chat 离线命令。设备 ID、取消、断线和销毁后迟到结果通过 |
 | bandori_models/outfit_description，bandori_ui/native_pet_services，bandori_core/main_events | 就绪模型 → NATIVE_CONTROL → 渲染器 → pet-agent → 配置 | 单独临时目录，按实例绑定，最多两路并发，关闭或换角色取消 | 按配置，Qt + Python | outfit、outfit/capture | [x] 真机 Live2D、Pixel、回环模型与缓存通过。清理旧提示词调用方和 Python Worker 后，独立设置规范化及生命周期共 5 项测试通过 |
 | bandori_services/usage_session | main → pet-db | 启动后 1.3 秒建立独立连接，300 秒心跳，关闭时结束一次 | 常驻，Qt + Python | usage | [x] 故障注入、提前退出和真实 SQLite 关账验证通过，已删除旧模块 |
 | main.apply_chat_attachment_retention | main → bandori_chat/chat_attachment_manager → pet-db | 显式启用才在启动后 2.5 秒及每 6 小时清理受管副本和数据库引用，修改设置时立即重新评估 | 定时，Qt + Python | attachments | [x] 临时目录、时间边界、禁止递归和引用清理通过，设置页保留手动清理入口 |
@@ -32,6 +33,8 @@
 - `facts.characters` 为可选系统通知角色 ID 列表。气泡目标必须可见，定位消息的 instance 必须匹配，宽高必须为正。只有启用屏幕感知且有可用目标时，单个可取消工作线程才会检查前台策略、身份和会话尾部、Windows 活动会话及默认输入桌面。截图之前与模型每次实际写入之前复核。权限撤销再立即恢复也会改变路由代次。沿用已有 pet-screen 的 Scope::Python 选择显示器，该枚举表示抓屏范围，不会调用 Python。原有 Linux 和 macOS 路径只依靠系统抓屏权限，尚无与 Windows 锁屏检查等价的证据。
 
 ## 基准与验证
+
+2026-12-31 16:50 UTC，语音识别设置和适配器 56 项测试、Ruff 通过。Debug 与 Release 主机均用隔离资源运行 `smoke_native_services.py --audio`，输入设备检查均返回 3 个唯一 ID，未记录设备名、未请求打开输入流。受管和离线试听、双宠定向口型、SQLite、HTTP 和 OneBot 回环复测均通过。麦克风录音与真实语音推理未运行。
 
 2026-12-31 16:45 UTC，Release 主机也通过整文件流式、500 重试、415 回退和缓存、受控与离线试听、断线撤销。开机项迁移通过 `pet-platform` 5 项及 `pet-window` 19 项测试、严格 Clippy 和 Python 的 4 项离线控制测试。只接受 REG_SZ 格式中已失效的无参数 BandoriPet.exe，或本项目原先的 python[w].exe main.py 命令。读取时不创建键，写入前再次校验旧值，保留平行安装、自定义参数、网络路径和异常值。托管 Qt 只读主机快照。旧 Python 的“失效命令”和“缺失时不启用”测试分别迁至 startup 和 placement::registry，用模拟对象验证策略，未对当前用户注册表或登录过程做实机写入。
 
