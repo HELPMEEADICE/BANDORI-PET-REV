@@ -58,6 +58,11 @@ jobs:
           fi
           "${display[@]}" cargo test --manifest-path native/chat/Cargo.toml -p bandori-radial -p chat-host -p pet-agent -p pet-speech -p pet-agent-cli --locked
           "${display[@]}" python -m pytest tests/test_native_radial.py tests/test_native_agent_cli.py -q
+      - name: Test installed MCP command compatibility, isolation and memory
+        run: >-
+          python -m pytest -q tests/test_mcp_native.py tests/test_mcp_compatibility.py
+          tests/test_mcp_cancellation.py tests/test_mcp_tool_authorization.py
+          tests/test_filesystem_mcp_server.py
       - name: Show and dismiss a native Wayland popup without XWayland
         if: runner.os == 'Linux'
         timeout-minutes: 2
@@ -118,6 +123,11 @@ jobs:
         env:
           BANDORI_CHAT_TEST_EXE: native/chat/target/debug/bandori-chat.exe
         run: python -m pytest tests/test_native_chat.py tests/test_native_chat_package.py tests/test_native_chat_processes.py tests/test_native_chat_plugins.py tests/test_native_agent_cli.py -q
+      - name: Test installed MCP command compatibility, isolation and memory
+        run: >-
+          python -m pytest -q tests/test_mcp_native.py tests/test_mcp_compatibility.py
+          tests/test_mcp_cancellation.py tests/test_mcp_tool_authorization.py
+          tests/test_filesystem_mcp_server.py
       - name: Exercise the shared radial host and desktop service lifecycle
         env:
           BANDORI_CHAT_TEST_EXE: ${{ github.workspace }}/native/chat/target/debug/bandori-chat.exe

@@ -89,44 +89,25 @@ fn resolve_bundled(config: &mut pet_mcp::Config, assets: &Path, bin: &Path) -> R
     if config.transport != "stdio" {
         return Ok(());
     }
-    let command = Path::new(&config.command)
-        .file_name()
-        .and_then(|v| v.to_str())
-        .unwrap_or_default();
-    if !matches!(
-        command,
-        "python" | "python3" | "python.exe" | "pythonw.exe" | "python3.exe"
-    ) {
-        return Ok(());
-    }
-    let Some(script) = config.args.first().map(Path::new) else {
+    let Some(script) = config.args.first() else {
         return Ok(());
     };
-    let name = match script.file_name().and_then(|v| v.to_str()) {
-        Some("filesystem_mcp_server.py") => "filesystem-mcp-server",
-        Some("bandori_mcp_server.py") => "bandori-mcp-server",
-        _ => return Ok(()),
-    };
-    let path = Path::new(&config.cwd).join(script);
-    let Some(parent) = path.parent() else {
+    let Some(name) = pet_mcp::bundled_server(
+        &config.command,
+        Path::new(script),
+        Path::new(&config.cwd),
+        assets,
+    ) else {
         return Ok(());
     };
-    let parent = if parent.as_os_str().is_empty() {
-        Path::new(".")
-    } else {
-        parent
-    };
-    let (Ok(parent), Ok(root)) = (parent.canonicalize(), assets.canonicalize()) else {
-        return Ok(());
-    };
-    if parent != root || path.is_symlink() {
-        return Ok(());
-    }
     let exe = bin.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
-    if !exe.is_file() {
+    if !exe.is_file() || exe.is_symlink() {
         return Err(format!("缺少原生 MCP 服务 {name}"));
     }
     config.command = exe.to_str().ok_or("MCP 服务路径无效")?.to_owned();
+    if config.cwd.is_empty() {
+        config.cwd = assets.to_str().ok_or("MCP 服务路径无效")?.to_owned();
+    }
     config.args.remove(0);
     Ok(())
 }

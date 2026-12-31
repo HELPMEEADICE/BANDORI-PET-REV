@@ -13,7 +13,18 @@ use pyo3::{
     prelude::*,
     types::PyBytes,
 };
-use std::{sync::Arc, time::Duration};
+use std::{path::PathBuf, sync::Arc, time::Duration};
+
+#[pyfunction]
+fn bundled_server(
+    py: Python<'_>,
+    command: String,
+    script: PathBuf,
+    cwd: PathBuf,
+    assets: PathBuf,
+) -> Option<&'static str> {
+    py.detach(move || pet_mcp::bundled_server(&command, &script, &cwd, &assets))
+}
 
 fn exception(py: Python<'_>, e: Error) -> PyErr {
     match e {
@@ -166,5 +177,6 @@ fn _pet_mcp(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(close_all, m)?)?;
     m.add_function(wrap_pyfunction!(extract_stdio, m)?)?;
     m.add_function(wrap_pyfunction!(parse_http, m)?)?;
+    m.add_function(wrap_pyfunction!(bundled_server, m)?)?;
     Ok(())
 }

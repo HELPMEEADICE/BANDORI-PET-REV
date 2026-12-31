@@ -1,11 +1,7 @@
+import subprocess
 import sys
 import unittest
 from pathlib import Path
-
-try:
-    import resource
-except ImportError:  # Windows has no resource module
-    resource = None
 
 import filesystem_mcp_server
 
@@ -46,23 +42,47 @@ class ReadTextFileTests(unittest.TestCase):
 
         self.assertEqual("b" * 1_000, result)
 
-    @unittest.skipIf(resource is None, "resource module is Unix-only")
     def test_huge_file_does_not_load_fully_into_memory(self):
         target = self.root / "huge.log"
         chunk = b"x" * (1 << 20)
         with target.open("wb") as handle:
-            for _ in range(200):  # 200 MB, written sparsely in chunks
+            for _ in range(200):
                 handle.write(chunk)
 
-        before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-        result = filesystem_mcp_server._read_text_file(target, max_chars=100_000)
-        after = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        # Measure the reader, not the Python test process. Peak RSS must include
+        # transient allocations even if they have been freed before the reply.
+        if sys.platform == "win32":
+            import psutil
+            from bandori_tools.agent_cli import program
+            from bandori_tools.mcp_bridge import StdioMcpClient
 
+            binary = program("filesystem-mcp-server")
+            owner = psutil.Process()
+            before = set(owner.children())
+            with StdioMcpClient(dict(command=str(binary), args=[str(self.root)])) as client:
+                readers = [p for p in set(owner.children()) - before if Path(p.exe()).samefile(binary)]
+                self.assertEqual(len(readers), 1)
+                result = client.call_tool("read_text_file", {"path": target.name, "max_chars": 100_000})
+                peak = readers[0].memory_info().peak_wset
+        else:
+            # A fresh parent gives RUSAGE_CHILDREN a clean high-water mark.
+            probe = (
+                "import resource, sys, filesystem_mcp_server as fs\n"
+                "print(fs._read_text_file(sys.argv[1], 100000))\n"
+                "print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)\n"
+            )
+            output = subprocess.check_output(
+                [sys.executable, "-c", probe, str(target)],
+                cwd=Path(filesystem_mcp_server.__file__).parent,
+                timeout=20,
+                encoding="utf-8",
+            )
+            result, rss = output.rstrip().rsplit("\n", 1)
+            peak = int(rss) * (1 if sys.platform == "darwin" else 1024)
+        self.assertTrue(result.startswith("x" * 100_000))
         self.assertIn("[truncated to 100000 characters]", result)
-        # ru_maxrss is bytes on macOS, kilobytes on Linux; either way the
-        # 200 MB file must not appear in the process high-water mark.
-        scale = 1 if sys.platform == "darwin" else 1024
-        self.assertLess((after - before) * scale, 100 * 1024 * 1024)
+        self.assertGreater(peak, 0)
+        self.assertLess(peak, 100 * 1024 * 1024)
 
 
 if __name__ == "__main__":

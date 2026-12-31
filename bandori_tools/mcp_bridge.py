@@ -10,6 +10,7 @@ import shutil
 import threading
 
 from bandori_core import _pet_mcp
+from bandori_tools.agent_cli import program as _cli_program
 from bandori_core.i18n_manager import tr as _tr
 from bandori_core.process_utils import app_base_dir
 from bandori_tools.tool_arguments import parse_tool_arguments
@@ -355,12 +356,15 @@ def _validated_stdio_command(server: dict) -> tuple[str, list[str], str]:
     command = str(server.get("command", "") or "").strip()
     if not command:
         raise ValueError(_tr("McpBridge.stdio_command_empty", default="stdio MCP command is empty"))
-    command = _resolve_command(command)
     args = _server_args(server)
     cwd = Path(str(server.get("cwd", "") or _APP_DIR)).expanduser().resolve()
     if not cwd.is_dir():
         raise NotADirectoryError(str(cwd))
-    return command, args, str(cwd)
+    if args:
+        name = _pet_mcp.bundled_server(command, args[0], cwd, _APP_DIR)
+        if name:
+            return str(_cli_program(name)), args[1:], str(cwd)
+    return _resolve_command(command), args, str(cwd)
 
 
 def _mcp_result_text(result) -> str:

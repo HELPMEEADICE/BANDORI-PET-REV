@@ -1,12 +1,43 @@
 """Public contracts exercised against real, side-effect-free local servers."""
+import shutil
 import sys
 from pathlib import Path
 
 import pytest
 
-from bandori_tools import mcp_bridge as bridge
+from bandori_tools import agent_cli, mcp_bridge as bridge
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_legacy_stdio_config_uses_bundled_server_without_python(tmp_path, monkeypatch):
+    source = agent_cli.program("filesystem-mcp-server")
+    installation = tmp_path / "宠物 安装目录"
+    installation.mkdir()
+    installed = installation / source.name
+    shutil.copy2(source, installed)
+    data = tmp_path / "授权目录"
+    data.mkdir()
+    (data / "例.txt").write_text("你好 🐈", encoding="utf-8")
+    monkeypatch.setattr(agent_cli, "ROOT", installation)
+    monkeypatch.setattr(bridge, "_APP_DIR", installation)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setenv("PATH", "")
+    server = dict(command="python", args=["filesystem_mcp_server.py", str(data)], cwd="")
+    assert bridge._validated_stdio_command(server) == (str(installed), [str(data)], str(installation))
+    with bridge.StdioMcpClient(server) as client:
+        assert "read_text_file" in [t["name"] for t in client.list_tools()]
+        assert "你好 🐈" in client.call_tool("read_text_file", {"path": "例.txt"})
+        assert "outside allowed roots" in client.call_tool("read_text_file", {"path": ".."})
+    installed.unlink()
+    with pytest.raises(FileNotFoundError, match="Missing installed component"):
+        bridge._validated_stdio_command(server)
+    for other in [
+        {**server, "cwd": str(data)},
+        {**server, "args": ["-u", *server["args"]]},
+        {**server, "args": [str(data / server["args"][0])]},
+    ]:
+        assert bridge._validated_stdio_command(other)[:2] == ("python", other["args"])
 
 
 def test_bundled_filesystem_proxy(tmp_path):

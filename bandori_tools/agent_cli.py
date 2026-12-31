@@ -4,15 +4,19 @@ from pathlib import Path
 import subprocess
 import sys
 
-ROOT = Path(__file__).resolve().parents[1]
+from bandori_core.process_utils import app_base_dir
+
+ROOT = app_base_dir().resolve()
 
 
 def program(name: str) -> Path:
     """Choose a bundled helper or a prebuilt Cargo workspace artifact."""
     binary = name + (".exe" if os.name == "nt" else "")
     installed = ROOT / binary
-    if installed.is_file():
+    if installed.is_file() and not installed.is_symlink():
         return installed
+    if getattr(sys, "frozen", False):
+        raise FileNotFoundError(f"Missing installed component: {name}")
     target = Path(os.environ.get("CARGO_TARGET_DIR") or ROOT / "native/chat/target")
     for profile in ("release", "debug"):
         exe = target / profile / binary
