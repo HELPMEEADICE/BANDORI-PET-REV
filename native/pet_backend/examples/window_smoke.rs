@@ -6,6 +6,11 @@
 mod role;
 
 #[cfg(target_os = "linux")]
+#[path = "../src/hyprland.rs"]
+#[allow(dead_code)]
+mod hyprland;
+
+#[cfg(target_os = "linux")]
 #[path = "../src/wayland.rs"]
 #[allow(dead_code)]
 mod wayland;

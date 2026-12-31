@@ -132,6 +132,22 @@ def test_configuration_conflict_aborts_the_follow_up_and_protects_external_chang
         assert page._cfg.pending_changes() == {"fps": 58}
 
 
+def test_hyprland_consent_requires_the_private_settings_pipe(tmp_path, gui):
+    key = "wayland_hyprland_global_pointer_allowed"
+    with attached(tmp_path, gui) as (page, session, reply):
+        host = session.host
+        denied = host.receive(host.request("config.patch", changes={key: True}))
+        assert "error" in denied and host.saved().get(key) is not True
+        for number, allowed in enumerate((True, False), start=1):
+            page._cfg.set(key, allowed)
+            saved = page._config_writer.save()
+            assert reply(number)["params"]["changes"] == {key: allowed}
+            pump(gui, saved.done)
+            assert saved.result() is True and host.saved()[key] is allowed
+            assert "error" in host.receive(host.request("config.get", key=key))
+        assert not page._cfg.pending_changes()
+
+
 def test_private_invalidation_read_is_restricted_to_watched_settings(tmp_path, gui):
     with attached(tmp_path, gui) as (page, session, reply):
         result = page.refresh()

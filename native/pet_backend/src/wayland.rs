@@ -33,6 +33,7 @@ pub fn monitors(outputs: impl Iterator<Item = MonitorHandle>, scale: f64) -> Vec
 }
 
 pub struct Desktop {
+    pub hyprland: crate::hyprland::Pointer,
     bus: Option<Connection>,
     token: String,
     // Values on the wire are compositor logical coordinates.
@@ -75,6 +76,7 @@ impl Desktop {
             .map_err(|err| tracing::warn!(%err, "Wayland companion bus unavailable"))
             .ok();
         Self {
+            hyprland: crate::hyprland::Pointer::new(),
             bus,
             token: format!("{token:032x}"),
             sample: None,

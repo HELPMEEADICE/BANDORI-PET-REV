@@ -640,10 +640,18 @@ impl Role {
 
     #[cfg(target_os = "linux")]
     pub fn poll_wayland(&mut self, config: &Config, index: usize) {
-        if !self.wayland.as_mut().is_some_and(|desktop| desktop.poll()) {
+        let track = config.wayland_hyprland_global_pointer_allowed
+            && config.live2d_head_tracking_enabled
+            && self.presented()
+            && !matches!(self.model, ModelHandle::Sprite(_));
+        let Some(desktop) = &mut self.wayland else {
+            return;
+        };
+        let dpr = self.window.scale_factor();
+        desktop.hyprland.poll(track, self.cursor, dpr);
+        if !desktop.poll() {
             return;
         }
-        let dpr = self.window.scale_factor();
         let saved = placement::placement_at_scale(self.entry.active_placement(), dpr);
         let _ = self.apply_scale(config, dpr);
         let size = self
@@ -939,7 +947,11 @@ impl Role {
         }
         let Some((x, y, ..)) = self.window_rect() else {
             #[cfg(target_os = "linux")]
-            if self.wayland.is_some() {
+            if let Some(desktop) = self.wayland.as_mut() {
+                // After moving, wait for another surface-local cursor event.
+                desktop
+                    .hyprland
+                    .poll(false, None, self.window.scale_factor());
                 let _ = self.window.drag_window();
             }
             return hit;
@@ -1059,6 +1071,13 @@ impl Role {
             .zip(self.window_rect())
             .map(|((cx, cy), (x, y, ..))| (cx - x as f32, cy - y as f32))
             .or(self.cursor);
+        #[cfg(target_os = "linux")]
+        let cursor_local = cursor_local.or_else(|| {
+            self.wayland
+                .as_ref()?
+                .hyprland
+                .cursor(self.window.scale_factor())
+        });
         let context = BehaviorContext {
             now,
             dt,

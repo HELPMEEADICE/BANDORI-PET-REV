@@ -194,6 +194,10 @@ impl Runtime {
                 !test || !op.is_empty(),
                 "screen test requires an operation id"
             );
+            ensure!(
+                !obj.contains_key("wayland_hyprland_global_pointer_allowed"),
+                "consent must be submitted via the private settings patch"
+            );
             if legacy && !import && owned {
                 // The former line-based settings owner accepted the receiver
                 // selection, never account credentials or prompt overrides.

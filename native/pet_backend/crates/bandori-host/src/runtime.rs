@@ -453,6 +453,12 @@ impl Runtime {
         source: &str,
     ) -> Result<()> {
         ensure!(!self.stopping, "stopping");
+        ensure!(
+            patch
+                .get("wayland_hyprland_global_pointer_allowed")
+                .is_none(),
+            "pointer consent requires Settings"
+        );
         if !import {
             self.check_selection(patch.as_object().context("expected patch")?)?;
         }

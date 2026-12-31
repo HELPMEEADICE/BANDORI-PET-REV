@@ -1,6 +1,8 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 #![allow(dead_code)] // Shared LITE components also expose preview/diagnostic APIs.
 
+#[cfg(any(target_os = "linux", test))]
+mod hyprland;
 mod ipc;
 mod music_service;
 mod music_source;
@@ -463,7 +465,12 @@ impl App {
             "SHUTDOWN" => self.shutdown = true,
             "SETTINGS" => {
                 match payload {
-                    Value::Object(changes) => self.raw_config.extend(changes),
+                    Value::Object(mut changes) => {
+                        // Shared-memory publishers cannot grant system pointer
+                        // access. The owner invalidates this key by name only.
+                        changes.remove("wayland_hyprland_global_pointer_allowed");
+                        self.raw_config.extend(changes);
+                    }
                     Value::Array(keys) => {
                         let saved = std::fs::read(&self.args.config).and_then(|bytes| {
                             serde_json::from_slice::<serde_json::Map<String, Value>>(&bytes)
@@ -474,6 +481,9 @@ impl App {
                                 for key in keys.iter().filter_map(Value::as_str) {
                                     if let Some(value) = saved.remove(key) {
                                         self.raw_config.insert(key.into(), value);
+                                    } else {
+                                        // External removal reverts the field, including consent.
+                                        self.raw_config.remove(key);
                                     }
                                 }
                             }
@@ -1368,6 +1378,29 @@ mod release_tests {
         assert_eq!(app.current_mouth(), (0.4, 1.));
         app.handle("LIP\ttest\t0\t0");
         assert_eq!(app.current_mouth(), (0., 0.));
+    }
+
+    #[test]
+    fn pointer_consent_requires_a_persisted_decision_and_can_be_revoked() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut app, _queues) = headless(&temp);
+        let key = "wayland_hyprland_global_pointer_allowed";
+        app.handle(&format!("SETTINGS\t{}", json!({(key):true})));
+        assert!(!app.config.wayland_hyprland_global_pointer_allowed);
+        for (value, allowed) in [
+            (json!(true), true),
+            (json!("true"), false),
+            (json!(false), false),
+            (json!(null), false),
+            (json!(true), true),
+        ] {
+            std::fs::write(&app.args.config, json!({(key):value}).to_string()).unwrap();
+            app.handle(&format!("SETTINGS\t{}", json!([key])));
+            assert_eq!(app.config.wayland_hyprland_global_pointer_allowed, allowed);
+        }
+        std::fs::write(&app.args.config, "{}").unwrap();
+        app.handle(&format!("SETTINGS\t{}", json!([key])));
+        assert!(!app.config.wayland_hyprland_global_pointer_allowed);
     }
 
     #[test]

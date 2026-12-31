@@ -1,4 +1,4 @@
-//! Read the settings a role process uses from the Python application's document.
+//! Project a role from the shared application settings document.
 
 use std::path::Path;
 
@@ -39,6 +39,7 @@ pub fn project_role(
         fps, show_fps, vsync, gpu_acceleration, opacity, live2d_quality, live2d_scale,
         moc_legacy_framing_enabled, live2d_hit_alpha_threshold, game_topmost,
         obs_window_capture_compatible, hide_live2d_model, drag_locked, move_all_roles_together,
+        wayland_hyprland_global_pointer_allowed,
         live2d_head_tracking_enabled, live2d_mutual_gaze_enabled, live2d_idle_actions_enabled,
         live2d_random_actions_enabled, emotion_behavior_enabled, music_bounce_enabled,
         click_motion_actions,

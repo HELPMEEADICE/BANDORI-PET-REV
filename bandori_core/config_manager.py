@@ -185,6 +185,7 @@ BUILTIN_LLM_API_PROFILES = [
 
 DEFAULTS = {
     "revue_theme": None,
+    "wayland_hyprland_global_pointer_allowed": None,
     "character": "",
     "costume": "",
     OUTFIT_DESCRIPTIONS_KEY: {},

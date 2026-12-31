@@ -47,6 +47,7 @@ pub fn apply_level_for(key: &str) -> ApplyLevel {
         | "opacity"
         | "drag_locked"
         | "live2d_head_tracking_enabled"
+        | "wayland_hyprland_global_pointer_allowed"
         | "live2d_mutual_gaze_enabled"
         | "live2d_idle_actions_enabled"
         | "live2d_random_actions_enabled"

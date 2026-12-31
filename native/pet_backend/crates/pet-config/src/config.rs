@@ -442,6 +442,8 @@ pub struct Config {
 
     /// Look at the mouse cursor.
     pub live2d_head_tracking_enabled: bool,
+    /// Set only by an explicit decision in Settings. Missing or malformed means off.
+    pub wayland_hyprland_global_pointer_allowed: bool,
     /// Look at the nearest other role.
     pub live2d_mutual_gaze_enabled: bool,
     /// Play idle motions.
@@ -499,6 +501,7 @@ impl Default for Config {
             move_all_roles_together: false,
 
             live2d_head_tracking_enabled: true,
+            wayland_hyprland_global_pointer_allowed: false,
             live2d_mutual_gaze_enabled: false,
             live2d_idle_actions_enabled: false,
             live2d_random_actions_enabled: false,

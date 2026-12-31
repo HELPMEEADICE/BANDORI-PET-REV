@@ -101,6 +101,7 @@ fn sensitive(key: &str) -> bool {
             key,
             "alarms"
                 | "pomodoros"
+                | "wayland_hyprland_global_pointer_allowed"
                 | "companion_paired_devices"
                 | "companion_llm_last_error"
                 | "companion_tts_last_error"
@@ -176,7 +177,10 @@ fn normalize(key: &str, v: &mut Value, default: &Value) -> Result<()> {
     }
     if matches!(
         key,
-        "llm_enable_thinking" | "llm_aux_enable_thinking" | "revue_theme"
+        "llm_enable_thinking"
+            | "llm_aux_enable_thinking"
+            | "revue_theme"
+            | "wayland_hyprland_global_pointer_allowed"
     ) {
         ensure!(v.is_null() || v.is_boolean(), "invalid boolean");
     } else if default.is_number() {

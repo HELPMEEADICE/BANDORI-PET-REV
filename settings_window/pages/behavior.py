@@ -85,10 +85,14 @@ class BehaviorPageMixin:
             if reply != QMessageBox.StandardButton.Yes:
                 return
             if self._cfg:
+                previous = self._cfg.get(HYPRLAND_POINTER_CONSENT_KEY)
                 self._cfg.set(HYPRLAND_POINTER_CONSENT_KEY, bool(install))
                 try:
                     yield commit_settings(self)
-                except Exception as exc:
+                except OSError as exc:
+                    # Never include rejected consent in a later unrelated save.
+                    if self._cfg.get(HYPRLAND_POINTER_CONSENT_KEY) is bool(install):
+                        self._cfg.set(HYPRLAND_POINTER_CONSENT_KEY, previous)
                     QMessageBox.warning(self, "Wayland 集成", str(exc))
                     return
                 self.settings_changed.emit(
