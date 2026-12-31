@@ -6,13 +6,15 @@
 
 ## 使用
 
-1. 构建原生后端：
+1. 使用安装包时直接启动 BandoriPet。源码用户请先按[快速开始](../README.md)准备设置环境和原生扩展，在仓库根目录构建主机、渲染器与聊天工作区。
 
    ```powershell
-   cargo build --release --manifest-path native/pet_backend/Cargo.toml -p bandori-pet-native -p pet-assets --locked
+   cargo build --release --manifest-path native/pet_backend/Cargo.toml -p bandori-host -p bandori-pet-native -p pet-assets -p bandori-wasm-worker -p bandori-lua-worker --locked
+   cargo build --release --manifest-path native/chat/Cargo.toml -p bandori-chat -p bandori-radial -p pet-agent-cli --locked
+   .\native\pet_backend\target\release\BandoriPet.exe --settings
    ```
 
-2. 启动 `python main.py`，打开「设置 → 模型 → 导入自定义模型」，点击 **VRM (.vrm)**。
+2. 打开「设置 → 模型 → 导入自定义模型」，点击 **VRM (.vrm)**。
    也可以通过已有的文件夹或 ZIP 导入。模型须内嵌网格、纹理和缓冲区。
 3. 输入角色名称，导入后在「自定义模型」分组选择角色。预览、缩放、透明背景、点击穿透、
    拖动、动作菜单、表情、眨眼、头部跟随、口型和多角色窗口继续共用现有流程。

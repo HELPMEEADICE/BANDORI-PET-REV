@@ -26,48 +26,50 @@
 
 ## 2. Codex 接入方式
 
-当前接入方式是 wrapper 模式：用 `bandori_codex_runner.py` 启动 Codex CLI，wrapper 读取 `codex exec --json` 的事件流，再转成 BandoriPet 状态事件。
+使用 Rust 程序 `bandori-codex-runner` 启动 Codex CLI。它读取 `codex exec --json` 的事件流，转换成 `AI_EVENT`，由 Rust 主机分发给桌宠。原来的 `bandori_codex_runner.py` 命令仍能转交参数和退出状态。
 
-这能显示由 wrapper 启动的 Codex 过程，但不能监听一个已经打开的 Codex Desktop 会话。Codex Desktop 目前没有为本项目暴露稳定的外部状态 hook。
+此方式只显示它启动的 Codex 任务。已经打开的桌面会话不会被接管。下方示例会运行真实 Codex 任务，可能产生模型用量。仅验证工具安装时可执行 `--help`。
 
 ### 2.1 开发环境运行
 
-进入项目目录：
+在仓库根目录构建命令行工具，使用 Cargo 默认路径时可在 PowerShell 执行以下命令。
 
 ```powershell
-cd .\BANDORI-PET-FIX
+cargo build --locked --release --manifest-path native/chat/Cargo.toml -p pet-agent-cli
+$runner = (Resolve-Path .\native\chat\target\release\bandori-codex-runner.exe).Path
+& $runner --help
 ```
 
 运行一个 Codex 任务：
 
 ```powershell
-python bandori_codex_runner.py -- "帮我总结这个项目的结构"
+& $runner -- "帮我总结这个项目的结构"
 ```
 
 指定工作目录：
 
 ```powershell
-python bandori_codex_runner.py --workdir . -- "解释 bandori_ui/native_pet_services.py 的事件流"
+& $runner --workdir . -- "解释 native/pet_backend/crates/bandori-host/src/runtime.rs 中的 AI_EVENT 事件流"
 ```
 
-给 Codex 传参数时，把参数放在 wrapper 的 `--` 后面：
+给 Codex 传参数时，把参数放在 `--` 后面。下面的命令适用于已经把模型名称存入 `CODEX_MODEL` 的终端。
 
 ```powershell
-python bandori_codex_runner.py -- -m gpt-5.4 "检查这个项目的潜在问题"
+if ($env:CODEX_MODEL) { & $runner -- -m $env:CODEX_MODEL "检查这个项目的潜在问题" }
 ```
 
 指定只让某个角色显示：
 
 ```powershell
-python bandori_codex_runner.py --character kasumi -- "帮我检查设置页代码"
+& $runner --character kasumi -- "帮我检查设置页代码"
 ```
 
 ### 2.2 打包后运行
 
-打包后可使用：
+在安装目录运行以下命令。若主机指定了独立的 `--data-dir`，请在同一终端把 `BANDORI_PET_DATA_DIR` 设为相同目录。
 
 ```powershell
-bandori-codex-runner.exe -- "帮我总结这个项目"
+.\bandori-codex-runner.exe -- "帮我总结这个项目"
 ```
 
 ## 3. 本地状态端口接入方式
@@ -85,7 +87,7 @@ http://127.0.0.1:38472/ai-events
   "source": "codex",
   "state": "thinking",
   "title": "正在分析项目",
-  "text": "读取 bandori_ui/native_pet_services.py...",
+  "text": "正在读取 native/pet_backend/crates/bandori-host/src/runtime.rs",
   "progress": 0.35,
   "action": "thinking",
   "ttl_ms": 4500
@@ -201,7 +203,7 @@ opencode 启动时会自动加载 `.opencode/plugins/` 下的 JavaScript/TypeScr
 4. 在本项目目录启动 opencode：
 
 ```powershell
-cd .\BANDORI-PET-FIX
+cd .\BANDORI-PET-REV
 opencode
 ```
 
@@ -259,7 +261,7 @@ opencode
 
 ## 5. 排错
 
-- 手动运行 `bandori_ai_event.py` 能显示，但 Codex 不显示：说明总线正常；请确认 Codex 是通过 `bandori_codex_runner.py` 启动的。
+- 如果 `bandori-ai-event` 能显示事件但 Codex 没有状态，请确认 Codex 任务通过 `bandori-codex-runner` 启动，并且两个工具和主机使用同一数据目录。
 - opencode 不显示：确认是在包含 `.opencode/plugins/bandori-ai-overlay.js` 的项目目录启动，或已把插件放到 opencode 全局插件目录。
 - 修改 opencode 插件后行为没有变化：重启 opencode，让插件重新加载。
 - opencode 最终输出没有提示：确认插件已重新加载；如果关闭了提示，检查 `BANDORI_AI_DONE_HINT` 是否为空字符串。
