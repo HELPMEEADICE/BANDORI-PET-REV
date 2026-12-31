@@ -1,6 +1,8 @@
 """Character persona editor interactions with isolated local presets."""
 
 import os
+import threading
+import time
 from unittest.mock import Mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -43,6 +45,74 @@ def panel(tmp_path, monkeypatch):
     window.close()
     window.deleteLater()
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+def wait_for_preview(predicate):
+    deadline = time.monotonic() + 5
+    while not predicate() and time.monotonic() < deadline:
+        QTest.qWait(10)
+    assert predicate()
+
+
+def test_persona_preview_keeps_one_reader_and_rechecks_reselected_character(panel, monkeypatch):
+    wait_for_preview(lambda: panel._persona_preview_worker is None)
+    entered, release = threading.Event(), threading.Event()
+    calls, previews = [], []
+    gui = threading.get_ident()
+
+    def read(character):
+        calls.append((character, threading.get_ident()))
+        if len(calls) == 1:
+            entered.set()
+            release.wait(5)
+            return "stale"
+        return "reloaded"
+
+    monkeypatch.setattr("settings_window.pages.character_persona.default_character_persona_prompt", read)
+    selector = panel._character_persona_character
+    original = selector.currentIndex()
+    key = panel._character_persona_character_key()
+    reader = panel._character_persona_default_preview
+    reader.textChanged.connect(lambda: previews.append(reader.toPlainText()))
+    try:
+        panel._reload_character_persona_for_current_character()
+        wait_for_preview(entered.is_set)
+        assert calls[0][1] != gui
+        worker = panel._persona_preview_worker
+        selector.setCurrentIndex((original + 1) % selector.count())
+        assert panel._character_persona_character_key() != key
+        assert reader.toPlainText() == ""
+        selector.setCurrentIndex(original)
+        assert panel._persona_preview_worker is worker and len(calls) == 1
+    finally:
+        release.set()
+    wait_for_preview(lambda: panel._persona_preview_worker is None)
+    assert [character for character, _ in calls] == [key, key]
+    assert "stale" not in previews and reader.toPlainText() == "reloaded"
+
+
+def test_closing_during_persona_preview_retires_worker_and_drops_pending_request(panel, monkeypatch):
+    wait_for_preview(lambda: panel._persona_preview_worker is None)
+    entered, release = threading.Event(), threading.Event()
+
+    def read(character):
+        entered.set()
+        release.wait(5)
+        return "late"
+
+    request = Mock(side_effect=read)
+    monkeypatch.setattr("settings_window.pages.character_persona.default_character_persona_prompt", request)
+    try:
+        panel._reload_character_persona_for_current_character()
+        wait_for_preview(entered.is_set)
+        panel._reload_character_persona_for_current_character()
+        panel.close()
+        assert panel._persona_preview_worker is None and panel._persona_preview_pending is None
+    finally:
+        release.set()
+    wait_for_preview(lambda: not panel._settings_threads and not panel._close_waiting_for_workers)
+    assert request.call_count == 1
+    assert panel._character_persona_default_preview.toPlainText() != "late"
 
 
 def test_persona_create_copy_switch_and_confirm_delete(panel, tmp_path):

@@ -518,6 +518,9 @@ class SettingsWindow(
             return
         self._cancel_model_detail_loads()
         self._cancel_llm_requests()
+        # Drop queued persona refreshes before requesting worker interruption.
+        # _settings_threads retains all running readers until they stop.
+        self._persona_preview_pending = self._persona_preview_worker = None
         if not self._cleanup_workers():
             event.ignore()
             self._close_waiting_for_workers = True

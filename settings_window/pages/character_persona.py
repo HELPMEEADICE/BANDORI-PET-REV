@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from PySide6.QtCore import QSignalBlocker
+from PySide6.QtCore import QSignalBlocker, QThread
 from PySide6.QtGui import QKeySequence
 
 from bandori_core.character_persona_manager import (
@@ -21,7 +21,26 @@ from settings_window.constants import (
 )
 from settings_window.setting_cards import SettingsGroup, SettingsNameComboBox, page_layout, setting_hint
 from settings_window.widgets import FluentContextLineEdit
+from settings_window.workers import start_settings_worker
 from qfluentwidgets import TransparentToolButton
+
+
+class _PersonaPreviewWorker(QThread):
+    def __init__(self, character):
+        super().__init__()
+        self.character = character
+        self.text = ""
+        self.error = ""
+
+    def run(self):
+        if self.isInterruptionRequested():
+            return
+        try:
+            # The shared Rust store reads files with the GIL released. Never
+            # pass GUI objects or the mutable settings model into this thread.
+            self.text = default_character_persona_prompt(self.character)
+        except (OSError, RuntimeError, ValueError) as error:
+            self.error = str(error)
 
 
 class CharacterPersonaPageMixin:
@@ -222,12 +241,41 @@ class CharacterPersonaPageMixin:
                 combo.add_choice(preset["title"], preset["id"])
             combo.setCurrentIndex(max(0, combo.findData(active_id)))
 
-        self._character_persona_default_preview.setPlainText(default_character_persona_prompt(character, self._cfg))
+        self._request_persona_preview(character)
         self._character_persona_preview_group.setSummary(_tr(
             "SettingsWindow.character_persona_default_source",
             folder="revue_starlight_characters" if is_revue(character) else "characters",
         ))
         self._load_character_persona_editor()
+
+    def _request_persona_preview(self, character):
+        if getattr(self, "_persona_preview_character", None) != character:
+            self._character_persona_default_preview.clear()
+            self._persona_preview_character = character
+        # While a disk read is in progress keep only the newest selection.
+        # The finished handler also checks identity on close and A -> B -> A.
+        if getattr(self, "_persona_preview_worker", None) is not None:
+            self._persona_preview_pending = character
+            return
+        self._persona_preview_pending = None
+        worker = self._persona_preview_worker = _PersonaPreviewWorker(character)
+        worker.finished.connect(self._on_persona_preview_finished, Qt.ConnectionType.QueuedConnection)
+        start_settings_worker(self, worker)
+
+    def _on_persona_preview_finished(self):
+        worker = self.sender()
+        if worker is None or self._persona_preview_worker is not worker:
+            return
+        self._persona_preview_worker = None
+        pending = self._persona_preview_pending
+        if pending is not None:
+            self._request_persona_preview(pending)
+            return
+        if worker.character != self._character_persona_character_key():
+            return
+        reader = self._character_persona_default_preview
+        reader.setPlainText(worker.text)
+        reader.setToolTip(worker.error)
 
     def _load_character_persona_editor(self):
         character = self._character_persona_character_key()
