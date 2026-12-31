@@ -1,0 +1,205 @@
+//! Isolated, bounded, cancellable background services for the native host.
+//!
+//! Only the host persists configuration and owns windows and child processes.
+//! The callback passed to [Services::start] must be nonblocking. A successful
+//! return means enqueued, never that the user saw a message.
+
+mod care;
+mod context;
+mod desktop;
+mod events;
+mod external;
+mod http;
+mod napcat;
+mod onebot;
+mod schedule;
+mod voice;
+
+use context::Context;
+use serde_json::{json, Value};
+use std::{
+    io,
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, OnceLock,
+    },
+    thread::{self, JoinHandle},
+    time::Duration,
+};
+use tokio::{
+    runtime::Builder,
+    sync::{mpsc, oneshot, watch},
+    task::JoinSet,
+};
+
+/// Private in-process messages. Never log the payload or serialize this enum
+/// wholesale: configuration updates and chat calls may contain credentials.
+pub enum Event {
+    Broadcast(String),
+    Notify {
+        title: String,
+        text: String,
+        reply: oneshot::Sender<bool>,
+    },
+    Patch {
+        expected: Value,
+        changes: Value,
+        reply: oneshot::Sender<bool>,
+    },
+    Chat {
+        source: String,
+        method: String,
+        params: Value,
+        reply: oneshot::Sender<Result<Value, String>>,
+    },
+    PresentScreen {
+        context: Value,
+        text: String,
+        reply: oneshot::Sender<String>,
+    },
+    ScreenStatus(Value),
+}
+
+/// Owner of the service thread. Dropping the owner revokes future callbacks,
+/// stops listeners and waits for the thread even when startup was unsuccessful.
+pub struct Services {
+    settings: watch::Sender<Arc<Value>>,
+    facts: watch::Sender<Arc<Value>>,
+    audio: mpsc::Sender<Value>,
+    manual: mpsc::Sender<()>,
+    resumed: watch::Sender<u64>,
+    lip_queue: Arc<OnceLock<PathBuf>>,
+    stopping: Arc<AtomicBool>,
+    quit: Option<oneshot::Sender<()>>,
+    task: Option<JoinHandle<()>>,
+}
+
+impl Services {
+    pub fn start(
+        data_dir: PathBuf,
+        assets: PathBuf,
+        cfg: Value,
+        send: impl Fn(Event) -> bool + Send + Sync + 'static,
+    ) -> io::Result<Self> {
+        let runtime = Builder::new_current_thread()
+            .thread_name("bandori-background")
+            .max_blocking_threads(4)
+            .enable_all()
+            .build()?;
+        let (settings, cfg) = watch::channel(Arc::new(cfg));
+        let (facts, desktop) = watch::channel(Arc::new(json!({})));
+        let (audio, frames) = mpsc::channel(72);
+        let (manual, tests) = mpsc::channel(1);
+        let (resumed, resume) = watch::channel(0);
+        let (quit, exit) = oneshot::channel();
+        let stopping = Arc::new(AtomicBool::new(false));
+        let context = Context::new(data_dir, assets, cfg, desktop, send, stopping.clone());
+        let lip_queue = context.lip_queue.clone();
+        let task = thread::Builder::new()
+            .name("bandori-services".into())
+            .spawn(move || {
+                runtime.block_on(run(context, exit, frames, tests, resume));
+                // Drop cancelled DNS lookups that outlive shutdown. Any outstanding
+                // database work also sees the stop flag and cannot re-open a store.
+                runtime.shutdown_timeout(Duration::from_secs(1));
+            })?;
+        Ok(Self {
+            settings,
+            facts,
+            audio,
+            manual,
+            resumed,
+            stopping,
+            lip_queue,
+            quit: Some(quit),
+            task: Some(task),
+        })
+    }
+
+    pub fn reload(&self, cfg: Value) {
+        self.settings.send_if_modified(|old| {
+            if old.as_ref() == &cfg {
+                return false;
+            }
+            *old = Arc::new(cfg);
+            true
+        });
+    }
+
+    /// Keep the latest low-frequency semantic state only. The position and
+    /// lip-sync data paths stay in pet-ipc and bypass the service queue.
+    pub fn state(&self, facts: Value) {
+        self.facts.send_replace(Arc::new(facts));
+    }
+
+    /// Bind this generation's transient main-in queue exactly once.
+    pub fn set_lip_queue(&self, path: PathBuf) -> bool {
+        self.lip_queue.set(path).is_ok()
+    }
+
+    pub fn screen_test(&self) -> bool {
+        self.manual.try_send(()).is_ok()
+    }
+
+    pub fn screen_resumed(&self) {
+        self.resumed
+            .send_modify(|generation| *generation = generation.wrapping_add(1));
+    }
+
+    pub fn chat_audio(&self, msg: Value) -> bool {
+        msg["kind"] == "audio"
+            && msg["bytes"].as_str().is_none_or(|v| v.len() <= 349_528)
+            && self.audio.try_send(msg).is_ok()
+    }
+
+    pub fn shutdown(&mut self) {
+        self.stopping.store(true, Ordering::Release);
+        if let Some(quit) = self.quit.take() {
+            let _ = quit.send(());
+        }
+        if let Some(task) = self.task.take() {
+            if task.join().is_err() {
+                tracing::error!("service supervisor failed");
+            }
+        }
+    }
+}
+
+impl Drop for Services {
+    fn drop(&mut self) {
+        self.shutdown()
+    }
+}
+
+async fn run(
+    ctx: Context,
+    mut exit: oneshot::Receiver<()>,
+    frames: mpsc::Receiver<Value>,
+    tests: mpsc::Receiver<()>,
+    resume: watch::Receiver<u64>,
+) {
+    let mut tasks = JoinSet::new();
+    let (silence, silent) = oneshot::channel();
+    let voice = tokio::spawn(voice::run(ctx.clone(), silent));
+    tasks.spawn(napcat::supervise(ctx.clone()));
+    tasks.spawn(http::supervise(ctx.clone(), http::Endpoint::Ai));
+    tasks.spawn(http::supervise(ctx.clone(), http::Endpoint::Chat));
+    tasks.spawn(events::run(ctx.clone()));
+    tasks.spawn(schedule::supervise(ctx.clone()));
+    loop {
+        tokio::select! {
+            biased;
+            _ = &mut exit => break,
+            Some(result) = tasks.join_next(), if !tasks.is_empty() => {
+                if result.is_err() { tracing::error!("background service stopped unexpectedly"); }
+            }
+        }
+    }
+    ctx.store.interrupt();
+    let _ = silence.send(());
+    tasks.shutdown().await;
+    if voice.await.is_err() {
+        tracing::error!("speech worker failed");
+    }
+}

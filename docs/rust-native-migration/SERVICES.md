@@ -1,0 +1,39 @@
+# 后台服务迁移记录
+
+基线为 `1dbf09b23d4ced1502d171143f753d685331dce5`。本页追踪 `pet-services` 模块。音乐弹性子进程、配置持久化、IPC 和使用会话由宿主直接管理。聊天服务提供方负责 `pet-agent` 和 `pet-speech`。
+
+| 旧模块及职责 | 调用方 → 依赖 | 所有者和生命周期 | 常驻、Qt／Python | 目标模块 | 状态、测试与删除条件 |
+|---|---|---|---|---|---|
+| bandori_services/local_integrations、local_http_server、local_port_security、ai_status_server，bandori_chat/chat_integration_server | main → HTTP、DB、overlay | 主进程持有 loopback listener，授权后惰性开库 | 按配置，HTTP 无 Qt，Python | http、external | [~] token、CORS、批次、超时及重复消息等价且宿主接入后清理 |
+| bandori_services/onebot_message、napcat_adapter、napcat_replies | main → WebSocket、外部历史、LLM | 每连接拥有回复任务，断线全部撤销 | 按配置，Qt + Python | onebot、napcat | [~] 规范化差分、无授权、回环、连接世代和保留规则通过后清理 |
+| bandori_core/alarm_manager、reminder_core、proactive_care_policy | main → pet-scheduler、提示词、通知、TTS | 服务持有定时器和后台任务，配置由主机合并 | 调度常驻，Qt + Python | schedule、care、voice | [~] 时区、过期、并发、保存冲突、语音取消后移除主控代码，保留设置编辑 |
+| bandori_core/screen_round，bandori_platform/screen_awareness、desktop_state、capture_safety | 提醒 → 现场检查、pet-screen、视觉模型、compact、DB | 每轮独占，退役需取消，展示确认后记历史 | 按配置，Qt + Python | screen、desktop | [~] 拒绝、锁屏、冷却、取消和迟到回执通过再移除已迁移业务 |
+| bandori_core/event_db_manager、special_event_manager | main → 资源 JSON、系统通知 | 首次及本地午夜检查，每日一次 | 常驻，Qt + Python | events | [~] 生日配置、跨年、失败重试测试后清理定时器 |
+| bandori_companion/companion_server、companion_security，bandori_core/native_chat_gateway | Chat gateway → TLS、WebSocket、chat-host 私管道 | 仅启用后绑定局域网端口，设备认证与 profile 隔离 | 按配置，Qt + Python | companion | [~] 配对、撤销、权限、音频分片和回执测试后清理网络服务，保留设置配对界面 |
+| bandori_audio/tts_manager、tts_common | 提醒、屏幕 → TTS 和 pet-audio | 最新一次语音独占，取消清口型 | 按需，Qt + Python | voice → pet-speech | [~] 语音、口型和关闭验证后移除运行时调用，测试控件独立核对 |
+
+## 主机边界
+
+`Services::start(data_dir, assets, cfg, send)` 仅启动独立的 Tokio 服务线程。通过 `reload(cfg)` 收取主机已确认的配置，`state(facts)` 覆盖最近桌面事实，`screen_test()` 请求手动检查，`screen_resumed()` 撤销旧轮并延迟恢复，`chat_audio(msg)` 接收 Chat 专管道音频，`shutdown()` 关闭。事实包括 chat_busy、notification_available、screen_busy 和 pets 数组。每只宠物携带 character、instance、visible、pressed、position。回调 `send(Event) -> bool` 必须快速返回队列接收结果。
+
+- `Broadcast(String)` 向既有可靠或实时 IPC 路由投递。不得把专用 RPC、凭据和二进制音频混入全局广播。
+- `Notify { title, text, reply }` 由主机提交系统通知并回复是否成功。提醒的屏幕展示不能以入队代替展示回执。
+- `Patch { expected, changes, reply }` 在主机对比所列键并原子合并，失败返回 false。调用后需要经 reload 获得新快照。
+- `Chat { source, method, params, reply }` 经 chat-host 专管道发 kind=request，携带独立 id、来源 android:<uuid> 或 android:state、method、params、expires_ms，3.5 秒超时。回复 result 或 error。断开立即清理未答复项。
+- `PresentScreen { context, text, reply }` 请求 compact 展示并等待真实回执，context 含 character、instance、user_key、conv_id、request、expires_ms。compact 在展示后核对消息尾部并保存历史，主机仅在 presented 时用回执中的 conv_id 发送 SCREEN_HISTORY。服务依据回执触发语音和冷却。状态通过 `ScreenStatus(Value)` 发布。
+- `set_lip_queue(paths[0])` 在启动后绑定一次当前 main-in 映射。语音工作线程通过 pet-ipc 原生 LipFrame 发送口型和结束归零，UI 线程不转发逐帧数据。
+
+## 基准与验证
+
+Windows GNU，CPython 3.11.3，隔离 git archive。执行 `venv/Scripts/python native/pet_backend/crates/pet-services/tests/http_measure.py --baseline .runtime/migration/base`。短连接每次向本机 AI 端口发一个带鉴权的 JSON 请求，预热 20 次，再采样 500 次。2026-12-31 首轮旧版 P50 / P95 / P99 为 0.671 / 16.151 / 24.799 毫秒，全部请求及回调均通过校验。并行构建期间单轮数据只用于建立可复现的起点。正式对照需要相同条件交替运行。
+
+2026-12-31 14:47 UTC，`cargo test --manifest-path native/pet_backend/Cargo.toml --locked -p pet-services --all-targets` 已通过 15 个单测和 3 个真回环 HTTP 集成测试。覆盖 OneBot 跨语言规范化、SQLite 未读语义、鉴权轮换、部分请求断开、闹钟批次、番茄钟、主动关怀、日历和设备安全判定。当前在接入屏幕轮次及陪伴网络，未做实机音频和 LAN 测试。
+
+运行 `cargo build --release --locked --manifest-path native/pet_backend/Cargo.toml -p pet-services --example http_probe`，使用同一 Python 驱动并将参数换为 `--native <http_probe.exe>`。每版 5 轮交替，报告各轮分位数的中位数，单位毫秒。驱动在每轮校验了全部 520 个事件，无外部模型请求。
+
+|阶段|Python P50 / P95 / P99|Rust P50 / P95 / P99|
+|---|---|---|
+|原始 HTTP 服务|1.152 / 3.394 / 20.776|0.607 / 14.983 / 22.513|
+|本地连接开启 TCP_NODELAY 后重跑|0.846 / 15.537 / 24.361|0.584 / 15.699 / 17.689|
+
+首轮尾延时出现回退。独立运行 `--diagnose` 分解同一工作负载，每版另做 3 轮。P95 的建连阶段中位数为旧 15.291、新 15.263，发送完成到收到响应头为旧 0.495、新 0.333。Windows 上短连接时间主导长尾，两次不同负载下的结果不支持声称尾延时稳定改善。此处只测试 HTTP 路径及投递回调开销，未测 IPC 到界面和模型渲染。

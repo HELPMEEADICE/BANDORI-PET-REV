@@ -1,0 +1,203 @@
+//! Reminders and screen remarks share a single playback slot. A new utterance
+//! replaces the previous one after its final neutral mouth pose was emitted.
+use crate::context::Context;
+use pet_ipc::{lip::LipFrame, Queue};
+use serde_json::{json, Value};
+use std::{
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
+    time::Duration,
+};
+use tokio::{
+    sync::{oneshot, Notify},
+    time::timeout,
+};
+
+const ROUTE: &[&str] = &[
+    "tts_enabled",
+    "tts_preset",
+    "tts_api_url",
+    "tts_language",
+    "tts_reference_character",
+    "tts_streaming",
+    "tts_temperature",
+    "tts_translate_to_selected_language",
+    "tts_use_reference_text",
+    "tts_speed_rate",
+    "llm_api_url",
+    "llm_api_key",
+    "llm_model_id",
+    "llm_aux_api_url",
+    "llm_aux_api_key",
+    "llm_aux_model_id",
+    "llm_aux_enable_thinking",
+];
+
+struct Utterance {
+    character: String,
+    profile: String,
+    body: String,
+    config: Value,
+}
+
+#[derive(Default)]
+pub(crate) struct Voice {
+    latest: Mutex<Option<Utterance>>,
+    changed: Notify,
+    playing: AtomicBool,
+}
+
+fn body(name: &str, raw: &str) -> String {
+    let clean = pet_agent::text::strip_actions(raw);
+    for prefix in [
+        format!("【{name}】"),
+        format!("{name}："),
+        format!("{name}:"),
+    ] {
+        if let Some(content) = clean.strip_prefix(&prefix) {
+            return content.trim().to_owned();
+        }
+    }
+    clean
+}
+
+impl Voice {
+    async fn wait_pending(&self) {
+        loop {
+            if self.latest.lock().is_ok_and(|v| v.is_some()) {
+                return;
+            }
+            self.changed.notified().await;
+        }
+    }
+    pub fn busy(&self) -> bool {
+        self.playing.load(Ordering::Acquire)
+            || self.latest.lock().map(|v| v.is_some()).unwrap_or(true)
+    }
+    pub fn speak(&self, ctx: &Context, character: &str, raw: &str) {
+        let cfg = ctx.cfg();
+        if cfg["tts_enabled"] != true || ctx.stopped() || character.contains(['\t', '\r', '\n']) {
+            return;
+        }
+        let body = body(&ctx.display_name(character), raw);
+        if body.is_empty() {
+            return;
+        }
+        let mut config = json!({});
+        for &k in ROUTE {
+            config[k] = cfg[k].clone();
+        }
+        let next = Utterance {
+            character: character.into(),
+            profile: pet_agent::user_key(&cfg),
+            body,
+            config,
+        };
+        if let Ok(mut slot) = self.latest.lock() {
+            *slot = Some(next);
+            self.changed.notify_one();
+        } else {
+            tracing::error!("speech queue unavailable");
+        }
+    }
+}
+
+fn route_matches(profile: &str, snapshot: &Value, cfg: &Value) -> bool {
+    pet_agent::user_key(cfg) == profile && ROUTE.iter().all(|&k| cfg[k] == snapshot[k])
+}
+
+fn lip(ctx: &Context, character: &str) -> impl FnMut(f32, f32) + Send + 'static {
+    let mut queue = if !character.is_empty() {
+        ctx.lip_queue
+            .get()
+            .and_then(|path| match Queue::attach(path, true) {
+                Ok(q) => Some(q),
+                Err(_) => {
+                    tracing::warn!("voice lip queue unavailable");
+                    None
+                }
+            })
+    } else {
+        None
+    };
+    let mut frame = LipFrame::new(format!("oneshot-{}", std::process::id()), character);
+    move |open, form| {
+        if queue
+            .as_mut()
+            .is_some_and(|q| frame.publish(q, open, form).is_err())
+        {
+            queue = None;
+            tracing::warn!("voice lip queue disconnected");
+        }
+    }
+}
+
+pub(crate) async fn run(ctx: Context, mut stop: oneshot::Receiver<()>) {
+    loop {
+        let next = ctx.voice.latest.lock().ok().and_then(|mut v| v.take());
+        let Some(next) = next else {
+            tokio::select! {
+                biased;
+                _=&mut stop=>return,
+                _=ctx.voice.wait_pending()=>continue,
+            }
+        };
+        if ctx.stopped() {
+            return;
+        }
+        if !route_matches(&next.profile, &next.config, &ctx.cfg()) {
+            continue;
+        }
+        let pose = lip(&ctx, &next.character);
+        let Ok(mut job) = pet_speech::speak(
+            (*ctx.assets).clone(),
+            next.config.clone(),
+            next.character,
+            next.body,
+            pose,
+        ) else {
+            tracing::warn!("could not start speech");
+            continue;
+        };
+        ctx.voice.playing.store(true, Ordering::Release);
+        let mut settings = ctx.settings.clone();
+        let revoke = settings.wait_for(|cfg| !route_matches(&next.profile, &next.config, cfg));
+        let mut quit = false;
+        let completed = tokio::select! {
+            biased;
+            _=&mut stop=>{quit=true;false},
+            _=revoke=>false,
+            _=ctx.voice.wait_pending()=>false,
+            result=job.wait()=>{
+                if result.is_err(){tracing::warn!("speech unavailable");}
+                true
+            }
+        };
+        if !completed {
+            job.cancel();
+            if timeout(Duration::from_millis(750), job.wait())
+                .await
+                .is_err()
+            {
+                tracing::warn!("speech shutdown deadline elapsed");
+            }
+        }
+        ctx.voice.playing.store(false, Ordering::Release);
+        if quit {
+            return;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_remove_known_display_name_prefixes() {
+        assert_eq!(body("A", "【A】  喝水 [smile]"), "喝水");
+        assert_eq!(body("A", "B：你好"), "B：你好");
+        assert_eq!(body("A", "A: test"), "test");
+    }
+}
