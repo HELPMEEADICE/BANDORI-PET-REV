@@ -35,10 +35,20 @@ class UpdateCheckWorker(QThread):
     finished = Signal(object)
     error = Signal(str)
 
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._runtime = getattr(parent, "_runtime_client", None)
+
     def run(self):
         try:
-            from bandori_core.app_update import check_for_updates
+            from bandori_core.app_update import UpdateInfo, check_for_updates, detect_update_channel
 
+            if self._runtime is not None and getattr(sys, "frozen", False):
+                value = self._runtime.worker_call("update.check", {"channel": detect_update_channel()},
+                                                  self.isInterruptionRequested, timeout=50)
+                if value is not None and not self.isInterruptionRequested():
+                    self.finished.emit(UpdateInfo(**value))
+                return
             self.finished.emit(check_for_updates())
         except Exception as exc:
             self.error.emit(str(exc))

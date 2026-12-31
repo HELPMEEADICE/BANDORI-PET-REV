@@ -21,6 +21,17 @@ pub fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
+fn ensure_channel(channel: &str) -> Result<(), &'static str> {
+    if matches!(
+        channel,
+        "portable" | "msi" | "inno" | "macos_app" | "linux_portable"
+    ) {
+        Ok(())
+    } else {
+        Err("invalid_request")
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
@@ -54,6 +65,8 @@ enum Method {
     Screen,
     #[serde(rename = "plugin.status")]
     Plugins,
+    #[serde(rename = "update.check")]
+    CheckUpdate,
     #[serde(rename = "update.version")]
     Version,
     #[serde(rename = "character.list")]
@@ -260,6 +273,7 @@ impl Runtime {
                 } else if matches!(
                     req.method,
                     Method::Test
+                        | Method::CheckUpdate
                         | Method::List
                         | Method::Memory
                         | Method::Usage
@@ -358,6 +372,13 @@ impl Runtime {
             let work = async move {
                 let p = req.params;
                 match req.method {
+                    Method::CheckUpdate => {
+                        let channel = p["channel"].as_str().ok_or("invalid_request")?;
+                        ensure_channel(channel)?;
+                        pet_update::check(channel, env!("CARGO_PKG_VERSION"))
+                            .await
+                            .map_err(|_| "update_unavailable")
+                    }
                     Method::Test => pet_agent::test_connection(&p)
                         .await
                         .map(|()| json!(true))
@@ -454,6 +475,7 @@ impl Runtime {
                     .collect::<Vec<_>>()))
             }
             Method::Test
+            | Method::CheckUpdate
             | Method::List
             | Method::Usage
             | Method::Memory

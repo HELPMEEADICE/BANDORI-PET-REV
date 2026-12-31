@@ -16,7 +16,7 @@ pet-services = { path = "../pet-services" }
 pet-agent = { path = "../../../chat/crates/pet-agent" }
 pet-audio = { path = "../pet-audio" }
 pet-screen.workspace = true
-pet-update.workspace = true
+pet-update = { workspace = true, features = ["release-check"] }
 tokio = {version="1",features=["rt-multi-thread","macros","process","time","sync","io-util"]}
 anyhow = "1"
 ctrlc = { version = "3", features = ["termination"] }

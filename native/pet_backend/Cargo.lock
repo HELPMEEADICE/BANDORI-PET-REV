@@ -3312,9 +3312,12 @@ dependencies = [
 name = "pet-update"
 version = "0.1.0"
 dependencies = [
+ "reqwest",
+ "serde_json",
  "sha2",
  "tempfile",
  "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]
@@ -3324,6 +3327,7 @@ dependencies = [
  "pet-update",
  "pyo3",
  "pyo3-build-config",
+ "serde_json",
 ]
 
 [[package]]
