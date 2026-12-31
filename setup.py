@@ -58,7 +58,7 @@ from bandori_core.release_layout import FROZEN_PROGRAMS, NATIVE_PROGRAMS, PRIVAT
 
 class BuildExeWithEmptyModels(build_exe):
     def run(self):
-        from installer.native_release import build_release, check_output
+        from installer.native_release import build_release, check_output, qt_runtime_wheel
         from tools.build_extensions import RUNTIME_NAMES
         from tools.build_ipc import Extension, build_many
 
@@ -76,7 +76,12 @@ class BuildExeWithEmptyModels(build_exe):
         extensions = [Extension(f"pet-{name}-python", f"_pet_{name}", f"rust-pet-{name}") for name in RUNTIME_NAMES]
         build_many(extensions, target=rust_target)
         check_output(Path(self.build_exe), BASE_DIR)
-        super().run()
+        if sys.platform == "win32":
+            from cx_Freeze import finder
+            with qt_runtime_wheel(finder):
+                super().run()
+        else:
+            super().run()
         build_dir = Path(self.build_exe)
         from installer.package_release import validate_build, WAYLAND_RESOURCES
         # Load the frozen copy without source/site paths or any desktop access.
@@ -85,6 +90,8 @@ class BuildExeWithEmptyModels(build_exe):
             "from bandori_core import _pet_screen, _pet_plugin, _pet_llm, _pet_mcp, _pet_update; "
             "assert _pet_update.asset_action('BandoriPet.msi', 'msi') == 'install_msi'; "
             "assert _pet_llm.BACKEND == 'rust-pet-llm'; "
+            "assert _pet_llm.PromptStore('.').default_persona('kasumi'); "
+            "probe = _pet_llm.ProfileProbe({}, False); probe.close(); assert probe.wait() is None; "
             "assert _pet_mcp.BACKEND == 'rust-pet-mcp'; "
             "reply = {'jsonrpc': '2.0', 'id': 7, 'result': {}}; "
             "wire = json.dumps(reply); "

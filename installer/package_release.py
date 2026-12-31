@@ -126,6 +126,11 @@ def validate_no_asr_payload(directory):
 
 def validate_build(directory, target, arch):
     validate_no_asr_payload(directory)
+    if target == "windows":
+        qt = directory / "lib" / "PySide6"
+        for development in ("plugins/designer", "Qt6Designer.dll", "Qt6WebEngineCore.dll"):
+            if (qt / development).exists():
+                raise ValueError(f"Unexpected Qt development dependency: {development}")
     for name in ("radial_menu_process", "radial_menu_process.exe"):
         if (directory / name).exists():
             raise ValueError(f"Retired Qt menu must not be packaged: {name}")

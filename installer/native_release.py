@@ -1,9 +1,35 @@
 """Collect only the artifacts of the locked release build just invoked."""
+from contextlib import contextmanager
 import json
 from pathlib import Path
 import subprocess
 
 from bandori_core.release_layout import BACKEND_BINARIES, CHAT_BINARIES, EXECUTABLES, PRIVATE_ENTRIES, RETIRED_PROGRAMS
+
+
+@contextmanager
+def qt_runtime_wheel(finder):
+    """Keep cx_Freeze's Qt hooks and PE imports in charge of Windows DLLs.
+
+    cx_Freeze 8.7 maps each import to the last distribution in a set. All
+    three PySide6 wheels claim the same import. Choosing Addons or Essentials
+    copies its entire RECORD, including Designer, WebEngine and QML tooling.
+    Resolve just this ambiguity for this single-threaded build. Never edit
+    the virtual environment or strip files from the completed installation.
+    """
+    original = finder.packages_distributions
+
+    def distributions():
+        packages = original()
+        if "PySide6" in packages.get("PySide6", ()):
+            return {**packages, "PySide6": ["PySide6"]}
+        return packages
+
+    finder.packages_distributions = distributions
+    try:
+        yield
+    finally:
+        finder.packages_distributions = original
 
 
 def validate_msi(path: Path, msi) -> None:

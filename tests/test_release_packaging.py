@@ -1,10 +1,40 @@
 import hashlib
 import struct
 import zipfile
+from types import SimpleNamespace
 
 import pytest
 
 from installer import package_release as release
+from installer.native_release import qt_runtime_wheel
+
+
+@pytest.mark.parametrize("providers", [
+    ["PySide6_Addons", "PySide6", "PySide6_Essentials"],
+    ["PySide6_Essentials", "PySide6_Addons", "PySide6"],
+    ["PySide6_Essentials"],
+])
+def test_cx_freeze_qt_wheel_selection_is_order_independent_and_scoped(providers):
+    mapping = {"PySide6": providers, "another": ["foo", "bar"]}
+    finder = SimpleNamespace(packages_distributions=lambda: mapping)
+    original = finder.packages_distributions
+    with pytest.raises(RuntimeError, match="freeze error"), qt_runtime_wheel(finder):
+        result = finder.packages_distributions()
+        assert result["PySide6"] == (["PySide6"] if "PySide6" in providers else providers)
+        assert result["another"] == mapping["another"]
+        assert mapping["PySide6"] is providers
+        raise RuntimeError("freeze error")
+    assert finder.packages_distributions is original
+
+
+@pytest.mark.parametrize("name", ["plugins/designer/qwebengineview.dll", "Qt6Designer.dll", "Qt6WebEngineCore.dll"])
+def test_windows_packages_exclude_qt_development_plugins(tmp_path, name):
+    build = frozen_windows_tree(tmp_path)
+    unwanted = build / "lib/PySide6" / name
+    unwanted.parent.mkdir(parents=True, exist_ok=True)
+    unwanted.write_bytes(b"developer dependency")
+    with pytest.raises(ValueError, match="Unexpected Qt development dependency"):
+        release.validate_build(build, "windows", "x86_64")
 
 
 def frozen_windows_tree(tmp_path, machine=0x8664, arch="AMD64"):
