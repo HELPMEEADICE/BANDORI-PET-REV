@@ -8,7 +8,7 @@
 | bandori_services/onebot_message、napcat_adapter、napcat_replies | main → WebSocket、外部历史、LLM | 每连接拥有回复任务，断线全部撤销 | 按配置，Qt + Python | onebot、napcat | [x] 规范化差分及本地 WebSocket + LLM 验证通过，已清理旧服务，未连接外部 QQ |
 | bandori_core/alarm_manager、reminder_core、proactive_care_policy | main → pet-scheduler、提示词、通知、TTS | 服务持有定时器和后台任务，配置由主机合并 | 调度常驻，Qt + Python | schedule、care、voice | [x] 过期、并发、保存冲突、语音取消通过，已移除旧调度器，保留设置编辑 |
 | bandori_core/screen_round，bandori_platform/screen_awareness、screen_transport、desktop_state、capture_safety | 提醒 → 现场检查、pet-screen、视觉模型、compact、DB | 每轮独占，退役需取消，展示确认后记历史 | 按配置，Qt + Python | screen、desktop | [x] 合成场景和 TLS 回环测试通过，已移除旧服务。capture_safety 由电脑工具保留。实机权限未验 |
-| bandori_core/event_db_manager、special_event_manager | main → 资源 JSON、系统通知 | 首次及本地午夜检查，每日一次 | 常驻，Qt + Python | events | [~] 生日配置、跨年、失败重试测试后清理定时器 |
+| bandori_core/event_db_manager、special_event_manager | main → 资源 JSON、系统通知 | 首次及本地午夜检查，每日一次 | 常驻，Qt + Python | events | [x] 生日开关、跨年、失败重试、挂起恢复调度通过，已清理 Qt 定时器。提示词所用 event_db_manager 随 LLM 迁移 |
 | bandori_companion/companion_server、companion_security，bandori_core/native_chat_gateway | Chat gateway → TLS、WebSocket、chat-host 私管道 | 仅启用后绑定局域网端口，设备认证与 profile 隔离 | 按配置，Qt + Python | companion | [~] 配对、撤销、权限、音频分片和回执测试后清理网络服务，保留设置配对界面 |
 | bandori_audio/tts_manager、tts_common | 提醒、屏幕 → TTS 和 pet-audio | 最新一次语音独占，取消清口型 | 按需，Qt + Python | voice → pet-speech | [~] 语音、口型和关闭验证后移除运行时调用，测试控件独立核对 |
 | bandori_models/outfit_description，bandori_ui/native_pet_services，bandori_core/main_events | 就绪模型 → NATIVE_CONTROL → 渲染器 → pet-agent → 配置 | 单独临时目录，按实例绑定，最多两路并发，关闭或换角色取消 | 按配置，Qt + Python | outfit、outfit/capture | [~] 真机 Live2D、Pixel、回环模型与缓存通过。旧模型提示词及原生服务调用方清理后删除 Worker，保留设置规范化 |
@@ -30,6 +30,8 @@
 - `facts.characters` 为可选系统通知角色 ID 列表。气泡目标必须可见，定位消息的 instance 必须匹配，宽高必须为正。只有启用屏幕感知且有可用目标时，单个可取消工作线程才会检查前台策略、身份和会话尾部、Windows 活动会话及默认输入桌面。截图之前与模型每次实际写入之前复核。权限撤销再立即恢复也会改变路由代次。沿用已有 pet-screen 的 Scope::Python 选择显示器，该枚举表示抓屏范围，不会调用 Python。原有 Linux 和 macOS 路径只依靠系统抓屏权限，尚无与 Windows 锁屏检查等价的证据。
 
 ## 基准与验证
+
+2026-12-31 15:52 UTC，pet-services 81 单元、4 HTTP 集成、严格 Clippy 通过。旧 test_special_event_manager_errors 的重复失败及恢复断言移入 events::tests，同时检验损坏日历恢复时不会重复提交另一份已完成日历。日历延用原启动后 1150 毫秒执行，系统恢复时复查日期。模拟日期和文件验证通过，未对实机执行休眠。
 
 2026-12-31 15:51 UTC，pet-services 79 单元、4 HTTP 集成、Clippy 通过。旧 test_outfit_description 和 test_background_worker_lifecycle 中的提示词、图片、视觉优先级与取消行为迁入 outfit/tests，配置兼容和 Qt 设置 Worker 的 5 项 Python 测试及 Ruff 通过。真实测试执行以下命令，各一次。
 

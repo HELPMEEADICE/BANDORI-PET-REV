@@ -80,66 +80,177 @@ impl Calendar {
     }
 }
 
-pub(crate) async fn run(ctx: Context) {
-    let mut checked = [None; 2];
-    let mut errors = [None; 2];
+#[derive(Default)]
+struct Daily {
+    checked: Option<NaiveDate>,
+    warned: Option<std::time::Instant>,
+}
+impl Daily {
+    fn failed(&mut self, now: std::time::Instant) -> bool {
+        if self
+            .warned
+            .is_some_and(|last| now.saturating_duration_since(last) < Duration::from_secs(600))
+        {
+            return false;
+        }
+        self.warned = Some(now);
+        true
+    }
+    fn done(&mut self, date: NaiveDate) {
+        self.checked = Some(date);
+        self.warned = None;
+    }
+    async fn check(&mut self, ctx: &Context, date: NaiveDate, calendar: Calendar) {
+        if self.checked == Some(date) || ctx.stopped() {
+            return;
+        }
+        if matches!(calendar, Calendar::Birthdays)
+            && ctx.cfg()["birthday_tray_notifications_enabled"] == false
+        {
+            self.done(date);
+            return;
+        }
+        let path = ctx.assets.join("events").join(calendar.filename());
+        let rows = tokio::task::spawn_blocking(move || {
+            read_json(&path).map(|source| calendar.messages(&source, date))
+        })
+        .await;
+        if let Ok(Ok(messages)) = rows {
+            self.done(date);
+            for (title, message) in messages {
+                if matches!(calendar, Calendar::Birthdays)
+                    && ctx.cfg()["birthday_tray_notifications_enabled"] == false
+                {
+                    break;
+                }
+                if !ctx.notify(title, message).await {
+                    tracing::warn!("calendar notification was not submitted");
+                }
+            }
+        } else if self.failed(std::time::Instant::now()) {
+            tracing::warn!(
+                file = calendar.filename(),
+                "could not read calendar; retrying in 60 seconds"
+            );
+        }
+    }
+}
+
+fn delay(calendars: &[Daily], date: NaiveDate, now: chrono::DateTime<Local>) -> Duration {
+    let seconds = if date != now.date_naive() {
+        1
+    } else if calendars
+        .iter()
+        .any(|calendar| calendar.checked != Some(date))
+    {
+        60
+    } else {
+        (86_400 - now.num_seconds_from_midnight()).min(3600)
+    };
+    Duration::from_secs(seconds.into())
+}
+
+pub(crate) async fn run(ctx: Context, mut resume: tokio::sync::watch::Receiver<u64>) {
+    // Keep the previous startup delay so notification setup and the first
+    // renderer get priority. A wake from sleep may have crossed midnight.
+    tokio::time::sleep(Duration::from_millis(1150)).await;
+    let mut calendars = [Daily::default(), Daily::default()];
     loop {
         let date = Local::now().date_naive();
-        for (i, calendar) in [Calendar::Birthdays, Calendar::Festivals]
-            .into_iter()
-            .enumerate()
-        {
-            if checked[i] == Some(date) {
-                continue;
-            }
-            if i == 0 && ctx.cfg()["birthday_tray_notifications_enabled"] == false {
-                checked[i] = Some(date);
-                continue;
-            }
-            let path = ctx.assets.join("events").join(calendar.filename());
-            let rows = tokio::task::spawn_blocking(move || {
-                read_json(&path).map(|source| calendar.messages(&source, date))
-            })
-            .await;
-            match rows {
-                Ok(Ok(messages)) => {
-                    checked[i] = Some(date);
-                    errors[i] = None;
-                    for (title, message) in messages {
-                        if !ctx.notify(title, message).await {
-                            tracing::warn!("calendar notification was not submitted");
-                        }
-                    }
-                }
-                _ => {
-                    if errors[i].is_none_or(|last: std::time::Instant| {
-                        last.elapsed() >= Duration::from_secs(600)
-                    }) {
-                        tracing::warn!(
-                            file = calendar.filename(),
-                            "could not read calendar; retrying in 60 seconds"
-                        );
-                        errors[i] = Some(std::time::Instant::now());
-                    }
-                }
-            }
+        calendars[0].check(&ctx, date, Calendar::Birthdays).await;
+        calendars[1].check(&ctx, date, Calendar::Festivals).await;
+        tokio::select! {
+            _=tokio::time::sleep(delay(&calendars,date,Local::now()))=>(),
+            result=resume.changed()=>if result.is_err(){return;},
         }
-        let now = Local::now();
-        let delay = if date != now.date_naive() {
-            1
-        } else if checked.contains(&None) || errors.iter().any(Option::is_some) {
-            60
-        } else {
-            (86_400 - now.num_seconds_from_midnight()).min(3600)
-        };
-        tokio::time::sleep(Duration::from_secs(delay.into())).await;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{test_support::Host, Event};
     use serde_json::json;
+
+    #[test]
+    fn repeated_calendar_failure_rate_limits_logs_and_success_resets_throttle() {
+        let date = Local::now().date_naive();
+        let started = std::time::Instant::now();
+        let mut daily = Daily::default();
+        assert!(daily.failed(started));
+        assert!(!daily.failed(started + Duration::from_secs(20)));
+        assert!(!daily.failed(started + Duration::from_secs(599)));
+        assert!(daily.failed(started + Duration::from_secs(600)));
+        assert_eq!(daily.checked, None);
+        daily.done(date);
+        assert_eq!(daily.checked, Some(date));
+        assert_eq!(daily.warned, None);
+        assert!(daily.failed(started + Duration::from_secs(605)));
+    }
+
+    #[tokio::test]
+    async fn birthday_opt_out_and_bad_calendar_retries_do_not_repeat_other_notifications() {
+        let mut host = Host::new(
+            json!({"birthday_tray_notifications_enabled":false}),
+            Value::Null,
+        );
+        let ctx = host.ctx.clone();
+        let dir = ctx.assets.join("events");
+        std::fs::create_dir(&dir).unwrap();
+        let now = Local::now();
+        let date = now.date_naive();
+        let next = date.succ_opt().unwrap();
+        let item =
+            |d: NaiveDate, name: &str| json!({"month":d.month(),"day":d.day(),"name_zh":name});
+        std::fs::write(
+            dir.join("birthday_db.json"),
+            json!({"birthdays":{"one":{
+                "a":item(date,"甲"),"b":item(next,"乙")
+            }}})
+            .to_string(),
+        )
+        .unwrap();
+        let calendar = dir.join("festival_db.json");
+        std::fs::write(&calendar, "{").unwrap();
+        let mut states = [Daily::default(), Daily::default()];
+        states[0].check(&ctx, date, Calendar::Birthdays).await;
+        states[1].check(&ctx, date, Calendar::Festivals).await;
+        assert_eq!(states[0].checked, Some(date));
+        assert!(host.events.try_recv().is_err());
+        assert!(states[1].warned.is_some());
+        assert_eq!(delay(&states, date, now), Duration::from_secs(60));
+        std::fs::write(
+            &calendar,
+            json!({"festivals":{"today":item(date,"节日")}}).to_string(),
+        )
+        .unwrap();
+        let ((), ()) = tokio::join!(states[1].check(&ctx, date, Calendar::Festivals), async {
+            let Event::Notify { title, reply, .. } = host.event().await else {
+                panic!("missing festival")
+            };
+            assert_eq!(title, "🎉 节日");
+            reply.send(true).unwrap();
+        });
+        states[1].check(&ctx, date, Calendar::Festivals).await;
+        assert_eq!(states[1].checked, Some(date));
+        assert!(states[1].warned.is_none());
+        assert_eq!(
+            delay(&states, date, now),
+            Duration::from_secs((86_400 - now.num_seconds_from_midnight()).min(3600).into())
+        );
+        assert!(host.events.try_recv().is_err());
+        host.settings.send_modify(|cfg| {
+            std::sync::Arc::make_mut(cfg)["birthday_tray_notifications_enabled"] = json!(true)
+        });
+        let ((), ()) = tokio::join!(states[0].check(&ctx, next, Calendar::Birthdays), async {
+            let Event::Notify { title, text, reply } = host.event().await else {
+                panic!("missing birthday")
+            };
+            assert_eq!(title, "🎉 乙的生日");
+            assert!(text.contains("乙的生日"));
+            reply.send(true).unwrap();
+        });
+    }
 
     #[test]
     fn birthday_and_year_boundary() {

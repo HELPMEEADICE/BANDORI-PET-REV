@@ -243,7 +243,7 @@ async fn run(
     tasks.spawn(napcat::supervise(ctx.clone()));
     tasks.spawn(http::supervise(ctx.clone(), http::Endpoint::Ai));
     tasks.spawn(http::supervise(ctx.clone(), http::Endpoint::Chat));
-    tasks.spawn(events::run(ctx.clone()));
+    tasks.spawn(events::run(ctx.clone(), resume.clone()));
     tasks.spawn(attachments::supervise(ctx.clone()));
     tasks.spawn(outfit::supervise(ctx.clone(), captures));
     tasks.spawn(schedule::supervise(ctx.clone()));
