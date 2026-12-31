@@ -1,0 +1,348 @@
+use anyhow::{bail, ensure, Context, Result};
+use pet_config::{
+    package::{profile_merge_plan, SECRET_KEYS},
+    AppConfigTransaction,
+};
+use serde_json::{json, Map, Value};
+use std::{fs, path::PathBuf, time::SystemTime};
+
+pub struct Store {
+    path: PathBuf,
+    defaults: Value,
+    pub value: Value,
+    pub revision: u64,
+    stamp: Option<(SystemTime, u64)>,
+}
+fn timestamp(path: &std::path::Path) -> Option<(SystemTime, u64)> {
+    let m = fs::metadata(path).ok()?;
+    Some((m.modified().ok()?, m.len()))
+}
+fn document(tx: &AppConfigTransaction<'_>) -> Result<Value> {
+    let Some(bytes) = tx.read_current(false)? else {
+        return Ok(json!({}));
+    };
+    let doc: Value =
+        serde_json::from_slice(&bytes).context("invalid config.json; original file preserved")?;
+    ensure!(doc.is_object(), "config root must be an object");
+    Ok(doc)
+}
+fn overlay(target: &mut Value, patch: Value) -> Result<()> {
+    let Value::Object(o) = patch else {
+        bail!("expected object")
+    };
+    target
+        .as_object_mut()
+        .context("expected config object")?
+        .extend(o);
+    Ok(())
+}
+pub fn sensitive(key: &str) -> bool {
+    SECRET_KEYS.contains(&key)
+        || [
+            "token",
+            "password",
+            "secret",
+            "api_key",
+            "credentials",
+            "pairing",
+            "profiles",
+            "mcp_servers",
+        ]
+        .iter()
+        .any(|pattern| key.contains(pattern))
+}
+pub fn public_patch(patch: &Value) -> Value {
+    if let Some(obj) = patch.as_object() {
+        if obj.keys().any(|k| sensitive(k)) {
+            return json!(obj.keys().collect::<Vec<_>>());
+        }
+    }
+    patch.clone()
+}
+fn normalize(key: &str, v: &mut Value, default: &Value) -> Result<()> {
+    if key == "dark_theme" && v.is_boolean() {
+        return Ok(());
+    }
+    if matches!(
+        key,
+        "llm_enable_thinking" | "llm_aux_enable_thinking" | "revue_theme"
+    ) {
+        ensure!(v.is_null() || v.is_boolean(), "invalid boolean");
+    } else if default.is_number() {
+        if let Some(text) = v.as_str() {
+            *v = serde_json::from_str(text.trim()).context("invalid numeric setting")?
+        }
+        ensure!(v.is_number(), "expected number");
+        if default.is_i64() && v.is_f64() {
+            *v = json!(v.as_f64().context("invalid number")? as i64)
+        }
+    } else if !default.is_null() {
+        ensure!(
+            std::mem::discriminant(v) == std::mem::discriminant(default),
+            "setting has wrong type"
+        );
+    }
+    let range = match key {
+        "ai_status_port" | "chat_integration_port" => Some((1024, 65535)),
+        "compact_ai_window_auto_hide_seconds" => Some((1, 600)),
+        "screen_awareness_interval_minutes" => Some((5, 120)),
+        "screen_awareness_max_screenshot_width" => Some((640, 1920)),
+        _ => None,
+    };
+    if let Some((lo, hi)) = range {
+        *v = json!(v.as_i64().context("invalid integer")?.clamp(lo, hi))
+    }
+    Ok(())
+}
+fn profiles(defaults: &Value, current: &Value, items: &mut Value) -> Result<()> {
+    let builtins = &defaults["llm_api_profiles"];
+    let mut incoming = Vec::new();
+    for mut item in items.as_array().context("expected profiles")?.clone() {
+        let name = item["name"]
+            .as_str()
+            .context("invalid profile name")?
+            .trim()
+            .to_string();
+        if name.is_empty()
+            || builtins
+                .as_array()
+                .is_some_and(|a| a.iter().any(|v| v["name"] == name))
+        {
+            continue;
+        }
+        item["name"] = json!(name);
+        let obj = item.as_object_mut().context("invalid profile")?;
+        obj.retain(|k, _| !SECRET_KEYS.contains(&k.as_str()));
+        for (k, v) in obj {
+            normalize(k, v, &defaults[k])?
+        }
+        incoming.push(item);
+    }
+    let old = current.as_array().context("invalid local profiles")?;
+    let names = |list: &[Value]| {
+        list.iter()
+            .map(|v| v["name"].as_str().unwrap_or_default().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let (keep, matches) = profile_merge_plan(&names(old), &names(&incoming));
+    let mut merged: Vec<_> = keep.into_iter().map(|i| old[i].clone()).collect();
+    for (mut item, index) in incoming.into_iter().zip(matches) {
+        if let Some(i) = index {
+            for &key in SECRET_KEYS {
+                if let Some(secret) = old[i].get(key) {
+                    item[key] = secret.clone()
+                }
+            }
+        }
+        merged.push(item)
+    }
+    *items = Value::Array(merged);
+    Ok(())
+}
+impl Store {
+    pub fn open(path: PathBuf) -> Result<Self> {
+        let defaults: Value = serde_json::from_str(include_str!("../defaults.json"))?;
+        let mut store = Self {
+            path,
+            value: defaults.clone(),
+            defaults,
+            revision: 0,
+            stamp: None,
+        };
+        store.reload()?;
+        Ok(store)
+    }
+    pub fn changed(&self) -> bool {
+        timestamp(&self.path) != self.stamp
+    }
+    pub fn reload(&mut self) -> Result<Value> {
+        let tx = AppConfigTransaction::begin(&self.path)?;
+        let mut next = self.defaults.clone();
+        overlay(&mut next, document(&tx)?)?;
+        let changes: Map<_, _> = next
+            .as_object()
+            .context("invalid defaults")?
+            .iter()
+            .filter(|(k, v)| self.value.get(*k) != Some(*v))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        self.stamp = timestamp(&self.path);
+        if self.value != next {
+            self.revision += 1;
+            self.value = next
+        }
+        Ok(Value::Object(changes))
+    }
+    pub fn patch(
+        &mut self,
+        mut patch: Value,
+        expected: Option<&Value>,
+        import: bool,
+    ) -> Result<Value> {
+        let tx = AppConfigTransaction::begin(&self.path)?;
+        let mut disk = document(&tx)?;
+        let mut latest = self.defaults.clone();
+        overlay(&mut latest, disk.clone())?;
+        if let Some(e) = expected {
+            ensure!(
+                e.as_object()
+                    .context("expected object")?
+                    .iter()
+                    .all(|(k, v)| latest[k] == *v),
+                "configuration conflict"
+            );
+        }
+        let changes = patch.as_object_mut().context("expected patch")?;
+        if import {
+            let allowed: Vec<String> = serde_json::from_str(include_str!("../import_keys.json"))?;
+            changes.retain(|k, _| allowed.contains(k) && !SECRET_KEYS.contains(&k.as_str()));
+            ensure!(!changes.is_empty(), "empty import");
+        }
+        for (k, v) in changes.iter_mut() {
+            ensure!(
+                self.defaults.get(k).is_some()
+                    || latest.get(k).is_some()
+                    || matches!(k.as_str(), "pixel_window_width" | "pixel_window_height"),
+                "unknown configuration field"
+            );
+            normalize(k, v, &self.defaults[k])?;
+            if k == "models" {
+                ensure!(
+                    v.as_array()
+                        .is_some_and(|a| a.iter().all(|m| m["character"].is_string())),
+                    "invalid model selection"
+                )
+            }
+            if import && k == "llm_api_profiles" {
+                profiles(&self.defaults, &latest[k], v)?
+            }
+            if import
+                && k == "llm_active_api_profile"
+                && self.defaults["llm_api_profiles"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|p| p["name"] == *v))
+            {
+                *v = json!("")
+            }
+            if k == "proactive_care_policy" && expected.is_none() {
+                let mut original = latest[k].clone();
+                for key in [
+                    "last_care_at",
+                    "last_screen_awareness_at",
+                    "last_skip_reason",
+                ] {
+                    v.as_object_mut().context("invalid policy")?.remove(key);
+                }
+                overlay(&mut original, v.take())?;
+                *v = original;
+            }
+        }
+        overlay(&mut disk, patch.clone())?;
+        overlay(&mut latest, patch.clone())?;
+        let bytes = serde_json::to_vec_pretty(&disk)?;
+        tx.commit(&bytes)?;
+        self.value = latest;
+        self.revision += 1;
+        self.stamp = timestamp(&self.path);
+        Ok(patch)
+    }
+
+    pub fn placement(&mut self, character: &str, costume: &str, mut data: Value) -> Result<()> {
+        let mode = data
+            .as_object_mut()
+            .context("invalid placement")?
+            .remove("pet_mode");
+        let mut models = self.value["models"].clone();
+        let entries = models.as_array_mut().context("invalid models")?;
+        let mut patch = json!({});
+        let multi = !entries.is_empty();
+        let target = if multi {
+            let Some(m) = entries
+                .iter_mut()
+                .find(|m| m["character"] == character && m["costume"] == costume)
+            else {
+                return Ok(());
+            };
+            m
+        } else {
+            if self.value["character"] != character || self.value["costume"] != costume {
+                return Ok(());
+            }
+            &mut patch
+        };
+        let prefix = if mode.as_ref().unwrap_or(if multi {
+            &target["pet_mode"]
+        } else {
+            &self.value["pet_mode"]
+        }) == "pixel"
+        {
+            "pixel_window_"
+        } else {
+            "window_"
+        };
+        for k in ["x", "y", "width", "height"] {
+            if let Some(v) = data.get(k).filter(|v| v.is_number()) {
+                target[format!("{prefix}{k}")] = v.clone()
+            }
+        }
+        target[format!("{prefix}placement")] = data;
+        if multi {
+            patch["models"] = models
+        }
+        let expected = if multi {
+            json!({"models":self.value["models"]})
+        } else {
+            json!({"models":[],"character":character,"costume":costume})
+        };
+        self.patch(patch, Some(&expected), false)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn preserves_unknown_and_rejects_stale_updates() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("config.json");
+        fs::write(&path, r#"{"fps":60,"future":42}"#)?;
+        let mut cfg = Store::open(path.clone())?;
+        cfg.patch(json!({"fps":90}), Some(&json!({"fps":60})), false)?;
+        assert!(cfg
+            .patch(json!({"fps":100}), Some(&json!({"fps":60})), false)
+            .is_err());
+        assert_eq!(Store::open(path)?.value["future"], 42);
+        Ok(())
+    }
+    #[test]
+    fn legacy_placement_uses_reported_mode_and_preserves_other_windows() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("config.json");
+        fs::write(
+            &path,
+            r#"{"character":"arisa","costume":"casual","window_x":42,"models":[]}"#,
+        )?;
+        let mut cfg = Store::open(path.clone())?;
+        cfg.placement(
+            "arisa",
+            "casual",
+            json!({"pet_mode":"pixel","width":160,"height":240,"x":3,"y":5}),
+        )?;
+        let saved = Store::open(path)?;
+        assert_eq!(saved.value["window_x"], 42);
+        assert_eq!(saved.value["pixel_window_x"], 3);
+        assert_eq!(saved.value["pixel_window_height"], 240);
+        assert!(saved.value["pixel_window_placement"]
+            .get("pet_mode")
+            .is_none());
+        Ok(())
+    }
+    #[test]
+    fn public_updates_never_copy_credentials() {
+        assert_eq!(
+            public_patch(&json!({"llm_api_key":"fixture"})),
+            json!(["llm_api_key"])
+        );
+    }
+}

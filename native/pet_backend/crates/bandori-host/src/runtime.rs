@@ -1,0 +1,558 @@
+use crate::{
+    api,
+    children::{Children, Kind, Token},
+    config::{public_patch, Store},
+    models::{Model, Models},
+    paths::{nonce, Install},
+    windows::Windows,
+};
+use anyhow::{ensure, Context, Result};
+use pet_ipc::router::{Router, DEFAULT_SLOTS};
+use serde_json::{json, Value};
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use tokio::sync::mpsc;
+
+pub enum Event {
+    Tray(pet_platform::tray::Action),
+    Service(pet_services::Event),
+    Plugin(crate::plugins::Call),
+    Contributions(Value, Value),
+    PluginChat(Token, crate::plugin_chat::PluginReply),
+    RadialAction(String, u64, String),
+    Router,
+    Line(Token, String),
+    Exited(Token, bool, bool),
+    PipeError(Token),
+    Request(String),
+    Response(Option<Token>, u64, u64, Value),
+    Stop,
+}
+
+pub struct Role {
+    pub model: Model,
+    pub instance: String,
+    pub id: Token,
+    pub mode: String,
+    pub visible: bool,
+    pub pressed: bool,
+    pub music: bool,
+}
+
+struct Retry {
+    when: Instant,
+    model: Model,
+    index: usize,
+}
+pub struct Runtime {
+    pub jobs: crate::api::Jobs,
+    pub tx: mpsc::Sender<Event>,
+    pub plugins: Option<pet_plugin_host::PluginHost>,
+    pub plugin_chat_state: crate::plugin_chat::PluginChatState,
+    pub bridge: crate::services::Bridge,
+    pub install: Install,
+    pub router: Arc<Router>,
+    pub children: Children,
+    pub config: Store,
+    pub models: Models,
+    pub roles: Vec<Role>,
+    pub windows: Windows,
+    pub stopping: bool,
+    pub restart: bool,
+    failures: HashMap<String, u32>,
+    retries: Vec<Retry>,
+    pub settings_peer: String,
+    pub wizard: bool,
+    pub launched: bool,
+    pub receipts: VecDeque<(String, String)>,
+    pub status: String,
+    pub sequence: u64,
+    pub epoch: u64,
+    pub subscriptions: Vec<String>,
+    pub last_import: (u64, String),
+}
+
+fn topics(cfg: &Value) -> Vec<String> {
+    let mut topics = vec![
+        "SETTINGS",
+        "MODEL",
+        "LAUNCH",
+        "EXIT",
+        "SCREEN_SETTINGS_QUERY",
+        "OPEN_SETTINGS",
+        "OUTFIT_DESCRIPTION",
+        "NATIVE_EVENT",
+        "CHAT_INTERACTION",
+        "CONVERSATION_LEFT",
+        "PEER_OFFLINE",
+        "POSITION_READY",
+    ];
+    if cfg["compact_ai_window_enabled"] == true {
+        topics.extend(["POKE_USER", "REMINDER_EVENT", "AI_EVENT", "CHAT_EVENT"]);
+    }
+    topics.into_iter().map(String::from).collect()
+}
+
+pub async fn run(mut install: Install) -> Result<bool> {
+    let config = Store::open(install.data.join("config.json"))?;
+    let mut models = Models::default();
+    models.scan(&install.root, &install.data)?;
+    let start = |install: &Install| {
+        Router::start(
+            install.paths.clone(),
+            format!("main-{}", std::process::id()),
+            topics(&config.value),
+            DEFAULT_SLOTS,
+        )
+    };
+    let router = Arc::new(match start(&install) {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!(%e,"retrying IPC with new session");
+            install.session = nonce()?;
+            install.paths = pet_ipc::paths::main_queue_paths(&install.session)?;
+            start(&install)?
+        }
+    });
+    let (tx, mut rx) = mpsc::channel(256);
+
+    let signal = tx.clone();
+    ctrlc::set_handler(move || {
+        let _ = signal.blocking_send(Event::Stop);
+    })?;
+    let mut rt = Runtime {
+        jobs: Default::default(),
+        tx: tx.clone(),
+        plugins: None,
+        plugin_chat_state: Default::default(),
+        bridge: Default::default(),
+        install,
+        config,
+        models,
+        router: router.clone(),
+        children: Children::new(tx.clone()),
+        roles: Vec::new(),
+        windows: Windows::default(),
+        stopping: false,
+        restart: false,
+        failures: HashMap::new(),
+        retries: Vec::new(),
+        settings_peer: String::new(),
+        wizard: false,
+        launched: false,
+        receipts: VecDeque::new(),
+        status: String::new(),
+        sequence: 0,
+        epoch: api::now_ms(),
+        subscriptions: Vec::new(),
+        last_import: (0, String::new()),
+    };
+    let _record = pet_ipc::paths::SessionRecord::publish(&rt.install.data, &rt.install.session)?;
+    if rt.install.stdio {
+        api::listen(tx.clone())?;
+    }
+    let notify = tx.clone();
+    let waiter = std::thread::Builder::new()
+        .name("IPC subscription".into())
+        .spawn(move || {
+            while router.wait_ready() {
+                if notify.blocking_send(Event::Router).is_err() {
+                    break;
+                }
+            }
+        })?;
+    let startup = rt.start();
+    if startup.is_err() {
+        rt.stop()
+    }
+    let mut maintenance = tokio::time::interval(Duration::from_millis(500));
+    maintenance.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut usage = None;
+    let boot = Instant::now();
+    let mut heartbeat = boot;
+    while !rt.stopping || !rt.children.all.is_empty() {
+        tokio::select! {
+            event=rx.recv()=>if let Some(event)=event{
+                if let Err(e)=rt.handle(event){tracing::error!(%e,"runtime event failed")}
+            }else{rt.stop()},
+            _=maintenance.tick(),if !rt.stopping=>{
+                if let Err(e)=rt.maintain(){tracing::error!(%e,"maintenance failed")}
+                if boot.elapsed()>=Duration::from_millis(1300)&&usage.is_none(){
+                    usage=Some(pet_db::Database::open(&rt.install.data.join("data.db")).and_then(|db|db.call("start_usage_session",&json!({})).map(|id|(db,id))));
+                    if let Some(Err(e))=&usage{tracing::error!(%e,"usage database unavailable")}
+                }
+                if heartbeat.elapsed()>=Duration::from_secs(300){
+                    heartbeat=Instant::now();
+                    if let Some(Ok((db,id)))=&usage{if let Err(e)=db.call("heartbeat_usage_session",&json!({"session_id":id})){tracing::error!(%e,"heartbeat failed")}}
+                }
+            }
+        }
+    }
+    rx.close();
+    rt.bridge.close();
+    if let Some(mut host) = rt.plugins.take() {
+        host.shutdown();
+    }
+    rt.router.close();
+    if waiter.join().is_err() {
+        tracing::error!("IPC listener failed")
+    }
+    if let Some(Ok((db, id))) = usage {
+        if let Err(e) = db.call("end_usage_session", &json!({"session_id":id})) {
+            tracing::error!(%e,"usage close failed")
+        }
+        db.close()?;
+    }
+    startup?;
+    Ok(rt.restart)
+}
+
+impl Runtime {
+    fn start(&mut self) -> Result<()> {
+        if let Err(e) = self.refresh_tray() {
+            tracing::error!(%e,"tray startup failed")
+        }
+        self.start_plugins()?;
+        let selected = self.models.selected(&self.config.value);
+        if selected.is_empty() {
+            self.open_settings(true, None)?
+        } else {
+            self.replace(selected)?;
+            if self.install.settings {
+                self.open_settings(false, None)?
+            }
+            if self.install.chat || self.config.value["companion_enabled"] == true {
+                self.chat(None, !self.install.chat)?;
+            }
+        }
+        self.start_services()?;
+        self.plugin_notify(
+            "app.started",
+            json!({"safe_mode":self.install.safe,"configured_models":self.roles.len()}),
+        );
+        Ok(())
+    }
+    pub fn stop(&mut self) {
+        if self.stopping {
+            return;
+        }
+        self.stopping = true;
+        self.jobs.close();
+        self.plugin_notify("app.shutdown", json!({}));
+        if let Err(e) = self.publish("SHUTDOWN") {
+            tracing::error!(%e,"shutdown broadcast failed")
+        }
+        self.close_radial();
+        self.children.shutdown();
+    }
+    pub fn publish(&self, line: &str) -> Result<()> {
+        ensure!(self.router.publish(line, "", false)?, "IPC publish failed");
+        Ok(())
+    }
+    pub fn position(&self, instance: &str) -> Value {
+        self.router
+            .position(instance)
+            .ok()
+            .flatten()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or(Value::Null)
+    }
+    pub fn pets(&self) -> Value {
+        Value::Array(self.roles.iter().map(|r|json!({"character":r.model.character,"costume":r.model.costume,"instance":r.instance,"position":self.position(&r.instance),"mode":r.mode,"visible":r.visible,"pressed":r.pressed})).collect())
+    }
+    pub fn control(&self, character: &str, command: &str, mut data: Value) -> Result<()> {
+        let r = self
+            .roles
+            .iter()
+            .find(|r| r.model.character == character)
+            .context("character not active")?;
+        ensure!(data.is_object(), "expected control object");
+        data["character"] = json!(character);
+        data["instance"] = json!(r.instance);
+        data["command"] = json!(command);
+        self.publish(&format!("NATIVE_CONTROL\t{data}"))
+    }
+    fn launch(&mut self, model: Model, index: usize) -> Result<()> {
+        let mut cmd = self.install.native("bandori-pet-native")?;
+        cmd.arg("--config")
+            .arg(self.install.data.join("config.json"))
+            .arg("--index")
+            .arg(index.to_string())
+            .arg("--character")
+            .arg(&model.character)
+            .arg("--costume")
+            .arg(&model.costume)
+            .arg("--model-path")
+            .arg(&model.path);
+        if !self.install.stdio {
+            let args: Vec<_> = std::env::args()
+                .skip(1)
+                .filter(|arg| !matches!(arg.as_str(), "--chat" | "--settings"))
+                .collect();
+            cmd.arg("--restart-command")
+                .arg(json!([std::env::current_exe()?, args]).to_string());
+        }
+        let id = self
+            .children
+            .spawn(Kind::Pet(model.character.clone()), cmd)?;
+        let instance = format!("native-pet-{}", self.children.all[&id].pid);
+        if let Err(e) = self.router.own_pet(
+            instance.clone(),
+            model.character.clone(),
+            model.costume.clone(),
+        ) {
+            self.children.retire(id, Duration::ZERO);
+            return Err(e.into());
+        }
+        self.roles.push(Role {
+            model,
+            instance,
+            id,
+            mode: String::new(),
+            visible: false,
+            pressed: false,
+            music: true,
+        });
+        Ok(())
+    }
+    fn replace(&mut self, models: Vec<Model>) -> Result<()> {
+        ensure!(!self.stopping, "stopping");
+        self.failures.clear();
+        self.retries.clear();
+        for name in self
+            .roles
+            .iter()
+            .map(|r| r.model.character.clone())
+            .collect::<Vec<_>>()
+        {
+            self.retire_ui(&name)?;
+        }
+        for r in std::mem::take(&mut self.roles) {
+            let data =
+                json!({"character":r.model.character,"instance":r.instance,"command":"shutdown"});
+            if let Err(e) = self.publish(&format!("NATIVE_CONTROL\t{data}")) {
+                tracing::warn!(%e,"pet shutdown failed")
+            }
+            self.children.retire(r.id, Duration::from_millis(1200));
+            self.router.retire_pet(&r.instance, true)?;
+        }
+        for (index, model) in models.into_iter().enumerate() {
+            self.launch(model, index)?;
+        }
+        Ok(())
+    }
+    pub fn reload_pets(&mut self) -> Result<()> {
+        self.models.scan(&self.install.root, &self.install.data)?;
+        let selected = self.models.selected(&self.config.value);
+        self.replace(selected)
+    }
+    pub fn apply(
+        &mut self,
+        patch: Value,
+        expected: Option<&Value>,
+        import: bool,
+        source: &str,
+    ) -> Result<()> {
+        ensure!(!self.stopping, "stopping");
+        let patch = self.config.patch(patch, expected, import)?;
+        self.committed(patch, import, source)
+    }
+    pub fn committed(&mut self, patch: Value, import: bool, source: &str) -> Result<()> {
+        let cfg = &self.config.value;
+        self.router.subscribe(topics(cfg))?;
+        let update = if import {
+            json!(patch
+                .as_object()
+                .context("expected patch")?
+                .keys()
+                .collect::<Vec<_>>())
+        } else {
+            public_patch(&patch)
+        };
+        ensure!(
+            self.router
+                .publish(&format!("SETTINGS\t{update}"), source, true)?,
+            "settings broadcast failed"
+        );
+        if (!self.roles.is_empty() || !self.retries.is_empty())
+            && ["models", "character", "costume", "vsync"]
+                .iter()
+                .any(|k| patch.get(k).is_some())
+        {
+            self.models.scan(&self.install.root, &self.install.data)?;
+            let selected = self.models.selected(&self.config.value);
+            if patch.get("vsync").is_some()
+                || selected.iter().ne(self.roles.iter().map(|r| &r.model))
+            {
+                self.replace(selected)?
+            }
+        }
+        if let Some(service) = &self.bridge.services {
+            service.reload(self.config.value.clone());
+        }
+        if ["language", "revue_theme", "global_hotkeys"]
+            .iter()
+            .any(|k| patch.get(k).is_some())
+        {
+            self.refresh_tray()?;
+        }
+        if let Some(id) = self.children.find(&Kind::Chat) {
+            self.plugin_chat_refresh(id);
+        }
+        self.sync_windows(&patch)?;
+        self.facts();
+        self.emit(
+            "configuration.changed",
+            json!({"revision":self.config.revision,"changes":update}),
+        );
+        Ok(())
+    }
+    fn maintain(&mut self) -> Result<()> {
+        let now = Instant::now();
+        while let Some(idx) = self.retries.iter().position(|r| now >= r.when) {
+            let retry = self.retries.remove(idx);
+            self.launch(retry.model, retry.index)?;
+        }
+        if self.config.changed() {
+            let changes = self.config.reload()?;
+            if changes != json!({}) {
+                self.committed(changes, false, "")?
+            }
+        }
+        self.expire_requests();
+        self.check_windows()?;
+        Ok(())
+    }
+    fn drain(&mut self) -> Result<()> {
+        for (sender, line) in self.router.drain()? {
+            if let Err(e) = self.business(&sender, &line) {
+                tracing::warn!(%e,"business event rejected")
+            }
+        }
+        Ok(())
+    }
+    fn handle(&mut self, event: Event) -> Result<()> {
+        match event {
+            Event::Stop => self.stop(),
+            Event::Response(owner, id, stamp, value) => {
+                self.complete_request(owner, id, stamp, value)
+            }
+            Event::Service(evt) => self.service(evt)?,
+            Event::Tray(action) => self.tray_action(action)?,
+            Event::Plugin(call) => self.plugin_call(call),
+            Event::Contributions(tray, radial) if !self.stopping => {
+                self.contributions(tray, radial)?
+            }
+            Event::PluginChat(id, reply) if !self.stopping => self.plugin_chat_result(id, reply)?,
+            Event::RadialAction(name, request, action) if !self.stopping => {
+                self.approved_action(&name, request, &action)?
+            }
+            Event::PluginChat(..) | Event::Contributions(..) | Event::RadialAction(..) => {}
+            Event::Router => self.drain()?,
+            Event::PipeError(id) => self.children.retire(id, Duration::ZERO),
+            Event::Line(id, line) => {
+                if !self.stopping {
+                    self.child_line(id, &line)?
+                }
+            }
+            Event::Request(line) => {
+                if !self.stopping {
+                    self.request(&line, None)
+                }
+            }
+            Event::Exited(id, success, forced) => {
+                if let Err(e) = self
+                    .router
+                    .sync_settings()
+                    .map_err(anyhow::Error::from)
+                    .and_then(|_| self.drain())
+                {
+                    tracing::error!(%e,"final IPC sync failed")
+                }
+                let Some(c) = self.children.reap(id, forced) else {
+                    return Ok(());
+                };
+                tracing::info!(pid = c.pid, success, forced, "reaped");
+                self.emit(
+                    "process.exited",
+                    json!({"pid":c.pid,"kind":c.kind.name(),"success":success,"forced":forced}),
+                );
+                self.jobs.disconnect(id);
+                self.bridge.retire(id, &c.kind);
+                if let Some(index) = self.roles.iter().position(|r| r.id == id) {
+                    let role = self.roles.remove(index);
+                    self.router.retire_pet(&role.instance, false)?;
+                    if !self.stopping {
+                        self.retire_ui(&role.model.character)?;
+                    }
+                    if !self.stopping && c.active() && (!success || !c.ready) {
+                        let n = self
+                            .failures
+                            .entry(role.model.character.clone())
+                            .or_default();
+                        if c.started.elapsed() > Duration::from_secs(60) {
+                            *n = 0
+                        }
+                        if *n < 3 {
+                            let delay = Duration::from_millis(250 << *n);
+                            *n += 1;
+                            self.retries.push(Retry {
+                                when: Instant::now() + delay,
+                                model: role.model,
+                                index,
+                            });
+                        } else {
+                            tracing::error!("pet crash limit reached")
+                        }
+                    }
+                } else {
+                    self.window_exited(id, &c.kind)?
+                }
+                if !self.stopping {
+                    self.facts()
+                }
+            }
+        }
+        Ok(())
+    }
+    fn business(&mut self, sender: &str, line: &str) -> Result<()> {
+        let (kind, raw) = line.split_once('\t').unwrap_or((line, ""));
+        if kind == "NATIVE_EVENT" {
+            let Some(r) = self.roles.iter().find(|r| r.instance == sender) else {
+                return Ok(());
+            };
+            let evt: Value = serde_json::from_str(raw)?;
+            if evt["character"] != r.model.character || evt["costume"] != r.model.costume {
+                return Ok(());
+            }
+            let char = r.model.character.clone();
+            if evt["event"] == "placement" {
+                return self
+                    .config
+                    .placement(&char, &r.model.costume, evt["data"].clone());
+            }
+            if !self.stopping {
+                self.native_event(&char, &evt)?;
+            }
+        } else if !self.stopping {
+            match kind {
+                "PEER_POS" | "CHAT_INTERACTION" | "CONVERSATION_LEFT" => self.facts(),
+                "OPEN_SETTINGS" => self.open_settings(false, raw.strip_prefix("costumes\t"))?,
+                "SETTINGS"
+                | "MODEL"
+                | "LAUNCH"
+                | "EXIT"
+                | "SCREEN_SETTINGS_QUERY"
+                | "SETTINGS_DRAINED" => self.settings_line(sender, kind, raw)?,
+                "AI_EVENT" | "CHAT_EVENT" | "POKE_USER" | "REMINDER_EVENT" => {
+                    self.overlay_event(kind, serde_json::from_str(raw)?)?
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}

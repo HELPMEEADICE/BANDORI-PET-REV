@@ -5,9 +5,14 @@ resolver = "2"
 # from published sources. Cargo includes the root package automatically.
 # Listing `.` in `members` would override the exclusion below.
 exclude = ["vendor/neocari"]
-# Keep the portrait loader and WASM worker beside the renderer.
-default-members = [".", "crates/pet-assets", "crates/bandori-wasm-worker"]
+# A default native build includes the owner and every renderer-side helper.
+default-members = [
+    ".", "crates/bandori-host", "crates/pet-assets",
+    "crates/bandori-wasm-worker", "crates/bandori-lua-worker",
+]
 members = [
+    "crates/bandori-host", "crates/pet-platform",
+    "crates/pet-services", "crates/pet-plugin-host", "crates/bandori-lua-worker",
     "crates/pet-mcp", "crates/pet-mcp-python",
     "crates/pet-llm", "crates/pet-llm-python", "crates/pet-python-json",
     "crates/pet-plugin-core", "crates/pet-plugin-rpc", "crates/pet-plugin-package", "crates/pet-plugin-python",

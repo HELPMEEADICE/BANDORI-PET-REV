@@ -1,0 +1,43 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+mod api;
+mod children;
+mod config;
+mod logging;
+mod models;
+mod paths;
+mod plugin_chat;
+mod plugins;
+mod runtime;
+mod services;
+mod settings;
+mod windows;
+
+fn main() -> anyhow::Result<()> {
+    pet_platform::initialize();
+    let Some(install) = paths::Install::discover()? else {
+        return Ok(());
+    };
+    logging::initialize(&install.data, install.debug);
+    #[cfg(target_os = "macos")]
+    return pet_platform::tray::on_main_thread(move || start(install))?;
+    #[cfg(not(target_os = "macos"))]
+    start(install)
+}
+
+fn start(install: paths::Install) -> anyhow::Result<()> {
+    let pool = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?;
+    let outcome = pool.block_on(runtime::run(install));
+    pool.shutdown_timeout(std::time::Duration::from_secs(2));
+    let restart = outcome.inspect_err(|error| tracing::error!(%error,"runtime failed"))?;
+    tracing::info!(restart, "runtime stopped");
+    if restart {
+        std::process::Command::new(std::env::current_exe()?)
+            .args(std::env::args_os().skip(1).filter(|a| a != "--stdio"))
+            .env_remove("BANDORI_PET_IPC_SERVER_NAME")
+            .spawn()?;
+    }
+    Ok(())
+}

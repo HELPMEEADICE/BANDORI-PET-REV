@@ -1,0 +1,399 @@
+//! All HWND, HMENU and HICON operations stay on one window thread.
+//! The host exchanges bounded commands and never shares a native pointer.
+use super::{Action, Spec};
+use std::{
+    io,
+    os::windows::ffi::OsStrExt,
+    ptr::{null, null_mut},
+    sync::mpsc::{self, SyncSender},
+    thread::{self, JoinHandle},
+    time::Duration,
+};
+use windows_sys::Win32::{
+    Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
+    Globalization::GetUserDefaultLocaleName,
+    System::LibraryLoader::GetModuleHandleW,
+    UI::{
+        Input::KeyboardAndMouse::{
+            RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT,
+            MOD_WIN,
+        },
+        Shell::*,
+        WindowsAndMessaging::*,
+    },
+};
+
+const ICON: u32 = WM_APP + 101;
+const COMMAND: u32 = WM_APP + 102;
+const RESUME: u32 = WM_APP + 103;
+const DISPLAY: u32 = WM_APP + 104;
+const END: u32 = WM_APP + 105;
+const TASKBAR: u32 = WM_APP + 106;
+const EXIT: u32 = WM_APP + 107;
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+fn field<const N: usize>(s: &str) -> [u16; N] {
+    let mut dst = [0; N];
+    for (out, unit) in dst.iter_mut().take(N - 1).zip(s.encode_utf16()) {
+        *out = unit
+    }
+    dst
+}
+pub(super) fn system_language() -> String {
+    let mut buf = [0; 85];
+    // SAFETY: the array has space for the documented maximum locale name.
+    let n = unsafe { GetUserDefaultLocaleName(buf.as_mut_ptr(), buf.len() as i32) };
+    String::from_utf16_lossy(&buf[..(n - 1).max(0) as usize])
+}
+
+unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    // SAFETY: Windows calls this procedure only for our live window. Forward
+    // synchronous notifications to the message loop without user pointers.
+    unsafe {
+        match msg {
+            WM_POWERBROADCAST
+                if matches!(w as u32, PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND) =>
+            {
+                PostMessageW(hwnd, RESUME, 0, 0);
+                return 1;
+            }
+            WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => {
+                PostMessageW(hwnd, DISPLAY, 0, 0);
+            }
+            WM_ENDSESSION if w != 0 => {
+                PostMessageW(hwnd, END, 0, 0);
+            }
+            WM_CLOSE => {
+                PostMessageW(hwnd, END, 0, 0);
+                return 0;
+            }
+            _ if msg >= 0xc000
+                && msg == RegisterWindowMessageW(windows_sys::core::w!("TaskbarCreated")) =>
+            {
+                PostMessageW(hwnd, TASKBAR, 0, 0);
+            }
+            _ => {}
+        }
+        DefWindowProcW(hwnd, msg, w, l)
+    }
+}
+
+enum Command {
+    Update(Spec),
+    Notify(String, String, tokio::sync::oneshot::Sender<bool>),
+}
+pub struct Tray {
+    window: isize,
+    commands: SyncSender<Command>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Tray {
+    pub fn start(spec: Spec, send: impl Fn(Action) + Send + 'static) -> io::Result<Self> {
+        let (commands, rx) = mpsc::sync_channel(32);
+        let (ready, start) = mpsc::sync_channel(1);
+        let thread = thread::Builder::new()
+            .name("Windows tray".into())
+            .spawn(move || {
+                let mut state = match Window::create(spec) {
+                    Ok(w) => w,
+                    Err(e) => {
+                        let _ = ready.send(Err(e));
+                        return;
+                    }
+                };
+                if ready.send(Ok(state.hwnd as isize)).is_err() {
+                    return;
+                }
+                let mut msg = MSG::default();
+                // SAFETY: thread-local resources outlive the loop, msg is writable
+                // and no messages carry borrowed data across threads.
+                unsafe {
+                    while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+                        match msg.message {
+                            COMMAND => {
+                                while let Ok(command) = rx.try_recv() {
+                                    match command {
+                                        Command::Notify(title, text, reply) => {
+                                            let _ = reply.send(state.notify(&title, &text));
+                                        }
+                                        Command::Update(spec) => {
+                                            state.spec = spec;
+                                            state.configure();
+                                        }
+                                    }
+                                }
+                            }
+                            EXIT => break,
+                            END => send(Action::Exit),
+                            RESUME => send(Action::Resume),
+                            DISPLAY => send(Action::Displays),
+                            TASKBAR => {
+                                state.install();
+                            }
+                            WM_HOTKEY => match msg.wParam {
+                                1 => send(Action::Chat),
+                                2 => send(Action::Settings),
+                                3 => send(Action::Toggle),
+                                _ => {}
+                            },
+                            ICON => match msg.lParam as u32 {
+                                WM_LBUTTONUP => send(Action::Settings),
+                                WM_RBUTTONUP | WM_CONTEXTMENU => {
+                                    if let Some(action) = state.menu() {
+                                        send(action)
+                                    }
+                                }
+                                _ => {}
+                            },
+                            _ => {
+                                TranslateMessage(&msg);
+                                DispatchMessageW(&msg);
+                            }
+                        }
+                    }
+                }
+            })?;
+        let window = start
+            .recv_timeout(Duration::from_secs(3))
+            .map_err(|_| io::Error::other("tray startup failed"))??;
+        Ok(Self {
+            window,
+            commands,
+            thread: Some(thread),
+        })
+    }
+    fn post(&self, command: Command) -> bool {
+        // SAFETY: the thread owns the window until the exit message. A stale
+        // handle fails the operation and never exposes a Rust address.
+        self.commands.try_send(command).is_ok()
+            && unsafe { PostMessageW(self.window as HWND, COMMAND, 0, 0) != 0 }
+    }
+    pub fn update(&self, spec: Spec) -> bool {
+        self.post(Command::Update(spec))
+    }
+    pub fn notify(&self, title: String, text: String, reply: tokio::sync::oneshot::Sender<bool>) {
+        if !self.post(Command::Notify(title, text, reply)) {
+            tracing::warn!("tray queue unavailable")
+        }
+    }
+}
+impl Drop for Tray {
+    fn drop(&mut self) {
+        // SAFETY: send only integer signals. Cancel an open popup before join.
+        unsafe {
+            PostMessageW(self.window as HWND, WM_CANCELMODE, 0, 0);
+            PostMessageW(self.window as HWND, EXIT, 0, 0);
+        }
+        if let Some(t) = self.thread.take() {
+            if t.join().is_err() {
+                tracing::error!("tray thread failed")
+            }
+        }
+    }
+}
+
+struct Window {
+    hwnd: HWND,
+    icon: HICON,
+    spec: Spec,
+    registered: Vec<i32>,
+}
+impl Window {
+    fn create(spec: Spec) -> io::Result<Self> {
+        // SAFETY: class and title strings are static and the class procedure
+        // stores no pointer to the caller. The hidden top-level window also
+        // receives power, monitor and session broadcasts.
+        unsafe {
+            let name = windows_sys::core::w!("BandoriPet.Runtime.Tray");
+            let module = GetModuleHandleW(null());
+            let class = WNDCLASSW {
+                lpfnWndProc: Some(procedure),
+                hInstance: module,
+                lpszClassName: name,
+                ..Default::default()
+            };
+            RegisterClassW(&class);
+            let hwnd = CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                name,
+                name,
+                WS_POPUP,
+                0,
+                0,
+                0,
+                0,
+                null_mut(),
+                null_mut(),
+                module,
+                null(),
+            );
+            if hwnd.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let mut window = Self {
+                hwnd,
+                icon: null_mut(),
+                spec,
+                registered: vec![],
+            };
+            window.configure();
+            Ok(window)
+        }
+    }
+    fn data(&self) -> NOTIFYICONDATAW {
+        NOTIFYICONDATAW {
+            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: self.hwnd,
+            uID: 1,
+            uCallbackMessage: ICON,
+            hIcon: self.icon,
+            szTip: field(&self.spec.tooltip),
+            uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
+            ..Default::default()
+        }
+    }
+    fn install(&self) {
+        // SAFETY: the shell copies the structure during each synchronous call.
+        unsafe {
+            if Shell_NotifyIconW(NIM_ADD, &self.data()) == 0
+                && Shell_NotifyIconW(NIM_MODIFY, &self.data()) == 0
+            {
+                tracing::warn!("notification area unavailable")
+            }
+        }
+    }
+    fn configure(&mut self) {
+        let path: Vec<_> = self
+            .spec
+            .icon
+            .as_os_str()
+            .encode_wide()
+            .chain([0])
+            .collect();
+        // SAFETY: LoadImageW copies a null-terminated filesystem path. Icons
+        // loaded without LR_SHARED must be destroyed exactly once.
+        unsafe {
+            let next = LoadImageW(
+                null_mut(),
+                path.as_ptr(),
+                IMAGE_ICON,
+                0,
+                0,
+                LR_LOADFROMFILE | LR_DEFAULTSIZE,
+            );
+            if !next.is_null() {
+                if !self.icon.is_null() {
+                    DestroyIcon(self.icon);
+                }
+                self.icon = next;
+            }
+            self.install();
+            for id in self.registered.drain(..) {
+                UnregisterHotKey(self.hwnd, id);
+            }
+            for (id, key) in [(1, "chat"), (2, "settings"), (3, "toggle")] {
+                let Some(text) = self.spec.hotkeys[key].as_str() else {
+                    continue;
+                };
+                if let Some((flags, vk)) = shortcut(text) {
+                    if RegisterHotKey(self.hwnd, id, flags | MOD_NOREPEAT, vk) != 0 {
+                        self.registered.push(id);
+                    } else {
+                        tracing::warn!(key, "shortcut already in use")
+                    }
+                }
+            }
+        }
+    }
+    fn notify(&self, title: &str, text: &str) -> bool {
+        let data = NOTIFYICONDATAW {
+            uFlags: NIF_INFO,
+            szInfoTitle: field(title),
+            szInfo: field(text),
+            dwInfoFlags: NIIF_INFO,
+            ..self.data()
+        };
+        // SAFETY: data is local and the shell copies the fixed-length fields.
+        unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) != 0 }
+    }
+    fn menu(&self) -> Option<Action> {
+        // SAFETY: the HMENU is private to this call and released after the
+        // modal tracking loop returns. IDs are checked against the current spec.
+        unsafe {
+            let menu = CreatePopupMenu();
+            if menu.is_null() {
+                return None;
+            }
+            for (i, (label, _, enabled)) in self.spec.items.iter().enumerate() {
+                AppendMenuW(
+                    menu,
+                    MF_STRING | if *enabled { MF_ENABLED } else { MF_GRAYED },
+                    i + 1,
+                    wide(&label.replace('&', "&&")).as_ptr(),
+                );
+            }
+            let mut pos = POINT::default();
+            GetCursorPos(&mut pos);
+            SetForegroundWindow(self.hwnd);
+            let choice = TrackPopupMenu(
+                menu,
+                TPM_RETURNCMD | TPM_RIGHTBUTTON,
+                pos.x,
+                pos.y,
+                0,
+                self.hwnd,
+                null(),
+            );
+            PostMessageW(self.hwnd, WM_NULL, 0, 0);
+            DestroyMenu(menu);
+            self.spec
+                .items
+                .get((choice as usize).checked_sub(1)?)
+                .filter(|i| i.2)
+                .map(|i| i.1.clone())
+        }
+    }
+}
+impl Drop for Window {
+    fn drop(&mut self) {
+        // SAFETY: all resources were acquired on this thread and are no
+        // longer used after the final notification removal.
+        unsafe {
+            for id in self.registered.drain(..) {
+                UnregisterHotKey(self.hwnd, id);
+            }
+            Shell_NotifyIconW(NIM_DELETE, &self.data());
+            if !self.icon.is_null() {
+                DestroyIcon(self.icon);
+            }
+            DestroyWindow(self.hwnd);
+        }
+    }
+}
+fn shortcut(text: &str) -> Option<(u32, u32)> {
+    let mut flags = 0;
+    let mut vk = None;
+    for token in text.to_ascii_uppercase().split('+').map(str::trim) {
+        match token {
+            "CTRL" | "CONTROL" => flags |= MOD_CONTROL,
+            "ALT" => flags |= MOD_ALT,
+            "SHIFT" => flags |= MOD_SHIFT,
+            "WIN" => flags |= MOD_WIN,
+            key if vk.is_none() && key.len() == 1 && key.as_bytes()[0].is_ascii_alphanumeric() => {
+                vk = Some(u32::from(key.as_bytes()[0]))
+            }
+            _ => return None,
+        }
+    }
+    (flags != 0).then_some((flags, vk?))
+}
+
+#[test]
+fn plain_typing_is_never_captured() {
+    assert_eq!(shortcut("A"), None);
+    assert_eq!(shortcut("Ctrl+Alt+B"), Some((MOD_CONTROL | MOD_ALT, 66)));
+    assert_eq!(shortcut("Ctrl+A+B"), None);
+}

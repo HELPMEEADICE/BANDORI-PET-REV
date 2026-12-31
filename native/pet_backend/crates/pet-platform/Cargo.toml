@@ -1,0 +1,32 @@
+[package]
+name = "pet-platform"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+pet-window = {path="../pet-window",default-features=false}
+serde_json.workspace = true
+tracing.workspace = true
+tokio = {version="1",features=["sync"]}
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = {version="0.61",features=["Win32_Globalization","Win32_Foundation","Win32_System_LibraryLoader","Win32_UI_WindowsAndMessaging","Win32_UI_Shell","Win32_UI_HiDpi","Win32_UI_Input_KeyboardAndMouse","Win32_Graphics_Gdi","Win32_System_Registry","Win32_System_JobObjects","Win32_Security","Win32_System_Threading"]}
+
+
+[target.'cfg(any(target_os = "linux",target_os = "macos"))'.dependencies]
+global-hotkey = "0.7"
+image = {workspace=true, features=["ico"]}
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = "0.3.9"
+ashpd = "0.12.3"
+futures-util = "0.3"
+zbus = {version="5",default-features=false,features=["tokio"]}
+tokio = {version="1",features=["rt","time","macros","sync"]}
+
+[target.'cfg(target_os = "macos")'.dependencies]
+winit.workspace = true
+tray-icon = {version="0.24",default-features=false}
+objc2-foundation = {workspace=true, features=["NSUserNotification","NSArray"]}

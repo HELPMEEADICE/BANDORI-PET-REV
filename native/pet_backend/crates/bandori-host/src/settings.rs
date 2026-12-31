@@ -1,0 +1,204 @@
+use crate::{children::Kind, paths::nonce, runtime::Runtime};
+use anyhow::{bail, ensure, Context, Result};
+use serde_json::{json, Value};
+
+impl Runtime {
+    pub fn open_settings(&mut self, wizard: bool, costumes: Option<&str>) -> Result<()> {
+        if self.children.find(&Kind::Settings).is_some() {
+            return match costumes {
+                Some(c) => self.publish(&format!("SHOW_COSTUMES\t{c}")),
+                None => self.publish("FOCUS_SETTINGS"),
+            };
+        }
+        let mut cmd = self.install.settings_command()?;
+        if let Some(host) = &self.plugins {
+            cmd.envs(host.component_env());
+        }
+        let cfg = &self.config.value;
+        let peer = format!("owned-settings-{}", nonce()?);
+        let flag = if wizard { "1" } else { "0" };
+        cmd.arg("--peer-id")
+            .arg(&peer)
+            .arg("--character")
+            .arg(costumes.unwrap_or_else(|| cfg["character"].as_str().unwrap_or_default()))
+            .arg("--costume")
+            .arg(cfg["costume"].as_str().unwrap_or_default())
+            .arg("--fps")
+            .arg(cfg["fps"].as_i64().unwrap_or(120).to_string())
+            .arg("--opacity")
+            .arg(cfg["opacity"].as_f64().unwrap_or(1.0).to_string())
+            .arg("--vsync")
+            .arg(if cfg["vsync"] == false { "0" } else { "1" })
+            .arg("--show-launch")
+            .arg(flag)
+            .arg("--start-on-costumes")
+            .arg(if costumes.is_some() { "1" } else { "0" })
+            .arg("--first-run-wizard")
+            .arg(flag)
+            .arg("--receipt-stdin")
+            .env("BANDORI_RUNTIME_API", "1");
+        self.children.spawn(Kind::Settings, cmd)?;
+        self.settings_peer = peer;
+        self.wizard = wizard;
+        self.launched = false;
+        Ok(())
+    }
+    pub fn receipt(&self, line: &str) -> Result<()> {
+        if line.is_empty() {
+            return Ok(());
+        }
+        if let Some(id) = self.children.find(&Kind::Settings) {
+            if let Err(e) = self.children.all[&id].send(line.to_owned()) {
+                tracing::warn!(%e,"settings pipe unavailable")
+            }
+        }
+        ensure!(
+            self.router
+                .publish(line, "", line.starts_with("SCREEN_STATUS\t"))?,
+            "settings reply failed"
+        );
+        Ok(())
+    }
+    pub fn settings_line(&mut self, peer: &str, kind: &str, raw: &str) -> Result<()> {
+        let owned = !self.settings_peer.is_empty() && peer == self.settings_peer;
+        if !owned && (kind != "SETTINGS" || peer.starts_with("owned-settings-")) {
+            return Ok(());
+        }
+        match kind {
+            "SETTINGS_DRAINED" => {
+                self.settings_peer.clear();
+                if self.wizard && !self.launched {
+                    self.stop()
+                }
+                self.wizard = false;
+            }
+            "SCREEN_SETTINGS_QUERY" => {
+                if raw == "status" {
+                    self.receipt(&self.status)?
+                } else if let Some((_, line)) = self.receipts.iter().find(|(op, _)| op == raw) {
+                    self.receipt(line)?
+                }
+            }
+            "SETTINGS" => self.submit_settings(peer, serde_json::from_str(raw)?, owned)?,
+            "MODEL" => {
+                let mut parts = raw.split('\t');
+                let c = parts.next().context("missing character")?;
+                let s = parts.next().context("missing costume")?;
+                if !c.is_empty()
+                    && !s.is_empty()
+                    && (!self.wizard || self.launched)
+                    && !self
+                        .roles
+                        .iter()
+                        .any(|r| r.model.character == c && r.model.costume == s)
+                {
+                    self.models.scan(&self.install.root, &self.install.data)?;
+                    self.apply(
+                        self.models.switch(&self.config.value, c, s)?,
+                        None,
+                        false,
+                        peer,
+                    )?;
+                }
+            }
+            "LAUNCH" => {
+                self.reload_pets()?;
+                self.launched = !self.roles.is_empty();
+            }
+            "EXIT" => self.stop(),
+            _ => bail!("invalid settings command"),
+        }
+        Ok(())
+    }
+
+    fn submit_settings(&mut self, peer: &str, mut payload: Value, owned: bool) -> Result<()> {
+        let obj = payload.as_object_mut().context("invalid settings")?;
+        let test = obj.remove("screen_awareness_test_requested") == Some(Value::Bool(true));
+        let operation = obj.remove("screen_settings_operation").unwrap_or(json!(""));
+        let op = operation.as_str().context("invalid operation")?;
+        ensure!(
+            op.len() <= 160 && op.is_ascii() && !op.contains(['\r', '\n']),
+            "invalid operation"
+        );
+        if let Some((_, line)) = self.receipts.iter().find(|(id, _)| id == op) {
+            return self.receipt(line);
+        }
+        let import = op.starts_with("import:");
+        let result = (|| {
+            if import {
+                let (stamp, nonce) = op[7..].split_once(':').context("invalid import")?;
+                let order = (stamp.parse::<u64>()?, nonce.to_string());
+                ensure!(
+                    owned && !test && !nonce.is_empty() && order > self.last_import,
+                    "invalid import order"
+                );
+                self.last_import = order;
+            }
+            if !owned {
+                ensure!(
+                    op.is_empty()
+                        && !test
+                        && obj.keys().all(|key| matches!(
+                            key.as_str(),
+                            "models"
+                                | "drag_locked"
+                                | "character"
+                                | "costume"
+                                | "pet_mode"
+                                | "fps"
+                                | "hide_live2d_model"
+                                | "opacity"
+                                | "compact_ai_window_enabled"
+                                | "compact_ai_window_auto_hide"
+                                | "compact_ai_window_show_on_hover"
+                                | "ai_event_overlay_enabled"
+                        )),
+                    "unauthorized settings"
+                )
+            }
+            for transient in ["reset_pet_positions", "compact_ai_window_reset_position"] {
+                if obj.remove(transient) == Some(json!(true)) {
+                    self.sync_windows(&json!({(transient):true}))?
+                }
+            }
+            self.apply(Value::Object(std::mem::take(obj)), None, import, peer)
+        })();
+        if !op.is_empty() {
+            self.sequence += 1;
+            let mut ack = json!({"operation":op,"accepted":result.is_ok(),"epoch":self.epoch,"sequence":self.sequence});
+            if result.is_err() {
+                ack["reason"] = json!("save_failed")
+            }
+            let line = format!("SCREEN_SETTINGS_ACK\t{ack}");
+            if self.receipts.len() >= 128 {
+                self.receipts.pop_front();
+            }
+            self.receipts.push_back((op.into(), line.clone()));
+            self.receipt(&line)?;
+            let code = if result.is_err() {
+                "save_failed"
+            } else if test {
+                "processing"
+            } else {
+                "saved"
+            };
+            self.bridge.screen_op = op.into();
+            self.bridge.screen_revision += 1;
+            self.status = format!(
+                "SCREEN_STATUS\t{}",
+                json!({"epoch":self.epoch,"request":self.sequence,"revision":self.bridge.screen_revision,"operation":op,"code":code,"next_at":""})
+            );
+            self.receipt(&self.status)?;
+        }
+        if result.is_ok() && test {
+            ensure!(
+                self.bridge
+                    .services
+                    .as_ref()
+                    .is_some_and(|s| s.screen_test()),
+                "screen test unavailable"
+            )
+        }
+        result
+    }
+}

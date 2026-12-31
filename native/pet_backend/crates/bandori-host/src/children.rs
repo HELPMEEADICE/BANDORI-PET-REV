@@ -1,0 +1,265 @@
+//! Process actors own the OS handles. Ordered stdout precedes the final
+//! exit event, so a wizard can commit and launch just before closing.
+use crate::runtime::Event;
+use anyhow::{ensure, Context, Result};
+use pet_process::Lifecycle;
+use serde_json::{json, Value};
+use std::{
+    collections::BTreeMap,
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    sync::{mpsc, oneshot},
+};
+
+pub const MAX_FRAME: usize = 2 * 1024 * 1024 + 1024;
+pub type Token = usize;
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Pet(String),
+    Chat,
+    Compact,
+    Radial,
+    Settings,
+    Music,
+}
+impl Kind {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Pet(_) => "pet",
+            Self::Chat => "chat",
+            Self::Compact => "compact",
+            Self::Radial => "radial",
+            Self::Settings => "settings",
+            Self::Music => "music",
+        }
+    }
+}
+pub struct Child {
+    pub kind: Kind,
+    pub pid: u32,
+    pub ready: bool,
+    pub started: Instant,
+    input: Option<mpsc::Sender<String>>,
+    stop: Option<oneshot::Sender<Duration>>,
+}
+impl Child {
+    pub fn active(&self) -> bool {
+        self.stop.is_some()
+    }
+    pub fn send(&self, line: String) -> Result<()> {
+        ensure!(
+            line.len() <= MAX_FRAME && !line.contains(['\r', '\n']),
+            "invalid child frame"
+        );
+        self.input
+            .as_ref()
+            .context("child pipe closed")?
+            .try_send(line)
+            .map_err(|_| anyhow::anyhow!("child pipe busy or disconnected"))
+    }
+}
+
+pub struct Children {
+    pub all: BTreeMap<Token, Child>,
+    lifetime: Lifecycle,
+    next: Token,
+    events: mpsc::Sender<Event>,
+}
+impl Children {
+    pub fn new(events: mpsc::Sender<Event>) -> Self {
+        Self {
+            all: BTreeMap::new(),
+            lifetime: Lifecycle::default(),
+            next: 0,
+            events,
+        }
+    }
+    pub fn find(&self, kind: &Kind) -> Option<Token> {
+        self.all
+            .iter()
+            .find(|(_, c)| c.active() && &c.kind == kind)
+            .map(|(id, _)| *id)
+    }
+    pub fn status(&self) -> Vec<Value> {
+        self.all
+            .values()
+            .map(
+                |c| json!({"kind":c.kind.name(),"pid":c.pid,"ready":c.ready,"retired":!c.active()}),
+            )
+            .collect()
+    }
+    pub fn spawn(&mut self, kind: Kind, mut cmd: Command) -> Result<Token> {
+        ensure!(self.find(&kind).is_none(), "component already running");
+        self.next = self
+            .next
+            .checked_add(1)
+            .context("process token exhausted")?;
+        let id = self.next;
+        ensure!(self.lifetime.register(id), "runtime stopping");
+        let pipe = !matches!(kind, Kind::Pet(_));
+        cmd.stdin(if pipe { Stdio::piped() } else { Stdio::null() })
+            .stdout(if pipe { Stdio::piped() } else { Stdio::null() })
+            .stderr(Stdio::inherit());
+        let child = tokio::process::Command::from(cmd)
+            .kill_on_drop(true)
+            .spawn();
+        let mut child = match child {
+            Ok(c) => c,
+            Err(e) => {
+                self.lifetime.begin_reap(id);
+                self.lifetime.release(id);
+                return Err(e.into());
+            }
+        };
+        let pid = child.id().context("child PID unavailable")?;
+        #[cfg(windows)]
+        let job = if matches!(
+            kind,
+            Kind::Settings | Kind::Chat | Kind::Compact | Kind::Radial
+        ) {
+            // SAFETY: the handle is borrowed from our freshly spawned child.
+            let handle = child.raw_handle().context("missing process handle")?;
+            match unsafe { pet_process::windows::Job::attach(handle) } {
+                Ok(job) => Some(job),
+                Err(e) => {
+                    let _ = child.start_kill();
+                    self.lifetime.begin_reap(id);
+                    self.lifetime.release(id);
+                    return Err(e.into());
+                }
+            }
+        } else {
+            None
+        };
+        let (stop, rx) = oneshot::channel();
+        let (input, mut lines) = mpsc::channel::<String>(32);
+        let events = self.events.clone();
+        let reader = child.stdout.take().map(|stdout| {
+            let sender = events.clone();
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(stdout);
+                let mut buf = Vec::new();
+                loop {
+                    buf.clear();
+                    match (&mut reader)
+                        .take(MAX_FRAME as u64 + 1)
+                        .read_until(b'\n', &mut buf)
+                        .await
+                    {
+                        Ok(0) => return,
+                        Ok(_) if buf.len() <= MAX_FRAME => {
+                            if let Ok(text) = std::str::from_utf8(&buf) {
+                                if sender
+                                    .send(Event::Line(
+                                        id,
+                                        text.trim_end_matches(['\r', '\n']).into(),
+                                    ))
+                                    .await
+                                    .is_err()
+                                {
+                                    return;
+                                }
+                            }
+                        }
+                        _ => {
+                            let _ = sender.send(Event::PipeError(id)).await;
+                            return;
+                        }
+                    }
+                }
+            })
+        });
+        let writer = child.stdin.take().map(|mut stdin| {
+            tokio::spawn(async move {
+                while let Some(mut line) = lines.recv().await {
+                    line.push('\n');
+                    if stdin.write_all(line.as_bytes()).await.is_err() {
+                        break;
+                    }
+                }
+            })
+        });
+        tokio::spawn(async move {
+            let mut forced = false;
+            let status = tokio::select! {
+                result=child.wait()=>result,
+                grace=rx=>{
+                    match tokio::time::timeout(grace.unwrap_or_default(),child.wait()).await{
+                        Ok(result)=>result,
+                        Err(_)=>{forced=true;child.kill().await.and_then(|_|child.try_wait()?.ok_or_else(||std::io::Error::other("child not reaped")))}
+                    }
+                }
+            };
+            #[cfg(windows)]
+            drop(job);
+            if let Some(task) = writer {
+                task.abort();
+                let _ = task.await;
+            }
+            if let Some(mut task) = reader {
+                if tokio::time::timeout(Duration::from_secs(1), &mut task)
+                    .await
+                    .is_err()
+                {
+                    task.abort();
+                    let _ = task.await;
+                    tracing::warn!(pid, "pipe drain timed out");
+                }
+            }
+            if let Err(ref err) = status {
+                tracing::error!(pid,%err,"wait failed")
+            }
+            let _ = events
+                .send(Event::Exited(id, status.is_ok_and(|s| s.success()), forced))
+                .await;
+        });
+        tracing::info!(component = kind.name(), pid, "started");
+        self.all.insert(
+            id,
+            Child {
+                kind,
+                pid,
+                ready: false,
+                started: Instant::now(),
+                input: pipe.then_some(input),
+                stop: Some(stop),
+            },
+        );
+        Ok(id)
+    }
+    pub fn retire(&mut self, id: Token, grace: Duration) {
+        if !self.lifetime.retire(id) {
+            return;
+        }
+        if let Some(c) = self.all.get_mut(&id) {
+            if matches!(c.kind, Kind::Chat | Kind::Compact) {
+                let _ = c.send(json!({"kind":"shutdown"}).to_string());
+            }
+            c.input.take();
+            if let Some(stop) = c.stop.take() {
+                let _ = stop.send(grace);
+            }
+        }
+    }
+    pub fn shutdown(&mut self) {
+        if self.lifetime.shutdown() {
+            for id in self.all.keys().copied().collect::<Vec<_>>() {
+                self.retire(id, Duration::from_millis(1400));
+            }
+        }
+    }
+    pub fn reap(&mut self, id: Token, forced: bool) -> Option<Child> {
+        if forced {
+            self.lifetime.escalate(id);
+        }
+        if !self.lifetime.begin_reap(id) {
+            return None;
+        }
+        let child = self.all.remove(&id);
+        self.lifetime.release(id);
+        child
+    }
+}

@@ -1,0 +1,460 @@
+//! Versioned control plane on inherited pipes only. No TCP listener and no
+//! secrets or launch instructions in the public shared-memory broadcast.
+use crate::{
+    children::{Kind, Token, MAX_FRAME},
+    config::sensitive,
+    runtime::{Event, Runtime},
+};
+use anyhow::{bail, ensure, Context, Result};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::{
+    io::{self, BufRead, Read, Write},
+    time::{SystemTime, UNIX_EPOCH},
+};
+use tokio::sync::mpsc;
+
+pub fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Request {
+    version: u32,
+    id: u64,
+    method: Method,
+    #[serde(default)]
+    params: Value,
+    #[serde(default)]
+    expires_ms: Option<u64>,
+}
+#[derive(Deserialize)]
+enum Method {
+    #[serde(rename = "runtime.cancel")]
+    Cancel,
+    #[serde(rename = "settings.command")]
+    Submit,
+    #[serde(rename = "llm.test_connection")]
+    Test,
+    #[serde(rename = "llm.list_models")]
+    List,
+    #[serde(rename = "memory.context")]
+    Memory,
+    #[serde(rename = "database.usage")]
+    Usage,
+    #[serde(rename = "audio.list_devices")]
+    Audio,
+    #[serde(rename = "scheduler.reload")]
+    Scheduler,
+    #[serde(rename = "screen.status")]
+    Screen,
+    #[serde(rename = "plugin.status")]
+    Plugins,
+    #[serde(rename = "update.version")]
+    Version,
+    #[serde(rename = "character.list")]
+    Characters,
+    #[serde(rename = "runtime.status")]
+    Status,
+    #[serde(rename = "runtime.shutdown")]
+    Shutdown,
+    #[serde(rename = "runtime.restart")]
+    Restart,
+    #[serde(rename = "runtime.subscribe")]
+    Subscribe,
+    #[serde(rename = "config.get")]
+    Get,
+    #[serde(rename = "config.patch")]
+    Patch,
+    #[serde(rename = "models.list")]
+    Models,
+    #[serde(rename = "models.switch")]
+    Switch,
+    #[serde(rename = "pet.reload")]
+    Reload,
+    #[serde(rename = "pet.control")]
+    Control,
+    #[serde(rename = "chat.open")]
+    Chat,
+    #[serde(rename = "radial.open")]
+    Radial,
+    #[serde(rename = "settings.open")]
+    Settings,
+    #[serde(rename = "settings.close")]
+    Close,
+    #[serde(rename = "diagnostics.ipc")]
+    Stats,
+    #[serde(rename = "platform.displays")]
+    Displays,
+}
+
+#[derive(Default)]
+pub struct Jobs {
+    sequence: u64,
+    running: std::collections::HashMap<(Option<Token>, u64), (u64, tokio::task::JoinHandle<()>)>,
+}
+impl Jobs {
+    pub fn close(&mut self) {
+        for (_, (_, task)) in self.running.drain() {
+            task.abort()
+        }
+    }
+    pub fn disconnect(&mut self, id: Token) {
+        self.running.retain(|(owner, _), (_, task)| {
+            if *owner == Some(id) {
+                task.abort();
+                false
+            } else {
+                true
+            }
+        });
+    }
+}
+fn audio_devices(root: &std::path::Path, dev: bool) -> std::result::Result<Value, &'static str> {
+    let audio = pet_speech::portaudio(root)
+        .or_else(|e| {
+            if dev && cfg!(windows) {
+                pet_speech::portaudio(&root.join("venv/Lib/site-packages"))
+            } else {
+                Err(e)
+            }
+        })
+        .map_err(|_| "audio_unavailable")?;
+    let devices = audio.microphones().map_err(|_| "audio_unavailable")?;
+    Ok(Value::Array(
+        devices
+            .into_iter()
+            .map(|d| json!({"id":d.id,"name":d.name}))
+            .collect(),
+    ))
+}
+pub fn listen(tx: mpsc::Sender<Event>) -> Result<()> {
+    std::thread::Builder::new()
+        .name("control pipe".into())
+        .spawn(move || {
+            let mut input = io::stdin().lock();
+            loop {
+                let mut line = String::new();
+                match (&mut input).take(MAX_FRAME as u64 + 1).read_line(&mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) if n > MAX_FRAME => break,
+                    _ => {
+                        if tx.blocking_send(Event::Request(line)).is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+            let _ = tx.blocking_send(Event::Stop);
+        })?;
+    Ok(())
+}
+fn write(frame: &Value) -> io::Result<()> {
+    let mut out = io::stdout().lock();
+    writeln!(out, "{frame}")?;
+    out.flush()
+}
+impl Runtime {
+    pub fn emit(&self, name: &str, data: Value) {
+        if self.install.stdio && self.subscriptions.iter().any(|s| s == name) {
+            if let Err(e) = write(&json!({"version":1,"event":name,"data":data})) {
+                tracing::warn!(%e,"observer disconnected")
+            }
+        }
+    }
+    pub fn request(&mut self, line: &str, owner: Option<Token>) {
+        let response = match serde_json::from_str::<Request>(line) {
+            Ok(req) => {
+                let id = req.id;
+                let result = if req.version != 1 {
+                    Err("version")
+                } else if req.expires_ms.is_some_and(|e| e <= now_ms()) {
+                    Err("timeout")
+                } else if owner.is_some()
+                    && matches!(
+                        req.method,
+                        Method::Subscribe | Method::Control | Method::Shutdown
+                    )
+                {
+                    Err("forbidden")
+                } else if matches!(
+                    req.method,
+                    Method::Test
+                        | Method::List
+                        | Method::Memory
+                        | Method::Usage
+                        | Method::Audio
+                        | Method::Plugins
+                ) {
+                    if self.jobs.running.len() >= 16 || self.jobs.running.contains_key(&(owner, id))
+                    {
+                        Err("busy")
+                    } else {
+                        self.job(owner, req);
+                        return;
+                    }
+                } else if matches!(req.method, Method::Cancel) {
+                    if let Some((_, job)) = req.params["id"]
+                        .as_u64()
+                        .and_then(|id| self.jobs.running.remove(&(owner, id)))
+                    {
+                        job.abort();
+                        Ok(json!(true))
+                    } else {
+                        Ok(json!(false))
+                    }
+                } else if matches!(req.method, Method::Submit) && owner.is_none() {
+                    Err("forbidden")
+                } else {
+                    self.execute(req).map_err(|e| {
+                        let message = e.to_string();
+                        tracing::warn!(%e,"request failed");
+                        if message.contains("conflict") {
+                            "conflict"
+                        } else if message.contains("busy") {
+                            "busy"
+                        } else {
+                            "invalid_request"
+                        }
+                    })
+                };
+                match result {
+                    Ok(value) => json!({"version":1,"id":id,"result":value}),
+                    Err(code) => json!({"version":1,"id":id,"error":{"code":code}}),
+                }
+            }
+            Err(_) => json!({"version":1,"id":null,"error":{"code":"malformed"}}),
+        };
+        self.respond(owner, response);
+    }
+    pub fn complete_request(&mut self, owner: Option<Token>, id: u64, stamp: u64, response: Value) {
+        if self
+            .jobs
+            .running
+            .get(&(owner, id))
+            .is_some_and(|(n, _)| *n == stamp)
+        {
+            self.jobs.running.remove(&(owner, id));
+            self.respond(owner, response)
+        }
+    }
+    fn respond(&mut self, owner: Option<Token>, response: Value) {
+        if let Some(id) = owner {
+            if let Some(child) = self.children.all.get(&id) {
+                if let Err(e) = child.send(format!("RUNTIME\t{response}")) {
+                    tracing::warn!(%e,"reply unavailable")
+                }
+            }
+        } else if write(&response).is_err() {
+            self.stop()
+        }
+    }
+    fn job(&mut self, owner: Option<Token>, req: Request) {
+        let tx = self.tx.clone();
+        let id = req.id;
+        self.jobs.sequence += 1;
+        let stamp = self.jobs.sequence;
+        let timeout = std::time::Duration::from_millis(
+            req.expires_ms
+                .unwrap_or_else(|| now_ms() + 30000)
+                .saturating_sub(now_ms())
+                .min(120000),
+        );
+        let cfg = matches!(req.method, Method::Memory).then(|| self.config.value.clone());
+        let db_path = self.install.data.join("data.db");
+        let root = self.install.root.clone();
+        let dev = self.install.dev;
+        let plugins = self.plugins.as_ref().map(|h| h.client());
+        let task = tokio::spawn(async move {
+            let work = async move {
+                let p = req.params;
+                match req.method {
+                    Method::Test => pet_agent::test_connection(&p)
+                        .await
+                        .map(|()| json!(true))
+                        .map_err(|_| "connection_failed"),
+                    Method::List => pet_agent::list_models(&p)
+                        .await
+                        .map(|v| json!(v))
+                        .map_err(|_| "connection_failed"),
+                    Method::Plugins => plugins
+                        .ok_or("unavailable")?
+                        .request_async("component.plugins.status", json!({}), timeout)
+                        .await
+                        .map_err(|_| "unavailable"),
+                    Method::Audio => tokio::task::spawn_blocking(move || audio_devices(&root, dev))
+                        .await
+                        .map_err(|_| "unavailable")?,
+                    Method::Usage | Method::Memory => tokio::task::spawn_blocking(move || {
+                        let db = pet_db::Database::open(&db_path).map_err(|_| "database")?;
+                        if let Some(cfg) = cfg {
+                            let name = p["character"].as_str().ok_or("invalid_request")?;
+                            pet_agent::memory_context(&db, &cfg, name)
+                                .map(|v| json!(v))
+                                .map_err(|_| "database")
+                        } else {
+                            let op = match p["period"].as_str() {
+                                Some("week") => "get_usage_week",
+                                Some("all") => "get_usage_all_time",
+                                _ => "get_usage_today",
+                            };
+                            db.call(op, &json!({})).map_err(|_| "database")
+                        }
+                    })
+                    .await
+                    .map_err(|_| "database")?,
+                    _ => Err("invalid_request"),
+                }
+            };
+            let result = tokio::time::timeout(timeout, work)
+                .await
+                .unwrap_or(Err("timeout"));
+            let response = match result {
+                Ok(value) => json!({"version":1,"id":id,"result":value}),
+                Err(code) => json!({"version":1,"id":id,"error":{"code":code}}),
+            };
+            let _ = tx.send(Event::Response(owner, id, stamp, response)).await;
+        });
+        self.jobs.running.insert((owner, id), (stamp, task));
+    }
+    fn execute(&mut self, req: Request) -> Result<Value> {
+        let p = &req.params;
+        let character = p["character"].as_str();
+        match req.method {
+            Method::Submit => {
+                let cmd = p["command"].as_str().context("missing command")?;
+                ensure!(
+                    matches!(
+                        cmd,
+                        "SETTINGS" | "LAUNCH" | "EXIT" | "MODEL" | "SCREEN_SETTINGS_QUERY"
+                    ),
+                    "invalid command"
+                );
+                self.settings_line(
+                    &self.settings_peer.clone(),
+                    cmd,
+                    p["body"].as_str().unwrap_or_default(),
+                )?;
+            }
+            Method::Scheduler => {
+                if let Some(s) = &self.bridge.services {
+                    s.reload(self.config.value.clone());
+                } else {
+                    bail!("scheduler unavailable")
+                }
+            }
+            Method::Screen => {
+                return Ok(self
+                    .status
+                    .split_once('\t')
+                    .and_then(|(_, v)| serde_json::from_str(v).ok())
+                    .unwrap_or(Value::Null))
+            }
+            Method::Version => {
+                return Ok(
+                    json!({"version":env!("CARGO_PKG_VERSION"),"platform":std::env::consts::OS,"arch":std::env::consts::ARCH}),
+                )
+            }
+            Method::Characters => {
+                return Ok(json!(self
+                    .models
+                    .list()
+                    .as_object()
+                    .context("invalid catalog")?
+                    .keys()
+                    .collect::<Vec<_>>()))
+            }
+            Method::Test
+            | Method::List
+            | Method::Usage
+            | Method::Memory
+            | Method::Plugins
+            | Method::Audio
+            | Method::Cancel => bail!("invalid dispatch"),
+            Method::Status => {
+                return Ok(
+                    json!({"pid":std::process::id(),"revision":self.config.revision,"children":self.children.status(),"pets":self.pets(),"wizard":self.wizard,"radial":self.windows.opened()}),
+                )
+            }
+            Method::Shutdown | Method::Restart => {
+                self.restart = matches!(req.method, Method::Restart);
+                self.stop();
+            }
+            Method::Subscribe => {
+                let topics: Vec<String> = serde_json::from_value(p["topics"].clone())?;
+                ensure!(
+                    topics.len() <= 16
+                        && topics.iter().all(|s| matches!(
+                            s.as_str(),
+                            "configuration.changed"
+                                | "process.exited"
+                                | "pet.event"
+                                | "window.ready"
+                        )),
+                    "invalid topic"
+                );
+                self.subscriptions = topics;
+            }
+            Method::Get => {
+                let key = p["key"].as_str().context("key required")?;
+                ensure!(!sensitive(key), "protected setting");
+                return Ok(json!({"value":self.config.value[key],"revision":self.config.revision}));
+            }
+            Method::Patch => {
+                if let Some(rev) = p.get("revision") {
+                    ensure!(
+                        *rev == self.config.revision && !self.config.changed(),
+                        "configuration conflict"
+                    )
+                }
+                self.apply(p["changes"].clone(), p.get("expected"), false, "")?;
+                return Ok(json!({"revision":self.config.revision}));
+            }
+            Method::Models => return Ok(self.models.list()),
+            Method::Switch => {
+                let next = self.models.switch(
+                    &self.config.value,
+                    character.context("character required")?,
+                    p["costume"].as_str().unwrap_or_default(),
+                )?;
+                self.apply(next, None, false, "")?;
+                if self.roles.is_empty() {
+                    self.reload_pets()?;
+                }
+            }
+            Method::Reload => self.reload_pets()?,
+            Method::Control => {
+                let cmd = p["command"].as_str().context("command required")?;
+                ensure!(
+                    matches!(
+                        cmd,
+                        "position" | "status" | "motion" | "expression" | "visibility"
+                    ),
+                    "unsupported control"
+                );
+                self.control(
+                    character.context("character required")?,
+                    cmd,
+                    p.get("data").cloned().unwrap_or(json!({})),
+                )?;
+            }
+            Method::Chat => self.chat(character, false)?,
+            Method::Radial => self.menu(character.context("character required")?, p.clone())?,
+            Method::Settings => self.open_settings(false, character)?,
+            Method::Close => {
+                if self.children.find(&Kind::Settings).is_some() {
+                    self.publish("CLOSE_SETTINGS")?
+                } else {
+                    bail!("settings not running")
+                }
+            }
+            Method::Stats => return Ok(serde_json::to_value(self.router.stats()?)?),
+            Method::Displays => return Ok(pet_platform::desktop()),
+        }
+        Ok(json!(true))
+    }
+}
