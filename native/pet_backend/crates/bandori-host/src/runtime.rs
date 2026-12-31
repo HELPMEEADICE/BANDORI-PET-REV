@@ -1,7 +1,7 @@
 use crate::{
     api,
     children::{Children, Kind, Token},
-    config::{public_patch, Store},
+    config::Store,
     models::{Model, Models},
     paths::{nonce, Install},
     windows::Windows,
@@ -387,6 +387,11 @@ impl Runtime {
         let patch = self.config.patch(patch, expected, import)?;
         self.committed(patch, import, source)
     }
+    pub fn apply_service(&mut self, patch: Value, expected: &Value) -> Result<()> {
+        ensure!(!self.stopping, "stopping");
+        let delta = self.config.service_patch(patch, expected)?;
+        self.committed(delta, false, "")
+    }
     pub fn committed(&mut self, patch: Value, import: bool, source: &str) -> Result<()> {
         let publication = self.broadcast_patch(&patch, import, source);
         self.sync_committed(&patch)?;
@@ -430,7 +435,11 @@ impl Runtime {
                 .keys()
                 .collect::<Vec<_>>()))
         };
-        let mut update = if import { keys()? } else { public_patch(patch) };
+        let mut update = if import {
+            keys()?
+        } else {
+            self.config.public_delta(patch)
+        };
         let mut line = format!("SETTINGS\t{update}");
         // A control frame contains an escaped JSON string, sender and
         // exclusion. Send invalidation keys for large fields. Consumers

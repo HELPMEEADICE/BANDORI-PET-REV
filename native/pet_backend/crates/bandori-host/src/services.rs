@@ -371,7 +371,7 @@ impl Runtime {
                 if reply.is_closed() {
                     return Ok(());
                 }
-                let result = self.apply(changes, Some(&expected), false, "");
+                let result = self.apply_service(changes, &expected);
                 let _ = reply.send(result.is_ok());
                 result?;
             }

@@ -38,6 +38,26 @@ def test_protocol_revision_cas_deadlines_and_private_commands(tmp_path):
         assert h.call("diagnostics.ipc")["dropped_reliable"] == 0
 
 
+def test_runtime_preconditions_cannot_override_service_metadata_or_disclose_private_fields(tmp_path):
+    before = dict(last_care_at="saved", last_skip_reason="quiet", global_cooldown_minutes=10)
+    with running(tmp_path, config=dict(proactive_care_policy=before, future_field="opaque")) as h:
+        pet = h.pet()
+        h.call("runtime.subscribe", topics=["configuration.changed"])
+        h.call("config.patch", expected={"proactive_care_policy": before},
+               changes={"proactive_care_policy": {"global_cooldown_minutes": 20, "last_care_at": "forged"}})
+        assert h.saved()["proactive_care_policy"] == dict(before, global_cooldown_minutes=20)
+        assert h.events[-1]["data"]["changes"] == {"proactive_care_policy": {"global_cooldown_minutes": 20}}
+        for key, value in (("companion_paired_devices", [{"token": "hidden-device"}]),
+                           ("tts_api_url", "http://localhost:18423?key=hidden-query")):
+            h.call("config.patch", changes={key: value})
+            assert h.events[-1]["data"]["changes"] == [key]
+            assert h.receive(h.request("config.get", key=key))["error"]["code"] == "invalid_request"
+        assert "error" in h.receive(h.request("config.get", key="future_field"))
+        h.wait_line(pet, "control", "SETTINGS\t", count=3)
+        assert not any("hidden-" in line or "opaque" in line for line in h.logs(pet, "control"))
+        assert h.saved()["future_field"] == "opaque"
+
+
 def test_slow_local_llm_is_cancelled_without_starving_owner(tmp_path):
     with socket.socket() as listener, running(tmp_path) as h:
         listener.bind(("127.0.0.1", 0))

@@ -2,7 +2,6 @@
 //! secrets or launch instructions in the public shared-memory broadcast.
 use crate::{
     children::{Kind, Token, MAX_FRAME},
-    config::sensitive,
     runtime::{Event, Runtime},
 };
 use anyhow::{bail, ensure, Context, Result};
@@ -532,8 +531,9 @@ impl Runtime {
             }
             Method::Get => {
                 let key = p["key"].as_str().context("key required")?;
-                ensure!(!sensitive(key), "protected setting");
-                return Ok(json!({"value":self.config.value[key],"revision":self.config.revision}));
+                return Ok(
+                    json!({"value":self.config.public_value(key)?,"revision":self.config.revision}),
+                );
             }
             Method::Patch => {
                 if let Some(rev) = p.get("revision") {

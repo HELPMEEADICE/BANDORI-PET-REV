@@ -6,6 +6,13 @@ use pet_config::{
 use serde_json::{json, Map, Value};
 use std::{fs, path::PathBuf, time::SystemTime};
 
+#[derive(Clone, Copy, PartialEq)]
+enum Writer {
+    Client,
+    Import,
+    Service,
+}
+
 pub struct Store {
     path: PathBuf,
     defaults: Value,
@@ -80,9 +87,17 @@ fn overlay(target: &mut Value, patch: Value) -> Result<()> {
         .extend(o);
     Ok(())
 }
-pub fn sensitive(key: &str) -> bool {
+fn sensitive(key: &str) -> bool {
     SECRET_KEYS.contains(&key)
-        || matches!(key, "alarms" | "pomodoros")
+        || matches!(
+            key,
+            "alarms"
+                | "pomodoros"
+                | "companion_paired_devices"
+                | "companion_llm_last_error"
+                | "companion_tts_last_error"
+                | "outfit_descriptions"
+        )
         || [
             "token",
             "password",
@@ -99,9 +114,18 @@ pub fn sensitive(key: &str) -> bool {
         .iter()
         .any(|pattern| key.contains(pattern))
 }
-pub fn public_patch(patch: &Value) -> Value {
+fn protected_value(key: &str, value: &Value) -> bool {
+    sensitive(key)
+        || match value {
+            Value::Object(fields) => fields.iter().any(|(k, v)| protected_value(k, v)),
+            Value::Array(entries) => entries.iter().any(|v| protected_value("", v)),
+            Value::String(s) => key.ends_with("_url") && s.contains(['@', '?', '#']),
+            _ => false,
+        }
+}
+fn public_patch(patch: &Value) -> Value {
     if let Some(obj) = patch.as_object() {
-        if obj.keys().any(|k| sensitive(k)) {
+        if obj.iter().any(|(k, v)| protected_value(k, v)) {
             return json!(obj.keys().collect::<Vec<_>>());
         }
     }
@@ -247,6 +271,27 @@ impl Store {
         store.reload()?;
         Ok(store)
     }
+    fn known(&self, key: &str) -> bool {
+        self.defaults.get(key).is_some()
+            || matches!(key, "pixel_window_width" | "pixel_window_height")
+    }
+    pub fn public_value(&self, key: &str) -> Result<&Value> {
+        ensure!(
+            self.known(key) && !protected_value(key, &self.value[key]),
+            "protected setting"
+        );
+        Ok(&self.value[key])
+    }
+    pub fn public_delta(&self, patch: &Value) -> Value {
+        if let Some(obj) = patch.as_object() {
+            // Newer versions can add opaque fields to a shared config. Preserve
+            // them on disk, but never copy unclassified values to public IPC.
+            if obj.keys().any(|k| !self.known(k)) {
+                return json!(obj.keys().collect::<Vec<_>>());
+            }
+        }
+        public_patch(patch)
+    }
     pub fn changed(&self) -> bool {
         timestamp(&self.path) != self.stamp
     }
@@ -265,13 +310,20 @@ impl Store {
     }
     fn adopt(&mut self, next: Value, stamp: Option<(SystemTime, u64)>) -> Result<Value> {
         self.selection_changed = needs_relaunch(&self.value, &next);
-        let changes: Map<_, _> = next
+        let mut changes: Map<_, _> = next
             .as_object()
             .context("invalid defaults")?
             .iter()
             .filter(|(k, v)| self.value.get(*k) != Some(*v))
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
+        // Known fields revert to defaults. Extras have no default and must
+        // also invalidate caches when another writer removes the field.
+        if let Some(previous) = self.value.as_object() {
+            for k in previous.keys().filter(|k| next.get(*k).is_none()) {
+                changes.insert(k.clone(), Value::Null);
+            }
+        }
         self.stamp = stamp;
         if self.value != next {
             self.revision += 1;
@@ -288,10 +340,33 @@ impl Store {
     // a concurrent writer and is used for live component invalidation.
     pub fn commit_patch(
         &mut self,
-        mut patch: Value,
+        patch: Value,
         expected: Option<&Value>,
         import: bool,
     ) -> Result<(Value, Value)> {
+        self.commit(
+            patch,
+            expected,
+            if import {
+                Writer::Import
+            } else {
+                Writer::Client
+            },
+        )
+    }
+
+    pub fn service_patch(&mut self, patch: Value, expected: &Value) -> Result<Value> {
+        self.commit(patch, Some(expected), Writer::Service)
+            .map(|c| c.0)
+    }
+
+    fn commit(
+        &mut self,
+        mut patch: Value,
+        expected: Option<&Value>,
+        writer: Writer,
+    ) -> Result<(Value, Value)> {
+        let import = writer == Writer::Import;
         let tx = AppConfigTransaction::try_begin(&self.path)?;
         let mut disk = document(&tx)?;
         let mut latest = self.defaults.clone();
@@ -339,7 +414,7 @@ impl Store {
             {
                 *v = json!("")
             }
-            if k == "proactive_care_policy" && expected.is_none() {
+            if k == "proactive_care_policy" && writer != Writer::Service {
                 let mut original = latest[k].clone();
                 for key in [
                     "last_care_at",
@@ -477,6 +552,52 @@ mod tests {
             .is_none());
         Ok(())
     }
+    #[test]
+    fn cas_preconditions_do_not_authorize_service_fields() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut owner = Store::open(dir.path().join("config.json"))?;
+        let policy = json!({"last_care_at":"timestamp","last_skip_reason":"cooldown"});
+        owner.service_patch(
+            json!({"proactive_care_policy":policy}),
+            &json!({"proactive_care_policy":{}}),
+        )?;
+        let delta = owner.patch(
+            json!({"proactive_care_policy":{"last_care_at":"forged","global_cooldown_minutes":9}}),
+            Some(&json!({"proactive_care_policy":policy})),
+            false,
+        )?;
+        assert_eq!(delta["proactive_care_policy"]["last_care_at"], "timestamp");
+        assert_eq!(
+            owner.public_delta(&delta),
+            json!({"proactive_care_policy":{"global_cooldown_minutes":9}})
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn unclassified_data_and_nested_credentials_only_invalidate() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("config.json");
+        let mut owner = Store::open(path.clone())?;
+        for patch in [
+            json!({"future_feature":"opaque"}),
+            json!({"models":[{"character":"name","api_key":"private"}]}),
+            json!({"companion_paired_devices":[{"id":"device"}]}),
+            json!({"tts_api_url":"http://localhost:1200?auth=private"}),
+        ] {
+            fs::write(&path, patch.to_string())?;
+            let changes = owner.reload()?;
+            let key = patch.as_object().unwrap().keys().next().unwrap();
+            assert!(owner.public_value(key).is_err());
+            let keys = owner.public_delta(&changes);
+            assert!(keys.as_array().unwrap().iter().any(|v| v == key));
+            if key == "models" {
+                assert!(keys.as_array().unwrap().contains(&json!("future_feature")));
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn public_updates_never_copy_credentials() {
         assert_eq!(
