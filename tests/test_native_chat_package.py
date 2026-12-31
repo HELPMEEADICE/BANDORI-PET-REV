@@ -1,5 +1,6 @@
 """Exercise Cargo artifact selection without building or launching binaries."""
 
+from io import BytesIO
 import json
 from pathlib import Path
 import plistlib
@@ -10,7 +11,7 @@ import pytest
 
 from bandori_core.release_layout import EXECUTABLES, NATIVE_PROGRAMS, PRIVATE_ENTRIES
 from installer import native_chat, native_release
-from tools import build_ipc
+from tools import build_ipc, smoke_msi_payload
 
 
 def artifact(path, name="bandori-chat", kind="bin"):
@@ -218,6 +219,41 @@ def test_release_rejects_library_reported_outside_private_target(tmp_path, monke
     cargo_output(monkeypatch, event)
     with pytest.raises(RuntimeError, match="outside its private release target"):
         native_release._compile(tmp_path, "pet_backend", {}, None, assets=True)
+
+
+def test_msi_payload_matches_all_long_names_and_contents(tmp_path, monkeypatch):
+    directories = [("data", "TARGETDIR", "LANG~1|语言 文件:SOURCE")]
+    rows = {
+        "Directory": directories,
+        "Component": [("one", "TARGETDIR"), ("two", "data")],
+        "File": [("exe", "one", "BANDOR~1.EXE|BandoriPet.exe", "2"),
+                 ("text", "two", "A~1.JSO|中文.json", "4")],
+        "Media": [("#distfiles", "2")],
+    }
+    monkeypatch.setattr(smoke_msi_payload, "_rows", lambda db, query: db[query.split()[-1]])
+    files = smoke_msi_payload._destinations(rows)
+    assert files == {"exe": (Path("BandoriPet.exe"), 2), "text": (Path("语言 文件/中文.json"), 4)}
+    (tmp_path / "语言 文件").mkdir()
+    (tmp_path / "语言 文件/中文.json").write_bytes(b"data")
+    (tmp_path / "BandoriPet.exe").write_bytes(b"MZ")
+    listing = "Path = text\r\nSize = 4\r\nPath = exe\r\nSize = 2\r\n"
+    smoke_msi_payload._compare(BytesIO(b"dataMZ"), listing, files, tmp_path.resolve())
+    for broken in (b"dataXX", b"dat", b"dataMZx"):
+        with pytest.raises(ValueError):
+            smoke_msi_payload._compare(BytesIO(broken), listing, files, tmp_path.resolve())
+    for invalid in ("", listing.replace("exe", "text"), listing.replace("4", "9")):
+        with pytest.raises(ValueError):
+            smoke_msi_payload._compare(BytesIO(b"dataMZ"), invalid, files, tmp_path.resolve())
+    for parent, name in [("data", "loop"), ("other", "other"), ("TARGETDIR", r"bad|\outside")]:
+        directories[0] = ("data", parent, name)
+        with pytest.raises(ValueError):
+            smoke_msi_payload._destinations(rows)
+
+
+@pytest.mark.parametrize("name", ["", ".", "..", r"..\file", "x/y", "C:x", "FILE~1|d:stream"])
+def test_msi_payload_rejects_unsafe_file_names(name):
+    with pytest.raises(ValueError):
+        smoke_msi_payload._long_name(name)
 
 
 @pytest.mark.parametrize("entry", [*PRIVATE_ENTRIES, "models/custom.model"])

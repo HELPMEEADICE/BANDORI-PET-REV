@@ -29,6 +29,8 @@ Windows 完整安装包用 `python setup.py build_msi build_inno`，再执行 `p
 
 ## 隔离验证
 
+在装有 7-Zip 的 Windows 构建环境，可执行 `python tools/smoke_msi_payload.py <本地生成的.msi> <与其同轮的冻结目录>`。此工具以只读方式核对开始菜单入口、目录父子关系、每个组件和文件的长名称。它在临时目录读取内嵌 Cabinet，把解压后的数据逐块对照原文件。它不调用 Windows Installer 安装操作，不按归档中的路径写出文件。08 的 1452 个文件全部一致。异常测试覆盖路径越界、目录循环、重复条目、错误大小、内容替换、截断与多余字节。加入这些测试后构建、安装和更新相关的四组测试共有 183 项通过。
+
 Windows GNU x86_64、Python 3.11.3、cx_Freeze 8.7.1 和 Inno Setup 6。仅使用 .runtime/migration/ai-install-src 源码副本、独立 target 与中文空格临时安装目录。未改动仓库已有 BUILD 或扩展。原始日志保存在该机器的 .runtime/migration 中，不随代码发布。
 
 - 首轮真实构建得到 MSI 153214976 B，Inno 100721004 B，ZIP 153850363 B。MSI 数据库的 Shortcut、File 和 Component 已核对。数据对应当时的中间构建。
