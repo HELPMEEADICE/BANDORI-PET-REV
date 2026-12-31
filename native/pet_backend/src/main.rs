@@ -202,7 +202,7 @@ impl App {
             &args.assets_root,
         );
         let mut bus = ipc::Bus::attach(&args.queues)?;
-        bus.send(&format!("REGISTER\tPET\t{}", args.character), true)?;
+        bus.register(&args.character)?;
         Ok(Self {
             args,
             owner,
@@ -285,7 +285,7 @@ impl App {
                 }
                 payload
             };
-            let _ = self.bus.send(&format!("PEER_POS\t{payload}"), false);
+            let _ = self.bus.position(&format!("PEER_POS\t{payload}"));
             if save {
                 let mut placement = serde_json::to_value(&role.placement).unwrap();
                 placement["pet_mode"] = json!(role.entry.pet_mode);
@@ -800,9 +800,8 @@ impl ApplicationHandler for App {
                     role.record_placement();
                 }
                 self.role = Some(role);
-                let _ = self
-                    .bus
-                    .send(&format!("REGISTER\tPET\t{}", self.args.character), true);
+                // App::new registered this instance before loading the model.
+                // Reuse its pending geometry slot on the reliable lane.
                 self.emit(
                     "ready",
                     json!({"backend":"neocari","pet_mode":self.entry.pet_mode}),
@@ -929,9 +928,7 @@ impl ApplicationHandler for App {
                 self.stop(event_loop);
                 return;
             }
-            let _ = self
-                .bus
-                .send(&format!("REGISTER\tPET\t{}", self.args.character), true);
+            let _ = self.bus.register(&self.args.character);
             self.reported_state = None;
             self.report_state();
             self.last_heartbeat = Instant::now();
