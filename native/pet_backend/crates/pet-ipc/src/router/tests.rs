@@ -440,3 +440,31 @@ fn coalescing_preserves_order_and_rechecks_sender_after_unregister() -> Test {
     assert_eq!(r.stats()?.rejected, 4);
     Ok(())
 }
+
+#[test]
+fn shared_senders_cannot_authorize_captures_or_shutdown() -> Test {
+    let (_dir, r, [_, mut reliable, _, mut commands]) = fixture(&[]);
+    let control = |command: &str| {
+        format!(
+            "NATIVE_CONTROL\t{}",
+            json!({"character":"a","command":command})
+        )
+    };
+    for cmd in ["snapshot", "shutdown", "motion"] {
+        reliable.publish(&encode("peer", &control(cmd), "", "", true))?;
+    }
+    r.sync()?;
+    assert_eq!(r.stats()?.rejected, 2);
+    assert_eq!(read(&mut commands), [("".into(), control("motion"))]);
+    assert!(r.publish(&control("shutdown"), "", false)?);
+    assert!(r.publish(&control("snapshot"), "", false)?);
+    r.sync()?;
+    assert_eq!(
+        read(&mut commands),
+        [
+            ("".into(), control("shutdown")),
+            ("".into(), control("snapshot"))
+        ]
+    );
+    Ok(())
+}

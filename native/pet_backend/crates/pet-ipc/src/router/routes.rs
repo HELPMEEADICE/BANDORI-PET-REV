@@ -211,8 +211,31 @@ impl Session {
                 }
                 self.publish(line, "");
             }
-            "ACTION" | "EMOTION" | "NATIVE_CONTROL" | "POKE_USER" | "AI_EVENT" | "CHAT_EVENT"
-            | "REMINDER_EVENT" | "PREVIEW_MOTION"
+            "NATIVE_CONTROL" if tab => {
+                // The owner publishes lifecycle and file-writing commands
+                // directly. A shared sender ID is not authority to issue them.
+                let Ok(control) = serde_json::from_str::<Value>(data) else {
+                    return false;
+                };
+                if !matches!(
+                    control["command"].as_str(),
+                    Some(
+                        "motion"
+                            | "action"
+                            | "expression"
+                            | "position"
+                            | "visibility"
+                            | "reset"
+                            | "status"
+                            | "music_scale"
+                    )
+                ) {
+                    return false;
+                }
+                self.publish(line, "");
+            }
+            "ACTION" | "EMOTION" | "POKE_USER" | "AI_EVENT" | "CHAT_EVENT" | "REMINDER_EVENT"
+            | "PREVIEW_MOTION"
                 if tab =>
             {
                 self.publish(line, "");
