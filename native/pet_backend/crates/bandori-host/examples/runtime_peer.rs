@@ -86,6 +86,12 @@ fn main() -> Result<()> {
         })
         .to_string(),
     )?;
+    if plan("hang-once") && fs::remove_file(folder.join(format!("{kind}.hang-once"))).is_ok() {
+        // A live process which has not yet registered. Only the owner can
+        // detect this failed startup. Keep a finite watchdog for test aborts.
+        thread::sleep(Duration::from_secs(90));
+        bail!("registration watchdog expired");
+    }
     if plan("fail") {
         bail!("requested fixture failure")
     }

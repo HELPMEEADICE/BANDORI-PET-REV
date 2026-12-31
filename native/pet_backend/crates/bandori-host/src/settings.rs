@@ -39,7 +39,7 @@ impl Runtime {
             .arg(flag)
             .arg("--receipt-stdin")
             .env("BANDORI_RUNTIME_API", "1");
-        self.children.spawn(Kind::Settings, cmd)?;
+        self.windows.settings_owner = Some(self.children.spawn(Kind::Settings, cmd)?);
         self.settings_peer = peer;
         self.wizard = wizard;
         self.launched = false;

@@ -595,13 +595,35 @@ impl Runtime {
         self.facts();
         Ok(())
     }
+    fn defer_restart(&mut self, model: Model, index: usize) {
+        let n = self.failures.entry(model.character.clone()).or_default();
+        if *n >= 3 {
+            tracing::error!("pet crash limit reached");
+            return;
+        }
+        let delay = Duration::from_millis(250 << *n);
+        *n += 1;
+        self.retries.push(Retry {
+            when: Instant::now() + delay,
+            model,
+            index,
+        });
+    }
+
     fn maintain(&mut self) -> Result<()> {
         let now = Instant::now();
         while let Some(idx) = self.retries.iter().position(|r| now >= r.when) {
             let retry = self.retries.remove(idx);
-            let role = self.spawn_role(retry.model, retry.index, None)?;
-            let slot = self.roles.partition_point(|r| r.index < role.index);
-            self.roles.insert(slot, role);
+            match self.spawn_role(retry.model.clone(), retry.index, None) {
+                Ok(role) => {
+                    let slot = self.roles.partition_point(|r| r.index < role.index);
+                    self.roles.insert(slot, role);
+                }
+                Err(error) => {
+                    tracing::error!(%error, "failed to relaunch a pet");
+                    self.defer_restart(retry.model, retry.index);
+                }
+            }
         }
         if self.config.changed() {
             let changes = self.config.reload()?;
@@ -703,25 +725,13 @@ impl Runtime {
                         self.retire_ui(&role.model.character)?;
                         self.sync_music()?;
                     }
-                    if !self.stopping && c.active() && (!success || !c.ready) {
-                        let n = self
-                            .failures
-                            .entry(role.model.character.clone())
-                            .or_default();
-                        if c.started.elapsed() > Duration::from_secs(60) {
-                            *n = 0
+                    if !self.stopping
+                        && (c.startup_expired || (c.active() && (!success || !c.ready)))
+                    {
+                        if c.ready && c.started.elapsed() > Duration::from_secs(60) {
+                            self.failures.remove(&role.model.character);
                         }
-                        if *n < 3 {
-                            let delay = Duration::from_millis(250 << *n);
-                            *n += 1;
-                            self.retries.push(Retry {
-                                when: Instant::now() + delay,
-                                model: role.model,
-                                index: role.index,
-                            });
-                        } else {
-                            tracing::error!("pet crash limit reached")
-                        }
+                        self.defer_restart(role.model, role.index);
                     }
                 } else {
                     self.window_exited(id, &c)?

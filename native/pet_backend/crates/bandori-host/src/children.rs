@@ -53,12 +53,22 @@ pub struct Child {
     pub kind: Kind,
     pub pid: u32,
     pub ready: bool,
+    pub startup_expired: bool,
     pub started: Instant,
     input: Option<mpsc::Sender<Frame>>,
     budget: std::sync::Arc<Semaphore>,
     stop: Option<oneshot::Sender<Duration>>,
 }
 impl Child {
+    pub fn overdue(&self) -> bool {
+        let limit = match self.kind {
+            // Loading a large local model and initial Qt page construction
+            // are both slower than reconnecting a native secondary window.
+            Kind::Pet(_) | Kind::Settings => Duration::from_secs(45),
+            _ => Duration::from_secs(20),
+        };
+        self.active() && !self.ready && self.started.elapsed() >= limit
+    }
     pub fn active(&self) -> bool {
         self.stop.is_some()
     }
@@ -288,6 +298,7 @@ impl Children {
                 kind,
                 pid,
                 ready: false,
+                startup_expired: false,
                 started: Instant::now(),
                 input: pipe.then_some(input),
                 budget: std::sync::Arc::new(Semaphore::new(PIPE_BUDGET)),
@@ -343,12 +354,31 @@ mod tests {
             kind: Kind::Chat,
             pid: 123,
             ready: true,
+            startup_expired: false,
             started: Instant::now(),
             input: Some(tx),
             budget: std::sync::Arc::new(Semaphore::new(PIPE_BUDGET)),
             stop: Some(stop),
         };
         (child, rx)
+    }
+
+    #[test]
+    fn watchdog_excludes_registered_or_retired_children() {
+        let (mut child, _rx) = chat();
+        child.started = Instant::now() - Duration::from_secs(50);
+        assert!(!child.overdue());
+        child.ready = false;
+        assert!(child.overdue());
+        for kind in [Kind::Settings, Kind::Pet("anon".into())] {
+            child.kind = kind;
+            child.started = Instant::now() - Duration::from_secs(25);
+            assert!(!child.overdue());
+            child.started = Instant::now() - Duration::from_secs(47);
+            assert!(child.overdue());
+        }
+        child.stop.take();
+        assert!(!child.overdue());
     }
 
     #[tokio::test]

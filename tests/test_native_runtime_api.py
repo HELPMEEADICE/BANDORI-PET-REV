@@ -103,6 +103,30 @@ def test_single_instance_is_scoped_to_data_directory(tmp_path):
             assert h.pet() == pid
 
 
+def test_real_startup_deadlines_reap_unregistered_windows_and_retry_only_the_pet(tmp_path):
+    with running(tmp_path, options=("--settings",), plans=("pet.hang-once", "settings.hang-once")) as h:
+        pet = h.child("pet", ready=False)
+        settings = h.child("settings", ready=False)
+        start = time.monotonic()
+        assert all(not c["ready"] for c in h.status()["children"])
+        deadline = start + 65
+        while True:
+            state = h.status()
+            if not {pet, settings}.intersection(c["pid"] for c in state["children"]):
+                break
+            assert time.monotonic() < deadline, (state, h.errors[-4:])
+            time.sleep(0.5)
+        assert time.monotonic() - start >= 40
+        assert not h.children[pet].is_running() and not h.children[settings].is_running()
+        assert h.pet() != pet
+        assert all(c["kind"] != "settings" for c in h.status()["children"])
+        assert sum("component startup timed out" in m for m in h.errors) == 2
+        assert h.call("settings.open")
+        ui = h.child("settings")
+        assert ui != settings and h.applied(ui, {"fps": 46})["accepted"]
+        assert h.saved()["fps"] == 46
+
+
 def test_critical_child_restart_has_a_finite_backoff(tmp_path):
     with running(tmp_path, plans=("pet.fail",)) as h:
         h.call("runtime.subscribe", topics=["process.exited"])

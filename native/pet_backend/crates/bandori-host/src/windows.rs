@@ -13,6 +13,7 @@ use std::{collections::HashMap, time::Duration};
 #[derive(Default)]
 pub struct Windows {
     pub labels: Value,
+    pub settings_owner: Option<Token>,
     radial: Option<radial::Radial>,
     radial_sequence: u64,
     pub compact: HashMap<String, Value>,
@@ -171,7 +172,8 @@ impl Runtime {
     }
     pub fn window_exited(&mut self, id: Token, child: &crate::children::Child) -> Result<()> {
         match &child.kind {
-            Kind::Settings if !self.stopping => {
+            Kind::Settings if !self.stopping && self.windows.settings_owner == Some(id) => {
+                self.windows.settings_owner = None;
                 self.router.settings_exited(self.settings_peer.clone())?
             }
             Kind::Compact if self.children.find(&Kind::Compact).is_none() => {
@@ -277,19 +279,18 @@ impl Runtime {
             .children
             .all
             .iter()
-            .filter(|(_, c)| {
-                c.active()
-                    && !c.ready
-                    && c.started.elapsed() > Duration::from_secs(20)
-                    && matches!(
-                        c.kind,
-                        Kind::Chat | Kind::Compact | Kind::Radial | Kind::Music
-                    )
-            })
+            .filter(|(_, c)| c.overdue())
             .map(|(id, _)| *id)
             .collect::<Vec<_>>();
         for id in expired {
-            tracing::warn!(id, "component startup timed out");
+            if let Some(child) = self.children.all.get_mut(&id) {
+                child.startup_expired = true;
+                tracing::warn!(
+                    id,
+                    component = child.kind.name(),
+                    "component startup timed out"
+                );
+            }
             self.children.retire(id, Duration::ZERO)
         }
         self.check_music()?;
