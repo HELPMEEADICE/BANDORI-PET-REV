@@ -1,337 +1,408 @@
-"""Controller/queue tests and the shared desktop host integration contract."""
+"""Drive the production Rust owner, mapped queue, plugin worker and desktop menu."""
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import time
 from types import SimpleNamespace
 from unittest.mock import Mock
-import uuid
 
+import psutil
 import pytest
-from PySide6.QtCore import QCoreApplication, QPoint, QRect
-from PySide6.QtWidgets import QApplication
 
-from bandori_core import native_radial as radial
-from bandori_core.mapped_memory import queue_file_path
-from bandori_core.owned_processes import OwnedProcesses
-from bandori_core.shared_memory_ipc import SharedMemoryLineQueue
-from bandori_ui.native_pet_services import NativePetServices
+from tests.native_runtime import EXT, Host, executable, install
 
 
-@pytest.fixture(scope="module")
-def application():
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    return QCoreApplication.instance() or QApplication([])
+def wait_until(predicate, timeout=12):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        result = predicate()
+        if result:
+            return result
+        time.sleep(0.01)
+    pytest.fail("Timed out waiting for native radial operation")
 
 
-@pytest.mark.parametrize("platform", ["win32", "linux", "darwin"])
-def test_source_and_frozen_discovery(tmp_path, monkeypatch, platform):
-    monkeypatch.setattr(sys, "platform", platform)
-    monkeypatch.setattr(sys, "frozen", False, raising=False)
+@contextmanager
+def managed(root, *, plugins=False):
+    host = Host(root, plugin_home=root / "plugins" if plugins else None)
+    try:
+        yield host
+    finally:
+        try:
+            host.stop()
+        finally:
+            if host.proc.poll() is None:
+                host.proc.kill()
+                host.proc.wait(timeout=5)
+
+
+def frame(kind, char, request, **data):
+    data.setdefault("version", 1)
+    return kind + "\t" + json.dumps(dict(data, character_id=char, request_id=request), ensure_ascii=False)
+
+
+def payload(line):
+    return json.loads(line.partition("\t")[2])
+
+
+def open_menu(host, char, index=1, **pos):
+    host.call("radial.open", character=char, **pos)
+    pid = host.child("radial")
+    event = payload(host.wait_line(pid, "commands", "SHOW\t", index))
+    assert event["character_id"] == char
+    host.write(pid, frame("STATE", char, event["request_id"], state="OPEN"))
+    host.until(lambda s: char in s["radial"])
+    return pid, event
+
+
+def command_arg(args, key):
+    return args[args.index(key) + 1]
+
+
+def pixel_fixture(root, name):
+    pixels = root / "pixels"
+    pixels.mkdir(exist_ok=True)
+    (pixels / "frames.json").write_text("{}", encoding="utf-8")
+    (pixels / (name + ".webp")).touch()
+
+
+@pytest.mark.parametrize("layout", ["debug", "release", "target", "override", "invalid", "packaged", "missing"])
+def test_source_and_frozen_discovery(tmp_path, monkeypatch, layout):
+    root = install(tmp_path / "安装 目录", missing=("settings_process", "bandori-radial"))
+    name = "bandori-radial" + EXT
+    source = executable("examples/runtime_peer")
+    profile = "release" if layout == "release" else "debug"
+    target = root / "native/chat/target"
     monkeypatch.delenv("CARGO_TARGET_DIR", raising=False)
-    monkeypatch.delenv("BANDORI_RUST_RADIAL_EXE", raising=False)
-    name = "bandori-radial.exe" if platform == "win32" else "bandori-radial"
-    with pytest.raises(FileNotFoundError, match="native/chat/Cargo.toml -p bandori-radial"):
-        radial.executable(tmp_path)
-    for profile in ("debug", "release"):
-        path = tmp_path / "native" / "chat" / "target" / profile / name
-        path.parent.mkdir(parents=True)
-        path.touch()
-        assert radial.executable(tmp_path) == path.resolve()
-    monkeypatch.chdir(tmp_path)
-    target = Path("编译 目录")
-    monkeypatch.setenv("CARGO_TARGET_DIR", str(target))
-    binary = target / "debug" / name
-    binary.parent.mkdir(parents=True)
-    binary.touch()
-    assert radial.executable(tmp_path) == binary.resolve()
-    override = tmp_path / "custom"
-    monkeypatch.setenv("BANDORI_RUST_RADIAL_EXE", str(override))
-    with pytest.raises(FileNotFoundError, match="BANDORI_RUST_RADIAL_EXE"):
-        radial.executable(tmp_path)
-    override.touch()
-    assert radial.executable(tmp_path) == override
-    monkeypatch.setattr(sys, "frozen", True)
-    with pytest.raises(FileNotFoundError, match="Reinstall"):
-        radial.executable(tmp_path)
-    (tmp_path / name).touch()
-    assert radial.executable(tmp_path) == tmp_path / name
+    if layout == "target":
+        target = root / "编译 目录"
+        monkeypatch.setenv("CARGO_TARGET_DIR", "编译 目录")
+    path = target / profile / name
+    if layout == "packaged":
+        path = root / name
+    elif layout != "missing":
+        (root / "settings_process.py").touch()
+    if layout in ("override", "packaged", "invalid", "missing"):
+        override = root / ("定制 轮盘" + EXT)
+        if layout in ("override", "missing"):
+            shutil.copy2(source, override)
+        if layout == "override":
+            path = override
+        original = subprocess.Popen
+
+        def launch(*args, env, **kwargs):
+            return original(*args, env=dict(env, BANDORI_RUST_RADIAL_EXE=str(override)), **kwargs)
+
+        monkeypatch.setattr(subprocess, "Popen", launch)
+    if layout not in ("override", "missing"):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, path)
+    with managed(root) as host:
+        host.pet()
+        if layout in ("invalid", "missing"):
+            assert "error" in host.receive(host.request("radial.open", character="anon"))
+            assert not any(c["kind"] == "radial" for c in host.status()["children"])
+            assert not list(root.rglob("radial-*.shm"))
+        else:
+            pid, _ = open_menu(host, "anon")
+            assert Path(psutil.Process(pid).exe()).resolve() == path.resolve()
 
 
 def test_snapshot_keeps_primary_first_and_mixed_dpi_offsets(monkeypatch):
+    from PySide6.QtCore import QPoint, QRect
+    from tools.benchmarks import radial_visual
+
     def screen(name, x, scale):
         return SimpleNamespace(name=lambda: name, geometry=lambda: QRect(x, -100, 1280, 720),
                                availableGeometry=lambda: QRect(x, -100, 1280, 680), devicePixelRatio=lambda: scale)
 
     first, second = screen("first", 0, 1), screen("second", -2560, 2)
-    app = Mock(spec=radial.QGuiApplication, screens=lambda: [second, first], primaryScreen=lambda: first)
-    monkeypatch.setattr(radial.QGuiApplication, "instance", lambda: app)
-    monkeypatch.setattr(radial.QCursor, "pos", lambda: QPoint(-300, 120))
-    payload = radial.desktop_snapshot()
-    assert payload["cursor"] == [-300, 120]
-    assert payload["screens"][0]["name"] == "first"
-    assert payload["screens"][1] == dict(name="second", geometry=(-2560, -100, 1280, 720),
-                                        available=(-2560, -100, 1280, 680), scale=2)
+    app = Mock(screens=lambda: [second, first], primaryScreen=lambda: first)
+    snapshot = radial_visual.desktop_snapshot(app, QPoint(-300, 120))
+    assert snapshot["cursor"] == [-300, 120]
+    assert snapshot["screens"][0]["name"] == "first"
+    assert snapshot["screens"][1] == dict(name="second", geometry=(-2560, -100, 1280, 720),
+                                         available=(-2560, -100, 1280, 680), scale=2)
 
 
-class Peer:
-    """Drive the real mapped ring while controlling the pipe and child lifetime."""
-
-    shutting_down = False
-    process = None
-    generation = 0
-
-    def start(self, process, finished, *, stdout, request_stop):
-        assert self.process is None
-        self.process = process
-        self.generation += 1
-        self.finish = finished
-        self.stop = request_stop
-        self.stdout = stdout
-        self.buffer = bytearray()
-        self.wakes = []
-        self.chat_config = None
-        process.write = self.write
-        process.closeWriteChannel = Mock()
-        process.canReadLine = lambda: b"\n" in self.buffer
-        process.readLine = self.read_line
-        self.queue = SharedMemoryLineQueue.attach(process.arguments()[0], start_at_tail=False)
-
-    def write(self, data):
-        if data.startswith(b"CHAT_CONFIG\t"):
-            assert self.chat_config is None and not self.wakes
-            self.chat_config = json.loads(data.partition(b"\t")[2])
-        else:
-            self.wakes.append(data)
-        return len(data)
-
-    def read_line(self):
-        end = self.buffer.index(b"\n") + 1
-        line = self.buffer[:end]
-        del self.buffer[:end]
-        return line
-
-    def emit(self, data):
-        self.buffer.extend(data)
-        self.stdout(self.process)
-
-    def event(self, command, char, request, **data):
-        frame = dict(data, character_id=char, request_id=request)
-        frame.setdefault("version", 1)
-        self.emit(command.encode() + b"\t" + json.dumps(frame, ensure_ascii=False).encode() + b"\n")
-
-    def read(self):
-        commands = self.queue.read_available()
-        assert b"".join(self.wakes) == b"WAKE\n" * len(commands)
-        self.wakes.clear()
-        return [(kind, json.loads(data)) for kind, data in (line.split("\t", 1) for line in commands)]
-
-    def retire(self, process):
-        assert process is self.process
-        self.stop()
-        self.process = None
-        self.queue.close()
-        self.finish(process)
+def test_lazy_start_flood_before_ready_and_idle_after_ack(tmp_path):
+    root = install(tmp_path, roles=("愛音", "bob"), plans=("radial.unready",))
+    pixel_fixture(root, "bob")
+    with managed(root) as host:
+        host.pet("愛音")
+        host.pet("bob")
+        assert not any(c["kind"] == "radial" for c in host.status()["children"])
+        for i in range(200):
+            host.call("radial.open", character="愛音" if i % 2 else "bob", x=-i, y=3, screen_geometry=[])
+        pid = host.child("radial", ready=False)
+        host.wait_line(pid, "attached", "radial")
+        assert not host.logs(pid, "commands")
+        host.write(pid, "READY")
+        assert host.child("radial") == pid
+        host.wait_line(pid, "commands", "SHOW\t", 200)
+        host.wait_line(pid, "stdin", "WAKE", 200)
+        assert len(host.logs(pid, "commands")) == 200
+        assert host.logs(pid, "stdin") == ["WAKE"] * 200
+        for i, line in enumerate(host.logs(pid, "commands")):
+            data = payload(line)
+            assert data["version"] == 1 and data["request_id"] == i + 1
+            assert data["character_id"] == ("愛音" if i % 2 else "bob") and data["x"] == -i
+            assert "screen_geometry" not in data
+            # Only the Rust owner constructs chat command lines in this architecture.
+            assert {"program", "args", "chat"}.isdisjoint(data)
+            actions = [item["action"] for item in data["items"]]
+            assert actions == ["chat", "costume", "motion"] + ([] if i % 2 else ["pixel"])
+        assert len([c for c in host.status()["children"] if c["kind"] == "radial"]) == 1
 
 
-@pytest.fixture
-def service(application, monkeypatch, tmp_path):
-    monkeypatch.setattr(radial, "program_and_args", lambda key: ("radial", [key]))
-    monkeypatch.setattr(NativePetServices, "_connect_plugins", lambda *_: None)
-    monkeypatch.setattr("bandori_ui.native_pet_services.app_base_dir", lambda: tmp_path)
-    owner = Peer()
-    cfg = Mock(get={}.get)
-    services = NativePetServices(application, cfg, Mock(), Mock(), Mock(), owner)
-    services.configure_models([dict(character="愛音"), dict(character="bob", pet_mode="pixel")])
-    yield services, owner
-    services.close()
-    services.deleteLater()
+def test_exit_slot_survives_stalled_consumer(tmp_path):
+    root = install(tmp_path, plans=("radial.noack", "radial.unready"))
+    with managed(root) as host:
+        host.pet()
+        for _ in range(50):
+            host.call("radial.open", character="anon")
+        pid = host.child("radial", ready=False)
+        host.write(pid, "READY")
+        host.wait_line(pid, "commands", "SHOW\t", 7)
+        path = Path(command_arg(host.start(pid)["args"], "--commands"))
+        assert path.exists() and len(host.logs(pid, "commands")) == 7
+    assert host.logs(pid, "commands")[-1] == "EXIT"
+    assert len(host.logs(pid, "commands")) == 8
+    assert not path.exists()
 
 
-def test_lazy_start_flood_before_ready_and_idle_after_ack(service):
-    svc, peer = service
-    assert svc.rust_radial.child is None
-    for i in range(200):
-        svc.show_menu("愛音" if i % 2 else "bob", {"x": -i, "y": 3, "screen_geometry": []})
-    child = svc.rust_radial.child
-    assert peer.generation == 1 and child.deadline.isActive()
-    peer.emit(b"REA")
-    assert not peer.read()
-    peer.emit(b"DY\r\n")
-    commands = []
-    while child.inflight:
-        batch = peer.read()
-        assert 0 < len(batch) < peer.queue.slot_count
-        commands.extend(batch)
-        peer.emit(b"ACK\n" * len(batch))
-    assert not child.pending and not child.deadline.isActive() and not peer.queue.dropped_messages
-    assert len(commands) == 200
-    assert peer.chat_config and ("program" in peer.chat_config or "error" in peer.chat_config)
-    for i, (kind, data) in enumerate(commands):
-        assert kind == "SHOW" and data["version"] == 1 and data["request_id"] == i + 1
-        assert data["character_id"] == ("愛音" if i % 2 else "bob") and data["x"] == -i
-        assert "screen_geometry" not in data
-        assert "program" not in data["chat"] and "args" not in data["chat"]
-        assert data["chat"]["group_characters"] == ["愛音", "bob"]
-        assert not data["chat"]["hook"]
-        assert [item["action"] for item in data["items"]] == ["chat", "costume", "motion"] + ([] if i % 2 else ["pixel"])
+@pytest.mark.parametrize("plan", ["noack", "unready"])
+def test_deadline_reaps_unresponsive_menu_and_reopens_cleanly(tmp_path, plan):
+    root = install(tmp_path, plans=("radial." + plan,))
+    with managed(root) as host:
+        host.pet()
+        host.call("radial.open", character="anon")
+        pid = host.child("radial", ready=plan == "noack")
+        if plan == "noack":
+            host.wait_line(pid, "commands", "SHOW\t")
+        path = Path(command_arg(host.start(pid)["args"], "--commands"))
+        host.until(lambda s: not any(c["pid"] == pid for c in s["children"]), timeout=15)
+        assert not path.exists()
+        (root / "fixture" / ("radial." + plan)).unlink()
+        replacement, event = open_menu(host, "anon")
+        assert replacement != pid and event["request_id"] == 2
+        host.write(replacement, frame("ACT", "anon", 1, action="chat"),
+                   frame("STATE", "anon", 2, state="CLOSED"))
+        host.until(lambda s: not s["radial"])
+        assert not any(c["kind"] == "chat" for c in host.status()["children"])
 
 
-def test_exit_slot_survives_stalled_consumer(service):
-    svc, peer = service
-    for _ in range(50):
-        svc.show_menu("愛音", {})
-    peer.emit(b"READY\n")
-    child = svc.rust_radial.child
-    child.stop()
-    batch = peer.queue.read_available()
-    assert len(batch) == peer.queue.slot_count and batch[-1] == "EXIT"
-    assert peer.queue.dropped_messages == 0 and child.retired and not child.pending
-    assert not child.post("CLOSE", character_id="愛音", request_id=50)
-    peer.process.closeWriteChannel.assert_called_once()
+def test_context_cannot_override_chat_launch_or_route_stale_private_frames(tmp_path):
+    root = install(tmp_path, roles=("あ", "bob"))
+    with managed(root) as host:
+        pet = host.pet("あ")
+        host.pet("bob")
+        pos = {"character": "あ", "instance": host.start(pet)["id"], "x": -1900, "y": 20, "w": 460, "h": 530}
+        host.write(pet, {"op": "lossy", "line": "PEER_POS\t" + json.dumps(pos)})
+        host.until(lambda s: any(p["character"] == "あ" and p["position"]["x"] == -1900 for p in s["pets"]))
+        spoof = {"program": "untrusted", "args": ["--headless", "--compact"],
+                 "group_characters": ["--compact"], "pet": [0, 0, 1, 1]}
+        menu, event = open_menu(host, "あ", chat=spoof, **spoof)
+        assert set(spoof).isdisjoint(event) and "chat" not in event
+        host.write(menu, "CHAT_CONFIG\t" + json.dumps(spoof),
+                   frame("ACT", "あ", event["request_id"], action="chat", chat=spoof, **spoof))
+        chat = host.child("chat")
+        flags = host.start(chat)["args"]
+        assert {"--chat", "--stdio", "--start-private-chat"}.issubset(flags)
+        assert {"--headless", "--compact", "untrusted"}.isdisjoint(flags)
+        assert command_arg(flags, "--character") == "あ"
+        assert json.loads(command_arg(flags, "--group-characters")) == ["あ", "bob"]
+        assert [int(command_arg(flags, "--pet-" + k)) for k in ("x", "y", "w", "h")] == [-1900, 20, 460, 530]
+        host.write(menu, 'CHAT_FRAME\t{"generation":1,"frame":{"kind":"shutdown"}}',
+                   'CHAT_EXIT\t{"generation":1}', frame("STATE", "あ", event["request_id"], state="CLOSED"))
+        host.until(lambda s: not s["radial"])
+        assert host.child("chat") == chat and psutil.Process(chat).ppid() == host.proc.pid
 
 
-def test_role_session_routing_rejects_stale_actions_and_duplicate_events(service):
-    svc, peer = service
-    svc.open_chat = Mock()
-    svc._toggle_pixel = Mock()
-    svc.show_menu("愛音", {})
-    svc.show_menu("bob", {})
-    svc.show_menu("愛音", {})
-    peer.emit(b"READY\n")
-    peer.event("STATE", "bob", 2, state="OPEN")
-    peer.event("STATE", "愛音", 3, state="OPEN")
-    peer.event("STATE", "愛音", 1, state="CLOSED")
-    for char, req in [("愛音", 1), ("bob", 3), ("愛音", 2), ("bob", True), ("bob", 2.0)]:
-        peer.event("ACT", char, req, action="chat")
-        peer.event("LOCK", char, req, locked=True)
-    peer.event("ACT", "bob", 2, version=2, action="chat")
-    peer.event("ACT", "愛音", 3, action="pixel")
-    svc.cfg.save.assert_not_called()
-    svc.open_chat.assert_not_called()
-    svc._toggle_pixel.assert_not_called()
-    peer.event("ACT", "bob", 2, action="pixel")
-    peer.event("ACT", "bob", 2, action="pixel")
-    peer.event("ACT", "愛音", 3, action="costume")
-    svc._toggle_pixel.assert_called_once_with("bob")
-    svc.open_chat.assert_not_called()
-    svc.open_settings.assert_called_once_with("OPEN_SETTINGS\tcostumes\t愛音")
-    svc.show_menu("愛音", {})
-    peer.event("STATE", "愛音", 4, state="OPEN")
-    peer.event("ACT", "愛音", 4, action="motion")
-    control, = svc.broadcast.call_args.args
-    assert json.loads(control.split("\t")[1]) == {"command": "motion", "character": "愛音"}
-    svc.show_menu("bob", {})
-    svc._toggle_pixel = Mock()
-    peer.event("STATE", "bob", 5, state="OPEN")
-    peer.event("ACT", "bob", 5, action="pixel")
-    svc._toggle_pixel.assert_called_once_with("bob")
+def test_role_session_routing_rejects_stale_actions_and_duplicate_events(tmp_path):
+    root = install(tmp_path, roles=("愛音", "bob"))
+    pixel_fixture(root, "bob")
+    with managed(root) as host:
+        pet = host.pet("愛音")
+        host.pet("bob")
+        pid, _ = open_menu(host, "愛音")
+        open_menu(host, "bob", 2)
+        open_menu(host, "愛音", 3)
+        stale = [frame("STATE", "愛音", 1, state="CLOSED")]
+        for char, req in [("愛音", 1), ("bob", 3), ("愛音", 2), ("bob", True), ("bob", 2.0)]:
+            stale.extend([frame("ACT", char, req, action="chat"), frame("LOCK", char, req, locked=True)])
+        host.write(pid, *stale, frame("ACT", "bob", 2, version=2, action="chat"),
+                   frame("ACT", "愛音", 3, action="pixel"), frame("ACT", "愛音", 3, action="costume"),
+                   frame("ACT", "愛音", 3, action="costume"))
+        settings = host.child("settings")
+        args = host.start(settings)["args"]
+        assert command_arg(args, "--character") == "愛音" and command_arg(args, "--start-on-costumes") == "1"
+        assert not host.saved().get("drag_locked")
+        assert not any(c["kind"] == "chat" for c in host.status()["children"])
+        open_menu(host, "愛音", 4)
+        host.write(pid, frame("ACT", "愛音", 4, action="motion"))
+        info = payload(host.wait_line(pet, "control", "NATIVE_CONTROL\t"))
+        assert info["character"] == "愛音" and info["command"] == "motion"
+        host.write(pid, frame("ACT", "bob", 2, action="pixel"), frame("ACT", "bob", 2, action="pixel"))
+        host.until(lambda _: host.saved()["models"][1].get("pet_mode") == "pixel")
+        host.pet("bob")
+        assert not host.recorded(settings, "control", "SHOW_COSTUMES")
+        open_menu(host, "bob", 5)
+        host.write(pid, frame("ACT", "bob", 5, action="pixel"))
+        host.until(lambda _: host.saved()["models"][1].get("pet_mode") == "live2d")
 
 
-def test_lock_persistence_sync_and_relayout_only_while_visible(service):
-    svc, peer = service
-    svc.show_menu("bob", {})
-    peer.emit(b"READY\n")
-    peer.event("STATE", "bob", 1, state="OPEN")
-    peer.event("LOCK", "bob", 1, locked=True)
-    svc.cfg.save.assert_called_once_with(patch={"drag_locked": True})
-    svc.broadcast.assert_called_once_with('SETTINGS\t{"drag_locked": true}')
-    svc.handle_line(svc.broadcast.call_args.args[0])
-    svc.cfg.save.return_value = False
-    peer.event("LOCK", "bob", 1, locked=True)
-    assert svc.broadcast.call_count == 1
-    for _ in range(10):
-        svc.rust_radial._schedule_relayout()
-    QCoreApplication.processEvents()
-    peer.emit(b"ACK\n")
-    show, sync, rollback, screens = peer.read()
-    assert show[0] == "SHOW" and screens[0] == "SCREENS"
-    assert sync == ("SYNC", {"version": 1, "locked": True})
-    assert rollback == ("SYNC", {"version": 1, "locked": False})
-    peer.event("STATE", "bob", 1, state="CLOSED")
-    peer.event("STATE", "bob", 1, state="OPEN")
-    peer.event("LOCK", "bob", 1, locked=False)
-    svc.rust_radial._schedule_relayout()
-    svc.rust_radial.sync_locked(False)
-    QCoreApplication.processEvents()
-    assert svc.cfg.save.call_count == 2 and peer.read() == []
+def test_lock_persistence_sync_and_relayout_only_while_visible(tmp_path):
+    root = install(tmp_path)
+    with managed(root) as host:
+        pet = host.pet()
+        pid, _ = open_menu(host, "anon")
+        host.write(pid, frame("LOCK", "anon", 1, locked=True))
+        assert payload(host.wait_line(pid, "commands", "SYNC\t")) == {"version": 1, "locked": True}
+        assert host.saved()["drag_locked"]
+        assert payload(host.wait_line(pet, "control", "SETTINGS\t"))["drag_locked"]
+        # Make only the fixture's config unwritable, then restore it verbatim.
+        config = root / "config.json"
+        backup = root / "backup.json"
+        config.replace(backup)
+        config.mkdir()
+        try:
+            host.write(pid, frame("LOCK", "anon", 1, locked=False))
+            assert payload(host.wait_line(pid, "commands", "SYNC\t", 2)) == {"version": 1, "locked": True}
+        finally:
+            config.rmdir()
+            backup.replace(config)
+        host.write(pid, frame("STATE", "anon", 1, state="CLOSED"),
+                   frame("STATE", "anon", 1, state="OPEN"), frame("LOCK", "anon", 1, locked=False))
+        host.until(lambda s: not s["radial"])
+        host.call("config.patch", changes={"drag_locked": False})
+        open_menu(host, "anon", 2)
+        assert len(host.recorded(pid, "commands", "SYNC\t")) == 2
 
 
-def test_center_flip_finishes_during_item_dismiss_only_for_current_session(service):
-    svc, peer = service
-    svc.show_menu("bob", {})
-    peer.emit(b"READY\n")
-    peer.event("STATE", "bob", 1, state="OPEN")
-    peer.event("ACT", "bob", 1, action="costume")
-    peer.event("ACT", "bob", 1, action="costume")
-    peer.event("LOCK", "bob", 1, locked=True)
-    peer.event("STATE", "bob", 1, state="CLOSED")
-    peer.event("LOCK", "bob", 1, locked=False)
-    svc.open_settings.assert_called_once_with("OPEN_SETTINGS\tcostumes\tbob")
-    svc.cfg.save.assert_called_once_with(patch={"drag_locked": True})
-    svc.broadcast.assert_called_once_with('SETTINGS\t{"drag_locked": true}')
+def test_center_flip_finishes_during_item_dismiss_only_for_current_session(tmp_path):
+    with managed(install(tmp_path, roles=("bob",))) as host:
+        host.pet("bob")
+        pid, _ = open_menu(host, "bob")
+        host.write(pid, frame("ACT", "bob", 1, action="costume"), frame("ACT", "bob", 1, action="costume"),
+                   frame("LOCK", "bob", 1, locked=True), frame("STATE", "bob", 1, state="CLOSED"),
+                   frame("LOCK", "bob", 1, locked=False))
+        settings = host.child("settings")
+        host.until(lambda s: not s["radial"] and host.saved().get("drag_locked"))
+        assert command_arg(host.start(settings)["args"], "--character") == "bob"
+        assert not host.recorded(settings, "control", "SHOW_COSTUMES")
 
 
-def test_retiring_a_role_keeps_others_open(service):
-    svc, peer = service
-    svc.show_menu("愛音", {})
-    svc.show_menu("bob", {})
-    peer.emit(b"READY\n")
-    peer.event("STATE", "愛音", 1, state="OPEN")
-    peer.event("STATE", "bob", 2, state="OPEN")
-    svc.handle_line('PEER_OFFLINE\t{"character":"愛音"}')
-    peer.emit(b"ACK\nACK\n")
-    peer.event("ACT", "愛音", 1, action="costume")
-    svc.open_settings.assert_not_called()
-    peer.event("ACT", "bob", 2, action="costume")
-    svc.open_settings.assert_called_once_with("OPEN_SETTINGS\tcostumes\tbob")
-    assert peer.read()[-1] == ("DROP", dict(version=1, character_id="愛音", request_id=1))
-    assert peer.generation == 1 and set(svc.rust_radial.child.sessions) == {"bob"}
+def test_retiring_a_role_keeps_others_open(tmp_path):
+    with managed(install(tmp_path, roles=("愛音", "bob"))) as host:
+        retiring = host.pet("愛音")
+        host.pet("bob")
+        pid, _ = open_menu(host, "愛音")
+        open_menu(host, "bob", 2)
+        host.write(retiring, {"op": "exit"})
+        assert payload(host.wait_line(pid, "commands", "DROP\t")) == {
+            "version": 1, "character_id": "愛音", "request_id": 1,
+        }
+        host.write(pid, frame("ACT", "愛音", 1, action="costume"), frame("ACT", "bob", 2, action="costume"))
+        settings = host.child("settings")
+        assert command_arg(host.start(settings)["args"], "--character") == "bob"
+        assert host.status()["radial"] == ["bob"] and host.child("radial") == pid
 
 
-def test_plugin_buttons_hooks_and_role_identity(service):
-    svc, peer = service
-    svc._radial_plugins = svc._radial_bridge = Mock()
-    plugins = svc._plugins = Mock()
-    plugins.contributions.list.return_value = [
-        {"plugin_id": "example", "id": "one", "spec": {"label": "我的按钮", "glyph": "🪄"}},
-        {"plugin_id": "example", "id": "two", "spec": {"color": [0, 70, 255], "enabled": False}},
-    ]
-    plugins.dispatch_event.side_effect = [
-        {"cancelled": True},
-        {"payload": {"action": "costume", "character": "bob"}},
-        {"payload": {"action": "plugin:example:one"}},
-    ]
-    for req in range(1, 4):
-        svc.show_menu("愛音", {})
-        if req == 1:
-            peer.emit(b"READY\n")
-        peer.event("STATE", "愛音", req, state="OPEN")
-        peer.event("ACT", "愛音", req, action="plugin:example:two")
-        peer.event("ACT", "愛音", req, action="plugin:example:one")
-    buttons = peer.read()[-1][1]["items"]
-    assert buttons[-2] == dict(action="plugin:example:one", label="我的按钮", glyph="🪄", color=[91, 91, 116], enabled=True)
-    assert not buttons[-1]["enabled"] and buttons[-1]["color"] == [0, 70, 255]
-    assert plugins.dispatch_event.call_count == 3
-    svc.open_settings.assert_called_once_with("OPEN_SETTINGS\tcostumes\t愛音")
-    plugins.notify_event.assert_called_once_with("radial.action", {"character": "愛音", "action": "plugin:example:one"})
+RADIAL_PLUGIN = "org.test.radial"
+
+
+def prepare_plugin(root):
+    from plugin_system.paths import plugin_paths
+    from tests.native_plugin_host import NativeHost, binary
+
+    shutil.copy2(binary("bandori-lua-worker"), root / ("bandori-lua-worker" + EXT))
+    source = root / "sample"
+    source.mkdir()
+    (source / "plugin.json").write_text(json.dumps({
+        "id": RADIAL_PLUGIN, "name": "Menu", "version": "1.0.0", "schema_version": 1,
+        "language": "lua", "execution": "managed", "api": ">=1.0,<2.0", "app": ">=3.1.4,<4.0",
+        "entrypoints": {"worker": "main.lua"},
+        "permissions": {
+            "events": {"observe": ["radial.action", "pet.clicked"], "intercept": ["radial.action.before"]},
+            "ui": {"radial_menu": True}, "chat": {"window": True, "read": True},
+        },
+    }), encoding="utf-8")
+    (source / "main.lua").write_text("""
+local plugin = {}
+function plugin.activate(ctx)
+    ctx.ui.register({location="radial_menu",id="one",label="我的按钮",glyph="🪄"})
+    ctx.ui.register({location="radial_menu",id="two",color={0,70,255},enabled=false})
+    ctx.events.on("radial.action.before", function(data)
+        if data.action == "chat" then return nil end
+        local n = ctx.storage.get("count",0) + 1
+        ctx.storage.set("count",n)
+        if n == 1 then return {action="cancel"} end
+        if n == 2 then return {patch={action="costume",character="bob"}} end
+    end)
+    ctx.events.on("radial.action", function(data) ctx.storage.set("action", data) end)
+    ctx.events.on("pet.clicked", function(data)
+        if data.data.operation == "start" then
+            ctx.services.call("windows.open_chat",{show=false})
+        else
+            local result = ctx.services.call("chat.info",{})
+            ctx.storage.set("active",result.character)
+        end
+    end)
+end
+return plugin
+""", encoding="utf-8")
+    paths = plugin_paths(root / "plugins")
+    with NativeHost(paths) as installer:
+        installer.install(source)
+        installer.wait_ready(RADIAL_PLUGIN)
+    return paths.data / RADIAL_PLUGIN / "storage.json"
+
+
+def stored(path):
+    return json.loads(path.read_bytes()) if path.is_file() else {}
+
+
+def test_plugin_buttons_hooks_and_role_identity(tmp_path):
+    root = install(tmp_path, roles=("愛音", "bob"))
+    path = prepare_plugin(root)
+    with managed(root, plugins=True) as host:
+        host.pet("愛音")
+        host.until(lambda _: host.call("plugin.status").get(RADIAL_PLUGIN, {}).get("ready"))
+        pid = None
+        # Coalesced registration notices update the application snapshot.
+        for index in range(1, 10):
+            pid, data = open_menu(host, "愛音", index)
+            if len(data["items"]) == 5:
+                break
+        selection = f"plugin:{RADIAL_PLUGIN}:one"
+        disabled = f"plugin:{RADIAL_PLUGIN}:two"
+        assert data["items"][-2] == dict(action=selection, label="我的按钮", glyph="🪄", color=[91, 91, 116], enabled=True)
+        assert not data["items"][-1]["enabled"] and data["items"][-1]["color"] == [0, 70, 255]
+        for turn in range(1, 4):
+            if turn > 1:
+                _, data = open_menu(host, "愛音", index + turn - 1)
+            request = data["request_id"]
+            host.write(pid, frame("ACT", "愛音", request, action=disabled),
+                       frame("ACT", "愛音", request, action=selection))
+            wait_until(lambda: stored(path).get("count") == turn)
+            if turn == 2:
+                settings = host.child("settings")
+                assert command_arg(host.start(settings)["args"], "--character") == "愛音"
+        wait_until(lambda: stored(path).get("action"))
+        assert stored(path) == {"count": 3, "action": {"character": "愛音", "action": selection}}
 
 
 @pytest.mark.parametrize("safe_mode", [False, True])
-def test_native_radial_extension_respects_safe_mode_and_loads_once(service, monkeypatch, tmp_path, safe_mode):
-    from plugin_system.supervisor import PluginSupervisor
+def test_native_radial_extension_respects_safe_mode_and_loads_once(tmp_path, safe_mode):
+    from plugin_system.paths import PluginStateStore, plugin_paths
+    from tests.native_plugin_host import NativeHost
 
-    svc, peer = service
-    # Leave room for macOS's per-user temporary directory and "-plugin-rpc"
-    # in the local socket path.
-    monkeypatch.setenv("BANDORI_PET_IPC_SERVER_NAME", "r-" + uuid.uuid4().hex[:12])
-    monkeypatch.setenv("BANDORI_PET_PLUGIN_HOME", str(tmp_path / "plugins"))
-    for key in ("BANDORI_PLUGIN_RPC_NAME", "BANDORI_PLUGIN_COMPONENT_TOKEN"):
-        monkeypatch.delenv(key, raising=False)
-        monkeypatch.setenv(key, "")
-    plugins = svc._plugins = PluginSupervisor(safe_mode=safe_mode)
+    paths = plugin_paths(tmp_path / "plugins")
     plugin_id = "com.example.menu"
     manifest = {
         "id": plugin_id, "name": "Menu", "version": "1.0.0", "schema_version": 1,
@@ -340,133 +411,89 @@ def test_native_radial_extension_respects_safe_mode_and_loads_once(service, monk
     }
     (tmp_path / "menu.py").write_text("""
 def activate_native(host):
+    host.api.storage.set("starts", host.api.storage.get("starts", 0) + 1)
     host.api.ui.register({"location":"radial_menu", "id":"extra", "glyph":"+"})
     def before(data):
         return {"patch": {"action":"costume"}} if data["action"].endswith(":extra") else None
     host.api.events.on("radial.action.before", before)
 """, encoding="utf-8")
-    plugins.state.set_plugin(plugin_id, {
+    PluginStateStore(paths).set_plugin(plugin_id, {
         "execution": "native", "enabled": True, "active_version": "1.0.0",
         "versions": {"1.0.0": {"manifest": manifest, "path": str(tmp_path)}},
     })
-    try:
-        svc.show_menu("愛音", {})
-        svc.show_menu("bob", {})
-        peer.emit(b"READY\n")
+    with NativeHost(paths, safe_mode=safe_mode) as host:
+        params = {"kind": "ui", "location": "radial_menu"}
         if safe_mode:
-            assert not svc._radial_plugins.loaded
-            assert all(not item["action"].startswith("plugin:") for _, data in peer.read() for item in data["items"])
+            assert not host.admin("status")
+            assert not host.request("component.contributions.list", params)
+            assert not host.storage_path(plugin_id).exists()
             return
-        assert len(svc._radial_plugins.loaded) == 1, plugins.state.plugin(plugin_id)
-        action = "plugin:com.example.menu:extra"
-        assert [cmd[1]["items"][-1]["action"] for cmd in peer.read()] == [action, action]
-        peer.event("STATE", "bob", 2, state="OPEN")
-        peer.event("ACT", "bob", 2, action=action)
-        svc.open_settings.assert_called_once_with("OPEN_SETTINGS\tcostumes\tbob")
-    finally:
-        svc.close()
-        plugins.close()
-
-
-def wait_until(predicate):
-    end = time.monotonic() + 15
-    while time.monotonic() < end:
-        QCoreApplication.processEvents()
-        if predicate():
-            return
-        time.sleep(0.005)
-    pytest.fail("Timed out waiting for the shared Rust radial host")
+        host.wait_ready("native:radial")
+        for character in ("愛音", "bob"):
+            item, = host.request("component.contributions.list", params)
+            assert item["plugin_id"] == plugin_id and item["id"] == "extra"
+            action = f"plugin:{plugin_id}:extra"
+            result = host.dispatch_event("radial.action.before", {"character": character, "action": action})
+            assert result["payload"] == {"character": character, "action": "costume"}
+        assert host.read_storage(plugin_id)["starts"] == 1
+    assert not PluginStateStore(paths).load()["native_startup_journal"]
 
 
 @pytest.mark.skipif(not os.getenv("BANDORI_RUST_RADIAL_EXE"), reason="Desktop test requires BANDORI_RUST_RADIAL_EXE")
-def test_shared_desktop_host_reopen_drop_crash_and_restart(application, monkeypatch):
-    import psutil
-
-    monkeypatch.setattr(NativePetServices, "_connect_plugins", lambda *_: None)
-    owner = OwnedProcesses()
-    svc = NativePetServices(application, {}, Mock(), Mock(), Mock(), owner)
+def test_shared_desktop_host_reopen_drop_crash_and_restart(tmp_path):
     chars = [f"角色{i}" for i in range(10)]
-    svc.configure_models([dict(character=c) for c in chars])
-    errors = []
-    svc.rust_radial.launch_failed.connect(errors.append)
-    try:
+    root = install(tmp_path, roles=chars, missing=("bandori-radial",))
+    binary = root / ("bandori-radial" + EXT)
+    shutil.copy2(os.environ["BANDORI_RUST_RADIAL_EXE"], binary)
+    with managed(root) as host:
+        for char in chars:
+            host.pet(char)
         for i in range(50):
-            char = chars[i % len(chars)]
-            svc.show_menu(char, {"x": 160 + i * 15, "y": 400})
-            if i < 40:
-                svc.rust_radial.dismiss(char)
-        child = svc.rust_radial.child
-        wait_until(lambda: child.ready and not child.pending and not child.inflight
-                   and all(s.opened and not s.closed for s in child.sessions.values()))
-        assert not errors and len(owner._children) == 1 and set(child.sessions) == set(chars)
-        proc = psutil.Process(child.process.processId())
-        assert Path(proc.exe()).resolve() == Path(os.environ["BANDORI_RUST_RADIAL_EXE"]).resolve()
+            host.call("radial.open", character=chars[i % len(chars)], x=160 + i * 15, y=400)
+        pid = host.child("radial")
+        host.until(lambda s: set(s["radial"]) == set(chars), timeout=15)
+        proc = psutil.Process(pid)
+        assert Path(proc.exe()).resolve() == binary.resolve()
         assert not proc.children()
         if sys.platform == "win32":
             modules = [Path(area.path).name.lower() for area in proc.memory_maps()]
             assert not any(name.startswith(("qt6", "python", "pyside6")) for name in modules)
-        assert not child.deadline.isActive()
-        svc.handle_line("PEER_OFFLINE\t" + json.dumps({"character": chars[0]}))
-        wait_until(lambda: not child.inflight)
-        assert chars[0] not in child.sessions
-        old_path = queue_file_path(child.commands.key)
-        child.process.kill()
-        wait_until(lambda: svc.rust_radial.child is None)
-        assert not old_path.exists()
-        svc.show_menu(chars[1], {"x": 500, "y": 400})
-        new = svc.rust_radial.child
-        wait_until(lambda: new.sessions[chars[1]].opened)
-        assert new is not child and not errors
-    finally:
-        svc.close()
-        wait_until(lambda: not owner._children)
-        svc.deleteLater()
-
-
-def _crash_parent():
-    """Exit with an open desktop menu and a live mapping, bypassing Qt cleanup."""
-    app = QCoreApplication([])
-    owner = OwnedProcesses()
-    svc = NativePetServices(app, {}, Mock(), Mock(), Mock(), owner)
-    svc.configure_models([dict(character="orphan-test")])
-    svc.show_menu("orphan-test", {"x": 500, "y": 400})
-    child = svc.rust_radial.child
-    wait_until(lambda: child.sessions["orphan-test"].opened)
-    print(json.dumps([child.process.processId(), str(queue_file_path(child.commands.key))]), flush=True)
-    os._exit(42)
+        host.write(host.pet(chars[0]), {"op": "exit"})
+        host.until(lambda s: set(s["radial"]) == set(chars[1:]))
+        path = Path(command_arg(proc.cmdline(), "--commands"))
+        assert path.exists()
+        proc.kill()
+        host.until(lambda s: not s["radial"] and all(c["pid"] != pid for c in s["children"]))
+        assert not path.exists()
+        host.call("radial.open", character=chars[1], x=500, y=400)
+        assert host.child("radial") != pid
+        host.until(lambda s: s["radial"] == chars[1:2])
 
 
 @pytest.mark.skipif(not os.getenv("BANDORI_RUST_RADIAL_EXE"), reason="Desktop test requires BANDORI_RUST_RADIAL_EXE")
 @pytest.mark.parametrize("_trial", range(10) if sys.platform == "linux" else range(1))
-def test_abrupt_parent_exit_releases_process_and_mapping(application, _trial):
-    import psutil
-
-    result = subprocess.run(
-        [sys.executable, "-c", "from tests.test_native_radial import _crash_parent; _crash_parent()"],
-        capture_output=True, text=True, timeout=20,
-        env={**os.environ, "BANDORI_PLUGIN_RPC_NAME": "", "BANDORI_PLUGIN_COMPONENT_TOKEN": ""},
-    )
-    assert result.returncode == 42, (result.stdout, result.stderr)
-    pid, path = json.loads(result.stdout)
-    try:
-        wait_until(lambda: not psutil.pid_exists(pid) and not Path(path).exists())
-    except pytest.fail.Exception:
-        try:
-            proc = psutil.Process(pid)
-            status = proc.status()
-            parent_pid = proc.ppid()
-        except psutil.NoSuchProcess:
-            status = "gone"
-            parent_pid = None
-        pytest.fail(
-            f"Radial cleanup did not finish: pid={pid}, status={status}, "
-            f"ppid={parent_pid}, mapping_exists={Path(path).exists()}"
-        )
+def test_abrupt_parent_exit_releases_process_and_mapping(tmp_path, _trial):
+    root = install(tmp_path, missing=("bandori-radial",))
+    shutil.copy2(os.environ["BANDORI_RUST_RADIAL_EXE"], root / ("bandori-radial" + EXT))
+    with managed(root) as host:
+        host.pet()
+        host.call("radial.open", character="anon", x=500, y=400)
+        pid = host.child("radial")
+        host.until(lambda s: s["radial"] == ["anon"])
+        proc = psutil.Process(pid)
+        path = Path(command_arg(proc.cmdline(), "--commands"))
+        assert path.exists()
+        host.proc.kill()
+        host.expected_exit = host.proc.wait(timeout=5)
+        assert host.expected_exit != 0
+        wait_until(lambda: not proc.is_running() and not path.exists())
+        _, alive = psutil.wait_procs(list(host.children.values()), timeout=5)
+        assert not alive
 
 
 @pytest.mark.skipif(sys.platform != "win32" or not os.getenv("BANDORI_RUST_RADIAL_EXE"),
                     reason="Exercises the Win32 layered window adapter")
-def test_windows_popup_reuse_placement_and_clicks(application):
+def test_windows_popup_reuse_placement_and_clicks():
     """Exercise only the test process's windows. Never move the user's pointer."""
     import ctypes as ct
     from ctypes import wintypes as win
@@ -564,112 +591,84 @@ def test_windows_popup_reuse_placement_and_clicks(application):
 @pytest.mark.skipif(sys.platform != "win32" or not os.getenv("BANDORI_RUST_RADIAL_EXE")
                     or not os.getenv("BANDORI_CHAT_TEST_EXE"), reason="Requires both Windows native binaries")
 @pytest.mark.parametrize("headless", [False, True], ids=["cold", "existing"])
-def test_direct_chat_without_controller_dispatch(application, monkeypatch, tmp_path, headless):
-    """Stop pumping Qt during the click. No action handler or Python bus is available."""
+def test_direct_chat_without_controller_dispatch(tmp_path, headless):
+    """Use only Rust processes between a Win32 click and a chat.info response."""
     import ctypes as ct
     from ctypes import wintypes as win
-    from contextlib import ExitStack
 
-    import psutil
-
-    from bandori_chat import chat_runtime
-    from bandori_core import mapped_memory, native_chat
-    from bandori_core._pet_ipc import NativeQueue
-
-    binary = Path(os.environ["BANDORI_CHAT_TEST_EXE"]).resolve(strict=True)
-    monkeypatch.setenv("BANDORI_RUST_CHAT_EXE", str(binary))
-    monkeypatch.setenv("NO_PROXY", "*")
-    monkeypatch.delenv("BANDORI_PLUGIN_RPC_NAME", raising=False)
-    monkeypatch.delenv("BANDORI_PLUGIN_COMPONENT_TOKEN", raising=False)
-    monkeypatch.setattr(chat_runtime, "chat_lock_path", lambda: tmp_path / "chat.lock")
-    monkeypatch.setattr(native_chat, "app_data_dir", lambda: tmp_path)
-    monkeypatch.setattr(native_chat, "app_base_dir", lambda: tmp_path)
-    monkeypatch.setattr(mapped_memory, "queue_file_path", lambda key: tmp_path / key)
-    monkeypatch.setattr(NativePetServices, "_connect_plugins", lambda *_: None)
-    monkeypatch.setattr(radial, "desktop_snapshot", lambda: {"screens": [
-        dict(name="test", geometry=[0, 0, 800, 600], available=[0, 0, 800, 600], scale=1.0),
-    ]})
+    root = install(tmp_path, roles=("anon", "bob"), missing=("bandori-radial", "chat_process"))
+    chat_bin = root / ("chat_process" + EXT)
+    shutil.copy2(os.environ["BANDORI_CHAT_TEST_EXE"], chat_bin)
+    shutil.copy2(os.environ["BANDORI_RUST_RADIAL_EXE"], root / ("bandori-radial" + EXT))
+    path = prepare_plugin(root)
     user = ct.WinDLL("user32")
     user.FindWindowExW.restype = win.HWND
     user.SetThreadDpiAwarenessContext.restype = win.HANDLE
-    owner = OwnedProcesses()
-    cfg = dict(user_name="guest", companion_enabled=False, character="a")
-    (tmp_path / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
-    svc = NativePetServices(application, cfg, Mock(), Mock(), Mock(), owner)
-    svc.configure_models([dict(character="a"), dict(character="bob")])
-    svc.roles["bob"]["position"] = dict(x=-1900, y=10, w=420, h=500)
-    svc.open_chat = Mock()
-    svc.menu_action = Mock()
-    runtime = svc.rust_chat
-    errors = []
-    runtime.launch_failed.connect(errors.append)
-    svc.rust_radial.launch_failed.connect(errors.append)
 
     def click(char):
-        svc.show_menu(char, {"x": 400, "y": 300})
-        menu = svc.rust_radial.child
-        wait_until(lambda: menu.sessions[char].opened and not menu.inflight)
+        host.call("radial.open", character=char, x=400, y=300)
+        pid = host.child("radial")
+        host.until(lambda s: char in s["radial"])
         time.sleep(.25)
         hwnd = win.HWND()
-        pid = win.DWORD()
+        owner = win.DWORD()
         while True:
             hwnd = win.HWND(user.FindWindowExW(None, hwnd, "BandoriPet.Radial", None))
             assert hwnd, "No visible menu for test process"
-            user.GetWindowThreadProcessId(hwnd, ct.byref(pid))
-            if pid.value == menu.process.processId() and user.IsWindowVisible(hwnd):
+            user.GetWindowThreadProcessId(hwnd, ct.byref(owner))
+            if owner.value == pid and user.IsWindowVisible(hwnd):
                 break
+        geometry = win.RECT()
+        assert user.GetWindowRect(hwnd, ct.byref(geometry))
+        side = geometry.right - geometry.left
+        x, y = round(side * 190 / 380), round(side * 80 / 380)
         for msg in (0x200, 0x201, 0x202):
-            assert user.PostMessageW(hwnd, msg, 0, 190 | (80 << 16))
-        return psutil.Process(pid.value)
+            assert user.PostMessageW(hwnd, msg, 0, x | (y << 16))
+        host.until(lambda s: not s["radial"])
+        return psutil.Process(pid)
 
     def expect_role(char):
-        wait_until(lambda: runtime.chat and runtime.chat.gateway)
-        gateway = runtime.chat.gateway
-        wait_until(lambda: gateway._plugin_call("chat.info", {})["character"] == char)
-        assert not errors
-        svc.menu_action.assert_not_called()
-        svc.open_chat.assert_not_called()
-        svc.broadcast.assert_not_called()
-        return gateway
+        def query():
+            if stored(path).get("active") == char:
+                return True
+            host.write(anon, host.event(anon, "clicked", {"operation": "query"}))
+            time.sleep(0.1)
+            return False
+        wait_until(query, timeout=8)
 
-    with ExitStack() as stack:
-        # PostMessage scales pointer coordinates between awareness modes.
-        previous = user.SetThreadDpiAwarenessContext(win.HANDLE(-4))
-        stack.callback(user.SetThreadDpiAwarenessContext, win.HANDLE(previous))
-        _, args = native_chat.program_and_args([])
-        for key in ("--inbound", "--reliable-inbound", "--broadcast", "--control"):
-            queue = NativeQueue.create(Path(args[args.index(key) + 1]), 64, 4096)
-            stack.callback(queue.close)
-        chat = None
-        try:
+    previous = user.SetThreadDpiAwarenessContext(win.HANDLE(-4))
+    try:
+        with managed(root, plugins=True) as host:
+            anon = host.pet()
+            bob = host.pet("bob")
+            host.until(lambda _: host.call("plugin.status").get(RADIAL_PLUGIN, {}).get("ready"))
+            pos = {"character": "bob", "instance": host.start(bob)["id"], "x": -1900, "y": 10, "w": 420, "h": 500}
+            host.write(bob, {"op": "lossy", "line": "PEER_POS\t" + json.dumps(pos)})
+            host.until(lambda s: any(p["character"] == "bob" and p["position"]["x"] == -1900 for p in s["pets"]))
             if headless:
-                runtime.open_chat(["--character", "a", "--headless"])
-                expect_role("a")
-                chat = psutil.Process(runtime.chat.process.processId())
+                host.write(anon, host.event(anon, "clicked", {"operation": "start"}))
+                existing = host.child("chat")
+                expect_role("anon")
             menu = click("bob")
-            if not headless:
-                # Deliberately avoid processEvents: the menu itself must spawn Chat.
-                until = time.monotonic() + 8
-                while not menu.children() and time.monotonic() < until:
-                    time.sleep(.01)
-                if not menu.children():
-                    QCoreApplication.processEvents()
-                    pytest.fail(f"No Chat child: {errors}, {svc.menu_action.call_args}, {svc.rust_radial.child.sessions}")
-                chat, = menu.children()
-                assert Path(chat.exe()).resolve() == binary
+            chat = psutil.Process(host.child("chat"))
+            assert Path(chat.exe()).resolve() == chat_bin
+            assert chat.ppid() == host.proc.pid and not menu.children()
+            if headless:
+                assert chat.pid == existing
+            else:
                 flags = chat.cmdline()
-                assert flags[flags.index("--character") + 1] == "bob" and "--start-private-chat" in flags
-                assert flags[flags.index("--pet-x") + 1] == "-1900"
-                assert json.loads(flags[flags.index("--group-characters") + 1]) == ["a", "bob"]
-            gateway = expect_role("bob")
-            assert click("a") == menu
-            assert expect_role("a") is gateway
-            assert chat.is_running() and menu.children() == ([] if headless else [chat])
-            assert len(owner._children) == (2 if headless else 1)
-            if not headless:
-                svc.rust_radial.child.process.kill()
-                wait_until(lambda: not chat.is_running() and runtime.chat is None)
-        finally:
-            svc.close()
-            wait_until(lambda: not owner._children and (not chat or not chat.is_running()))
-            svc.deleteLater()
+                assert command_arg(flags, "--character") == "bob" and "--start-private-chat" in flags
+                assert command_arg(flags, "--pet-x") == "-1900"
+                assert json.loads(command_arg(flags, "--group-characters")) == ["anon", "bob"]
+            expect_role("bob")
+            assert click("anon") == menu
+            expect_role("anon")
+            assert chat.is_running() and host.child("chat") == chat.pid
+            assert not any("python" in child.name().lower() for child in psutil.Process(host.proc.pid).children(recursive=True))
+            menu.kill()
+            host.until(lambda s: not any(c["kind"] == "radial" for c in s["children"]))
+            # Rust owns chat independently of the menu and its crash.
+            assert host.child("chat") == chat.pid
+        assert not chat.is_running() and not menu.is_running()
+    finally:
+        user.SetThreadDpiAwarenessContext(win.HANDLE(previous))

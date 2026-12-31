@@ -12,6 +12,20 @@ ROOT = Path(__file__).resolve().parents[2]
 TIMES = (0, 10, 25, 50, 75, 90, 100)
 
 
+def desktop_snapshot(app, point):
+    """Use a consistent logical desktop when replaying pre-migration Qt menus."""
+    primary = app.primaryScreen()
+    screens = sorted(app.screens(), key=lambda screen: screen != primary)
+    return {
+        "screens": [
+            dict(name=screen.name(), geometry=screen.geometry().getRect(),
+                 available=screen.availableGeometry().getRect(), scale=screen.devicePixelRatio())
+            for screen in screens
+        ],
+        "cursor": [point.x(), point.y()],
+    }
+
+
 def items(lang="zh_CN"):
     strings = json.loads((ROOT / "lang" / (lang + ".json")).read_text("utf-8"))
     return [
