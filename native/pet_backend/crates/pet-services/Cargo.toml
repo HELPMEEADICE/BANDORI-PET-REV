@@ -17,6 +17,7 @@ pet-audio = { path = "../pet-audio" }
 serde_json.workspace = true
 tracing.workspace = true
 base64 = "0.22"
+caseless = "0.2"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 getrandom = "0.4"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }

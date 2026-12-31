@@ -12,6 +12,16 @@ pub(crate) struct State {
     title: String,
 }
 impl State {
+    #[cfg(test)]
+    pub fn synthetic() -> Self {
+        Self {
+            category: "desktop",
+            process: "sample.exe".into(),
+            app: "sample".into(),
+            title: "private title".into(),
+        }
+    }
+
     pub fn permitted_metadata(&self, cfg: &Value) -> Value {
         let mut data = json!({});
         if cfg["screen_awareness_include_process_name"] != false {

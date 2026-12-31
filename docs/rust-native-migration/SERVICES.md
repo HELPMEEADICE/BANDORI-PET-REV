@@ -22,12 +22,13 @@
 - `Chat { source, method, params, reply }` 经 chat-host 专管道发 kind=request，携带独立 id、来源 android:<uuid> 或 android:state、method、params、expires_ms，3.5 秒超时。回复 result 或 error。断开立即清理未答复项。
 - `PresentScreen { context, text, reply }` 请求 compact 展示并等待真实回执，context 含 character、instance、user_key、conv_id、request、expires_ms。compact 在展示后核对消息尾部并保存历史，主机仅在 presented 时用回执中的 conv_id 发送 SCREEN_HISTORY。服务依据回执触发语音和冷却。状态通过 `ScreenStatus(Value)` 发布。
 - `set_lip_queue(paths[0])` 在启动后绑定一次当前 main-in 映射。语音工作线程通过 pet-ipc 原生 LipFrame 发送口型和结束归零，UI 线程不转发逐帧数据。
+- `facts.characters` 为可选系统通知角色 ID 列表。气泡目标必须可见，定位消息的 instance 必须匹配，宽高必须为正。只有启用屏幕感知且有可用目标时，单个可取消工作线程才会检查前台策略、身份和会话尾部、Windows 活动会话及默认输入桌面。截图之前与模型每次实际写入之前复核。权限撤销再立即恢复也会改变路由代次。沿用已有 pet-screen 的 Scope::Python 选择显示器，该枚举表示抓屏范围，不会调用 Python。原有 Linux 和 macOS 路径只依靠系统抓屏权限，尚无与 Windows 锁屏检查等价的证据。
 
 ## 基准与验证
 
 Windows GNU，CPython 3.11.3，隔离 git archive。执行 `venv/Scripts/python native/pet_backend/crates/pet-services/tests/http_measure.py --baseline .runtime/migration/base`。短连接每次向本机 AI 端口发一个带鉴权的 JSON 请求，预热 20 次，再采样 500 次。2026-12-31 首轮旧版 P50 / P95 / P99 为 0.671 / 16.151 / 24.799 毫秒，全部请求及回调均通过校验。并行构建期间单轮数据只用于建立可复现的起点。正式对照需要相同条件交替运行。
 
-2026-12-31 14:47 UTC，`cargo test --manifest-path native/pet_backend/Cargo.toml --locked -p pet-services --all-targets` 已通过 15 个单测和 3 个真回环 HTTP 集成测试。覆盖 OneBot 跨语言规范化、SQLite 未读语义、鉴权轮换、部分请求断开、闹钟批次、番茄钟、主动关怀、日历和设备安全判定。当前在接入屏幕轮次及陪伴网络，未做实机音频和 LAN 测试。
+2026-12-31 14:56 UTC，`cargo test --manifest-path native/pet_backend/Cargo.toml --locked -p pet-services --all-targets` 已通过 24 个单测和 3 个真回环 HTTP 集成测试。覆盖 OneBot 跨语言规范化、SQLite 未读语义、鉴权轮换、部分请求断开、闹钟批次、番茄钟、主动关怀、日历和设备安全判定。合成截图和回环模型覆盖拒绝后不开库、恢复时断开请求、气泡展示后去重，关闭感知时迟到回执不能记录成功。未做实机截图、音频和 LAN 测试。Ruff 通过。Clippy 当前报两个未接入陪伴服务的字段，待接入后复测。
 
 运行 `cargo build --release --locked --manifest-path native/pet_backend/Cargo.toml -p pet-services --example http_probe`，使用同一 Python 驱动并将参数换为 `--native <http_probe.exe>`。每版 5 轮交替，报告各轮分位数的中位数，单位毫秒。驱动在每轮校验了全部 520 个事件，无外部模型请求。
 

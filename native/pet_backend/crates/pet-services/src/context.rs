@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 use std::{
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, OnceLock,
     },
     time::Duration,
@@ -25,7 +25,7 @@ pub(crate) struct Store {
 }
 
 impl Store {
-    async fn database(&self) -> Result<Arc<Database>> {
+    pub(crate) async fn database(&self) -> Result<Arc<Database>> {
         let db = self
             .database
             .get_or_try_init(|| async {
@@ -87,6 +87,7 @@ pub(crate) struct Context {
     pub facts: watch::Receiver<Arc<Value>>,
     pub store: Arc<Store>,
     pub lip_queue: Arc<OnceLock<PathBuf>>,
+    pub screen_generation: Arc<AtomicU64>,
     stopping: Arc<AtomicBool>,
     send: Arc<dyn Fn(Event) -> bool + Send + Sync>,
     pub agent: pet_agent::Agent,
@@ -116,6 +117,7 @@ impl Context {
             settings,
             facts,
             store,
+            screen_generation: Arc::new(AtomicU64::new(0)),
             stopping,
             lip_queue: Arc::default(),
             send: Arc::new(send),
