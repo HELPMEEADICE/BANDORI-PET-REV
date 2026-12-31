@@ -144,3 +144,23 @@ def test_abrupt_host_loss_reaps_peers_and_releases_instance(tmp_path):
         assert fresh.call("diagnostics.ipc")["read_errors"] == 0
     finally:
         fresh.stop()
+
+
+@pytest.mark.parametrize("wire", [["alarms"], {"alarms": [{"text": "forged"}]}])
+def test_chat_notification_only_reloads_committed_state_and_never_discloses_description(tmp_path, wire):
+    with running(tmp_path, roles=("anon", "rana")) as h:
+        pet = h.pet()
+        observer = h.pet("rana")
+        h.call("runtime.subscribe", topics=["configuration.changed"])
+        saved = h.saved()
+        saved["alarms"] = [{"text": "local only", "enabled": False}]
+        fresh = tmp_path / "before-notification.json"
+        fresh.write_text(json.dumps(saved), encoding="utf-8")
+        fresh.replace(tmp_path / "config.json")
+        h.write(pet, "SETTINGS\t" + json.dumps(wire))
+        h.until(lambda _: bool(h.events))
+        assert h.events[0]["data"]["changes"] == ["alarms"]
+        assert h.saved()["alarms"] == saved["alarms"]
+        assert "error" in h.receive(h.request("config.get", key="alarms"))
+        assert json.loads(h.wait_line(observer, "control", "SETTINGS\t").split("\t", 1)[1]) == ["alarms"]
+        assert not any("local only" in m for m in h.logs(observer, "control"))

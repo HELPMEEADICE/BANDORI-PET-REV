@@ -82,6 +82,7 @@ fn overlay(target: &mut Value, patch: Value) -> Result<()> {
 }
 pub fn sensitive(key: &str) -> bool {
     SECRET_KEYS.contains(&key)
+        || matches!(key, "alarms" | "pomodoros")
         || [
             "token",
             "password",

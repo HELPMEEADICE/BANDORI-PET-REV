@@ -67,6 +67,34 @@ impl Runtime {
             return self.settings_line(peer, kind, raw);
         }
         if kind == "SETTINGS" && !peer.starts_with("owned-settings-") {
+            // Native chat commits these fields under AppConfigTransaction
+            // before signalling. An untrusted shared-ring sender can request
+            // a refresh, never supply reminder text or replace newer values.
+            let field = |k: &str| {
+                matches!(
+                    k,
+                    "alarms"
+                        | "pomodoros"
+                        | "llm_show_reasoning"
+                        | "llm_web_search_enabled"
+                        | "llm_custom_system_prompt_enabled"
+                )
+            };
+            let update: Value = serde_json::from_str(raw)?;
+            let notify = match &update {
+                Value::Array(keys) => {
+                    !keys.is_empty() && keys.iter().all(|k| k.as_str().is_some_and(field))
+                }
+                Value::Object(values) => !values.is_empty() && values.keys().all(|k| field(k)),
+                _ => false,
+            };
+            if notify {
+                let changes = self.config.reload()?;
+                if changes != json!({}) {
+                    self.committed(changes, false, peer)?;
+                }
+                return Ok(());
+            }
             return self.submit_settings(peer, raw, false, true);
         }
         Ok(())
