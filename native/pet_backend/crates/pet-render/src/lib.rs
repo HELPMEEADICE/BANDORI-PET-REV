@@ -413,6 +413,11 @@ enum Backend {
 }
 
 struct Live2dGpu {
+    // Keep the upload pipeline and its bind group layouts with the model.
+    // Creating another identity transform during readback shadows the
+    // original transform on older Windows 10 WARP drivers.
+    renderer: Arc<WgpuLive2dRenderer>,
+    format: wgpu::TextureFormat,
     mesh_buffers: WgpuMeshBuffers,
     textures: Vec<WgpuTexture>,
     clipping_plan: WgpuClippingPlan,
@@ -422,10 +427,22 @@ struct Live2dGpu {
 }
 
 impl ModelGpu {
-    /// Uploads meshes and textures and builds the clipping resources.
+    /// Upload a standalone Live2D model for offscreen RGBA readback.
     pub fn new(
         gpu: &Gpu,
-        renderer: &WgpuLive2dRenderer,
+        meshes: &[Moc3DrawableMesh],
+        textures: &[DecodedTexture],
+        matrix: Matrix44,
+    ) -> Result<Self, RenderError> {
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let renderer = Arc::new(WgpuLive2dRenderer::new(&gpu.device, format));
+        Self::with_renderer(gpu, &renderer, format, meshes, textures, matrix)
+    }
+
+    fn with_renderer(
+        gpu: &Gpu,
+        renderer: &Arc<WgpuLive2dRenderer>,
+        format: wgpu::TextureFormat,
         meshes: &[Moc3DrawableMesh],
         textures: &[DecodedTexture],
         matrix: Matrix44,
@@ -450,6 +467,8 @@ impl ModelGpu {
             .create_clipping_resources(&gpu.device, &clipping_plan)
             .map_err(|error| RenderError::Clipping(format!("{error:?}")))?;
         let mut live = Live2dGpu {
+            renderer: Arc::clone(renderer),
+            format,
             mesh_buffers,
             textures: uploaded,
             clipping_plan,
@@ -457,7 +476,7 @@ impl ModelGpu {
             mask_target: None,
             transform: renderer.create_transform(&gpu.device, &matrix),
         };
-        live.ensure_mask_target(gpu, renderer)?;
+        live.ensure_mask_target(gpu)?;
         Ok(Self(Backend::Live2d(Box::new(live))))
     }
 
@@ -465,23 +484,21 @@ impl ModelGpu {
     pub fn update_meshes(
         &mut self,
         gpu: &Gpu,
-        renderer: &WgpuLive2dRenderer,
         meshes: &[Moc3DrawableMesh],
     ) -> Result<(), RenderError> {
         let Backend::Live2d(live) = &mut self.0 else {
             return Err(RenderError::MeshUpload);
         };
-        live.update_meshes(gpu, renderer, meshes)
+        live.update_meshes(gpu, meshes)
     }
 
     /// Updates the model → clip transform.
-    pub fn set_matrix(&mut self, gpu: &Gpu, renderer: &WgpuLive2dRenderer, matrix: Matrix44) {
+    pub fn set_matrix(&mut self, gpu: &Gpu, matrix: Matrix44) {
         match &mut self.0 {
             Backend::Vrm(vrm) => vrm.set_matrix(gpu, matrix),
             Backend::Live2d(live) => {
-                if !live.transform.update_matrix(&gpu.queue, &matrix) {
-                    live.transform = renderer.create_transform(&gpu.device, &matrix);
-                }
+                // A false result means the uniform already has these bytes.
+                live.transform.update_matrix(&gpu.queue, &matrix);
             }
             Backend::Pixel(_) => {}
         }
@@ -517,7 +534,7 @@ impl ModelGpu {
         height: u32,
         use_smaa: bool,
     ) -> Result<Vec<u8>, RenderError> {
-        render_model_offscreen(gpu, None, self, width, height, use_smaa)
+        render_model_offscreen(gpu, self, width, height, use_smaa)
     }
 
     /// Upload a VRM using depth-tested 3D buffers.
@@ -539,33 +556,23 @@ impl ModelGpu {
 }
 
 impl Live2dGpu {
-    fn update_meshes(
-        &mut self,
-        gpu: &Gpu,
-        renderer: &WgpuLive2dRenderer,
-        meshes: &[Moc3DrawableMesh],
-    ) -> Result<(), RenderError> {
+    fn update_meshes(&mut self, gpu: &Gpu, meshes: &[Moc3DrawableMesh]) -> Result<(), RenderError> {
         match self.mesh_buffers.update_drawables(&gpu.queue, meshes) {
             Ok(update) => {
                 if update.bounds_changed() || update.visibility_changed() {
-                    self.update_clipping(gpu, renderer, update.visibility_changed())?;
+                    self.update_clipping(gpu, update.visibility_changed())?;
                 }
                 Ok(())
             }
             Err(_) => {
                 self.mesh_buffers = WgpuMeshBuffers::from_drawables(&gpu.device, meshes)
                     .ok_or(RenderError::MeshUpload)?;
-                self.update_clipping(gpu, renderer, true)
+                self.update_clipping(gpu, true)
             }
         }
     }
 
-    fn update_clipping(
-        &mut self,
-        gpu: &Gpu,
-        renderer: &WgpuLive2dRenderer,
-        regroup: bool,
-    ) -> Result<(), RenderError> {
+    fn update_clipping(&mut self, gpu: &Gpu, regroup: bool) -> Result<(), RenderError> {
         // update_drawables validates mask topology before changing GPU data.
         // Bounds-only animation can reuse the groups and their allocations;
         // visibility changes and buffer replacement must regroup the plan.
@@ -575,26 +582,24 @@ impl Live2dGpu {
         self.clipping_plan
             .prepare_single_texture_masks(&self.mesh_buffers)
             .map_err(|error| RenderError::Clipping(format!("{error:?}")))?;
-        if !renderer
+        if !self
+            .renderer
             .update_clipping_resources(&gpu.queue, &mut self.clipping, &self.clipping_plan)
             .map_err(|error| RenderError::Clipping(format!("{error:?}")))?
         {
-            self.clipping = renderer
+            self.clipping = self
+                .renderer
                 .create_clipping_resources(&gpu.device, &self.clipping_plan)
                 .map_err(|error| RenderError::Clipping(format!("{error:?}")))?;
         }
-        self.ensure_mask_target(gpu, renderer)
+        self.ensure_mask_target(gpu)
     }
 
-    fn ensure_mask_target(
-        &mut self,
-        gpu: &Gpu,
-        renderer: &WgpuLive2dRenderer,
-    ) -> Result<(), RenderError> {
+    fn ensure_mask_target(&mut self, gpu: &Gpu) -> Result<(), RenderError> {
         // Keep an allocated atlas across visibility changes to avoid churn.
         if self.mask_target.is_none() && !self.clipping.contexts().is_empty() {
             self.mask_target = Some(
-                renderer
+                self.renderer
                     .create_mask_render_target(&gpu.device, MASK_TEXTURE_SIZE)
                     .map_err(|error| RenderError::Texture(error.to_string()))?,
             );
@@ -712,28 +717,23 @@ pub fn render_preview_with_quality(
     quality: Live2dQuality,
 ) -> Result<Vec<u8>, RenderError> {
     let gpu = Gpu::new(true, None)?;
-    let format = wgpu::TextureFormat::Rgba8Unorm;
-    let renderer = WgpuLive2dRenderer::new(&gpu.device, format);
-    let model = ModelGpu::new(&gpu, &renderer, meshes, textures, matrix)?;
-    render_model_offscreen(
-        &gpu,
-        Some(&renderer),
-        &model,
-        width,
-        height,
-        quality == Live2dQuality::Ultra,
-    )
+    let model = ModelGpu::new(&gpu, meshes, textures, matrix)?;
+    render_model_offscreen(&gpu, &model, width, height, quality == Live2dQuality::Ultra)
 }
 
 fn render_model_offscreen(
     gpu: &Gpu,
-    renderer: Option<&WgpuLive2dRenderer>,
     model: &ModelGpu,
     width: u32,
     height: u32,
     use_smaa: bool,
 ) -> Result<Vec<u8>, RenderError> {
-    let format = wgpu::TextureFormat::Rgba8Unorm;
+    // Match the model pipeline on common desktop formats. Other surfaces
+    // (including sRGB and HDR) still need a linear eight-bit capture target.
+    let format = match &model.0 {
+        Backend::Live2d(live) if live.format == wgpu::TextureFormat::Bgra8Unorm => live.format,
+        _ => wgpu::TextureFormat::Rgba8Unorm,
+    };
     let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("bandori-picker.preview"),
         size: wgpu::Extent3d {
@@ -767,8 +767,8 @@ fn render_model_offscreen(
         Backend::Vrm(vrm) => vrm.encode(gpu, &mut encoder, &view, width, height, true),
         Backend::Live2d(live) => {
             let capture;
-            let renderer = if let Some(renderer) = renderer {
-                renderer
+            let renderer = if live.format == format {
+                live.renderer.as_ref()
             } else {
                 capture = WgpuLive2dRenderer::new(&gpu.device, format);
                 &capture
@@ -822,9 +822,14 @@ fn render_model_offscreen(
     for row in mapped.chunks(stride as usize) {
         for pixel in row[..width as usize * 4].chunks_exact(4) {
             let alpha = pixel[3] as u32;
-            for channel in &pixel[..3] {
+            let rgb = if format == wgpu::TextureFormat::Bgra8Unorm {
+                [pixel[2], pixel[1], pixel[0]]
+            } else {
+                [pixel[0], pixel[1], pixel[2]]
+            };
+            for channel in rgb {
                 pixels.push(
-                    (*channel as u32 * 255 + alpha / 2)
+                    (channel as u32 * 255 + alpha / 2)
                         .checked_div(alpha)
                         .unwrap_or(0)
                         .min(255) as u8,
@@ -1034,7 +1039,6 @@ impl Intermediate {
 struct FpsOverlay {
     buffers: WgpuMeshBuffers,
     texture: WgpuTexture,
-    transform: WgpuTransform,
     size: (u32, u32),
     dpr: f64,
 }
@@ -1074,11 +1078,9 @@ impl FpsOverlay {
         );
         let buffers =
             WgpuMeshBuffers::from_drawables(&gpu.device, &[mesh]).ok_or(RenderError::MeshUpload)?;
-        let transform = renderer.create_transform(&gpu.device, &Matrix44::identity());
         Ok(Self {
             buffers,
             texture,
-            transform,
             size,
             dpr,
         })
@@ -1089,7 +1091,7 @@ impl FpsOverlay {
 pub struct SceneRenderer {
     gpu: Arc<Gpu>,
     /// Neocari pipelines for this surface's format.
-    renderer: OnceLock<WgpuLive2dRenderer>,
+    renderer: OnceLock<Arc<WgpuLive2dRenderer>>,
     /// Surface format the pipelines were built for.
     format: wgpu::TextureFormat,
     surface: Surface,
@@ -1189,9 +1191,9 @@ impl SceneRenderer {
     }
 
     /// The Live2D pipelines used by this surface.
-    pub fn renderer(&self) -> &WgpuLive2dRenderer {
+    fn renderer(&self) -> &Arc<WgpuLive2dRenderer> {
         self.renderer
-            .get_or_init(|| WgpuLive2dRenderer::new(&self.gpu.device, self.format))
+            .get_or_init(|| Arc::new(WgpuLive2dRenderer::new(&self.gpu.device, self.format)))
     }
 
     /// GPU info for the About page.
@@ -1304,7 +1306,14 @@ impl SceneRenderer {
         textures: &[DecodedTexture],
         matrix: Matrix44,
     ) -> Result<ModelGpu, RenderError> {
-        ModelGpu::new(&self.gpu, self.renderer(), meshes, textures, matrix)
+        ModelGpu::with_renderer(
+            &self.gpu,
+            self.renderer(),
+            self.format,
+            meshes,
+            textures,
+            matrix,
+        )
     }
 
     /// Renders one frame of `model` into the swapchain. Returns `false` when
@@ -1491,11 +1500,10 @@ impl SceneRenderer {
     fn draw_fps(&self, pass: &mut wgpu::RenderPass<'_>) -> Result<(), RenderError> {
         if let Some(overlay) = &self.fps_overlay {
             self.renderer()
-                .draw_with_textures_and_transform(
+                .draw_with_textures(
                     pass,
                     &overlay.buffers,
                     std::slice::from_ref(&overlay.texture),
-                    &overlay.transform,
                 )
                 .map_err(|error| RenderError::Draw(error.to_string()))?;
         }
@@ -1576,31 +1584,22 @@ mod tests {
     #[test]
     fn unmasked_models_allocate_an_atlas_only_when_clipping_becomes_active() {
         let gpu = noop_gpu();
-        let renderer = WgpuLive2dRenderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
-        let mut model = ModelGpu::new(&gpu, &renderer, &[], &[], Matrix44::identity()).unwrap();
+        let mut model = ModelGpu::new(&gpu, &[], &[], Matrix44::identity()).unwrap();
         let has_mask = |model: &ModelGpu| matches!(&model.0, Backend::Live2d(live) if live.mask_target.is_some());
         assert!(!has_mask(&model));
         let meshes = clipping_scene(0);
-        model.update_meshes(&gpu, &renderer, &meshes[1..2]).unwrap();
+        model.update_meshes(&gpu, &meshes[1..2]).unwrap();
         assert!(!has_mask(&model));
-        model.update_meshes(&gpu, &renderer, &meshes).unwrap();
+        model.update_meshes(&gpu, &meshes).unwrap();
         assert!(has_mask(&model));
-        model.update_meshes(&gpu, &renderer, &meshes[1..2]).unwrap();
+        model.update_meshes(&gpu, &meshes[1..2]).unwrap();
         assert!(has_mask(&model));
     }
 
     #[test]
     fn cached_clipping_matches_rebuilt_plans_through_visibility_and_topology_changes() {
         let gpu = noop_gpu();
-        let renderer = WgpuLive2dRenderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
-        let mut model = ModelGpu::new(
-            &gpu,
-            &renderer,
-            &clipping_scene(0),
-            &[],
-            Matrix44::identity(),
-        )
-        .unwrap();
+        let mut model = ModelGpu::new(&gpu, &clipping_scene(0), &[], Matrix44::identity()).unwrap();
         for frame in 1..6 {
             let mut meshes = clipping_scene(frame);
             if frame == 5 {
@@ -1614,7 +1613,7 @@ mod tests {
                     vec![3],
                 );
             }
-            model.update_meshes(&gpu, &renderer, &meshes).unwrap();
+            model.update_meshes(&gpu, &meshes).unwrap();
             let Backend::Live2d(model) = &model.0 else {
                 panic!("expected a Live2D model")
             };
@@ -1727,6 +1726,53 @@ mod tests {
                 })
                 .unwrap());
             assert_eq!(uploads, 1);
+            let texture = DecodedTexture::new(1, 1, vec![32, 64, 128, 255]);
+            let scene = renderer
+                .upload_model(&clipping_scene(0), &[texture], Matrix44::identity())
+                .unwrap();
+            let pixels = renderer.capture_rgba(&scene, 96, 80).unwrap();
+            assert!(
+                pixels.chunks_exact(4).any(|p| p[3] > 0),
+                "empty Live2D frame with adapter {:?}",
+                renderer.gpu.adapter_info.device_type,
+            );
+            // Real Cubism 2 models use non-unit coordinates. An identity
+            // transform would put the entire triangle outside the viewport.
+            let triangle = Moc3DrawableMesh::from_parts(
+                0,
+                0,
+                1.0,
+                0.0,
+                vec![
+                    Moc3DrawableVertex::new([200., 300.], [0., 1.]),
+                    Moc3DrawableVertex::new([1800., 300.], [1., 1.]),
+                    Moc3DrawableVertex::new([1000., 1800.], [0.5, 0.]),
+                ],
+                vec![0, 1, 2],
+                vec![],
+            );
+            let mut matrix = Matrix44::identity();
+            matrix.scale(0.001, 0.001);
+            matrix.translate(-1., -1.);
+            let mut sample = renderer
+                .upload_model(
+                    &[triangle],
+                    &[DecodedTexture::new(1, 1, vec![32, 64, 128, 255])],
+                    matrix,
+                )
+                .unwrap();
+            for fps in [false, true, false] {
+                renderer.set_show_fps(fps);
+                assert!(renderer.render(&sample).unwrap());
+                let pixels = renderer.capture_rgba(&sample, 96, 80).unwrap();
+                let center = (96 * 40 + 48) * 4;
+                assert_eq!(&pixels[center..center + 4], &[32, 64, 128, 255]);
+                assert_eq!(&pixels[..4], &[0; 4]);
+                sample.set_matrix(&renderer.gpu, Matrix44::identity());
+                let moved = renderer.capture_rgba(&sample, 96, 80).unwrap();
+                assert!(moved.iter().all(|channel| *channel == 0));
+                sample.set_matrix(&renderer.gpu, matrix);
+            }
             renderer.fused = true;
             assert!(!renderer
                 .render_with_upload(|_| panic!("upload without presentation"))
@@ -1759,7 +1805,6 @@ mod tests {
     #[ignore = "requires a rendering adapter"]
     fn smaa_smooths_the_alpha_edge_of_a_black_model() {
         let gpu = Gpu::new(true, None).unwrap();
-        let renderer = WgpuLive2dRenderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
         let triangle = Moc3DrawableMesh::from_parts(
             0,
             0,
@@ -1774,17 +1819,9 @@ mod tests {
             vec![],
         );
         let texture = DecodedTexture::new(1, 1, vec![0, 0, 0, 255]);
-        let model = ModelGpu::new(
-            &gpu,
-            &renderer,
-            &[triangle],
-            &[texture],
-            Matrix44::identity(),
-        )
-        .unwrap();
-        let balanced =
-            render_model_offscreen(&gpu, Some(&renderer), &model, 64, 64, false).unwrap();
-        let ultra = render_model_offscreen(&gpu, Some(&renderer), &model, 64, 64, true).unwrap();
+        let model = ModelGpu::new(&gpu, &[triangle], &[texture], Matrix44::identity()).unwrap();
+        let balanced = render_model_offscreen(&gpu, &model, 64, 64, false).unwrap();
+        let ultra = render_model_offscreen(&gpu, &model, 64, 64, true).unwrap();
         assert!(balanced
             .chunks_exact(4)
             .all(|pixel| matches!(pixel[3], 0 | 255)));

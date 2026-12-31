@@ -76,14 +76,12 @@ impl PendingUpload {
         matrix: neocari::core::Matrix44,
     ) -> &'a ModelGpu {
         if std::mem::take(&mut self.matrix) {
-            model_gpu.set_matrix(renderer.gpu(), renderer.renderer(), matrix);
+            model_gpu.set_matrix(renderer.gpu(), matrix);
         }
         if std::mem::take(&mut self.geometry) {
             if let Some(vrm) = model.vrm() {
                 model_gpu.update_vrm(renderer.gpu(), vrm);
-            } else if let Err(error) =
-                model_gpu.update_meshes(renderer.gpu(), renderer.renderer(), model.meshes())
-            {
+            } else if let Err(error) = model_gpu.update_meshes(renderer.gpu(), model.meshes()) {
                 warn!(%error, "mesh upload failed");
             }
         }
@@ -769,31 +767,27 @@ impl Role {
         self.cursor
     }
 
-    /// Current cursor position in screen physical pixels.
-    pub fn cursor_global(&self) -> Option<(f32, f32)> {
-        self.desktop_cursor().or_else(|| {
-            let cursor = self.cursor_local()?;
-            let origin = self.window.inner_position().ok()?;
-            Some((origin.x as f32 + cursor.0, origin.y as f32 + cursor.1))
-        })
-    }
-
-    /// Preserve the click's native coordinate space across the Qt IPC boundary.
-    pub fn context_menu_position(&self) -> Option<serde_json::Value> {
+    /// Anchor the radial menu to the hit-tested button release. A later
+    /// global cursor query can already be on a different monitor.
+    pub fn context_menu_position(&self, click: (f32, f32)) -> Option<serde_json::Value> {
+        let position = self
+            .window_rect()
+            .map(|(x, y, _, _)| (x as f32 + click.0, y as f32 + click.1))
+            .or_else(|| self.desktop_cursor());
         #[cfg(target_os = "linux")]
         if self.wayland.is_some() {
             let scale = self.window.scale_factor();
-            if let Some((x, y)) = self.cursor_global() {
+            if let Some((x, y)) = position {
                 return Some(serde_json::json!({"x": f64::from(x)/scale, "y": f64::from(y)/scale}));
             }
             return Some(serde_json::json!({"coordinate_space": "output_center",
                 "screen_name": self.window.current_monitor().and_then(|m| m.name())}));
         }
-        let (x, y) = self.cursor_global()?;
+        let (x, y) = position?;
         #[cfg(target_os = "macos")]
         {
-            // AppKit and Qt share desktop points; our cursor helper multiplies
-            // all desktop coordinates by this window's backing scale.
+            // AppKit positions use desktop points. The undecorated window's
+            // native origin and hit-tested point use backing pixels.
             let scale = self.window.scale_factor();
             Some(serde_json::json!({"x": x as f64 / scale, "y": y as f64 / scale}))
         }

@@ -7,7 +7,6 @@ use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::time::Instant;
 
-use neocari::render::wgpu::WgpuLive2dRenderer;
 use pet_live2d::ModelHandle;
 use pet_render::{Gpu, ModelGpu};
 use pet_window::sizing::{content_size, upper_body_bounds, ModelLayout};
@@ -39,8 +38,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let layout = ModelLayout::from_upper_body(bounds, upper_body, model.format());
     let matrix = layout.matrix(model.flips_y());
     let gpu = Gpu::new(true, None)?;
-    let renderer = WgpuLive2dRenderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
-    let mut uploaded = ModelGpu::new(&gpu, &renderer, model.meshes(), model.textures(), matrix)?;
+    let mut uploaded = ModelGpu::new(&gpu, model.meshes(), model.textures(), matrix)?;
     let mut animation = Vec::with_capacity(frames);
     let mut upload = Vec::with_capacity(frames);
     let mut checksum = DefaultHasher::new();
@@ -52,7 +50,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         assert!(model.update(1.0 / 60.0));
         let animated = start.elapsed();
         let start = Instant::now();
-        uploaded.update_meshes(&gpu, &renderer, model.meshes())?;
+        uploaded.update_meshes(&gpu, model.meshes())?;
         let prepared = start.elapsed();
         if frame >= 120 {
             animation.push(animated.as_secs_f64() * 1e6);

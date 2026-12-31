@@ -883,7 +883,7 @@ impl ApplicationHandler for App {
             } => {
                 if let Some(cursor) = role.cursor_local() {
                     if role.hit_test(cursor, self.config.live2d_hit_alpha_threshold, now_ms) {
-                        if let Some(position) = role.context_menu_position() {
+                        if let Some(position) = role.context_menu_position(cursor) {
                             self.emit("context_menu", position);
                         }
                     }
