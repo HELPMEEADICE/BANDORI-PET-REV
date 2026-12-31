@@ -172,7 +172,15 @@ def test_owner_accepts_normalized_import_before_first_due_round(tmp_path):
         # never have applied the uncommitted receiver selection or aux mode.
         before = relay.latest_settings_line
         if before:
-            assert json.loads(before.partition("\t")[2]).get("screen_awareness_model_mode") != "aux"
+            update = json.loads(before.partition("\t")[2])
+            if isinstance(update, list):
+                # An independent save can remove a legacy config field. This
+                # invalidates by name, and must only refer to committed changes.
+                assert "screen_awareness_model_mode" not in update
+                assert "screen_awareness_enabled" in update
+                assert json.loads(previous)["screen_awareness_model_mode"] == "main"
+            else:
+                assert update.get("screen_awareness_model_mode") != "aux"
         assert relay.submit(dict(command, screen_settings_operation="import"))
         assert relay.replies[0].startswith("SCREEN_SETTINGS_ACK\t")
         ack = json.loads(relay.replies[0].partition("\t")[2])
