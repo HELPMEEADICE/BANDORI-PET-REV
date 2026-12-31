@@ -67,7 +67,7 @@ impl Host {
     }
 }
 
-pub struct Model(TcpListener);
+pub struct Model(pub TcpListener);
 impl Model {
     pub async fn bind() -> Self {
         Self(TcpListener::bind("127.0.0.1:0").await.unwrap())
@@ -84,6 +84,7 @@ impl Model {
         let mut line = String::new();
         reader.read_line(&mut line).await.unwrap();
         let mut len = 0;
+        let mut authorization = String::new();
         loop {
             line.clear();
             assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
@@ -94,6 +95,9 @@ impl Model {
             if key.eq_ignore_ascii_case("Content-Length") {
                 len = v.trim().parse().unwrap();
             }
+            if key.eq_ignore_ascii_case("Authorization") {
+                authorization = v.trim().to_owned();
+            }
         }
         assert!(len <= 1 << 20);
         let mut bytes = vec![0; len];
@@ -101,6 +105,7 @@ impl Model {
         Request {
             socket: reader.into_inner(),
             data: String::from_utf8(bytes).unwrap(),
+            authorization,
         }
     }
 }
@@ -108,8 +113,14 @@ impl Model {
 pub struct Request {
     pub socket: TcpStream,
     pub data: String,
+    pub authorization: String,
 }
 impl Request {
+    pub async fn reject(mut self) {
+        let body = r#"{"error":"private provider detail"}"#;
+        let response=format!("HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body);
+        self.socket.write_all(response.as_bytes()).await.unwrap();
+    }
     pub async fn answer(mut self, message: &str) {
         let body =
             json!({"choices":[{"message":{"role":"assistant","content":message}}]}).to_string();

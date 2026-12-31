@@ -4,6 +4,8 @@ mod audio;
 mod auth;
 mod hub;
 mod identity;
+#[cfg(test)]
+pub(crate) use identity::provider as test_provider;
 mod protocol;
 mod socket;
 #[cfg(test)]

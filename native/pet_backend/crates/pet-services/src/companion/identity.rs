@@ -97,7 +97,7 @@ pub(super) fn load(root: &Path, endpoint: &Endpoint) -> Result<TlsAcceptor> {
     Ok(TlsAcceptor::from(Arc::new(config)))
 }
 
-pub(super) fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+pub(crate) fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     // Keep the provider selected by the host. ring is already used by both
     // workspaces and covers TLS 1.2 and 1.3 on the supported targets.
     #[allow(

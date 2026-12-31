@@ -112,9 +112,12 @@ async fn generate(ctx: &Context, reminder: &Reminder, name: &str) -> Option<pet_
     let relationship = if !character.is_empty() {
         let profile = cfg.clone();
         let role = character.to_owned();
+        let agent = ctx.agent.clone();
         ctx.store
             .with(move |db| {
-                pet_agent::memory_context(db, &profile, &role).map_err(pet_db::Error::Invalid)
+                agent
+                    .memory_context(db, &profile, &role)
+                    .map_err(pet_db::Error::Invalid)
             })
             .await
             .unwrap_or_default()

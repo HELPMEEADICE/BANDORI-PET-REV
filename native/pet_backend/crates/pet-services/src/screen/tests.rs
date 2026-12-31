@@ -1,6 +1,9 @@
 use super::*;
 use crate::test_support::{Host, Model};
 use tokio::task::JoinHandle;
+mod authorization;
+mod receipts;
+mod transport;
 
 const FIXTURE: Probe = Probe {
     state: crate::desktop::State::synthetic,
@@ -53,6 +56,61 @@ async fn await_status(host: &mut Host, code: &str) -> Value {
             _ => panic!("unexpected host operation awaiting {code}"),
         }
     }
+}
+
+#[test]
+fn paid_interval_can_shorten_but_wall_jumps_do_not_erase_it() {
+    let mut cfg = json!({"screen_awareness_enabled":true,"screen_awareness_interval_minutes":30});
+    let clock = calendar_clock();
+    let mut timing = Schedule::default();
+    assert_eq!(
+        timing.next(&cfg, clock, FIXTURE),
+        Some(clock + TimeDelta::minutes(30))
+    );
+    cfg["dark_theme"] = json!(true);
+    assert_eq!(
+        timing.next(&cfg, clock + TimeDelta::minutes(1), FIXTURE),
+        Some(clock + TimeDelta::minutes(30))
+    );
+    timing.paid = Some(Instant::now() - Duration::from_secs(6 * 60));
+    let future = clock + TimeDelta::hours(8);
+    let paid = timing.next(&cfg, future, FIXTURE).unwrap();
+    assert!((1439..=1440).contains(&(paid - future).num_seconds()));
+    cfg["screen_awareness_interval_minutes"] = json!(5);
+    assert!(timing.next(&cfg, future, FIXTURE).unwrap() <= future);
+    timing.retry = Some(future + TimeDelta::seconds(60));
+    assert_eq!(
+        timing.next(&cfg, future, FIXTURE),
+        Some(future + TimeDelta::seconds(60))
+    );
+}
+
+fn calendar_clock() -> Clock {
+    crate::schedule::calendar::parse(&json!("2027-03-25T12:00:00")).unwrap()
+}
+
+#[test]
+fn scene_multiplier_can_relax_before_the_previous_scene_deadline() {
+    let clock = calendar_clock();
+    let cfg = json!({"screen_awareness_enabled":true,"proactive_care_policy":{"last_care_at":stamp(clock),
+        "global_cooldown_minutes":30,"state_rules":{"coding":{"cooldown_multiplier":2.0}}}});
+    let at = clock + TimeDelta::minutes(30);
+    let coding = Probe {
+        state: || {
+            let mut state = crate::desktop::State::synthetic();
+            state.category = "coding";
+            state
+        },
+        ..FIXTURE
+    };
+    let mut timing = Schedule {
+        enabled: Some(clock),
+        ..Schedule::default()
+    };
+    let next = timing.next(&cfg, at, coding).unwrap();
+    assert_eq!(next, clock + TimeDelta::minutes(60));
+    assert_eq!(timing.wait(next, at, 30), Duration::from_secs(2));
+    assert_eq!(timing.next(&cfg, at, FIXTURE), Some(at));
 }
 
 #[test]

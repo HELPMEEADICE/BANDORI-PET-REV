@@ -194,6 +194,39 @@ pub(crate) async fn run(ctx: Context, mut stop: oneshot::Receiver<()>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn replacement_and_close_cancel_network_before_final_neutral_lip_pose() {
+        use crate::test_support::{Host, Model};
+        let model = Model::bind().await;
+        let host = Host::new(
+            json!({"tts_enabled":true,"tts_api_url":model.url()}),
+            Value::Null,
+        );
+        let path = host.ctx.data.join("mouth");
+        let mut queue = Queue::create(&path, 16, 1024).unwrap();
+        host.ctx.lip_queue.set(path).unwrap();
+        let (stop, closing) = oneshot::channel();
+        let task = tokio::spawn(run(host.ctx.clone(), closing));
+        host.ctx.voice.speak(&host.ctx, "甲", "first");
+        let first = model.request().await;
+        host.ctx.voice.speak(&host.ctx, "乙", "second");
+        first.disconnected().await;
+        let second = model.request().await;
+        stop.send(()).unwrap();
+        timeout(Duration::from_secs(2), task)
+            .await
+            .unwrap()
+            .unwrap();
+        second.disconnected().await;
+        assert!(!host.ctx.voice.busy());
+        let frames = queue.read().unwrap();
+        assert_eq!(frames.len(), 2);
+        for (raw, target) in frames.iter().zip(["甲", "乙"]) {
+            let msg: pet_ipc::Envelope = serde_json::from_str(raw).unwrap();
+            assert_eq!(msg.line, format!("LIP\t{target}\t0.000\t0.000"));
+            assert!(!msg.reliable);
+        }
+    }
     #[test]
     fn only_remove_known_display_name_prefixes() {
         assert_eq!(body("A", "【A】  喝水 [smile]"), "喝水");

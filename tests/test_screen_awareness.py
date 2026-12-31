@@ -2,18 +2,15 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 from bandori_core.config_manager import ConfigManager
 from bandori_core.reminder_core import normalize_proactive_companion
-from bandori_platform.screen_awareness import (
+from bandori_platform.screen_awareness_config import (
     SCREEN_AWARENESS_MODEL_MODE_AUX,
     SCREEN_AWARENESS_MODEL_MODE_MAIN,
     clamp_screen_awareness_interval,
     clamp_screen_awareness_screenshot_width,
     normalize_screen_awareness_model_mode,
-    screen_awareness_aux_config,
-    screen_awareness_desktop_state,
 )
 
 
@@ -26,63 +23,6 @@ class ScreenAwarenessTest(unittest.TestCase):
         self.assertEqual(SCREEN_AWARENESS_MODEL_MODE_MAIN, normalize_screen_awareness_model_mode(None))
         self.assertEqual(SCREEN_AWARENESS_MODEL_MODE_MAIN, normalize_screen_awareness_model_mode("unknown"))
         self.assertEqual(SCREEN_AWARENESS_MODEL_MODE_AUX, normalize_screen_awareness_model_mode("aux"))
-
-    def test_aux_config_reuses_main_credentials_but_requires_aux_model(self):
-        config = {
-            "llm_api_url": "http://localhost:8000/v1",
-            "llm_api_key": "main-key",
-            "llm_model_id": "main-vl",
-            "llm_aux_model_id": "aux-vl",
-        }
-        self.assertEqual(
-            ("http://localhost:8000/v1", "main-key", "aux-vl"),
-            screen_awareness_aux_config(config),
-        )
-        config["llm_aux_model_id"] = ""
-        self.assertEqual("", screen_awareness_aux_config(config)[2])
-
-
-    def test_desktop_state_context_privacy_defaults(self):
-        with patch("bandori_platform.screen_awareness.current_desktop_state", return_value={
-            "state": "coding",
-            "label": "写代码",
-            "confidence": 0.9,
-            "reason": "dev tool",
-            "foreground_title": "secret.py - Project",
-            "process_name": "code.exe",
-            "app_name": "Code",
-            "process_path": "C:/Users/name/AppData/Code.exe",
-            "idle_seconds": 5,
-            "idle_threshold_seconds": 180,
-            "captured_at": "2026-06-09T02:00:00",
-        }):
-            state = screen_awareness_desktop_state({})
-
-        self.assertEqual("code.exe", state["process_name"])
-        self.assertEqual("Code", state["app_name"])
-        self.assertNotIn("foreground_title", state)
-        self.assertNotIn("process_path", state)
-        for key in ("state", "label", "confidence", "reason", "idle_seconds", "captured_at"):
-            self.assertNotIn(key, state)
-
-    def test_desktop_state_can_hide_process_name(self):
-        with patch("bandori_platform.screen_awareness.current_desktop_state") as probe:
-            state = screen_awareness_desktop_state({"screen_awareness_include_process_name": False})
-
-        self.assertEqual({}, state)
-        probe.assert_not_called()
-
-    def test_desktop_state_can_include_window_title(self):
-        with patch("bandori_platform.screen_awareness.current_desktop_state", return_value={
-            "state": "web",
-            "foreground_title": "Example Page",
-            "process_name": "chrome.exe",
-            "app_name": "Chrome",
-        }):
-            state = screen_awareness_desktop_state({"screen_awareness_include_window_title": True})
-
-        self.assertEqual("Example Page", state["foreground_title"])
-        self.assertNotIn("process_path", state)
 
     def test_legacy_vision_fields_are_not_kept_in_config(self):
         with tempfile.TemporaryDirectory() as temp_dir:

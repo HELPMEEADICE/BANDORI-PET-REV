@@ -125,6 +125,23 @@ mod tests {
     use super::*;
     #[test]
     fn unicode_fences_and_limits() {
+        let (content, _) = pet_agent::text::split_thinking(
+            "<thinking>hidden</thinking>```text\n[smile]也可以。可是……不必\n```",
+            "",
+        );
+        assert_eq!(
+            clean(&pet_agent::text::strip_actions(&content)),
+            Ok("也可以。可是……不必".into())
+        );
+        for phrase in [
+            "a".repeat(94) + "。",
+            "中".repeat(180),
+            "Dr. A saw 3.14... no rush".into(),
+            "a".repeat(400),
+        ] {
+            assert_eq!(clean(&phrase), Ok(phrase));
+        }
+        assert_eq!(clean(&("a\n\n".repeat(5) + "b")), Ok("a\n".repeat(5) + "b"));
         assert_eq!(
             clean("```text\n  NO_VISION \n```"),
             Err("vision_unavailable")

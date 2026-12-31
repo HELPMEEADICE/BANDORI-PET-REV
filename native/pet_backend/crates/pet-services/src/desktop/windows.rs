@@ -186,6 +186,8 @@ mod tests {
     use super::*;
     #[test]
     fn idle_wrap_and_lock_evidence() {
+        assert_eq!(elapsed((1u64 << 32) + 750, u32::MAX - 249), 1);
+        assert_eq!(elapsed((1u64 << 32) + 3000, 1000), 2);
         assert_eq!(elapsed((1u64 << 32) + 800, u32::MAX - 1200), 2);
         assert!(session_ok(true, 1, false).is_ok());
         assert!(session_ok(true, 0, true).is_ok());

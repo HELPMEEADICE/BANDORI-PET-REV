@@ -172,7 +172,10 @@ impl Round {
             .await
             .map_err(|_| "prepare_failed")?;
         let conversation = self.conversation(&db)?;
-        let relationship = pet_agent::memory_context(&db, &self.cfg, &self.target.character)
+        let relationship = self
+            .ctx
+            .agent
+            .memory_context(&db, &self.cfg, &self.target.character)
             .map_err(|_| "prepare_failed")?;
         let guard = || -> Result<()> {
             if progress.is_closed() {
@@ -196,9 +199,16 @@ impl Round {
         let image = (self.probe.capture)(width, &guard)?;
         guard()?;
         let mut cfg = (*self.cfg).clone();
-        cfg["screen_application_context"] = (self.probe.state)().permitted_metadata(&cfg);
+        cfg["screen_application_context"] = if cfg["screen_awareness_include_process_name"] == false
+            && cfg["screen_awareness_include_window_title"] != true
+        {
+            json!({})
+        } else {
+            (self.probe.state)().permitted_metadata(&cfg)
+        };
         cfg["screen_recent"] = json!(recent);
         let failure = OnceLock::new();
+        let main_sent = OnceLock::new();
         let reply = self
             .ctx
             .agent
@@ -213,7 +223,23 @@ impl Round {
                         let _ = failure.set(code);
                         return Err(code.to_owned());
                     }
+                    let main =
+                        stage == "main" || (stage == "dispatch" && *progress.borrow() == "main");
+                    if main
+                        && cfg["screen_awareness_model_mode"] == "aux"
+                        && main_sent.get().is_none()
+                        && self.deadline.saturating_duration_since(Instant::now())
+                            < std::time::Duration::from_secs(5)
+                    {
+                        // Capture and preparation consumed the same wall budget
+                        // as both models. Do not pay for a late second request.
+                        let _ = failure.set("timeout");
+                        return Err("timeout".to_owned());
+                    }
                     if stage == "dispatch" {
+                        if main {
+                            let _ = main_sent.set(());
+                        }
                         self.attempt.get_or_init(Instant::now);
                     } else {
                         progress.send_if_modified(|old| {

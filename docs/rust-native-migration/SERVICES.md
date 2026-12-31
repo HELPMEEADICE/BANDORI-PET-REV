@@ -6,8 +6,8 @@
 |---|---|---|---|---|---|
 | bandori_services/local_integrations、local_http_server、local_port_security、ai_status_server，bandori_chat/chat_integration_server | main → HTTP、DB、overlay | 主进程持有 loopback listener，授权后惰性开库 | 按配置，HTTP 无 Qt，Python | http、external | [x] 主机接入，鉴权、批次和超时通过，已清理旧服务 |
 | bandori_services/onebot_message、napcat_adapter、napcat_replies | main → WebSocket、外部历史、LLM | 每连接拥有回复任务，断线全部撤销 | 按配置，Qt + Python | onebot、napcat | [x] 规范化差分及本地 WebSocket + LLM 验证通过，已清理旧服务，未连接外部 QQ |
-| bandori_core/alarm_manager、reminder_core、proactive_care_policy | main → pet-scheduler、提示词、通知、TTS | 服务持有定时器和后台任务，配置由主机合并 | 调度常驻，Qt + Python | schedule、care、voice | [~] 时区、过期、并发、保存冲突、语音取消后移除主控代码，保留设置编辑 |
-| bandori_core/screen_round，bandori_platform/screen_awareness、desktop_state、capture_safety | 提醒 → 现场检查、pet-screen、视觉模型、compact、DB | 每轮独占，退役需取消，展示确认后记历史 | 按配置，Qt + Python | screen、desktop | [~] 拒绝、锁屏、冷却、取消和迟到回执通过再移除已迁移业务 |
+| bandori_core/alarm_manager、reminder_core、proactive_care_policy | main → pet-scheduler、提示词、通知、TTS | 服务持有定时器和后台任务，配置由主机合并 | 调度常驻，Qt + Python | schedule、care、voice | [x] 过期、并发、保存冲突、语音取消通过，已移除旧调度器，保留设置编辑 |
+| bandori_core/screen_round，bandori_platform/screen_awareness、screen_transport、desktop_state、capture_safety | 提醒 → 现场检查、pet-screen、视觉模型、compact、DB | 每轮独占，退役需取消，展示确认后记历史 | 按配置，Qt + Python | screen、desktop | [x] 合成场景和 TLS 回环测试通过，已移除旧服务。capture_safety 由电脑工具保留。实机权限未验 |
 | bandori_core/event_db_manager、special_event_manager | main → 资源 JSON、系统通知 | 首次及本地午夜检查，每日一次 | 常驻，Qt + Python | events | [~] 生日配置、跨年、失败重试测试后清理定时器 |
 | bandori_companion/companion_server、companion_security，bandori_core/native_chat_gateway | Chat gateway → TLS、WebSocket、chat-host 私管道 | 仅启用后绑定局域网端口，设备认证与 profile 隔离 | 按配置，Qt + Python | companion | [~] 配对、撤销、权限、音频分片和回执测试后清理网络服务，保留设置配对界面 |
 | bandori_audio/tts_manager、tts_common | 提醒、屏幕 → TTS 和 pet-audio | 最新一次语音独占，取消清口型 | 按需，Qt + Python | voice → pet-speech | [~] 语音、口型和关闭验证后移除运行时调用，测试控件独立核对 |
@@ -27,6 +27,15 @@
 - `facts.characters` 为可选系统通知角色 ID 列表。气泡目标必须可见，定位消息的 instance 必须匹配，宽高必须为正。只有启用屏幕感知且有可用目标时，单个可取消工作线程才会检查前台策略、身份和会话尾部、Windows 活动会话及默认输入桌面。截图之前与模型每次实际写入之前复核。权限撤销再立即恢复也会改变路由代次。沿用已有 pet-screen 的 Scope::Python 选择显示器，该枚举表示抓屏范围，不会调用 Python。原有 Linux 和 macOS 路径只依靠系统抓屏权限，尚无与 Windows 锁屏检查等价的证据。
 
 ## 基准与验证
+
+2026-12-31 15:33 UTC，Rust 服务 64 个单测及 4 个 HTTP 集成测试、严格 Clippy 通过。基线归档的提醒、屏幕、桌面测试共 146 项及 3 个子测试通过。当前配置、历史及平台安全 24 项和 3 个子测试及 Ruff 通过。屏幕用合成图像和隔离 TLS 服务，未读取用户桌面。移除 5 个无调用方的 Python 运行时模块，继续保留设置页使用的 screen_awareness_config、reminder_core、proactive_care_policy 及电脑工具引用的 capture_safety。
+
+| 旧验证来源 | 迁移后验证位置及断言 |
+|---|---|
+| test_desktop_state、test_screen_awareness | desktop 和 desktop/windows 核对进程身份、窗口标题最小披露、空闲时钟回绕及 WTS 状态。设置规范化和旧版迁移留在 Python |
+| test_reminder_scheduler | schedule/tests 与 schedule/lifecycle 核对启动推迟、批次、停用、通知降级、四路并发、会话变更撤销、幂等持久化及主动跳过。voice 验证取消后映射口型归零 |
+| test_screen_round、test_screen_round_independent | screen/tests/authorization 核对非授权、撤销、锁屏、换人、401、剩余预算和独占工作线程。receipts 核对气泡与系统回执、去重、会话和语音。transport 在子测试进程设置代理和临时 CA，核对 DNS、TLS、连接、标头和响应体阶段取消。pet-agent 的 guarded 测试复核同源重定向和跨源拒绝 |
+| test_screen_round 保留部分 | 独立覆盖 WTS ABI、跨午夜静默时间、SQLite 尾部竞态和设置失败回滚、导入归一化及回执顺序 |
 
 2026-12-31 15:21 UTC，Rust 42 个单测、4 个 HTTP 集成及 Clippy 严格检查通过。新增 5 秒慢请求超时测试时暴露出更换令牌与重建监听套接字之间的竞态，旧连接刚断时新连接可能被复位。修复后同一端口保留监听器并撤销旧请求，再连续运行 25 次轮换测试通过。下列旧测试先在基线归档运行，37 个用例通过，移植后清理无调用方的 Python 监听器与旧测试绑定。保留的 Python 外部历史查询 10 个测试通过。Python 验证使用隔离目录中的基线 PyO3 模块，打包环境仍需整体回归。
 

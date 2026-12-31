@@ -147,4 +147,6 @@ pub(crate) async fn supervise(ctx: Context) {
 }
 
 #[cfg(test)]
+mod lifecycle;
+#[cfg(test)]
 mod tests;

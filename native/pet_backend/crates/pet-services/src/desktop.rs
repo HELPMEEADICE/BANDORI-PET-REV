@@ -214,6 +214,23 @@ mod tests {
     use super::*;
     #[test]
     fn titles_do_not_override_application_identity() {
+        for (process, title, expected) in [
+            ("settings_process.exe", "BandoriPet · 优化版体验", "desktop"),
+            ("python.exe", "BandoriPet Settings", "desktop"),
+            ("herdr.exe", "BANDORI-PET-REV", "desktop"),
+            ("code.exe", "Bandori - workspace", "coding"),
+            ("powershell.exe", "Bandori task", "coding"),
+            ("chrome.exe", "Bandori wiki", "web"),
+            ("firefox.exe", "BANDORI-PET-REV - GitHub", "coding"),
+            ("winword.exe", "原神攻略", "writing"),
+            ("discord.exe", "Genshin group", "chatting"),
+            ("vlc.exe", "Bandori concert", "media"),
+            ("bandoriclient.exe", "BanG Dream!", "gaming"),
+            ("unknown.exe", "Genshin Impact", "gaming"),
+        ] {
+            assert_eq!(classify(process, title, 0), expected);
+        }
+        assert_eq!(classify("genshinimpact.exe", "Genshin Impact", 300), "idle");
         assert_eq!(classify("code.exe", "Bandori", 0), "coding");
         assert_eq!(classify("chrome.exe", "Bandori", 0), "web");
         assert_eq!(classify("chrome.exe", "Bilibili", 0), "media");
@@ -236,6 +253,11 @@ mod tests {
         assert_eq!(
             sample.permitted_metadata(&json!({})),
             json!({"process_name":"browser.exe","app_name":"Browser"})
+        );
+        assert_eq!(
+            sample.permitted_metadata(&json!({"screen_awareness_include_process_name":false,
+            "screen_awareness_include_window_title":true})),
+            json!({"foreground_title":"private"})
         );
     }
 }
