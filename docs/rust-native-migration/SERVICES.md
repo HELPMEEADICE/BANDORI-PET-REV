@@ -10,7 +10,7 @@
 | bandori_core/screen_round，bandori_platform/screen_awareness、screen_transport、desktop_state、capture_safety | 提醒 → 现场检查、pet-screen、视觉模型、compact、DB | 每轮独占，退役需取消，展示确认后记历史 | 按配置，Qt + Python | screen、desktop | [x] 合成场景和 TLS 回环测试通过，已移除旧服务。capture_safety 由电脑工具保留。实机权限未验 |
 | bandori_core/event_db_manager、special_event_manager | main → 资源 JSON、系统通知 | 首次及本地午夜检查，每日一次 | 常驻，Qt + Python | events | [x] 生日开关、跨年、失败重试、挂起恢复调度通过，已清理 Qt 定时器。提示词所用 event_db_manager 随 LLM 迁移 |
 | bandori_companion/companion_server、companion_security，bandori_core/native_chat_gateway | Chat gateway → TLS、WebSocket、chat-host 私管道 | 仅启用后绑定局域网端口，设备认证与 profile 隔离 | 按配置，Qt + Python | companion | [~] 配对、撤销、权限、音频分片和回执测试后清理网络服务，保留设置配对界面 |
-| bandori_audio/tts_manager、tts_common | 提醒、屏幕 → TTS 和 pet-audio | 最新一次语音独占，取消清口型 | 按需，Qt + Python | voice → pet-speech | [~] 语音、口型和关闭验证后移除运行时调用，测试控件独立核对 |
+| bandori_audio/tts_manager、tts_common | 提醒、屏幕 → TTS 和 pet-audio | 最新一次语音独占，取消清口型 | 按需，Qt + Python | voice → pet-speech | [~] 原生提醒语音、口型和关闭已验证，设置页播放测试待接入同一核心 |
 | bandori_models/outfit_description，bandori_ui/native_pet_services，bandori_core/main_events | 就绪模型 → NATIVE_CONTROL → 渲染器 → pet-agent → 配置 | 单独临时目录，按实例绑定，最多两路并发，关闭或换角色取消 | 按配置，Qt + Python | outfit、outfit/capture | [~] 真机 Live2D、Pixel、回环模型与缓存通过。旧模型提示词及原生服务调用方清理后删除 Worker，保留设置规范化 |
 | bandori_services/usage_session | main → pet-db | 启动后 1.3 秒建立独立连接，300 秒心跳，关闭时结束一次 | 常驻，Qt + Python | usage | [x] 故障注入、提前退出和真实 SQLite 关账验证通过，已删除旧模块 |
 | main.apply_chat_attachment_retention | main → bandori_chat/chat_attachment_manager → pet-db | 显式启用才在启动后 2.5 秒及每 6 小时清理受管副本和数据库引用，修改设置时立即重新评估 | 定时，Qt + Python | attachments | [x] 临时目录、时间边界、禁止递归和引用清理通过，设置页保留手动清理入口 |
@@ -30,6 +30,8 @@
 - `facts.characters` 为可选系统通知角色 ID 列表。气泡目标必须可见，定位消息的 instance 必须匹配，宽高必须为正。只有启用屏幕感知且有可用目标时，单个可取消工作线程才会检查前台策略、身份和会话尾部、Windows 活动会话及默认输入桌面。截图之前与模型每次实际写入之前复核。权限撤销再立即恢复也会改变路由代次。沿用已有 pet-screen 的 Scope::Python 选择显示器，该枚举表示抓屏范围，不会调用 Python。原有 Linux 和 macOS 路径只依靠系统抓屏权限，尚无与 Windows 锁屏检查等价的证据。
 
 ## 基准与验证
+
+2026-12-31 16:14 UTC，`venv/Scripts/python tools/smoke_native_services.py --program native/pet_backend/target/release/BandoriPet.exe --audio` 用隔离的模型与 Irodori 回环，向默认音频输出播放低电平校准信号。主机加载临时安装目录内的 PortAudio，进程树只有 Rust 主机、Pixel、Live2D 和 compact。通过订阅 `pet.event` 和 `pet.control` 读取渲染器真实状态，目标 Pixel 在间隔 800 毫秒后仍有非零口型，另一只口型为零。关闭语音到观察到归零实测 Debug 15 毫秒、Release 31 毫秒，均早于 750 毫秒过期时间。IPC 可靠和实时消息丢弃、事件溢出、读写错误计数为零，三个子进程全部回收。未改动系统音量，未获取麦克风或录音，未评估模型音质。省略 `--audio` 的默认无声路径也通过。
 
 2026-12-31 16:09 UTC，Release `pet-services` 通过 82 个单元及 4 个 HTTP 集成测试。Debug、Release 真实 Windows 主机都通过 `venv/Scripts/python tools/smoke_native_services.py --program native/pet_backend/target/release/BandoriPet.exe`（Debug 替换对应目录）。驱动仅提供回环 HTTP、OneBot 和模拟模型。验证了双 HTTP 鉴权、重复消息只回复一次、无关线程内容不进入请求、保存和显式已读、单次闹钟经辅助模型生成并启动原生 compact、一个 usage_sessions 记录从打开到结束、停用后监听口关闭和 SQLite 完整性。两次主机进程树均为 BandoriPet、bandori-pet-native、bandori-chat，进程及映射库未见 Python 或 Qt，退出后两个子进程均回收。
 

@@ -4,26 +4,60 @@
 
 The driver hosts synthetic OneBot and model peers. No mobile listener, user
 data, real credentials, non-loopback traffic or desktop capture is required.
+Pass --audio to play a low-level calibration signal on the default output.
 """
 import argparse
 import asyncio
 from contextlib import closing
 from datetime import datetime, timedelta
+import io
 import json
+import math
 from pathlib import Path
 import secrets
+import shutil
 import socket
 import sqlite3
+import struct
+import sys
+import sysconfig
 import tempfile
 import time
+import wave
 
 from aiohttp import ClientSession, ClientTimeout, ClientConnectionError, web
 
-from smoke_native_host import Host, PIXEL, active, prepare, ready
+from smoke_native_host import Host, LIVE, PIXEL, active, prepare, ready
+
+
+def audio_libraries(folder):
+    if sys.platform == "win32":
+        root = Path(sysconfig.get_path("purelib"))
+        for subdir in ["_soundfile_data", "_sounddevice_data/portaudio-binaries"]:
+            libs = list((root / subdir).glob("*.dll"))
+            assert libs, f"missing audio wheel at {subdir}"
+            dest = folder / "lib" / subdir
+            dest.mkdir(parents=True)
+            for src in libs:
+                assert src.resolve(strict=True) == src
+                shutil.copy2(src, dest / src.name)
+
+
+def calibration():
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as audio:
+        rate = 44100
+        audio.setparams((1, 2, rate, 0, "NONE", "not compressed"))
+        cycle = b"".join(struct.pack("<h", round(300 * math.sin(2 * math.pi * i / 175)))
+                         for i in range(175))
+        audio.writeframes(cycle * (4 * rate // 175))
+    return buffer.getvalue()
 
 
 class Peers:
-    def __init__(self):
+    def __init__(self, audio):
+        self.audio = audio
+        self.speech = asyncio.Queue(4)
         self.token = secrets.token_hex(24)
         self.connected = asyncio.Queue(4)
         self.replies = asyncio.Queue(8)
@@ -61,10 +95,17 @@ class Peers:
         self.models.put_nowait((model, valid))
         return web.json_response({"choices": [{"message": {"role": "assistant", "content": f"{model}-response"}}]})
 
+    async def voice(self, req):
+        data = await req.json()
+        self.speech.put_nowait((data["text"], Path(data["refer_wav_path"]).stem))
+        return web.Response(body=calibration(), content_type="audio/wav")
+
     async def start(self):
         app = web.Application()
         app.router.add_get("/onebot", self.onebot)
         app.router.add_post("/v1/chat/completions", self.complete)
+        if self.audio:
+            app.router.add_post("/voice/", self.voice)
         self.runner = web.AppRunner(app, access_log=None, shutdown_timeout=3)
         await self.runner.setup()
         await web.TCPSite(self.runner, "127.0.0.1", 0).start()
@@ -106,6 +147,57 @@ async def probe_http(port, token, kind):
     print("OK authenticated", kind, flush=True)
 
 
+def poses(host):
+    host.events.clear()
+    for role in [PIXEL, LIVE]:
+        host.call("pet.control", character=role["character"], command="status")
+    deadline = time.monotonic() + 3
+    result = {}
+    while len(result) < 2:
+        host.call("runtime.status")
+        for msg in host.events:
+            if msg["event"] == "pet.event" and msg["data"]["event"] == "status":
+                event = msg["data"]
+                role = event["character"]
+                assert role not in result
+                result[role] = event["data"]["mouth"]
+        host.events.clear()
+        if time.monotonic() > deadline:
+            raise TimeoutError(("pet status", result))
+        if len(result) < 2:
+            time.sleep(0.01)
+    assert result[LIVE["character"]] == [0, 0]
+    return result[PIXEL["character"]]
+
+
+def playback(host, folder):
+    deadline = time.monotonic() + 5
+    while poses(host)[0] <= 0:
+        if time.monotonic() > deadline:
+            raise TimeoutError("no active lip pose")
+        time.sleep(0.02)
+    host.native()
+    if sys.platform == "win32":
+        expected_dir = folder / "lib/_sounddevice_data/portaudio-binaries"
+        paths = [Path(m.path) for m in host.owner.memory_maps()]
+        assert any(p.name.lower().startswith("libportaudio") and p.parent == expected_dir for p in paths)
+    time.sleep(0.8)
+    active_mouth = poses(host)
+    assert active_mouth[0] > 0
+    start = time.monotonic()
+    host.call("config.patch", changes={"tts_enabled": False})
+    while poses(host) != [0, 0]:
+        if time.monotonic() - start >= 0.75:
+            raise TimeoutError("no neutral pose on TTS cancellation")
+        time.sleep(0.01)
+    reset = time.monotonic() - start
+    assert reset < 0.75
+    stats = host.call("diagnostics.ipc")
+    for key in ["dropped_reliable", "dropped_transient", "event_overflow", "read_errors", "publish_errors"]:
+        assert stats[key] == 0, stats
+    print("OK native speech, one targeted pet", active_mouth, "reset seconds", round(reset, 4), flush=True)
+
+
 async def exercise(host, folder, peers, ports):
     async def wait(label, predicate):
         return await asyncio.to_thread(host.wait, label, predicate)
@@ -120,7 +212,12 @@ async def exercise(host, folder, peers, ports):
         with closing(sqlite3.connect((folder / "data.db").as_uri() + "?mode=ro", uri=True)) as db:
             return db.execute("SELECT count(*) FROM usage_sessions WHERE end_time IS NULL").fetchone()[0] == 1
 
-    await wait("pixel", lambda s: ready(s, PIXEL))
+    if peers.audio:
+        await wait("pixel_live2d", lambda s: ready(s, PIXEL, LIVE))
+        await asyncio.to_thread(host.call, "runtime.subscribe", topics=["pet.event"])
+        assert await asyncio.to_thread(poses, host) == [0, 0]
+    else:
+        await wait("pixel", lambda s: ready(s, PIXEL))
     await probe_http(ports[0], peers.token, "ai")
     await probe_http(ports[1], peers.token, "chat")
     await change(napcat_enabled=True)
@@ -145,6 +242,9 @@ async def exercise(host, folder, peers, ports):
              "repeat_days": [], "character": PIXEL["character"]}
     await change(alarms=[alarm], compact_ai_window_enabled=True, compact_ai_window_auto_hide=True)
     assert await asyncio.wait_for(peers.models.get(), timeout=12) == ("reminder", True)
+    if peers.audio:
+        assert await asyncio.wait_for(peers.speech.get(), timeout=10) == ("reminder-response", PIXEL["character"])
+        await asyncio.to_thread(playback, host, folder)
     await wait("native_reminder", lambda s: active(s, "compact"))
     saved = config()["alarms"][0]
     assert saved["enabled"] is False and saved["last_triggered_at"]
@@ -156,7 +256,7 @@ async def exercise(host, folder, peers, ports):
         with socket.socket() as listener:
             listener.settimeout(1)
             assert listener.connect_ex(("127.0.0.1", port)) != 0
-    assert peers.models.empty() and peers.replies.empty()
+    assert peers.models.empty() and peers.replies.empty() and peers.speech.empty()
     print("OK reminder persisted exactly once and listeners closed", flush=True)
 
 
@@ -170,8 +270,8 @@ def storage(folder):
     print("OK isolated SQLite, explicit read and usage close", flush=True)
 
 
-async def run(binary):
-    peers = Peers()
+async def run(binary, audio):
+    peers = Peers(audio)
     addr = await peers.start()
     try:
         with tempfile.TemporaryDirectory(prefix="Bandori 服务 test ") as tmp:
@@ -180,6 +280,11 @@ async def run(binary):
             (folder / "events/festival_db.json").write_text('{"festivals":{}}', encoding="utf-8")
             path = folder / "config.json"
             cfg = json.loads(path.read_text(encoding="utf-8"))
+            if audio:
+                audio_libraries(folder)
+                cfg.update(models=[PIXEL, LIVE], tts_enabled=True, tts_preset="irodori",
+                           tts_api_url=f"http://{addr}/voice", tts_streaming=False,
+                           tts_translate_to_selected_language=False)
             with socket.socket() as ai, socket.socket() as chat:
                 for sock in (ai, chat):
                     sock.bind(("127.0.0.1", 0))
@@ -208,4 +313,6 @@ async def run(binary):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--program", required=True, type=Path)
-    asyncio.run(run(parser.parse_args().program.resolve(strict=True)))
+    parser.add_argument("--audio", action="store_true", help="test native audio output with a quiet signal")
+    args = parser.parse_args()
+    asyncio.run(run(args.program.resolve(strict=True), args.audio))
