@@ -84,11 +84,14 @@ impl Workers {
     }
 }
 
-/// Do not inherit the host's credentials or arbitrary Python startup paths.
-/// The source interpreter runs with an absolute script outside the plugin root.
+/// Start inspectors and workers with the OS paths, runtime directories and
+/// locale they need. A credential may have any name, so inherit explicitly
+/// instead of matching authentication suffixes. Each caller adds its own
+/// narrowly scoped RPC credentials after this step.
 pub fn command(program: &Path) -> Command {
     let mut child = Command::new(program);
     child
+        .env_clear()
         .kill_on_drop(true)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -97,16 +100,37 @@ pub fn command(program: &Path) -> Command {
     child.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     #[cfg(unix)]
     child.process_group(0);
-    for (name, _) in std::env::vars_os() {
-        let key = name.to_string_lossy().to_ascii_uppercase();
-        if key.starts_with("BANDORI_")
-            || key.starts_with("PYTHON")
-            || key.ends_with("_TOKEN")
-            || key.ends_with("_PASSWORD")
-            || key.ends_with("_API_KEY")
-            || key.ends_with("_SECRET")
-        {
-            child.env_remove(name);
+    for key in [
+        "PATH",
+        "PATHEXT",
+        "SYSTEMROOT",
+        "WINDIR",
+        "SYSTEMDRIVE",
+        "COMSPEC",
+        "HOME",
+        "USERPROFILE",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "TEMP",
+        "TMP",
+        "TMPDIR",
+        "XDG_RUNTIME_DIR",
+        "XDG_CONFIG_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_DATA_HOME",
+        "LANG",
+        "LANGUAGE",
+        "LC_ALL",
+        "LC_CTYPE",
+        "LC_MESSAGES",
+        "LC_NUMERIC",
+        "LC_TIME",
+        "TZ",
+    ] {
+        if let Some(value) = std::env::var_os(key) {
+            child.env(key, value);
         }
     }
     child

@@ -57,6 +57,35 @@ def package(path, plugin_id, source):
     return path
 
 
+def test_inspector_and_worker_only_receive_their_own_environment(tmp_path, monkeypatch):
+    private = ("BANDORI_HOST_TEST_VALUE", "PLUGIN_TEST_SECRET_ACCESS_KEY",
+               "PLUGIN_TEST_CONNECTION_STRING", "PLUGIN_TEST_BEARER", "PYTHON_TEST_FIELD")
+    for name in private:
+        monkeypatch.setenv(name, "synthetic-fixture")
+    probe = tmp_path / "environment_probe.py"
+    probe.write_text(f"""
+import json, os, runpy, sys
+from pathlib import Path
+mode = "inspect" if "--inspect-python" in sys.argv else "worker"
+sample = {{
+    "isolated": all(name not in os.environ for name in {private!r}),
+    "rpc": bool(os.environ.get("BANDORI_PLUGIN_RPC_TOKEN")),
+    "component": bool(os.environ.get("BANDORI_PLUGIN_COMPONENT_TOKEN")),
+    "user_site_disabled": os.environ.get("PYTHONNOUSERSITE") == "1",
+}}
+Path(__file__).with_name(mode + ".json").write_text(json.dumps(sample), encoding="utf-8")
+sys.path.insert(0, {str(ROOT)!r})
+runpy.run_path({str(ROOT / "plugin_worker.py")!r}, run_name="__main__")
+""", encoding="utf-8")
+    with NativeHost(plugin_paths(tmp_path / "home"), script=probe) as host:
+        plugin = package(tmp_path / "plugin", "org.test.environment", "def activate(ctx): pass")
+        host.wait_ready(host.install(plugin))
+        for mode in ("inspect", "worker"):
+            result = json.loads((tmp_path / f"{mode}.json").read_text(encoding="utf-8"))
+            assert result == {"isolated": True, "rpc": mode == "worker",
+                              "component": False, "user_site_disabled": True}
+
+
 def test_repeated_close_releases_connections_and_never_schedules_reconnect(components):
     app, host, bridge = components
     changes = []

@@ -48,7 +48,7 @@ def wait_until(predicate, *, timeout: float = 8):
 class NativeHost:
     """The test process owns no routing state or grants, only a trusted runtime pipe."""
 
-    def __init__(self, paths: PluginPaths, *, safe_mode=False, config=None):
+    def __init__(self, paths: PluginPaths, *, safe_mode=False, config=None, script=None):
         self.paths = paths
         self.state = PluginStateStore(paths)
         self._before = {}
@@ -62,7 +62,7 @@ class NativeHost:
             "wasm": str(binary("bandori-wasm-worker")),
             "lua": str(binary("bandori-lua-worker")),
             "python": os.environ.get("BANDORI_TEST_WORKER_PYTHON") or sys.executable,
-            "script": str(ROOT / "plugin_worker.py"),
+            "script": str(script or ROOT / "plugin_worker.py"),
         }
         (paths.root / ".plugin-host-test").touch()
         self.process = subprocess.Popen(

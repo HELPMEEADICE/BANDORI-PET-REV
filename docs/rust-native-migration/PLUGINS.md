@@ -97,3 +97,11 @@ Rust 聊天进程通过独立父子管道获取经授权的工具与页面快照
 - [x] `e25f728` 增加父进程意外退出时的 Python、Lua Worker 清理和重连测试。主程序、旧 Qt 控制器迁移后，插件、菜单、桌宠服务及聊天集成 190 项全部通过，耗时 104.43 秒，见 `plugin-radial-authority-final.log`。
 - [x] `cargo test --locked --all-targets` 覆盖 `pet-plugin-host`、`pet-plugin-core`、`pet-plugin-rpc`、`pet-plugin-package`、`bandori-lua-worker`、`bandori-wasm-worker`、`pet-ipc` 和 `bandori-host`，共 112 项，详见 `plugin-native-final-tests.log`。
 - [x] Linux x86_64 及 macOS arm64 的宿主和 Worker 通过 `cargo check --all-targets`。隔离目录内 Zig 0.13.0、Debian 12 头文件和 LuaJIT 目标配置用于 C 依赖，分别检查了 LuaJIT 的 ELF64 x86_64 和 Mach-O arm64 产物。日志为 `plugins-{x86_64-unknown-linux-gnu,aarch64-apple-darwin}.log`、`lua4-x86_64-unknown-linux-gnu.log`、`lua6-aarch64-apple-darwin.log`。Rust 宿主最终跨平台链接、桌面实机和插件运行仍需对应系统验证。
+
+### 进程环境隔离复核
+
+旧实现按凭据后缀过滤环境变量。测试构造的自定义连接参数仍可被检查进程读取，`plugin-env-before.log` 的 `isolated` 检查失败。修复后，Rust 创建检查器、Python、Lua、WASM 及原生兼容组件进程时从空环境开始，只复制运行所需的系统目录、区域、临时目录和用户标准路径。主机为每种进程单独加入其 RPC 端点和凭据。普通检查进程无 RPC 令牌，Python 托管插件只接收自己的工作进程令牌。
+
+新增 `test_inspector_and_worker_only_receive_their_own_environment` 在实际检查与激活两次启动中仅记录合成标志是否可见，不序列化任何环境变量值。修复后该测试及全部 14 个生命周期测试通过，见 `plugin-env-after.log`。这项环境隔离不能替代操作系统沙箱，仍须按插件信任级别及显式授权使用本地代码。
+
+隔离环境复测插件服务、后端、生命周期、RPC、签名、SDK、Qt 插件页面与 WASM，共 129 项通过，见 `plugin-env-suite.log`。解释器退出时仍有 `ResourceWarning`，报告 29 个无法回收对象。单独运行 8 个 Qt 插件页面测试后排空 DeferredDelete，再显式收集，存活的 QProcess、顶层窗口、gc.garbage 均为 0，退出警告仍存在。不导入项目、仅构造一个 QApplication 并导入 QFluentWidgets 时，退出也出现同类警告，报告 53 个对象。对照日志为 `plugin-ui-gc.log` 和 `qfluent-gc-control.log`，这组数据无法证明第三方组件内部完全释放。
