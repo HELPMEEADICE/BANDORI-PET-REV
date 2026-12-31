@@ -45,6 +45,15 @@ def measure(port, token, n, diagnose):
         results["p95_connect_send_receive_close"] = [
             statistics.quantiles(col, n=100, method="inclusive")[94] for col in zip(*stages)
         ]
+        results["p99_connect_send_receive_close"] = [
+            statistics.quantiles(col, n=100, method="inclusive")[98] for col in zip(*stages)
+        ]
+        # Inspect the same requests that contributed to the end-to-end tail.
+        # The quantiles of individual TCP phases need not be additive.
+        tail = [parts for elapsed, parts in zip(timings, stages) if elapsed >= q[98]]
+        results["tail_connect_send_receive_close"] = [
+            statistics.median(col) for col in zip(*tail)
+        ]
     print(json.dumps(results))
 
 
