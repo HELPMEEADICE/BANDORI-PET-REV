@@ -28,7 +28,9 @@
 
 Windows GNU，CPython 3.11.3，隔离 git archive。执行 `venv/Scripts/python native/pet_backend/crates/pet-services/tests/http_measure.py --baseline .runtime/migration/base`。短连接每次向本机 AI 端口发一个带鉴权的 JSON 请求，预热 20 次，再采样 500 次。2026-12-31 首轮旧版 P50 / P95 / P99 为 0.671 / 16.151 / 24.799 毫秒，全部请求及回调均通过校验。并行构建期间单轮数据只用于建立可复现的起点。正式对照需要相同条件交替运行。
 
-2026-12-31 14:56 UTC，`cargo test --manifest-path native/pet_backend/Cargo.toml --locked -p pet-services --all-targets` 已通过 24 个单测和 3 个真回环 HTTP 集成测试。覆盖 OneBot 跨语言规范化、SQLite 未读语义、鉴权轮换、部分请求断开、闹钟批次、番茄钟、主动关怀、日历和设备安全判定。合成截图和回环模型覆盖拒绝后不开库、恢复时断开请求、气泡展示后去重，关闭感知时迟到回执不能记录成功。未做实机截图、音频和 LAN 测试。Ruff 通过。Clippy 当前报两个未接入陪伴服务的字段，待接入后复测。
+2026-12-31 15:06 UTC，`cargo test --manifest-path native/pet_backend/Cargo.toml --locked -p pet-services --all-targets` 已通过 29 个单测和 3 个真回环 HTTP 集成测试。覆盖 OneBot 跨语言规范化、SQLite 未读语义、鉴权轮换、部分请求断开、闹钟批次、番茄钟、主动关怀、日历和设备安全判定。合成截图和回环模型覆盖拒绝后不开库、恢复时断开请求、气泡展示后去重，关闭感知时迟到回执不能记录成功。Ruff、Rustfmt、Clippy（--all-targets --no-deps -- -D warnings）通过。
+
+陪伴服务只在显式启用后绑定 TLS 监听端口。复用现有配对证书，首次生成 P-256 PKCS#8 身份。证书缺少匹配私钥、凭据无效、浏览器来源、配对超时或重放均拒绝。设备请求限于原 Android 方法集合，音频流由网关按会话生成随机 ID，收到原生聊天进程的确认后才可发送。无活动用户的授权设备时不轮询聊天状态。回环测试以临时证书校验 TLS，覆盖配对、重放、限速、替换连接、吊销、切换用户、流式增量、音频顺序与双设备隔离。测试使用合成 PCM 解码器和模拟聊天进程。尚未实测物理 LAN、mDNS 可见性、移动设备互通、实机截图和音频设备。
 
 运行 `cargo build --release --locked --manifest-path native/pet_backend/Cargo.toml -p pet-services --example http_probe`，使用同一 Python 驱动并将参数换为 `--native <http_probe.exe>`。每版 5 轮交替，报告各轮分位数的中位数，单位毫秒。驱动在每轮校验了全部 520 个事件，无外部模型请求。
 

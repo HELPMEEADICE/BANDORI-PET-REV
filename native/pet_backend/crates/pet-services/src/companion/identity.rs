@@ -1,0 +1,155 @@
+//! The Qt pairing page and the listener share a single SPKI-pinned identity.
+//! Never replace an existing private key on read, format, or permission errors.
+use super::{Endpoint, Result};
+use mdns_sd::{ServiceDaemon, ServiceInfo};
+use rcgen::{CertificateParams, DistinguishedName, DnType, IsCa, KeyPair, PKCS_ECDSA_P256_SHA256};
+use std::{fs, io::Write, path::Path, sync::Arc};
+use time::{Duration, OffsetDateTime};
+use tokio_rustls::{
+    rustls::{
+        self,
+        pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer},
+    },
+    TlsAcceptor,
+};
+
+const INVALID: &str = "invalid companion TLS identity";
+
+fn create(path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut out = opts.open(path).map_err(|_| INVALID)?;
+    out.write_all(bytes)
+        .and_then(|_| out.sync_all())
+        .map_err(|_| INVALID)
+}
+
+fn read(path: &Path) -> Result<Option<Vec<u8>>> {
+    let info = match fs::symlink_metadata(path) {
+        Ok(info) => info,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(INVALID),
+    };
+    if !info.is_file() || info.len() > 64 * 1024 {
+        return Err(INVALID);
+    }
+    fs::read(path).map(Some).map_err(|_| INVALID)
+}
+
+pub(super) fn load(root: &Path, endpoint: &Endpoint) -> Result<TlsAcceptor> {
+    let dir = root.join("companion");
+    fs::create_dir_all(&dir).map_err(|_| INVALID)?;
+    if !dir.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+        return Err(INVALID);
+    }
+    let key_path = dir.join("identity-key.pem");
+    let cert_path = dir.join("identity-cert.pem");
+    let cert = read(&cert_path)?;
+    let key = match read(&key_path)? {
+        Some(key) => key,
+        None if cert.is_some() => return Err(INVALID),
+        None => {
+            let pair = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).map_err(|_| INVALID)?;
+            let pem = pair.serialize_pem().into_bytes();
+            create(&key_path, &pem)?;
+            pem
+        }
+    };
+    let cert = match cert {
+        Some(cert) => cert,
+        None => {
+            let key = KeyPair::from_pem(std::str::from_utf8(&key).map_err(|_| INVALID)?)
+                .map_err(|_| INVALID)?;
+            let mut params =
+                CertificateParams::new(vec![endpoint.hostname()]).map_err(|_| INVALID)?;
+            let mut name = DistinguishedName::new();
+            name.push(
+                DnType::CommonName,
+                format!("BandoriPet-{}", endpoint.short_id()),
+            );
+            params.distinguished_name = name;
+            let now = OffsetDateTime::now_utc();
+            params.not_before = now - Duration::minutes(5);
+            params.not_after = now + Duration::days(3650);
+            params.is_ca = IsCa::ExplicitNoCa;
+            let cert = params
+                .self_signed(&key)
+                .map_err(|_| INVALID)?
+                .pem()
+                .into_bytes();
+            create(&cert_path, &cert)?;
+            cert
+        }
+    };
+    let key = PrivateKeyDer::from_pem_slice(&key).map_err(|_| INVALID)?;
+    let cert = CertificateDer::from_pem_slice(&cert).map_err(|_| INVALID)?;
+    let config = rustls::ServerConfig::builder_with_provider(provider())
+        .with_safe_default_protocol_versions()
+        .map_err(|_| INVALID)?
+        .with_no_client_auth()
+        .with_single_cert(vec![cert], key)
+        .map_err(|_| INVALID)?;
+    Ok(TlsAcceptor::from(Arc::new(config)))
+}
+
+pub(super) fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+    // Keep the provider selected by the host. ring is already used by both
+    // workspaces and covers TLS 1.2 and 1.3 on the supported targets.
+    #[allow(
+        deprecated,
+        reason = "retain the workspace TLS provider without adding a second backend"
+    )]
+    rustls::crypto::CryptoProvider::get_default()
+        .cloned()
+        .unwrap_or_else(|| Arc::new(rustls::crypto::ring::default_provider()))
+}
+
+/// Registration and shutdown are scoped to the listener. mDNS is optional
+/// (the QR code also carries addresses), authentication is always required.
+pub(super) struct Advertisement {
+    daemon: ServiceDaemon,
+    name: String,
+}
+impl Advertisement {
+    pub fn start(endpoint: &Endpoint) -> Result<Self> {
+        let name = endpoint.name.replace('.', "-");
+        let local = &name[..name.floor_char_boundary(name.len().min(48))];
+        let fullname = format!("{}-{}", local, endpoint.short_id());
+        let properties = [
+            ("instance", endpoint.id.as_str()),
+            ("name", &endpoint.name[..]),
+            ("v", "1"),
+        ];
+        let info = ServiceInfo::new(
+            "_bandoripet._tcp.local.",
+            &fullname,
+            &format!("{}.", endpoint.hostname()),
+            "",
+            endpoint.port,
+            &properties[..],
+        )
+        .map_err(|_| "invalid companion advertisement")?
+        .enable_addr_auto();
+        let daemon = ServiceDaemon::new().map_err(|_| "mDNS unavailable")?;
+        let registration = Self {
+            daemon,
+            name: info.get_fullname().to_owned(),
+        };
+        registration
+            .daemon
+            .register(info)
+            .map_err(|_| "mDNS registration failed")?;
+        Ok(registration)
+    }
+}
+impl Drop for Advertisement {
+    fn drop(&mut self) {
+        let _ = self.daemon.unregister(&self.name);
+        let _ = self.daemon.shutdown();
+    }
+}

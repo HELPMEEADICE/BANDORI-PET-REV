@@ -5,6 +5,7 @@
 //! return means enqueued, never that the user saw a message.
 
 mod care;
+mod companion;
 mod context;
 mod desktop;
 mod events;
@@ -194,6 +195,8 @@ async fn run(
     let mut tasks = JoinSet::new();
     let (silence, silent) = oneshot::channel();
     let voice = tokio::spawn(voice::run(ctx.clone(), silent));
+    let (stop_companion, closing) = oneshot::channel();
+    let companion = tokio::spawn(companion::supervise(ctx.clone(), frames, closing));
     tasks.spawn(napcat::supervise(ctx.clone()));
     tasks.spawn(http::supervise(ctx.clone(), http::Endpoint::Ai));
     tasks.spawn(http::supervise(ctx.clone(), http::Endpoint::Chat));
@@ -211,7 +214,11 @@ async fn run(
     }
     ctx.store.interrupt();
     let _ = silence.send(());
+    let _ = stop_companion.send(());
     tasks.shutdown().await;
+    if companion.await.is_err() {
+        tracing::error!("companion supervisor failed");
+    }
     if voice.await.is_err() {
         tracing::error!("speech worker failed");
     }
