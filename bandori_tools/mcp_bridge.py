@@ -31,7 +31,7 @@ def mcp_proxy_tools(config: dict, exclude_native: bool = False) -> list[dict]:
     # Discovery belongs to this request. Other requests must not lend it their
     # tools or overwrite bindings when labels happen to match.
     config["_mcp_tool_name_map"] = {}
-    if not _mcp_enabled(config):
+    if not _mcp_enabled(config) or config.get("_remote_companion_request", False):
         return []
     tools = []
     tool_name_map_updates = {}
@@ -71,7 +71,7 @@ def mcp_proxy_tools(config: dict, exclude_native: bool = False) -> list[dict]:
 
 
 def mcp_native_tools(config: dict) -> list[dict]:
-    if not (_mcp_enabled(config) and bool(config.get("llm_mcp_use_native", True))):
+    if not _mcp_enabled(config) or config.get("_remote_companion_request", False):
         return []
     native_tools = []
     for server in _enabled_servers(config):
@@ -94,23 +94,23 @@ def mcp_native_tools(config: dict) -> list[dict]:
         authorization = str(server.get("authorization", "") or "").strip()
         if authorization:
             item["authorization"] = authorization
-        allowed = server.get("allowed_tools", [])
-        if isinstance(allowed, str):
-            allowed = [part.strip() for part in allowed.split(",") if part.strip()]
-        if isinstance(allowed, list) and allowed:
-            item["allowed_tools"] = [str(name) for name in allowed if str(name)]
+        allowed = _pet_mcp.tool_scope(server.get("allowed_tools", []))
+        if allowed is None:
+            continue
+        if allowed:
+            item["allowed_tools"] = allowed
         native_tools.append(item)
     return native_tools
 
 
 def _can_use_native_server(config: dict, server: dict) -> bool:
-    if not bool(config.get("llm_mcp_use_native", True)):
+    if config.get("llm_mcp_use_native", True) is not True:
         return False
     if server.get("transport") == "stdio":
         return False
-    url = str(server.get("url", "") or "").strip()
+    url = server.get("url")
     connector_id = str(server.get("connector_id", "") or "").strip()
-    if not url and not connector_id:
+    if not connector_id and (not isinstance(url, str) or not _pet_mcp.valid_endpoint(url)):
         return False
     require_approval = str(server.get("require_approval", "always") or "always").lower()
     # This app has no interactive mcp_approval_response UI loop yet.
@@ -221,14 +221,18 @@ def call_mcp_tool(public_name: str, arguments, cancel_event=None, *, tool_config
 
 
 def _mcp_enabled(config: dict) -> bool:
-    return bool(config and config.get("llm_mcp_enabled", False))
+    return isinstance(config, dict) and config.get("llm_mcp_enabled") is True
 
 
 def _enabled_servers(config: dict) -> list[dict]:
     servers = config.get("llm_mcp_servers", []) if isinstance(config, dict) else []
     if not isinstance(servers, list):
         return []
-    return [server for server in servers if isinstance(server, dict) and server.get("enabled", True)]
+    return [
+        server for server in servers if isinstance(server, dict)
+        and server.get("enabled", True) is True
+        and server.get("transport", "stdio") in ("stdio", "native", "http")
+    ]
 
 
 def _is_native_only(server: dict) -> bool:
@@ -305,15 +309,15 @@ def _format_mcp_exception(server: dict, exc: Exception) -> str:
 
 
 def _list_server_tools(server: dict, cancel_event=None) -> list[dict]:
-    allowed = server.get("allowed_tools", [])
-    if isinstance(allowed, str):
-        allowed = [part.strip() for part in allowed.split(",") if part.strip()]
+    allowed = _pet_mcp.tool_scope(server.get("allowed_tools", []))
+    if allowed is None:
+        return []
     if server.get("transport") == "http":
         tools = _list_http_tools(server, cancel_event)
     else:
         tools = _stdio_client(server).list_tools(cancel_event)
-    if isinstance(allowed, list) and allowed:
-        allowed_set = {str(name) for name in allowed}
+    if allowed:
+        allowed_set = set(allowed)
         tools = [tool for tool in tools if str(tool.get("name", "")) in allowed_set]
     return tools
 

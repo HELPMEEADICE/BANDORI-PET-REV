@@ -5,6 +5,24 @@ import pytest
 from bandori_core import config_manager as config
 
 
+@pytest.mark.parametrize("patch", [
+    {"enabled": "false"}, {"transport": "unsupported"},
+    *({"allowed_tools": value} for value in (None, False, 1, {}, [None], [1, "read"], [" "], ", ,")),
+])
+def test_malformed_mcp_permissions_cannot_grant_all_after_roundtrip(patch):
+    manager = config.ConfigManager.__new__(config.ConfigManager)
+    manager._data = {"llm_mcp_servers": [
+        {"label": "test", "command": "example", "require_approval": "never", **patch},
+        {"label": "valid", "transport": "HTTP", "allowed_tools": "read, write", "require_approval": "never"},
+    ]}
+    for _ in range(2):
+        manager._normalize_mcp_servers()
+        invalid, valid = manager._data["llm_mcp_servers"]
+        assert invalid["enabled"] is False and invalid["require_approval"] == "always"
+        assert valid["enabled"] is True and valid["require_approval"] == "never"
+        assert valid["allowed_tools"] == ["read", "write"]
+
+
 def normalize(value):
     manager = config.ConfigManager.__new__(config.ConfigManager)
     manager._data = {

@@ -44,16 +44,26 @@ struct Session {
     version: String,
 }
 
+/// Apply identical URL restrictions to local HTTP and provider-delegated
+/// connectors. Do not include the input or parse error in diagnostics.
+pub fn endpoint(raw: &str) -> Result<Url> {
+    let invalid = Error::Protocol("Invalid MCP HTTP URL");
+    let url = Url::parse(raw.trim()).map_err(|_| invalid.clone())?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.has_host()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+        || raw.chars().any(char::is_control)
+    {
+        return Err(invalid);
+    }
+    Ok(url)
+}
+
 impl Http {
     pub fn new(config: &Config) -> Result<Self> {
-        let invalid = Error::Protocol("Invalid MCP HTTP URL");
-        let url = Url::parse(config.url.trim()).map_err(|_| invalid.clone())?;
-        if !matches!(url.scheme(), "http" | "https")
-            || !url.username().is_empty()
-            || url.password().is_some()
-        {
-            return Err(invalid);
-        }
+        let url = endpoint(&config.url)?;
         let mut headers = HeaderMap::new();
         let bad = Error::Protocol("Invalid MCP HTTP header");
         if config.headers.len() > 128 {

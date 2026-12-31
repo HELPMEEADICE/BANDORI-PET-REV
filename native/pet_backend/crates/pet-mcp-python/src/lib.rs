@@ -26,6 +26,18 @@ fn bundled_server(
     py.detach(move || pet_mcp::bundled_server(&command, &script, &cwd, &assets))
 }
 
+#[pyfunction]
+fn tool_scope(value: &Bound<'_, PyAny>) -> PyResult<Option<Vec<String>>> {
+    let value = from_python(value)?;
+    Ok(pet_mcp::tool_scope(Some(&value))
+        .map(|names| names.into_iter().map(str::to_owned).collect()))
+}
+
+#[pyfunction]
+fn valid_endpoint(url: &str) -> bool {
+    http::endpoint(url).is_ok()
+}
+
 fn exception(py: Python<'_>, e: Error) -> PyErr {
     match e {
         Error::Timeout(_) => PyTimeoutError::new_err(e.to_string()),
@@ -178,5 +190,7 @@ fn _pet_mcp(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(extract_stdio, m)?)?;
     m.add_function(wrap_pyfunction!(parse_http, m)?)?;
     m.add_function(wrap_pyfunction!(bundled_server, m)?)?;
+    m.add_function(wrap_pyfunction!(tool_scope, m)?)?;
+    m.add_function(wrap_pyfunction!(valid_endpoint, m)?)?;
     Ok(())
 }

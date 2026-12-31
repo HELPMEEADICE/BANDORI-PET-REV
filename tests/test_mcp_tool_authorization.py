@@ -136,6 +136,36 @@ def test_approved_stdio_tool_still_dispatches(config, monkeypatch):
     call.assert_called_once_with("write_file", {}, cancel_event=None)
 
 
+@pytest.mark.parametrize("scope", [None, [None], [1], ["read", False], {}, ", ", [" "]])
+def test_malformed_scope_never_enables_all_connector_tools(config, scope, monkeypatch):
+    config["llm_mcp_use_native"] = True
+    config["llm_mcp_servers"][0]["allowed_tools"] = scope
+    discovery = Mock(side_effect=AssertionError("unauthorized discovery"))
+    monkeypatch.setattr(mcp_bridge, "_list_http_tools", discovery)
+    assert mcp_bridge.mcp_native_tools(config) == []
+    assert mcp_bridge.mcp_proxy_tools(config) == []
+    discovery.assert_not_called()
+
+
+def test_companion_cannot_discover_or_delegate_a_connector(config, monkeypatch):
+    config.update(llm_mcp_use_native=True, _remote_companion_request=True)
+    discovery = Mock(side_effect=AssertionError("remote discovery"))
+    monkeypatch.setattr(mcp_bridge, "_list_http_tools", discovery)
+    assert mcp_bridge.mcp_native_tools(config) == []
+    assert mcp_bridge.mcp_proxy_tools(config) == []
+    discovery.assert_not_called()
+
+
+@pytest.mark.parametrize("url", [
+    "file:///temporary/file", "https://name:secret@example.invalid/api",
+    "http://example.invalid/\nother", "http://example.invalid/#token", {}, None,
+])
+def test_native_delegation_rejects_invalid_or_credential_bearing_urls(config, url):
+    config["llm_mcp_use_native"] = True
+    config["llm_mcp_servers"][0].update(transport="native", url=url)
+    assert mcp_bridge.mcp_native_tools(config) == []
+
+
 def test_native_only_tool_cannot_be_invoked_through_proxy(config, transport):
     config["llm_mcp_use_native"] = True
     tools = mcp_bridge.mcp_native_tools(config)

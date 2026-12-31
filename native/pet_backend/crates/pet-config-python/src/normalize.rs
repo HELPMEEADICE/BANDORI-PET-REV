@@ -183,6 +183,43 @@ fn parts<'py>(d: &Dict<'py>, key: &str, tools: bool) -> PyResult<Vec<Text<'py>>>
     Ok(out)
 }
 
+fn valid_mcp_permissions(server: &Dict<'_>) -> PyResult<bool> {
+    // Normalization converts free text for display, but an invalid allowlist
+    // must never turn into an enabled server with [] (all tools authorized).
+    if let Some(enabled) = server.get_item("enabled")? {
+        if !enabled.is_instance_of::<PyBool>() {
+            return Ok(false);
+        }
+    }
+    if let Some(kind) = server.get_item("transport")? {
+        let Ok(kind) = kind.cast::<PyString>() else {
+            return Ok(false);
+        };
+        if !matches!(
+            kind.to_string_lossy().trim().to_ascii_lowercase().as_str(),
+            "stdio" | "http" | "native"
+        ) {
+            return Ok(false);
+        }
+    }
+    let Some(scope) = server.get_item("allowed_tools")? else {
+        return Ok(true);
+    };
+    if let Ok(text) = scope.cast::<PyString>() {
+        let text = text.to_string_lossy();
+        return Ok(text.trim().is_empty() || text.split(',').any(|s| !s.trim().is_empty()));
+    }
+    let Ok(names) = scope.cast::<PyList>() else {
+        return Ok(false);
+    };
+    for name in names {
+        if !name.is_instance_of::<PyString>() || !string(&name)?.is_truthy()? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 #[pyfunction]
 pub fn mcp<'py>(servers: &Bound<'py, PyList>) -> PyResult<Vec<Dict<'py>>> {
     let seen = PySet::empty(servers.py())?;
@@ -201,7 +238,8 @@ pub fn mcp<'py>(servers: &Bound<'py, PyList>) -> PyResult<Vec<Dict<'py>>> {
         }
         seen.add(&label)?;
         let out = PyDict::new(d.py());
-        out.set_item("enabled", flag(d, "enabled", true)?)?;
+        let valid = valid_mcp_permissions(d)?;
+        out.set_item("enabled", valid && flag(d, "enabled", true)?)?;
         out.set_item("label", label)?;
         for key in [
             "description",
@@ -228,13 +266,17 @@ pub fn mcp<'py>(servers: &Bound<'py, PyList>) -> PyResult<Vec<Dict<'py>>> {
         )?;
         out.set_item(
             "require_approval",
-            choice(
-                &field(d, "require_approval")?
-                    .to_string_lossy()
-                    .to_lowercase(),
-                "always",
-                &["never"],
-            ),
+            if valid {
+                choice(
+                    &field(d, "require_approval")?
+                        .to_string_lossy()
+                        .to_lowercase(),
+                    "always",
+                    &["never"],
+                )
+            } else {
+                "always"
+            },
         )?;
         out.set_item(
             "timeout_seconds",

@@ -67,19 +67,28 @@ struct Server {
     transport: pet_mcp::Client,
 }
 
+fn preapproved(server: &Value) -> bool {
+    server.get("enabled").is_none_or(|v| v == true) && server["require_approval"] == "never"
+}
+
 fn approved(cfg: &Value) -> bool {
-    cfg["enabled"] != false
-        && cfg["require_approval"] == "never"
-        && matches!(string(&cfg["transport"]), "http" | "stdio")
+    preapproved(cfg) && matches!(string(&cfg["transport"]), "http" | "stdio")
 }
 
 fn allowed(cfg: &Value, name: &str) -> bool {
-    match &cfg["allowed_tools"] {
-        Value::Array(values) => values.is_empty() || values.iter().any(|v| v == name),
-        Value::String(s) => s.trim().is_empty() || s.split(',').any(|s| s.trim() == name),
-        Value::Null => true,
-        _ => false,
-    }
+    pet_mcp::tool_scope(cfg.get("allowed_tools"))
+        .is_some_and(|scope| scope.is_empty() || scope.contains(&name))
+}
+
+fn registered(settings: &Value, server: &Value) -> bool {
+    settings["llm_mcp_enabled"] == true
+        && settings["llm_mcp_servers"]
+            .as_array()
+            .is_some_and(|servers| servers.contains(server))
+}
+
+fn native_enabled(cfg: &Value) -> bool {
+    cfg.get("llm_mcp_use_native").is_none_or(|v| v == true)
 }
 
 /// Only migrate the two application scripts after normal approval checks.
@@ -179,7 +188,9 @@ impl Server {
 #[derive(Default)]
 pub(crate) struct Tools {
     specs: Vec<Value>,
-    native: Vec<Value>,
+    // Index in the turn's immutable settings, plus the provider descriptor.
+    // Revalidate against current approvals before every outbound round.
+    native: Vec<(usize, Value)>,
     pub warnings: Vec<String>,
     servers: Vec<Server>,
     names: HashMap<String, (usize, String)>,
@@ -216,7 +227,13 @@ impl Tools {
         tools
     }
 
-    pub async fn new(cfg: &Value, assets: &Path, remote: bool, responses: bool) -> Result<Self> {
+    pub async fn new(
+        cfg: &Value,
+        svc: &ChatService,
+        remote: bool,
+        responses: bool,
+        cancel: &crate::CancelToken,
+    ) -> Result<Self> {
         if remote {
             return Ok(Self::default());
         }
@@ -224,13 +241,23 @@ impl Tools {
         if cfg["llm_mcp_enabled"] != true {
             return Ok(tools);
         }
-        let allow_native = responses && cfg["llm_mcp_use_native"] != false;
-        for cfg in cfg["llm_mcp_servers"]
+        let allow_native = responses && native_enabled(cfg);
+        for (index, cfg) in cfg["llm_mcp_servers"]
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|s| s["enabled"] != false && s["require_approval"] == "never")
+            .enumerate()
+            .filter(|(_, s)| preapproved(s))
         {
+            if cancel.is_cancelled() {
+                return Err("工具发现已取消".into());
+            }
+            let Some(scope) = pet_mcp::tool_scope(cfg.get("allowed_tools")) else {
+                tools
+                    .warnings
+                    .push("MCP 工具允许列表无效，已跳过该服务".into());
+                continue;
+            };
             // Keep HTTP authorization local by default. Only an explicitly
             // native connector delegates its credential to the Responses API.
             if cfg["transport"] == "native" {
@@ -248,7 +275,14 @@ impl Tools {
                 if !string(&cfg["connector_id"]).is_empty() {
                     item["connector_id"] = cfg["connector_id"].clone();
                 } else {
-                    item["server_url"] = cfg["url"].clone();
+                    let url = cfg["url"].as_str().unwrap_or_default();
+                    if pet_mcp::http::endpoint(url).is_err() {
+                        tools
+                            .warnings
+                            .push("MCP 服务地址无效，已跳过该连接器".into());
+                        continue;
+                    }
+                    item["server_url"] = json!(url.trim());
                 }
                 if !string(&cfg["description"]).is_empty() {
                     item["server_description"] = cfg["description"].clone();
@@ -256,23 +290,18 @@ impl Tools {
                 if !string(&cfg["authorization"]).is_empty() {
                     item["authorization"] = cfg["authorization"].clone();
                 }
-                let allowed: Vec<&str> = match &cfg["allowed_tools"] {
-                    Value::Array(rows) => rows.iter().filter_map(Value::as_str).collect(),
-                    Value::String(names) => names
-                        .split(',')
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .collect(),
-                    Value::Null => vec![],
-                    _ => continue,
-                };
-                if !allowed.is_empty() {
-                    item["allowed_tools"] = json!(allowed);
+                if !scope.is_empty() {
+                    item["allowed_tools"] = json!(scope);
                 }
-                tools.native.push(item);
+                tools.native.push((index, item));
                 continue;
             }
-            let Ok(server) = Server::open(cfg, assets) else {
+            // Earlier discovery can have awaited a slow server. Never launch
+            // a second command from an approval revoked during that wait.
+            if !registered(&svc.settings()?, cfg) || cancel.is_cancelled() {
+                return Err("MCP 服务授权已更改或已取消".into());
+            }
+            let Ok(server) = Server::open(cfg, &svc.inner.assets) else {
                 tools.warnings.push(format!(
                     "MCP 服务 {} 未能启动，已跳过",
                     string(&cfg["label"])
@@ -288,7 +317,7 @@ impl Tools {
             };
             for item in list["tools"].as_array().into_iter().flatten() {
                 let name = string(&item["name"]);
-                if name.is_empty() || !allowed(cfg, name) {
+                if name.is_empty() || (!scope.is_empty() && !scope.contains(&name)) {
                     continue;
                 }
                 let clean = |s: &str| {
@@ -365,13 +394,31 @@ impl Tools {
         self.specs.extend(crate::computer::specs(cfg));
         self.computer = Some(crate::computer::Session::new(cfg));
     }
-    pub fn verify_observations(
+    pub fn verify_outbound(
         &self,
         svc: &ChatService,
+        original: &Value,
         cancel: &crate::CancelToken,
     ) -> Result<()> {
+        if !self.native.is_empty() {
+            let current = svc.settings()?;
+            if !native_enabled(&current)
+                || ["llm_api_url", "llm_api_key", "llm_api_mode", "llm_model_id"]
+                    .iter()
+                    .any(|key| current[*key] != original[*key])
+                || self
+                    .native
+                    .iter()
+                    .any(|(index, _)| !registered(&current, &original["llm_mcp_servers"][*index]))
+            {
+                return Err("MCP 原生连接器授权已更改，已停止请求".into());
+            }
+        }
         if let Some(session) = &self.computer {
             session.verify_observations(svc, cancel)?;
+        }
+        if cancel.is_cancelled() {
+            return Err("工具请求已取消".into());
         }
         Ok(())
     }
@@ -399,7 +446,7 @@ impl Tools {
             })
             .collect::<Vec<_>>();
         if responses {
-            specs.extend(self.native.iter().cloned());
+            specs.extend(self.native.iter().map(|(_, descriptor)| descriptor.clone()));
         }
         if !specs.is_empty() {
             body["tools"] = Value::Array(specs);
@@ -420,6 +467,9 @@ impl Tools {
             return Err("工具参数必须为对象".into());
         }
         let cfg = svc.settings()?;
+        if cancel.is_cancelled() {
+            return Err("工具调用已取消".into());
+        }
         if !self.specs.iter().any(|s| s["name"] == call.name) {
             return Err("当前请求无权使用该工具".into());
         }
@@ -477,13 +527,7 @@ impl Tools {
         }
         let (index, name) = self.names.get(&call.name).ok_or("未授权使用该工具")?;
         let srv = &mut self.servers[*index];
-        if cfg["llm_mcp_enabled"] != true
-            || !cfg["llm_mcp_servers"]
-                .as_array()
-                .is_some_and(|servers| servers.contains(&srv.cfg))
-            || !approved(&srv.cfg)
-            || !allowed(&srv.cfg, name)
-        {
+        if !registered(&cfg, &srv.cfg) || !approved(&srv.cfg) || !allowed(&srv.cfg, name) {
             return Err("工具授权已更改".into());
         }
         let result = srv

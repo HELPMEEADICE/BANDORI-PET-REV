@@ -466,9 +466,10 @@ impl ChatService {
         }
         let mut tools = Tools::new(
             &tool_cfg,
-            &self.inner.assets,
+            self,
             source == Source::Companion,
             endpoint.responses,
+            cancel,
         )
         .await?;
         if computer {
@@ -559,7 +560,7 @@ impl ChatService {
                 let mut total_calls = 0;
                 let mut out = loop {
                     let result = async {
-                        tools.verify_observations(self, cancel)?;
+                        tools.verify_outbound(self, &tool_cfg, cancel)?;
                         generate_reply(&endpoint, &body, tx, string(&cfg["language"])).await
                     }
                     .await;

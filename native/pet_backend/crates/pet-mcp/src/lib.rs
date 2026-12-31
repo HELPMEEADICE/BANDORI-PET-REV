@@ -14,3 +14,5 @@ pub use client::{Client, Config};
 pub use tokio_util::sync::CancellationToken;
 mod bundled;
 pub use bundled::bundled_server;
+mod scope;
+pub use scope::tool_scope;
