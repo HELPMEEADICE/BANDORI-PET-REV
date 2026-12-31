@@ -147,6 +147,14 @@ class PluginComponentBridge(QObject):
     def native_transport(self, plugin_id: str) -> "NativeComponentTransport":
         return NativeComponentTransport(self, str(plugin_id))
 
+    def request_async(
+        self, method: str, params: Any, finished: Callable[[Any, Exception | None], None],
+        *, timeout_ms: int = 10_000,
+    ) -> str:
+        if not self.available or self.peer is None:
+            raise RuntimeError("Plugin supervisor is unavailable")
+        return self.peer.call_async(method, params, finished, timeout_ms=timeout_ms)
+
     def plugin_admin(self, method: str, params: dict[str, Any] | None = None, *, timeout_ms: int = 30_000) -> Any:
         return self.call(
             f"component.plugins.{method}",

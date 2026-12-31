@@ -145,8 +145,13 @@ class PluginManagementPageMixin:
         return page
 
     def _plugin_bridge_or_error(self):
+        if not isValid(self):
+            return None
         bridge = getattr(self, "_plugin_bridge", None)
-        if bridge is None or not bridge.connect():
+        connected = bridge is not None and bridge.connect()
+        if not isValid(self) or bridge is not getattr(self, "_plugin_bridge", None):
+            return None
+        if not connected:
             self._plugins_hint.setText(_tr("SettingsWindow.plugins_supervisor_unavailable"))
             self._plugins_hint.show()
             return None
@@ -160,24 +165,56 @@ class PluginManagementPageMixin:
                 widget.hide()
                 widget.deleteLater()
 
-    def _plugin_admin(self, method: str, params=None):
+    def _plugin_admin(self, method: str, params, done):
+        if getattr(self, "_plugin_action_pending", False):
+            if method == "list":
+                self._plugin_refresh_requested = True
+            done(None)
+            return
+        self._plugin_action_pending = True
         bridge = self._plugin_bridge_or_error()
         if bridge is None:
-            return None
+            self._plugin_action_pending = False
+            if isValid(self):
+                done(None)
+            return
+        peer = bridge.peer
+
+        def finish(result, error):
+            if not isValid(self):
+                return
+            self._plugin_action_pending = False
+            current = bridge is getattr(self, "_plugin_bridge", None) and bridge.peer is peer
+            if not current or not bridge.available:
+                self._plugins_hint.setText(_tr("SettingsWindow.plugins_supervisor_unavailable"))
+                self._plugins_hint.show()
+                done(None)
+                return
+            if error is not None:
+                QMessageBox.critical(
+                    self, _tr("SettingsWindow.plugins_error", default="插件操作失败"), str(error),
+                )
+            if isValid(self):
+                done(result if error is None else None)
+            if isValid(self) and getattr(self, "_plugin_refresh_requested", False) and not self._plugin_action_pending:
+                self._refresh_plugins_page()
+
         try:
-            return bridge.plugin_admin(method, params or {}, timeout_ms=120_000)
-        except Exception as exc:
-            QMessageBox.critical(
-                self,
-                _tr("SettingsWindow.plugins_error", default="插件操作失败"),
-                str(exc),
-            )
-            return None
+            bridge.request_async(f"component.plugins.{method}", params or {}, finish, timeout_ms=120_000)
+        except (RuntimeError, OSError, TypeError, ValueError) as exc:
+            finish(None, exc)
+
+    def _plugin_applied(self, saved):
+        if saved is not None:
+            self._refresh_plugins_page()
 
     def _refresh_plugins_page(self):
-        if not hasattr(self, "_plugins_list_layout"):
+        if not isValid(self) or not hasattr(self, "_plugins_list_layout"):
             return
-        plugins = self._plugin_admin("list")
+        self._plugin_refresh_requested = False
+        self._plugin_admin("list", {}, self._populate_plugins_page)
+
+    def _populate_plugins_page(self, plugins):
         if plugins is None:
             return
         expanded = {key for key, card in self._plugin_cards.items() if card.toggle.isChecked()}
@@ -293,14 +330,16 @@ class PluginManagementPageMixin:
         self._stage_and_confirm("stage_url", {"url": url.strip(), "allow_insecure_http": allow_http})
 
     def _stage_and_confirm(self, method: str, params: dict):
-        preview = self._plugin_admin(method, params)
+        self._plugin_admin(method, params, self._confirm_preview)
+
+    def _confirm_preview(self, preview):
         if not isinstance(preview, dict):
             return
         report = preview.get("report", {})
         manifest = preview.get("manifest", {})
         if report.get("blocked"):
             self._show_plugin_report(report)
-            self._plugin_admin("cancel", {"token": preview.get("token", "")})
+            self._plugin_admin("cancel", {"token": preview.get("token", "")}, lambda _result: None)
             return
         signature = report.get("signature", {})
         warning = []
@@ -319,7 +358,7 @@ class PluginManagementPageMixin:
             _tr("SettingsWindow.plugins_permissions", default="权限") + ":\n" + _pretty_json(manifest.get("permissions", {})),
         ])
         if not self._confirm_plugin("confirm", text):
-            self._plugin_admin("cancel", {"token": preview.get("token", "")})
+            self._plugin_admin("cancel", {"token": preview.get("token", "")}, lambda _result: None)
             return
         trust = False
         if str(signature.get("status", "")).startswith("valid") and not signature.get("trusted"):
@@ -327,13 +366,11 @@ class PluginManagementPageMixin:
                 "trust_publisher",
                 f"{signature.get('publisher', '')}\n{signature.get('fingerprint', '')}",
             )
-        installed = self._plugin_admin("commit", {
+        self._plugin_admin("commit", {
             "token": preview.get("token", ""),
             "enable": True,
             "trust_publisher": trust,
-        })
-        if installed is not None:
-            self._refresh_plugins_page()
+        }, self._plugin_applied)
 
     def _confirm_plugin(self, title, text):
         # Plugin names and permissions must stay literal, including angle brackets.
@@ -348,7 +385,12 @@ class PluginManagementPageMixin:
     def _plugin_set_enabled(self, plugin_id: str, enabled: bool, toggle=None):
         if toggle is not None:
             toggle.setEnabled(False)
-        saved = self._plugin_admin("set_enabled", {"plugin_id": plugin_id, "enabled": enabled})
+        self._plugin_admin(
+            "set_enabled", {"plugin_id": plugin_id, "enabled": enabled},
+            partial(self._plugin_toggle_finished, enabled, toggle),
+        )
+
+    def _plugin_toggle_finished(self, enabled, toggle, saved):
         if toggle is not None and isValid(toggle):
             if saved is None:
                 with QSignalBlocker(toggle):
@@ -403,11 +445,12 @@ class PluginManagementPageMixin:
         except json.JSONDecodeError as exc:
             QMessageBox.critical(self, _tr("SettingsWindow.plugins_error", default="插件操作失败"), str(exc))
             return
-        if self._plugin_admin("set_permissions", {"plugin_id": plugin_id, "permissions": permissions}) is not None:
-            self._refresh_plugins_page()
+        self._plugin_admin("set_permissions", {"plugin_id": plugin_id, "permissions": permissions}, self._plugin_applied)
 
     def _plugin_check_update(self, plugin_id: str):
-        update = self._plugin_admin("check_update", {"plugin_id": plugin_id})
+        self._plugin_admin("check_update", {"plugin_id": plugin_id}, self._plugin_update_received)
+
+    def _plugin_update_received(self, update):
         if not isinstance(update, dict):
             return
         if not update.get("update_available"):
@@ -441,8 +484,7 @@ class PluginManagementPageMixin:
 
     def _plugin_rollback(self, plugin_id: str):
         if self._confirm_plugin("rollback", plugin_id):
-            if self._plugin_admin("rollback", {"plugin_id": plugin_id}) is not None:
-                self._refresh_plugins_page()
+            self._plugin_admin("rollback", {"plugin_id": plugin_id}, self._plugin_applied)
 
     def _plugin_uninstall(self, plugin_id: str):
         answer = QMessageBox.question(
@@ -460,8 +502,7 @@ class PluginManagementPageMixin:
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
             ) == QMessageBox.StandardButton.Yes
-            if self._plugin_admin("uninstall", {"plugin_id": plugin_id, "delete_data": delete_data}) is not None:
-                self._refresh_plugins_page()
+            self._plugin_admin("uninstall", {"plugin_id": plugin_id, "delete_data": delete_data}, self._plugin_applied)
 
     def _open_plugin_data(self, plugin_id: str):
         path = plugin_paths().data / plugin_id
@@ -475,15 +516,44 @@ class PluginManagementPageMixin:
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(target)))
 
     def _refresh_plugin_declared_ui(self):
-        if not hasattr(self, "_plugin_declared_ui_layout"):
+        if not isValid(self) or not hasattr(self, "_plugin_declared_ui_layout"):
             return
+        if getattr(self, "_plugin_ui_pending", False):
+            self._plugin_ui_changed = True
+            return
+        self._plugin_ui_changed = False
+        self._plugin_ui_pending = True
         bridge = self._plugin_bridge_or_error()
-        try:
-            contributions = bridge.contributions("ui", "settings_page") if bridge is not None else []
-        except Exception as exc:
-            self._plugins_hint.setText(_tr("SettingsWindow.plugins_error") + "  ·  " + str(exc))
-            self._plugins_hint.show()
+        if bridge is None:
+            self._plugin_ui_pending = False
+            if isValid(self):
+                self._populate_plugin_declared_ui([])
             return
+        peer = bridge.peer
+
+        def finish(contributions, error):
+            if not isValid(self):
+                return
+            self._plugin_ui_pending = False
+            if bridge is not getattr(self, "_plugin_bridge", None) or bridge.peer is not peer or not bridge.available:
+                return
+            if self._plugin_ui_changed:
+                self._refresh_plugin_declared_ui()
+                return
+            if error is not None:
+                self._plugins_hint.setText(_tr("SettingsWindow.plugins_error") + "  ·  " + str(error))
+                self._plugins_hint.show()
+                return
+            self._populate_plugin_declared_ui(contributions or [])
+
+        try:
+            bridge.request_async(
+                "component.contributions.list", {"kind": "ui", "location": "settings_page"}, finish, timeout_ms=2000,
+            )
+        except (RuntimeError, OSError, TypeError, ValueError) as exc:
+            finish(None, exc)
+
+    def _populate_plugin_declared_ui(self, contributions):
         self._clear_plugin_widgets(self._plugin_declared_ui_layout)
         native_loader = getattr(self, "_native_plugin_loader", None)
         native_widgets = (

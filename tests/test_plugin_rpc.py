@@ -187,3 +187,53 @@ def test_wasm_auth_deadline(tmp_path: Path) -> None:
         app.processEvents()
     finally:
         server.close()
+
+
+def test_async_receipts_ignore_cancelled_and_late_frames_and_fail_on_disconnect():
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    from PySide6.QtTest import QTest
+
+    server = QLocalServer()
+    client = QLocalSocket()
+    try:
+        assert server.listen("rpc-" + uuid.uuid4().hex)
+        client.connectToServer(server.serverName())
+        assert client.waitForConnected(1000)
+        assert server.waitForNewConnection(1000)
+        socket = server.nextPendingConnection()
+        peer = protocol.RpcPeer(client)
+        received = []
+
+        def done(result, error):
+            received.append((result, error))
+
+        cancelled = peer.call_async("ignored", None, done)
+        peer.cancel(cancelled)
+        peer.cancel(cancelled)
+        late = peer.call_async("slow", None, done, timeout_ms=15)
+        assert not received
+        QTest.qWait(60)
+        assert len(received) == 1 and isinstance(received[0][1], TimeoutError)
+        current = peer.call_async("live", None, done)
+        for key, result in ((cancelled, "ignored"), (late, "expired"), (current, "confirmed"), (current, "duplicate")):
+            socket.write(protocol.encode_message(protocol.response_message(key, result=result)))
+        socket.flush()
+        for _ in range(100):
+            if len(received) == 2:
+                break
+            QTest.qWait(5)
+        assert received[1:] == [("confirmed", None)]
+        peer.call_async("disconnect", None, done)
+        socket.abort()
+        for _ in range(100):
+            if len(received) == 3:
+                break
+            QTest.qWait(5)
+        assert received[2][0] is None and received[2][1].code == "disconnected"
+        peer.dispose()
+        app.processEvents()
+        assert len(received) == 3 and not peer._async and not peer._pending
+    finally:
+        client.abort()
+        server.close()

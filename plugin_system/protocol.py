@@ -83,6 +83,7 @@ class RpcPeer(QObject):
         self.handlers: dict[str, Callable[[Any], Any]] = {}
         self._requests = PendingRequests()
         self._pending: dict[str, _PendingCall] = {}
+        self._async: dict[str, tuple[QTimer, Callable[[Any, Exception | None], None]]] = {}
         # Leave the readyRead signal before callbacks can enter a nested RPC loop.
         socket.readyRead.connect(self._read_available, Qt.ConnectionType.QueuedConnection)
         socket.disconnected.connect(self._on_disconnected)
@@ -97,6 +98,7 @@ class RpcPeer(QObject):
             return
         self._disposed = True
         self.handlers.clear()
+        self._cancel_waiters()
         self.socket.abort()
         self.socket.deleteLater()
         self.deleteLater()
@@ -148,6 +150,47 @@ class RpcPeer(QObject):
             self._requests.cancel(request_id)
             self._pending.pop(request_id, None)
 
+    def call_async(
+        self, method: str, params: Any, finished: Callable[[Any, Exception | None], None],
+        *, timeout_ms: int = 10_000,
+    ) -> str:
+        """Send without a nested Qt event loop. The caller owns the request ID."""
+        if not 0 < timeout_ms <= 2_147_483_647:
+            raise ValueError("Invalid RPC timeout")
+        message = request_message(method, params)
+        key = message["id"]
+        self._requests.begin(key, timeout_ms)
+        timer = QTimer(self)
+        timer.setSingleShot(True)
+        timer.setTimerType(Qt.TimerType.PreciseTimer)
+        timer.timeout.connect(lambda: self._finish_async(key, None, TimeoutError(f"RPC timeout: {method}")))
+        self._async[key] = timer, finished
+        try:
+            timer.start(timeout_ms)
+            self.send(message)
+        except (RuntimeError, OSError, TypeError, ValueError):
+            self.cancel(key)
+            raise
+        return key
+
+    def cancel(self, key: str) -> None:
+        """Detach a pending UI receipt without replaying a mutating operation."""
+        pending = self._async.pop(key, None)
+        if pending is not None:
+            self._requests.cancel(key)
+            timer, _ = pending
+            timer.stop()
+            timer.deleteLater()
+
+    def _finish_async(self, key: str, result: Any, error: Exception | None) -> None:
+        pending = self._async.get(key)
+        if pending is None:
+            return
+        _, finished = pending
+        self.cancel(key)
+        # Leave the socket callback before dialogs or rendering can run.
+        QTimer.singleShot(0, lambda: finished(result, error))
+
     def _read_available(self) -> None:
         if self._disposed:
             return
@@ -172,6 +215,16 @@ class RpcPeer(QObject):
     def _handle_response(self, message: dict[str, Any]) -> None:
         request_id = str(message.get("id", ""))
         if not self._requests.complete(request_id):
+            return
+        if request_id in self._async:
+            error = message.get("error")
+            self._finish_async(
+                request_id, message.get("result"),
+                RpcRemoteError(
+                    str(error.get("code", "remote_error")), str(error.get("message", "Plugin RPC request failed")),
+                    error.get("data"),
+                ) if isinstance(error, dict) else None,
+            )
             return
         pending = self._pending.get(request_id)
         if pending is None:
@@ -216,12 +269,18 @@ class RpcPeer(QObject):
     def _on_disconnected(self) -> None:
         if self.socket.bytesAvailable():
             self._read_available()
-        for request_id in self._requests.disconnect():
-            pending = self._pending[request_id]
-            pending.error = {"code": "disconnected", "message": "Plugin RPC peer disconnected"}
-            pending.finished = True
-            pending.loop.quit()
+        self._cancel_waiters()
         self.disconnected.emit()
+
+    def _cancel_waiters(self) -> None:
+        self._requests.disconnect()
+        for pending in self._pending.values():
+            if not pending.finished:
+                pending.error = {"code": "disconnected", "message": "Plugin RPC peer disconnected"}
+                pending.finished = True
+                pending.loop.quit()
+        for key in tuple(self._async):
+            self._finish_async(key, None, RpcRemoteError("disconnected", "Plugin RPC peer disconnected"))
 
 
 def connect_local_peer(

@@ -1,4 +1,4 @@
-"""Plugin settings tests with an in-memory supervisor and inert UI contributions."""
+"""Settings layout, error handling and offscreen integration with the Rust host."""
 
 import os
 from unittest.mock import Mock, call
@@ -6,13 +6,16 @@ from unittest.mock import Mock, call
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import QCoreApplication, QEvent, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, Qt, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel, QMessageBox
 
 from bandori_core.config_manager import ConfigManager
 from bandori_core.i18n_manager import tr
 from bandori_models.model_manager import ModelManager
+from plugin_system.bridge import PluginComponentBridge
+from plugin_system.paths import plugin_paths
+from tests.native_plugin_host import ROOT, NativeHost, wait_until
 from settings_window.pages import plugins
 from settings_window.settings_window import SettingsWindow
 
@@ -28,6 +31,15 @@ def panel(tmp_path, monkeypatch):
     bridge = window._plugin_bridge = Mock()
     bridge.plugin_admin.return_value = []
     bridge.contributions.return_value = []
+
+    def respond(method, params, finished, *, timeout_ms):
+        if method == "component.contributions.list":
+            result = bridge.contributions(params["kind"], params["location"])
+        else:
+            result = bridge.plugin_admin(method.removeprefix("component.plugins."), params, timeout_ms=timeout_ms)
+        finished(result, None)
+
+    bridge.request_async.side_effect = respond
     window.show()
     window._on_nav_selected("plugins")
     app.processEvents()
@@ -125,7 +137,7 @@ def test_management_actions_keep_the_correct_plugin(panel, monkeypatch):
 
 def test_staging_requires_confirmation_and_separate_publisher_trust(panel, monkeypatch):
     admin = Mock()
-    monkeypatch.setattr(panel, "_plugin_admin", admin)
+    monkeypatch.setattr(panel, "_plugin_admin", lambda method, params, done: done(admin(method, params)))
     monkeypatch.setattr(panel, "_refresh_plugins_page", Mock())
     monkeypatch.setattr(panel, "_show_plugin_report", Mock())
     confirm = Mock(side_effect=[False, True, False])
@@ -149,7 +161,7 @@ def test_staging_requires_confirmation_and_separate_publisher_trust(panel, monke
 
 def test_uninstall_keeps_data_unless_separately_confirmed(panel, monkeypatch):
     admin = Mock(return_value=None)
-    monkeypatch.setattr(panel, "_plugin_admin", admin)
+    monkeypatch.setattr(panel, "_plugin_admin", lambda method, params, done: done(admin(method, params)))
     yes, no = QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No
     monkeypatch.setattr(QMessageBox, "question", Mock(side_effect=[no, yes, no, yes, yes]))
     for _ in range(3):
@@ -195,3 +207,85 @@ def test_declarative_and_native_settings_keep_values_and_event_ids(panel):
         call("ui.changed", {"plugin_id": "demo", "component_id": "prefs", "control_id": key, "value": value})
         for key, value in [("choice", 1), ("enabled", False), ("amount", 6), ("prompt", "draft"), ("run", "start")]
     ]
+
+
+def test_async_install_grants_controls_and_uninstall_against_rust(panel, tmp_path, monkeypatch):
+    plugin_id = "com.bandoripet.example.lua"
+    errors = []
+    monkeypatch.setattr(QMessageBox, "critical", lambda _parent, _title, message: errors.append(message))
+    accepted = Mock(return_value=True)
+    monkeypatch.setattr(panel, "_confirm_plugin", accepted)
+    with NativeHost(plugin_paths(tmp_path / "插件 数据")) as host:
+        bridge = panel._plugin_bridge = PluginComponentBridge("settings", panel)
+        try:
+            assert bridge.connect()
+            bridge.contributions_changed.connect(panel._refresh_plugin_declared_ui)
+            progress = []
+            QTimer.singleShot(0, lambda: progress.append(True))
+            panel._stage_and_confirm("stage_local", {"path": str(ROOT / "examples/plugins/lua_managed")})
+            assert panel._plugin_action_pending and not accepted.called
+            wait_until(lambda: plugin_id in panel._plugin_cards)
+            assert progress and accepted.call_count == 1 and not errors
+            pid = host.wait_ready(plugin_id)
+            assert not any("python" in child.name().lower() for child in host.children())
+            assert host.admin("diagnostics")["previews"] == 0
+
+            def switch():
+                return next((widget for widget in panel._plugin_declared_ui.findChildren(plugins.SwitchButton)
+                             if widget.accessibleName() == "Enable suffix" and widget.isVisible()), None)
+
+            toggle = wait_until(switch)
+            assert toggle.isChecked()
+            toggle.setChecked(False)
+            wait_until(lambda: host.read_storage(plugin_id).get("enabled") is False)
+            original, = bridge.plugin_admin("list")
+            editor = Mock(return_value=('{"app":{"quit":true}}', True))
+            monkeypatch.setattr(plugins.QInputDialog, "getMultiLineText", editor)
+            panel._edit_plugin_permissions(original)
+            wait_until(lambda: errors)
+            assert len(errors) == 1
+            assert host.wait_ready(plugin_id) == pid
+            assert host.state.plugin(plugin_id)["granted_permissions"] == original["granted_permissions"]
+            editor.side_effect = lambda *_args: (_args[3], True)
+            panel._edit_plugin_permissions(original)
+            wait_until(lambda: not panel._plugin_action_pending)
+            assert host.wait_ready(plugin_id) != pid
+            wait_until(lambda: switch() and not switch().isChecked())
+            card = panel._plugin_cards[plugin_id]
+            card.toggle.findChild(plugins.SwitchButton).setChecked(False)
+            wait_until(lambda: not panel._plugin_action_pending)
+            assert not host.state.plugin(plugin_id)["enabled"]
+            assert not host.admin("status")
+            panel._plugin_cards[plugin_id].toggle.findChild(plugins.SwitchButton).setChecked(True)
+            wait_until(lambda: not panel._plugin_action_pending)
+            host.wait_ready(plugin_id)
+            yes, no = QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No
+            monkeypatch.setattr(QMessageBox, "question", Mock(side_effect=[yes, no]))
+            _button(panel._plugin_cards[plugin_id], "uninstall").click()
+            wait_until(lambda: not panel._plugin_action_pending and not panel._plugin_cards)
+            assert not host.admin("list") and not host.children()
+            assert host.read_storage(plugin_id)["enabled"] is False
+            assert len(errors) == 1
+        finally:
+            bridge.close()
+
+
+def test_close_during_async_stage_drops_pending_confirmation(panel, tmp_path, monkeypatch):
+    confirm = Mock()
+    error = Mock()
+    monkeypatch.setattr(panel, "_confirm_plugin", confirm)
+    monkeypatch.setattr(QMessageBox, "critical", error)
+    with NativeHost(plugin_paths(tmp_path / "home")) as host:
+        bridge = panel._plugin_bridge = PluginComponentBridge("settings", panel)
+        assert bridge.connect()
+        panel._stage_and_confirm("stage_local", {"path": str(ROOT / "examples/plugins/python_managed")})
+        peer = bridge.peer
+        assert peer._async
+        bridge.close()
+        wait_until(lambda: not panel._plugin_action_pending)
+        wait_until(lambda: not host.admin("diagnostics")["peers"])
+        assert not peer._async
+        assert not host.admin("diagnostics")["previews"]
+        assert not host.admin("list")
+        confirm.assert_not_called()
+        error.assert_not_called()
