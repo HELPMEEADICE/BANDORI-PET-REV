@@ -8,20 +8,25 @@ Source builds require `python tools/build_plugin.py` before importing the SDK.
 Frozen releases include the extension. See [build and migration](rust-plugin-migration.md),
 [host policy](rust-plugin-core.md), [RPC v1](rust-plugin-rpc.md) and
 [package transactions](rust-plugin-package.md). No existing installation needs to be reimported.
-The extension has no Python fallback. A missing binary stops initialization.
+The Rust runtime starts without Qt or Python. Only the settings window, SDK,
+inspection of Python sources and Python extensions require the Python bindings.
+The Rust supervisor owns installation tokens, grants, registrations and worker
+lifetimes. See [migration evidence](rust-native-migration/PLUGINS.md).
 
 ## Execution modes
 
 - `managed` supports Python, Lua and [WebAssembly](#webassembly-plugins). Each
   plugin runs in a dedicated process and reaches the application through
-  permission-checked JSON RPCs. Python and Lua use `plugin_worker`.
-  WebAssembly uses the Rust executable `bandori-wasm-worker`. Managed
+  permission-checked JSON RPCs. Python uses `plugin_worker`, Lua uses
+  `bandori-lua-worker` with LuaJIT, and WebAssembly uses `bandori-wasm-worker`.
+  Managed
   Python blocks common direct imports and operations, but this is defense in depth,
   not an adversarial Python sandbox.
-- `native`: Python only. An entrypoint runs in its Python host and receives the
-  `QApplication`, window/controller and selected host objects. Native code
-  has complete host authority. Enable, disable, update, and rollback take effect after
-  the target process restarts.
+- `native` supports Python. Settings extensions share the settings process.
+  Other enabled targets run in dedicated compatibility processes with
+  authenticated adapters for the corresponding Rust services. Only install
+  trusted code. Native extensions have normal OS-level user privileges.
+  Enable, disable, update and rollback take effect after the component restarts.
 
 Start the application with `--safe-mode` to suppress all third-party managed and native
 plugins. `BANDORI_PET_PLUGIN_HOME` overrides the platform user-data plugin directory.
@@ -70,7 +75,7 @@ def deactivate(reason):
 ```
 
 Lua returns a table with `activate(ctx)` and optional `deactivate(reason)`. Lua calls
-Python-backed API methods with dot syntax, for example `ctx.storage.set("key", value)`.
+SDK methods with dot syntax, for example `ctx.storage.set("key", value)`.
 
 Python and Lua plugins use the following `ctx` methods. WebAssembly plugins
 use the same capabilities through [`bandori.call`](#calling-the-host).
@@ -96,7 +101,10 @@ semantics. Interactive hooks time out after 500 ms; commands, tools, services an
 providers time out after 10 seconds. Three faults within ten minutes trip the circuit
 breaker and disable the plugin.
 
-Implemented stable event families include:
+API 1.0 defines the event families below. Their availability depends on the
+emitting component. The desktop integration currently routes application,
+configuration service, pet click, chat message, tray, radial, chat action and
+declared settings controls. A declaration alone does not cause events to fire.
 
 - `app.started`, `app.shutdown`, `config.write.before`, `config.written`
 - `settings.apply.before`
@@ -299,8 +307,7 @@ can cancel the action or patch the action name. The original character remains
 the recipient. Plugin actions have the form `plugin:<plugin_id>:<item_id>` and
 trigger `radial.action`.
 
-Native Python `radial` entrypoints load once in the desktop controller on first
-use. The shared Rust menu does not load Python. `host.controller(payload)` and
+Enabled native Python `radial` entrypoints load once in the radial extension process. The shared Rust menu does not load Python. `host.controller(payload)` and
 `host.objects["show_payload"](payload)` accept menu data. Set `character_id`
 for multi-pet sessions and provide an `items` array with `action` and the fields
 above. Call `host.objects["close_menu"](character_id)` to dismiss that menu.
@@ -308,11 +315,14 @@ The former `attach_menu(QWidget)` hook has no Qt window to replace. Use the
 declarative radial contribution API or send structured menu data instead.
 
 Native Python receives `activate_native(host)`. `host.api` is the regular SDK and
-`host.application`, `host.controller`, `host.window`, and `host.objects` expose the
-target process directly. A returned callable or `deactivate_native(reason)` is used for
-clean teardown. A settings-target native plugin may call
-`host.register_widget_factory("settings_page", factory)`; the factory receives the
-parent widget and returns a process-local `QWidget`.
+`host.application` is the local Python application. The main component exposes
+`host.controller.call`, a transactional configuration view, model metadata,
+independent IPC readers and tray actions through `host.objects`. A pet extension
+receives a window adapter for visibility operations. Python monkey patches affect
+only the extension process. A returned callable or `deactivate_native(reason)`
+performs cleanup. A settings extension can register a factory with
+`host.register_widget_factory("settings_page", factory)`. It receives the parent
+widget and returns a process-local `QWidget`.
 
 ## Permissions
 
@@ -390,5 +400,4 @@ For Rust, follow [Build and install the Rust example](#build-and-install-the-rus
 For Python and Lua, see `examples/plugins/python_managed`, `examples/plugins/lua_managed`, and
 `examples/plugins/python_native`. Install those directories from Settings → Plugin
 management. The Python and Lua managed examples add settings and radial UI, alter outbound chat,
-register a command, trigger a pet action, and persist state. The native example replaces
-an internal pet-window method and therefore intentionally demonstrates full trust.
+register a command, trigger a pet action, and persist state. The native example demonstrates overriding a method on the pet window adapter.
