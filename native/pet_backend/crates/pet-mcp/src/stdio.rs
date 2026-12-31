@@ -18,35 +18,54 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
+#[cfg(unix)]
+fn exited_without_reaping(pid: u32) -> std::io::Result<bool> {
+    // siginfo_t includes raw pointers on Unix. Keep it in a synchronous
+    // scope so it can never cross an await in the Send supervisor future.
+    loop {
+        // SAFETY: waitid writes into a valid, zeroed siginfo_t. WNOWAIT
+        // leaves Tokio as the sole reaper of this child.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+        if unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, flags) } == 0 {
+            // SAFETY: a successful WEXITED query initializes si_pid, or the
+            // zeroed field remains zero when the child is still running.
+            return Ok(unsafe { info.si_pid() } != 0);
+        }
+        let error = std::io::Error::last_os_error();
+        if error.kind() != std::io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
 /// Keep the dead server unreaped until its process group has been retired.
 /// Reaping it first would make its numeric group ID eligible for reuse.
 #[cfg(unix)]
 async fn server_exit(child: &mut tokio::process::Child) {
     use tokio::signal::unix::{signal, SignalKind};
     let Some(pid) = child.id() else { return };
-    if let Ok(mut changed) = signal(SignalKind::child()) {
-        loop {
-            // SAFETY: waitid writes into a valid, zeroed siginfo_t and
-            // WNOWAIT leaves Tokio as the sole reaper of this child.
-            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-            let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
-            if unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, flags) } != 0 {
-                if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
-                    continue;
-                }
-                break;
-            }
-            // SAFETY: a successful WEXITED query initializes si_pid, or the
-            // zeroed field remains zero when the child is still running.
-            if unsafe { info.si_pid() } != 0 {
+    let mut changed = signal(SignalKind::child()).ok();
+    loop {
+        match exited_without_reaping(pid) {
+            Ok(true) => return,
+            Err(_) => {
+                let _ = child.wait().await;
                 return;
             }
-            if changed.recv().await.is_none() {
-                break;
+            Ok(false) => {}
+        }
+        match &mut changed {
+            Some(stream) => {
+                if stream.recv().await.is_none() {
+                    changed = None;
+                }
             }
+            // An embedded host may not provide a signal driver. Keep the
+            // process group owned even on this exceptional fallback path.
+            None => tokio::time::sleep(Duration::from_millis(100)).await,
         }
     }
-    let _ = child.wait().await;
 }
 
 #[cfg(not(unix))]
@@ -257,7 +276,7 @@ impl Pipe {
             if let Some(pid) = child
                 .id()
                 .and_then(|id| i32::try_from(id).ok())
-                .filter(|id| *id > 1)
+                .filter(|id| *id > 1 && exited_without_reaping(*id as u32).is_ok())
             {
                 // SAFETY: the child is still unreaped and exclusively owned by
                 // this task, so its PID cannot be recycled. process_group(0)
