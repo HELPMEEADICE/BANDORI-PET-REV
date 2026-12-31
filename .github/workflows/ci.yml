@@ -235,6 +235,9 @@ jobs:
       - name: Verify offline portable replacement, rollback and settings Job
         if: runner.os == 'Windows'
         run: python tools/smoke_portable_upgrade.py --host native/pet_backend/target/debug/BandoriPet.exe
+      - name: Verify offline legacy data staging and conflict protection
+        if: runner.os != 'Windows'
+        run: python tools/smoke_macos_legacy.py
       - name: Run regression tests
         shell: bash
         run: |

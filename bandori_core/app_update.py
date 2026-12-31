@@ -1188,6 +1188,63 @@ def _mac_app_bundle() -> Path:
     raise RuntimeError("BandoriPet is not running from a macOS .app bundle.")
 
 
+# The packaged app normally keeps data in ~/Library/Application Support.
+# Older builds could write into Contents/MacOS or its Resources links. A
+# failed copy, signature check or rename must leave the originals untouched.
+_MACOS_LEGACY_DATA = r'''stage_user_data() {
+    local source_root="$1" destination_root="$2"
+    local layout folder item name destination size
+    if [[ -n "${ZSH_VERSION:-}" ]]; then
+        setopt local_options null_glob
+    fi
+    if [[ -n "$destination_root" ]]; then
+        [[ ! -L "$destination_root/Contents" && ! -L "$destination_root/Contents/MacOS" \
+           && ! -L "$destination_root/Contents/Resources" ]] || return 1
+    fi
+    for layout in MacOS Resources; do
+        folder="$source_root/Contents/$layout"
+        [[ ! -L "$source_root/Contents" && ! -L "$folder" ]] || return 1
+        [[ -d "$folder" ]] || continue
+        for item in "$folder"/config.json* "$folder"/data.db* "$folder"/models \
+                    "$folder"/revue_starlight_models "$folder"/chat_attachments \
+                    "$folder"/plugins "$folder"/plugin_data "$folder"/.runtime "$folder"/*.log; do
+            [[ -e "$item" || -L "$item" ]] || continue
+            name="${item##*/}"
+            if [[ -L "$item" ]]; then
+                if [[ "$layout/$name" == MacOS/models && "$(/usr/bin/readlink "$item")" == ../Resources/models ]]; then
+                    [[ -d "$source_root/Contents/Resources/models" ]] || return 1
+                    continue
+                fi
+                echo "Refusing to follow a link in legacy data." >&2
+                return 1
+            fi
+            if [[ -z "$destination_root" ]]; then
+                size="$(/usr/bin/du -sk "$item" | /usr/bin/awk '{print $1}')" || return 1
+                required_kb=$((required_kb + size))
+                continue
+            fi
+            destination="$destination_root/Contents/$layout/$name"
+            if [[ -L "$destination" && "$layout/$name" == MacOS/models \
+                  && "$(/usr/bin/readlink "$destination")" == ../Resources/models ]]; then
+                destination="$destination_root/Contents/Resources/models"
+            fi
+            [[ ! -L "$destination" ]] || return 1
+            if [[ -e "$destination" ]]; then
+                # Only the empty placeholder for user models may already exist.
+                [[ "$name" == models && -d "$destination" && -d "$item" ]] || return 1
+                [[ -z "$(/bin/ls -A "$item")" ]] && continue
+                [[ -z "$(/bin/ls -A "$destination")" ]] || return 1
+                /bin/cp -pRP "$item/." "$destination/" || return 1
+            else
+                /bin/cp -pRP "$item" "$destination" || return 1
+            fi
+        done
+    done
+    return 0
+}
+'''
+
+
 def _launch_macos_updater(package_path: Path) -> None:
     if sys.platform != "darwin":
         raise RuntimeError("The macOS updater can only run on macOS.")
@@ -1208,49 +1265,33 @@ package={shlex.quote(str(package_path))}
 target={shlex.quote(str(target_app))}
 work_dir="$(mktemp -d "${{TMPDIR:-/tmp}}/BandoriPetUpdate.XXXXXX")"
 mount_dir=""
-stage="${{target}}.update-stage-$$"
-backup="${{target}}.update-backup-$$"
+workspace="$(/usr/bin/mktemp -d "${{target}}.update-stage-XXXXXXXX")"
+stage="$workspace/{APP_NAME}.app"
+backup="$workspace/previous.app"
 success=0
+placed=0
 target_existed=0
 [[ -d "$target" ]] && target_existed=1
 
-move_user_data() {{
-    local source_root="$1"
-    local destination_root="$2"
-    local item relative destination
-    setopt local_options null_glob
-    local user_items=(
-        "$source_root/Contents/MacOS"/config.json*
-        "$source_root/Contents/MacOS"/data.db*
-        "$source_root/Contents/MacOS"/models
-        "$source_root/Contents/MacOS"/chat_attachments
-        "$source_root/Contents/MacOS"/*.log
-    )
-    for item in "${{user_items[@]}}"; do
-        [[ -e "$item" ]] || continue
-        relative="${{item#$source_root/}}"
-        destination="$destination_root/$relative"
-        /bin/mkdir -p "${{destination:h}}"
-        /bin/rm -rf "$destination"
-        /bin/mv "$item" "$destination"
-    done
-}}
+{_MACOS_LEGACY_DATA}
 
 cleanup() {{
+    local rc=$?
+    trap - EXIT
     if [[ -n "$mount_dir" ]]; then
         /usr/bin/hdiutil detach "$mount_dir" -quiet >/dev/null 2>&1 || true
     fi
     /bin/rm -rf "$work_dir"
-    if [[ "$success" -ne 1 && -d "$backup" ]]; then
-        if [[ -d "$target" ]]; then
-            move_user_data "$target" "$backup" || true
+    if [[ "$success" -ne 1 ]]; then
+        if [[ "$placed" -eq 1 && ( -d "$backup" || "$target_existed" -ne 1 ) ]]; then
+            /bin/mv "$target" "$workspace/failed.app" || exit 1
         fi
-        /bin/rm -rf "$target"
-        /bin/mv "$backup" "$target"
-    elif [[ "$success" -ne 1 && "$target_existed" -ne 1 ]]; then
-        /bin/rm -rf "$target"
+        if [[ -d "$backup" ]]; then
+            /bin/mv "$backup" "$target" || exit 1
+        fi
     fi
-    /bin/rm -rf "$stage"
+    /bin/rm -rf "$workspace"
+    return "$rc"
 }}
 trap cleanup EXIT
 
@@ -1278,7 +1319,14 @@ if [[ -z "$source_app" ]]; then
     exit 3
 fi
 
+[[ ! -L "$target" && ! -L "$source_app/Contents" && ! -L "$source_app/Contents/MacOS" \\
+   && ! -L "$source_app/Contents/Resources" && ! -L "$source_app/Contents/Info.plist" ]] || exit 3
+[[ -x "$source_app/Contents/MacOS/{APP_NAME}" && ! -L "$source_app/Contents/MacOS/{APP_NAME}" ]] || exit 3
+[[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$source_app/Contents/Info.plist")" == com.bandori.pet.rev ]] || exit 3
+[[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$source_app/Contents/Info.plist")" == {APP_NAME} ]] || exit 3
+/usr/bin/codesign --verify --deep --strict "$source_app"
 required_kb=$(( $(/usr/bin/du -sk "$source_app" | /usr/bin/awk '{{print $1}}') + 262144 ))
+stage_user_data "$target" ""
 available_kb=$(/bin/df -Pk "${{target:h}}" | /usr/bin/awk 'NR == 2 {{print $4}}')
 if [[ -z "$available_kb" || "$available_kb" -lt "$required_kb" ]]; then
     echo "Insufficient disk space to stage the macOS update: need $required_kb KiB, available ${{available_kb:-unknown}} KiB." >&2
@@ -1296,20 +1344,18 @@ for process_name in {process_names}; do
 done
 /bin/sleep 2
 
-/bin/rm -rf "$stage" "$backup"
 /usr/bin/ditto "$source_app" "$stage"
+/usr/bin/xattr -dr com.apple.quarantine "$stage" >/dev/null 2>&1 || true
+stage_user_data "$target" "$stage"
+/usr/bin/codesign --force --deep --sign - "$stage"
+/usr/bin/codesign --verify --deep --strict "$stage"
 if [[ -d "$target" ]]; then
     /bin/mv "$target" "$backup"
 fi
 /bin/mv "$stage" "$target"
-if [[ -d "$backup" ]]; then
-    move_user_data "$backup" "$target"
-fi
-/usr/bin/xattr -dr com.apple.quarantine "$target" >/dev/null 2>&1 || true
-/usr/bin/codesign --force --deep --sign - "$target"
+placed=1
 /usr/bin/codesign --verify --deep --strict "$target"
 success=1
-/bin/rm -rf "$backup"
 """
     launcher = f"""#!/bin/zsh
 helper={shlex.quote(str(helper_path))}

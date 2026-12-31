@@ -182,10 +182,11 @@ jobs:
         run: |
           BANDORIPET_PYTHON="$(python -c 'import sys; print(sys.executable)')"
           export BANDORIPET_PYTHON
+          python tools/smoke_macos_legacy.py --shell /bin/zsh
           bash installer/macos/build_dmg.sh "$MAC_ARCH"
           build_arch=AMD64
           if [[ "$BANDORIPET_TARGET_ARCH" == aarch64 ]]; then build_arch=ARM64; fi
-          "BUILD/venv-$MAC_ARCH/bin/python" installer/package_release.py validate-build \
+          python installer/package_release.py validate-build \
             --target macos --arch "$BANDORIPET_TARGET_ARCH" \
             --directory "BUILD/BANDORI-PET-REV-RELEASE-MACOS-$build_arch"
           version="$(python installer/package_release.py version)"

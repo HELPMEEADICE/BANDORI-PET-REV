@@ -74,9 +74,11 @@ echo "▶ 架构=$ARCH  Python=$PYTHON (3.x=$PYVER)  版本=$VERSION"
 # ---------------------------------------------------------------------------
 # 2. 为该架构建独立 venv，安装依赖
 # ---------------------------------------------------------------------------
-VENV="$ROOT/BUILD/venv-$ARCH"
-echo "▶ 重建虚拟环境 $VENV"
-rm -rf "$VENV"
+mkdir -p "$ROOT/BUILD"
+BUILD_TEMP="$(mktemp -d "$ROOT/BUILD/.macos-$ARCH.XXXXXXXX")"
+trap 'rm -rf "$BUILD_TEMP"' EXIT
+VENV="$BUILD_TEMP/venv"
+echo "▶ 建立独立虚拟环境 $VENV"
 "${ARCHRUN[@]}" "$PYTHON" -m venv "$VENV"
 VPY="$VENV/bin/python"
 
@@ -91,12 +93,10 @@ fi
 # ---------------------------------------------------------------------------
 # 3. 构建 .app
 # ---------------------------------------------------------------------------
-echo "▶ 清理旧产物并构建 .app"
-rm -rf "$ROOT/BUILD/BandoriPet.app" "$ROOT/BUILD/dist"
+echo "▶ 检查现有构建目录并构建 .app"
 MACOSX_DEPLOYMENT_TARGET=10.13 "${ARCHRUN[@]}" "$VPY" setup.py bdist_mac
 
 APP="$ROOT/BUILD/BandoriPet.app"
-[ -d "$APP" ] || APP="$ROOT/BUILD/dist/BandoriPet.app"
 [ -d "$APP" ] || { echo "构建失败：找不到 BandoriPet.app" >&2; exit 1; }
 
 # ---------------------------------------------------------------------------
@@ -141,6 +141,7 @@ for program in $programs; do
   test -x "$APP/Contents/MacOS/$program"
 done
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Contents/Info.plist")" = BandoriPet
+test -n "$(/usr/libexec/PlistBuddy -c 'Print :NSMicrophoneUsageDescription' "$APP/Contents/Info.plist")"
 test -s "$APP/Contents/MacOS/libpet_assets.dylib"
 find "$APP" -name '*_pet_ipc*.so' -type f | grep -q .
 find "$APP" -name '*_pet_plugin*.so' -type f | grep -q .
@@ -154,8 +155,8 @@ codesign --verify --deep --strict --verbose=2 "$APP"
 # ---------------------------------------------------------------------------
 DMG="$ROOT/BUILD/BandoriPet-${VERSION}-macos-${ARCH}.dmg"
 echo "▶ 组装 $DMG"
-STAGE="$(mktemp -d)"
-trap 'rm -rf "$STAGE"' EXIT
+STAGE="$BUILD_TEMP/dmg"
+mkdir "$STAGE"
 cp -R "$APP" "$STAGE/BandoriPet.app"
 cp "$ROOT/installer/macos/首次打开修复.command" "$STAGE/"
 cp "$ROOT/installer/macos/首次运行必读.txt" "$STAGE/"

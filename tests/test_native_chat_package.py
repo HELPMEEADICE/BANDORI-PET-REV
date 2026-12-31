@@ -1,6 +1,7 @@
 """Exercise Cargo artifact selection without building or launching binaries."""
 
 import json
+import plistlib
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -164,3 +165,25 @@ def test_freeze_refuses_checkout_parent_and_unknown_nonempty_build_directories(t
     for folder in (tmp_path, tmp_path.parent, output):
         with pytest.raises(RuntimeError, match="Unsafe|Refusing"):
             native_release.check_output(folder, tmp_path)
+
+
+@pytest.mark.parametrize("entry", (*PRIVATE_ENTRIES, "models/model.moc3"))
+@pytest.mark.parametrize("folder", ("MacOS", "Resources"))
+def test_mac_bundle_rebuild_rejects_legacy_data_in_both_locations(tmp_path, folder, entry):
+    app = tmp_path / "测试 应用.app"
+    native_release.check_mac_bundle(app)
+    contents = app / "Contents"
+    contents.mkdir(parents=True)
+    metadata = contents / "Info.plist"
+    metadata.write_bytes(plistlib.dumps({"CFBundleIdentifier": "com.example.unknown"}))
+    with pytest.raises(RuntimeError, match="unrelated"):
+        native_release.check_mac_bundle(app)
+    metadata.write_bytes(plistlib.dumps({"CFBundleIdentifier": "com.bandori.pet.rev"}))
+    (contents / "Resources/models").mkdir(parents=True)
+    native_release.check_mac_bundle(app)
+    path = contents / folder / entry
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"private")
+    with pytest.raises(RuntimeError, match="User"):
+        native_release.check_mac_bundle(app)
+    assert path.read_bytes() == b"private"

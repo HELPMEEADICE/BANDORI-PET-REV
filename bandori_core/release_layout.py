@@ -25,5 +25,5 @@ EXECUTABLES = (*NATIVE_PROGRAMS, *FROZEN_PROGRAMS)
 RETIRED_PROGRAMS = ("pet_process", "radial_menu_process")
 PRIVATE_ENTRIES = (
     "config.json", "data.db", "data.db-shm", "data.db-wal", "data.db-journal",
-    "chat_attachments", "plugins", "plugin_data", ".runtime",
+    "chat_attachments", "plugins", "plugin_data", "revue_starlight_models", ".runtime",
 )

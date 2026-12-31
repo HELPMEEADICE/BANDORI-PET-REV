@@ -302,6 +302,11 @@ class BuildMacWithResourceLinks(bdist_mac):
     """Keep cx_Freeze's macOS app layout compatible with app_base_dir()."""
 
     def run(self):
+        from installer.native_release import check_mac_bundle
+
+        check_mac_bundle(Path(self.bundle_dir))
+        self.run_command("build_exe")
+        check_mac_bundle(Path(self.bundle_dir))
         super().run()
         for name in NATIVE_PROGRAMS:
             source = Path(self.resources_dir) / name
@@ -625,6 +630,7 @@ build_mac_options = {
         ("CFBundleIdentifier", "com.bandori.pet.rev"),
         ("CFBundleShortVersionString", APP_VERSION),
         ("CFBundleVersion", APP_VERSION),
+        ("NSMicrophoneUsageDescription", "BandoriPet uses the microphone for voice input when you start dictation."),
         ("LSUIElement", True),
     ],
 } if sys.platform == "darwin" else {}

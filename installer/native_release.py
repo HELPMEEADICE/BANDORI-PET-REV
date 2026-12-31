@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 import json
 from pathlib import Path
+import plistlib
 import subprocess
 
 from bandori_core.release_layout import BACKEND_BINARIES, CHAT_BINARIES, EXECUTABLES, PRIVATE_ENTRIES, RETIRED_PROGRAMS
@@ -80,6 +81,37 @@ def check_output(output: Path, checkout: Path) -> None:
         or (destination.parent == root / "BUILD" and destination.name.startswith("BANDORI-PET-REV-RELEASE-"))
     ):
         raise RuntimeError(f"Refusing to clear unrelated files from {output}")
+
+
+def check_mac_bundle(bundle: Path) -> None:
+    """cx_Freeze removes this directory before copying a new macOS bundle."""
+    if bundle.is_symlink():
+        raise RuntimeError(f"Unsafe macOS bundle destination: {bundle}")
+    if not bundle.exists():
+        return
+    contents = bundle / "Contents"
+    info = contents / "Info.plist"
+    if not info.is_file() or info.is_symlink() or contents.is_symlink():
+        raise RuntimeError(f"Refusing to replace an unrelated bundle: {bundle}")
+    with info.open("rb") as stream:
+        metadata = plistlib.load(stream)
+    if metadata.get("CFBundleIdentifier") != "com.bandori.pet.rev":
+        raise RuntimeError(f"Refusing to replace an unrelated bundle: {bundle}")
+    for folder in (contents / "MacOS", contents / "Resources"):
+        if folder.is_symlink():
+            raise RuntimeError(f"Unsafe macOS bundle directory: {folder}")
+        for name in PRIVATE_ENTRIES:
+            path = folder / name
+            if path.exists() or path.is_symlink():
+                raise RuntimeError(f"User data in macOS bundle: {name}")
+        # cx_Freeze links MacOS/models to Resources/models.
+        models = folder / "models"
+        if models.is_symlink() and (
+            folder.name != "MacOS" or models.resolve() != contents.resolve() / "Resources" / "models"
+        ):
+            raise RuntimeError(f"Unexpected model symlink in macOS bundle: {models}")
+        if models.exists() and (not models.is_dir() or any(models.iterdir())):
+            raise RuntimeError("User models in macOS bundle")
 
 
 def _compile(root, workspace, programs, target, *, assets=False, only_bin=None):

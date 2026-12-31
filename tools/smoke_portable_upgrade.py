@@ -28,7 +28,7 @@ def simulate(root, rollback):
         (installation / filename).write_bytes(b"old")
     protected = [*PRIVATE_ENTRIES, "models"]
     for name in protected:
-        if name in ("models", "chat_attachments", "plugins", "plugin_data", ".runtime"):
+        if name in ("models", "revue_starlight_models", "chat_attachments", "plugins", "plugin_data", ".runtime"):
             (installation / name).mkdir()
             name += "/keep"
         (installation / name).write_bytes(b"user")
