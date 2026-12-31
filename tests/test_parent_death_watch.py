@@ -16,18 +16,26 @@ def test_parent_death_watch_uses_windows_process_handle():
 
 
 def test_native_pet_watches_parent_and_restarts_main_only_for_primary_role():
+    # The companion process test in test_native_backend.py exercises the
+    # process exiting with 259 while another handle keeps its PID reserved.
     source = Path("native/pet_backend/src/main.rs").read_text(encoding="utf-8")
-    assert "!parent_alive(self.args.parent)" in source
-    assert "self.args.index == 0" in source
-    assert 'env_remove("BANDORI_PET_IPC_SERVER_NAME")' in source
-    assert "GetExitCodeProcess" in source
+    owner = Path("native/pet_backend/src/owner.rs").read_text(encoding="utf-8")
+    assert "owner::Owner::watch(args.parent)" in source
+    assert "owner::Owner::exited" in source
+    assert "index == 0 && (!recovered || uptime >= RESTART_COOLDOWN)" in owner
+    assert 'env_remove("BANDORI_PET_IPC_SERVER_NAME")' in owner
+    assert "pet_process::windows::open(pid)" in owner
+    assert "WaitForSingleObject(HANDLE(self.process.as_raw_handle()), 0)" in owner
+    assert "GetExitCodeProcess(" not in owner
 
 
 def test_native_shutdown_runs_before_parent_death_relaunch():
     source = Path("native/pet_backend/src/main.rs").read_text(encoding="utf-8")
     shutdown = source.index("if self.shutdown")
-    parent = source.index("!parent_alive(self.args.parent)")
-    assert shutdown < parent
+    parent = source.index("owner::Owner::exited")
+    restart = source.index("owner::recover(")
+    assert shutdown < parent < restart
+    assert "self.stop(event_loop);" in source[shutdown:parent]
     assert '"SHUTDOWN" => self.shutdown = true' in source
 
 
