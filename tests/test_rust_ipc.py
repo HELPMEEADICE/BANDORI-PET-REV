@@ -56,6 +56,19 @@ class Peer:
         self.process.stdin.flush()
         return self.receive()
 
+    def kill_worker(self, pid):
+        # On Windows a venv's python.exe can be a redirector. Waiting for
+        # that shim does not imply the interpreter released its queue locks.
+        if pid == self.process.pid:
+            self.process.kill()
+        else:
+            import psutil
+            child = psutil.Process(pid)
+            assert child.ppid() == self.process.pid
+            child.kill()
+            child.wait(timeout=5)
+        self.process.wait(timeout=5)
+
     def close(self):
         if self.process.poll() is None:
             self.process.stdin.close()
@@ -215,20 +228,20 @@ q.close()
 def test_killed_owner_survivors_and_recreation():
     name = key()
     script = """
-import sys, json
+import sys, json, os
 from bandori_core.shared_memory_ipc import SharedMemoryLineQueue
 q = SharedMemoryLineQueue.create(sys.argv[1], slot_count=4, slot_size=128)
 q.publish('before crash')
-print(json.dumps({'ready': True}), flush=True)
+print(json.dumps({'ready': True, 'pid': os.getpid()}), flush=True)
 sys.stdin.readline()
 """
     owner = Peer([sys.executable, "-c", script, name])
     reader = None
     try:
-        assert owner.receive()["ready"]
+        signal = owner.receive()
+        assert signal["ready"]
         reader = Queue.attach(name, start_at_tail=False)
-        owner.process.kill()
-        owner.process.wait(timeout=5)
+        owner.kill_worker(signal["pid"])
         with pytest.raises(RuntimeError, match="attached participants"):
             Queue.create(name, slot_count=2, slot_size=256)
         extra = Queue.attach(name, start_at_tail=False)
@@ -369,18 +382,18 @@ def test_legacy_mapped_memory_facade_uses_rust_transactions():
 def test_killed_process_releases_transaction_lock():
     q = Queue.create(key(), slot_count=2, slot_size=128)
     script = """
-import sys, json
+import sys, json, os
 from bandori_core.mapped_memory import MappedMemory
 memory = MappedMemory(sys.argv[1])
 assert memory.attach() and memory.lock()
-print(json.dumps({'locked': True}), flush=True)
+print(json.dumps({'locked': True, 'pid': os.getpid()}), flush=True)
 sys.stdin.readline()
 """
     peer = Peer([sys.executable, "-c", script, q.key])
     try:
-        assert peer.receive()["locked"]
-        peer.process.kill()
-        peer.process.wait(timeout=5)
+        signal = peer.receive()
+        assert signal["locked"]
+        peer.kill_worker(signal["pid"])
         assert q.publish("OS released the lock")
         assert q.read_available() == ["OS released the lock"]
     finally:

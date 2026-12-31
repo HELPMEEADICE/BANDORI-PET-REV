@@ -7,3 +7,15 @@
 ## 主机首次真实桌面验证
 
 已建立 bandori-host、pet-platform，接通 pet-ipc 四环、按需设置、原生聊天和轮盘、配置事务、双宠及崩溃退避。Windows Debug 主机配合原有 Release 桌宠，tools/smoke_native_host.py 验证成功。14:40 UTC 启动 .runtime/migration/soak1.exe 1830 秒双宠测试，证据 .runtime/migration/soak1.log。该构建不含后续服务、托盘和插件。正在接线后台服务与平台。待调查拒绝计数和关停行为，复测完整 Release。
+
+## 主从反转和第一轮集成
+
+05dcf45 提交可共享的目录、作业对象及会话路径。333a8e1 提交 Rust 主机、API、平台及工作区锁。cf53de6 用 execv 兼容层取代原 Qt 主程序。并行开发的 pet-services、pet-agent、pet-speech、pet-plugin-host 已接入。原生聊天工具的回环差分见 AI.md，插件见 PLUGINS.md。
+
+Windows 主机 Debug 和 Release 均构建，full3.log、full4.log 整流程通过。首次 soak1.exe 在约 735 秒触发进程集合断言，旧采样器缺少触发样本，不能据此判断是主动打开窗口、崩溃、重启或系统枚举偏差。第二轮 14:55:38 UTC 启动的 soak2.exe 使用真实主机、两个 Release 桌宠，加入受管进程、系统进程、PID 存活和事件回放比对。15:14 仍在运行。完整版本还要再测。Windows 环境已安装 x86_64-unknown-linux-gnu 和 aarch64-apple-darwin Rust 标准库，pet-platform 两者均通过 cargo check。
+
+当前工作为 settings 私有管道的超时回执、使用统计迁至 Services、旧运行时清理和测试迁移。pytest 9.1.1 和 Ruff 0.17.3 通过 uv 安装于 .runtime/migration/qa-deps，隔离副本 .runtime/migration/qa-initial 首轮全量测试进行中。命令使用 venv/Scripts/python。重建的开发扩展放 .runtime/extensions/bandori_core，工作树原四份 pyd 不覆盖。
+
+## 15:26 UTC
+
+第二次稳定性测试完成，详见 TEST_REPORT、PERFORMANCE。已修复基于 venv 转发进程而非实际持锁进程的错误测试前提（ipcfix3）。当前正在处理实际 Qt Apply 额外重启和延迟保存值，后续交叉构建、清理旧路由、LLM、服务、测试迁移、全量 Release 实测及对照仍必需。主机已启用异步有界诊断写出、配置订阅与私有设置管道。入口 cf53de6。
