@@ -59,6 +59,7 @@ class Peers:
     def __init__(self, audio):
         self.audio = audio
         self.speech = asyncio.Queue(4)
+        self.protocol = []
         self.cancelled = asyncio.Event()
         self.token = secrets.token_hex(24)
         self.connected = asyncio.Queue(4)
@@ -99,6 +100,13 @@ class Peers:
 
     async def voice(self, req):
         data = await req.json()
+        if data["text"].startswith("mode-"):
+            self.protocol.append(data["stream_mode"])
+            if data["stream_mode"] == "normal" and data["text"] == "mode-reject":
+                return web.Response(status=415)
+            if data["stream_mode"] == "normal" and data["text"] == "mode-failure":
+                return web.Response(status=500)
+            return web.Response(body=calibration(0.25), content_type="audio/wav")
         self.speech.put_nowait((data["text"], Path(data["refer_wav_path"]).stem))
         if data["text"] == "cancel-preview":
             transport = req.transport
@@ -220,6 +228,18 @@ async def preview(host, binary, folder, env, peers, url):
     assert await asyncio.wait_for(peers.speech.get(), timeout=3) == ("preview", character)
     assert [m["id"] for m in host.events if m["event"] == "audio.started"] == [host.counter]
     assert await asyncio.to_thread(poses, host) == [0, 0]
+
+    # Whole-file responses to streaming requests are valid. Temporary server
+    # errors must not permanently change subsequent protocol negotiation.
+    for text, sequence in [("mode-plain", ["normal"]), ("mode-failure", ["normal", "close"]),
+                           ("mode-reject", ["normal", "close"]), ("mode-reuse", ["close"])]:
+        peers.protocol.clear()
+        host.events.clear()
+        assert await asyncio.to_thread(host.call, "audio.test_speech", text=text, character=character,
+                                       config=dict(params["config"], tts_streaming=True)) is True
+        assert peers.protocol == sequence
+        assert [m["id"] for m in host.events if m["event"] == "audio.started"] == [host.counter]
+    print("OK whole-file streaming, transient rejection, bounded incompatibility cache", flush=True)
 
     # Run the Qt adapter in the staged directory. The host receives neither
     # credentials nor test text via argv or the filesystem.

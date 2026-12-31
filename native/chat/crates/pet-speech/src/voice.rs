@@ -13,6 +13,8 @@ use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::{path::Path, sync::OnceLock, time::Duration};
 
+mod streaming;
+
 #[cfg(windows)]
 mod windows_audio;
 #[cfg(windows)]
@@ -136,15 +138,18 @@ pub async fn synthesize_wav(
     .ok_or_else(|| "语音服务未返回 WAV 文件".to_owned())
 }
 
+fn needs_translation(cfg: &Value, language: &str) -> bool {
+    cfg["tts_translate_to_selected_language"] != false
+        && !matches!(language, "Chinese" | "zh" | "中文")
+}
+
 async fn spoken_text(cfg: &Value, text: &str) -> Result<String> {
     let language = field(cfg, "tts_language", "Chinese");
     let mut text = clean_speech(text);
     if text.is_empty() {
         return Err("没有可朗读的文字".into());
     }
-    if cfg["tts_translate_to_selected_language"] != false
-        && !matches!(language, "Chinese" | "zh" | "中文")
-    {
+    if needs_translation(cfg, language) {
         let translation=async {
                 pet_llm::Endpoint::new(cfg,true)?.generate(json!([
                     {"role":"system","content":format!("把用户给出的聊天台词翻译成自然的{language}，只输出译文，不要解释。保留语气，不要输出动作标签。")},
@@ -159,6 +164,36 @@ async fn spoken_text(cfg: &Value, text: &str) -> Result<String> {
         }
     }
     Ok(text)
+}
+
+fn lip_delta<'a>(
+    previous: &mut String,
+    text: &'a str,
+    language: &'a str,
+    layout: Option<(u32, usize)>,
+    next: (u32, usize),
+    reset: impl FnOnce(),
+) -> Option<(&'a str, &'a str, bool)> {
+    if layout.is_some_and(|current| current != next) {
+        reset();
+        previous.clear();
+    }
+    if text == previous {
+        return None;
+    }
+    let append = !previous.is_empty() && text.starts_with(previous.as_str());
+    let delta = if append {
+        &text[previous.len()..]
+    } else {
+        text
+    };
+    if append {
+        previous.push_str(delta);
+    } else {
+        previous.clear();
+        previous.push_str(text);
+    }
+    Some((delta, language, append))
 }
 
 pub async fn play_voice(
@@ -191,25 +226,14 @@ pub async fn play_voice(
 
     let task = deliver(assets, cfg, character, source, |packet, text| {
         let mut player = player.borrow_mut();
-        if player
-            .layout()
-            .is_some_and(|layout| layout != packet.layout())
-        {
-            player.reset();
-            lip_text.clear();
-        }
-        let lip_sync = if text == lip_text {
-            None
-        } else {
-            let append = !lip_text.is_empty() && text.starts_with(&lip_text);
-            let delta = if append {
-                &text[lip_text.len()..]
-            } else {
-                text
-            };
-            lip_text = text.to_owned();
-            Some((delta, language, append))
-        };
+        let lip_sync = lip_delta(
+            &mut lip_text,
+            text,
+            language,
+            player.layout(),
+            packet.layout(),
+            || player.reset(),
+        );
         let audio = device
             .get_or_init(|| portaudio(assets))
             .as_ref()
@@ -254,8 +278,7 @@ async fn deliver(
 ) -> Result<()> {
     let client = client()?;
     let language = field(cfg, "tts_language", "Chinese");
-    let translated = cfg["tts_translate_to_selected_language"] != false
-        && !matches!(language, "Chinese" | "zh" | "中文");
+    let translated = needs_translation(cfg, language);
     let backend = probe(&client, cfg, character).await;
     if let Some(qwen) = backend
         .as_ref()
@@ -301,6 +324,48 @@ fn clean_speech(text: &str) -> String {
         .into()
 }
 
+fn reference_request(
+    assets: &Path,
+    cfg: &Value,
+    name: &str,
+    text: &str,
+    language: &str,
+    irodori: bool,
+) -> (Value, Value) {
+    let root = assets.join(if name.starts_with("rs_") {
+        "revue_starlight_audio_reference"
+    } else {
+        "audio_reference"
+    });
+    let file = ["mp3", "wav", "flac", "ogg", "m4a"]
+        .iter()
+        .map(|ext| root.join(format!("{name}.{ext}")))
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| root.join(format!("{name}.mp3")));
+    let mut request = json!({"text":text,"text_language":language,"refer_wav_path":file,"cut_punc":"","temperature":cfg["tts_temperature"].as_f64().unwrap_or(0.9).clamp(0.01,2.)});
+    let dialog = std::fs::read(root.join("dialog.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+        .unwrap_or_default();
+    if cfg["tts_use_reference_text"] == true
+        && matches!(language, "Japanese" | "ja" | "日文")
+        && !string(&dialog[name]).is_empty()
+    {
+        request["prompt_text"] = dialog[name].clone();
+    }
+    let speed = cfg["tts_speed_rate"]
+        .as_f64()
+        .unwrap_or(1.)
+        .clamp(0.75, 1.25);
+    if (speed - 1.).abs() >= 0.015 {
+        request["speed_factor"] = json!(speed);
+    }
+    if irodori && !string(&cfg["emotion_text"]).is_empty() {
+        request["emotion_text"] = cfg["emotion_text"].clone()
+    }
+    (request, dialog)
+}
+
 async fn synthesize(
     client: &reqwest::Client,
     assets: &Path,
@@ -324,72 +389,46 @@ async fn synthesize(
             json!({"model":server.model,"voice":server.voice,"language_type":language,"text":text}),
         )
     } else {
-        let root = assets.join(if name.starts_with("rs_") {
-            "revue_starlight_audio_reference"
-        } else {
-            "audio_reference"
-        });
-        let file = ["mp3", "wav", "flac", "ogg", "m4a"]
-            .iter()
-            .map(|ext| root.join(format!("{name}.{ext}")))
-            .find(|p| p.is_file())
-            .unwrap_or_else(|| root.join(format!("{name}.mp3")));
-        let mut request = json!({"text":text,"text_language":language,"refer_wav_path":file,"cut_punc":"","temperature":cfg["tts_temperature"].as_f64().unwrap_or(0.9).clamp(0.01,2.)});
-        let dialog = std::fs::read(root.join("dialog.json"))
-            .ok()
-            .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
-            .unwrap_or_default();
-        if cfg["tts_use_reference_text"] == true
-            && matches!(language, "Japanese" | "ja" | "日文")
-            && !string(&dialog[name]).is_empty()
-        {
-            request["prompt_text"] = dialog[name].clone();
-        }
-        let speed = cfg["tts_speed_rate"]
-            .as_f64()
-            .unwrap_or(1.)
-            .clamp(0.75, 1.25);
-        if (speed - 1.).abs() >= 0.015 {
-            request["speed_factor"] = json!(speed);
-        }
-        if irodori {
-            if !string(&cfg["emotion_text"]).is_empty() {
-                request["emotion_text"] = cfg["emotion_text"].clone()
-            }
-        } else if let Ok(resp) = client
-            .get(format!("{base}/lora/list"))
-            .timeout(Duration::from_secs(5))
-            .send()
-            .await
-        {
-            let list = resp.json::<Value>().await.unwrap_or_default();
-            if let Some(loras) = list["loras"].as_object() {
-                let selected = dialog["__groups"]
-                    .as_object()
-                    .into_iter()
-                    .flat_map(|g| g.values())
-                    .find(|v| {
-                        v["characters"]
-                            .as_array()
-                            .is_some_and(|a| a.iter().any(|key| key == name))
-                    })
-                    .map(|v| string(&v["lora_id"]))
-                    .filter(|id| !id.is_empty() && loras.contains_key(*id));
-                if let Some(id) = selected {
-                    request["lora_id"] = json!(id)
-                } else if play.is_some() {
-                    let _ = client
-                        .post(format!("{base}/lora/unload"))
-                        .timeout(Duration::from_secs(5))
-                        .send()
-                        .await;
+        let (mut request, dialog) = reference_request(assets, cfg, name, text, language, irodori);
+        if !irodori {
+            if let Ok(resp) = client
+                .get(format!("{base}/lora/list"))
+                .timeout(Duration::from_secs(5))
+                .send()
+                .await
+            {
+                let list = resp.json::<Value>().await.unwrap_or_default();
+                if let Some(loras) = list["loras"].as_object() {
+                    let selected = dialog["__groups"]
+                        .as_object()
+                        .into_iter()
+                        .flat_map(|g| g.values())
+                        .find(|v| {
+                            v["characters"]
+                                .as_array()
+                                .is_some_and(|a| a.iter().any(|key| key == name))
+                        })
+                        .map(|v| string(&v["lora_id"]))
+                        .filter(|id| !id.is_empty() && loras.contains_key(*id));
+                    if let Some(id) = selected {
+                        request["lora_id"] = json!(id)
+                    } else if play.is_some() {
+                        let _ = client
+                            .post(format!("{base}/lora/unload"))
+                            .timeout(Duration::from_secs(5))
+                            .send()
+                            .await;
+                    }
                 }
             }
         }
         (format!("{base}/"), request)
     };
     let remote = play.is_none();
-    let streaming = !remote && cfg["tts_streaming"].as_bool().unwrap_or(!irodori);
+    let route = streaming::Route::new(&url, field(cfg, "tts_preset", "qwen3"));
+    let streaming =
+        !remote && cfg["tts_streaming"].as_bool().unwrap_or(!irodori) && route.available();
+    let mut protocol_rejected = false;
     let mut played = false;
     for stream in [true, false] {
         if stream && !streaming {
@@ -397,17 +436,7 @@ async fn synthesize(
         }
         let attempt = async {
             let mut request = body.clone();
-            if qwen {
-                request["stream"] = json!(stream)
-            } else if stream {
-                request["stream_mode"] = json!("normal");
-                request["media_type"] = json!("ogg");
-                request["stream_format"] = json!("framed");
-                request["chunk_size"] = json!(8);
-            } else {
-                request["stream_mode"] = json!("close");
-                request["media_type"] = json!("wav");
-            }
+            streaming::configure(&mut request, qwen, stream);
             let mut response = client
                 .post(&url)
                 .json(&request)
@@ -424,6 +453,9 @@ async fn synthesize(
                     .await
                     .map_err(network_error)?;
             }
+            if stream && streaming::incompatible(response.status().as_u16()) {
+                protocol_rejected = true;
+            }
             response = response.error_for_status().map_err(network_error)?;
             let mut emit = |packet: PlaybackPacket| -> Result<()> {
                 if packet.is_empty() {
@@ -433,7 +465,17 @@ async fn synthesize(
                 played = true;
                 play.as_mut().ok_or("未指定播放设备")?(packet)
             };
-            if stream {
+            // Some legacy servers return one complete audio file instead of
+            // length-prefixed frames even when stream_mode was requested.
+            let whole_file = !qwen
+                && response
+                    .headers()
+                    .get(reqwest::header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .is_some_and(|kind| {
+                        kind.starts_with("audio/") || kind.starts_with("application/ogg")
+                    });
+            if stream && !whole_file {
                 let mut pending = Vec::new();
                 let mut total = 0;
                 while let Some(chunk) = response.chunk().await.map_err(network_error)? {
@@ -485,6 +527,9 @@ async fn synthesize(
             Ok(None)
         }
         .await;
+        if !stream && protocol_rejected && attempt.is_ok() {
+            route.remember();
+        }
         if !stream || played || attempt.is_ok() {
             return attempt;
         }
@@ -543,6 +588,9 @@ fn read_packets(
 }
 
 #[cfg(test)]
+mod compatibility;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -589,7 +637,7 @@ mod realtime_tests {
     };
     use tokio_tungstenite::{accept_async, tungstenite::Message};
 
-    async fn http(listener: &TcpListener, path: &str, body: Value) -> Value {
+    pub(super) async fn http(listener: &TcpListener, path: &str, body: Value) -> Value {
         let (socket, _) = listener.accept().await.unwrap();
         let mut reader = BufReader::new(socket);
         let mut line = String::new();
@@ -618,7 +666,7 @@ mod realtime_tests {
         }
     }
 
-    async fn probe_requests(listener: &TcpListener) {
+    pub(super) async fn probe_requests(listener: &TcpListener) {
         http(listener,"/healthz",json!({"model":"voice","default_voice":"default","capabilities":{"continuous_text_to_audio":true}})).await;
         http(
             listener,
@@ -631,10 +679,10 @@ mod realtime_tests {
         .await;
     }
 
-    fn wire(value: Value) -> Message {
+    pub(super) fn wire(value: Value) -> Message {
         Message::Text(value.to_string().into())
     }
-    fn event(message: Message) -> Value {
+    pub(super) fn event(message: Message) -> Value {
         serde_json::from_str(message.to_text().unwrap()).unwrap()
     }
 

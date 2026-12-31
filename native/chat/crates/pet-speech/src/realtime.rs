@@ -9,6 +9,8 @@ use std::time::Duration;
 use tokio::{sync::Notify, time::timeout};
 use tokio_tungstenite::{tungstenite::Message, MaybeTlsStream, WebSocketStream};
 
+mod markup;
+
 type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 const SESSION_LIMIT: usize = 4096;
 const PROBE: Duration = Duration::from_secs(2);
@@ -80,6 +82,7 @@ pub struct Source {
     mailbox: Arc<Mailbox>,
     done: bool,
     accumulated: String,
+    markup: markup::Markup,
 }
 pub fn input() -> (SpeechInput, Source) {
     let mailbox = Arc::<Mailbox>::default();
@@ -89,6 +92,7 @@ pub fn input() -> (SpeechInput, Source) {
             mailbox,
             done: false,
             accumulated: String::new(),
+            markup: markup::Markup::default(),
         },
     )
 }
@@ -108,10 +112,17 @@ impl Source {
                 }
                 if !p.next.is_empty() {
                     let delta = std::mem::take(&mut p.next);
+                    drop(p);
+                    let delta = self.markup.push(delta);
+                    if delta.is_empty() {
+                        continue;
+                    }
                     self.accumulated.push_str(&delta);
                     return Ok(Some(delta));
                 }
                 if let Some(final_text) = p.final_text.take() {
+                    drop(p);
+                    let final_text = markup::Markup::complete(final_text);
                     self.done = true;
                     let rest = final_text
                         .strip_prefix(&self.accumulated)
