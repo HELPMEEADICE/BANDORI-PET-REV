@@ -237,22 +237,30 @@ async fn authenticated(ws: &mut Socket, session: &mut Session) -> Result<u16> {
 
 async fn push(ws: &mut Socket, session: &Session, item: Push) -> Result<()> {
     match item {
-        Push::Update(name, data) => event(ws, session, name, &data).await,
+        Push::Update(_, _, permit) if !permit.valid() => Ok(()),
+        Push::Update(name, data, _) => event(ws, session, name, &data).await,
         Push::Speech(data) => {
-            if session.hub.ctx.cfg()["tts_enabled"] != true
+            if !data.permit.valid()
+                || session.hub.ctx.cfg()["tts_enabled"] != true
                 || !session.hub.current_audio(data.sequence)
             {
                 return Ok(());
             }
             event(ws, session, "tts.started", &data.started).await?;
             for frame in data.frames() {
-                if !session.available() || session.hub.ctx.cfg()["tts_enabled"] != true {
+                if !data.permit.valid()
+                    || !session.available()
+                    || session.hub.ctx.cfg()["tts_enabled"] != true
+                {
                     return Ok(());
                 }
                 if !session.hub.current_audio(data.sequence) {
                     break;
                 }
                 send(ws, Message::Binary(frame.into())).await?;
+            }
+            if !data.permit.valid() {
+                return Ok(());
             }
             event(
                 ws,

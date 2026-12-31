@@ -116,7 +116,12 @@ fn blocked_decoder(
 
 #[tokio::test]
 async fn switch_or_newer_playback_during_decode_suppresses_old_audio() {
-    for switched in [true, false] {
+    for scenario in [
+        "switched",
+        "newer",
+        "rapid_tts_toggle",
+        "rapid_profile_switch",
+    ] {
         let (host, mut session) = session().await;
         session.ready(true);
         host.settings
@@ -140,9 +145,19 @@ async fn switch_or_newer_playback_during_decode_suppresses_old_audio() {
         })
         .await
         .unwrap();
-        if switched {
+        if scenario == "switched" {
             host.settings
                 .send_modify(|v| Arc::make_mut(v)["active_user_profile"] = json!("beta"));
+        } else if scenario.starts_with("rapid_") {
+            let old = host.ctx.cfg();
+            let mut interim = (*old).clone();
+            if scenario == "rapid_tts_toggle" {
+                interim["tts_enabled"] = json!(false);
+            } else {
+                interim["active_user_profile"] = json!("beta");
+            }
+            host.ctx.routes.reload(&host.settings, interim);
+            host.ctx.routes.reload(&host.settings, (*old).clone());
         } else {
             audio::Pending::new(&session, session.hub.next_call())
                 .unwrap()
@@ -278,11 +293,49 @@ async fn publication(session: &mut Session, expected: &str) -> Arc<Value> {
         .await
         .unwrap()
         .unwrap();
-    let Push::Update(name, data) = item else {
+    let Push::Update(name, data, permit) = item else {
         panic!("unexpected PCM")
     };
+    assert!(permit.valid());
     assert_eq!(name, expected);
     data
+}
+
+#[tokio::test]
+async fn rapid_profile_switch_revokes_queued_state_and_requests_a_fresh_snapshot() {
+    let (mut host, mut session) = session().await;
+    let hub = session.hub.clone();
+    let poll = tokio::spawn(async move { hub.poll().await });
+    session.ready(true);
+    let Event::Chat { reply, .. } = host.event().await else {
+        panic!("missing state");
+    };
+    let state = json!({"mode":"private","conversationId":"7","messages":[{"content":"synthetic"}],
+        "_revision":["instance",1],"streamingText":""});
+    reply.send(Ok(state.clone())).unwrap();
+    let first = timeout(TIMEOUT, session.events.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let Push::Update("state.changed", _, permit) = first else {
+        panic!("missing queued snapshot");
+    };
+    assert!(permit.valid());
+    let old = host.ctx.cfg();
+    let mut temporary = (*old).clone();
+    temporary["active_user_profile"] = json!("beta");
+    host.ctx.routes.reload(&host.settings, temporary);
+    host.ctx.routes.reload(&host.settings, (*old).clone());
+    assert!(!permit.valid());
+    let Event::Chat { params, reply, .. } = host.event().await else {
+        panic!("missing new poll");
+    };
+    assert_eq!(params, json!({"_profile":"alpha"}));
+    reply.send(Ok(state.clone())).unwrap();
+    let refreshed = publication(&mut session, "state.changed").await;
+    assert_eq!(refreshed["messages"], state["messages"]);
+    poll.abort();
+    assert!(poll.await.unwrap_err().is_cancelled());
 }
 
 #[tokio::test]

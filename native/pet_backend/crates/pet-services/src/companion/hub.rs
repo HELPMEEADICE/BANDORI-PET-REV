@@ -32,7 +32,7 @@ pub(super) struct Hub {
 }
 
 pub(super) enum Push {
-    Update(&'static str, Arc<Value>),
+    Update(&'static str, Arc<Value>, crate::Permit),
     Speech(audio::Decoded),
 }
 
@@ -134,14 +134,14 @@ impl Hub {
         })
     }
 
-    pub fn publish(&self, profile: &str, event: &'static str, data: Value) {
+    pub fn publish(&self, profile: &str, event: &'static str, data: Value, permit: &crate::Permit) {
         let shared = Arc::new(data);
         if let Ok(clients) = self.clients.lock() {
             for peer in clients
                 .values()
                 .filter(|p| p.ready && p.client.permit.valid() && p.client.profile == profile)
             {
-                peer.send(Push::Update(event, shared.clone()));
+                peer.send(Push::Update(event, shared.clone(), permit.clone()));
             }
         }
     }

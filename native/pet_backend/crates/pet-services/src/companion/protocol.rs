@@ -108,7 +108,7 @@ impl StatePoll {
         params
     }
 
-    fn receive(&mut self, hub: &Hub, profile: &str, mut state: Value) {
+    fn receive(&mut self, hub: &Hub, profile: &str, mut state: Value, permit: &crate::Permit) {
         let Some(row) = state.as_object_mut() else {
             return;
         };
@@ -125,7 +125,7 @@ impl StatePoll {
             if self.stable.as_ref() != Some(&state) {
                 self.stable = Some(state.clone());
                 state["streamingText"] = json!(stream);
-                hub.publish(profile, "state.changed", state);
+                hub.publish(profile, "state.changed", state, permit);
             }
         }
         if self.stream != stream {
@@ -138,6 +138,7 @@ impl StatePoll {
                 "generation.delta",
                 json!({"text":self.stream,"conversationId":stable["conversationId"],
                     "isGenerating":stable["isGenerating"].as_bool().unwrap_or(false)}),
+                permit,
             );
         }
     }
@@ -201,6 +202,7 @@ impl Hub {
         let mut settings = self.ctx.settings.clone();
         let mut poll = StatePoll::default();
         let mut last_user = String::new();
+        let mut last_access = self.ctx.routes.mobile_profile.issue();
         let mut ticks = interval_at(Instant::now() + POLL, POLL);
         ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
@@ -210,9 +212,10 @@ impl Hub {
             };
             let profile = pet_agent::user_key(&self.ctx.cfg());
             let active = self.has_clients(&profile);
-            if !active || profile != last_user {
+            if !active || profile != last_user || !last_access.valid() {
                 poll = StatePoll::default();
                 last_user = profile.clone();
+                last_access = permit.profile.clone();
             }
             tokio::select! {
                 result=changed.changed()=>{if result.is_err(){return;}continue;}
@@ -239,7 +242,7 @@ impl Hub {
                 poll = StatePoll::default();
                 continue;
             }
-            poll.receive(self, &profile, state);
+            poll.receive(self, &profile, state, &permit.profile);
         }
     }
 }

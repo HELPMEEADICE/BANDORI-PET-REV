@@ -22,6 +22,7 @@ pub(super) type Decoder = fn(&Path, &[u8]) -> std::result::Result<DecodedAudio, 
 
 pub(super) struct Decoded {
     pub stream: Uuid,
+    pub permit: crate::Permit,
     pub sequence: u64,
     pub started: Value,
     pub pcm: Vec<u8>,
@@ -30,6 +31,7 @@ pub(super) struct Decoded {
 
 struct Track {
     origin: Uuid,
+    permit: crate::Permit,
     profile: String,
     stream: Uuid,
     sequence: u64,
@@ -58,6 +60,7 @@ impl Pending {
     pub fn new(session: &Session, sequence: u64) -> Result<Self> {
         let track = Track {
             origin: session.key,
+            permit: session.hub.ctx.routes.speech.issue(),
             profile: session.client.profile.clone(),
             stream: Uuid::new_v4(),
             sequence,
@@ -78,10 +81,11 @@ impl Pending {
     }
     pub fn accept(self) {
         if let Ok(mut audio) = self.hub.audio.lock() {
-            if audio.latest < self.track.sequence {
+            if self.track.permit.valid() && audio.latest < self.track.sequence {
                 audio.latest = self.track.sequence;
                 audio.current = Some(Track {
                     origin: self.track.origin,
+                    permit: self.track.permit.clone(),
                     profile: self.track.profile.clone(),
                     stream: self.track.stream,
                     sequence: self.track.sequence,
@@ -136,8 +140,12 @@ impl Track {
         slot: OwnedSemaphorePermit,
         decoder: Decoder,
     ) -> Result<Decoded> {
+        if !self.permit.valid() {
+            return Err(ERROR);
+        }
         let decoded = decoder(root, &self.data).map_err(|_| ERROR)?;
-        if decoded.channels == 0
+        if !self.permit.valid()
+            || decoded.channels == 0
             || decoded.sample_rate == 0
             || decoded.samples.is_empty()
             || decoded.samples.len() > MAX_AUDIO
@@ -153,6 +161,7 @@ impl Track {
         }
         Ok(Decoded {
             stream: self.stream,
+            permit: self.permit,
             sequence: self.sequence,
             started,
             pcm,
@@ -200,7 +209,7 @@ impl Hub {
         self.active() && cfg["tts_enabled"] == true && pet_agent::user_key(&cfg) == profile
     }
     fn valid(&self, track: &Track) -> bool {
-        track.created.elapsed() < AGE && self.tts_enabled(&track.profile)
+        track.permit.valid() && track.created.elapsed() < AGE && self.tts_enabled(&track.profile)
     }
 
     async fn frame(&self, msg: Value, decoder: Decoder) {
@@ -222,7 +231,7 @@ impl Hub {
                 return;
             }
         }
-        let (origin, profile, sequence, result) = {
+        let (origin, profile, sequence, permit, result) = {
             let Ok(mut guard) = self.audio.lock() else {
                 return;
             };
@@ -245,6 +254,7 @@ impl Hub {
                 track.origin,
                 track.profile.clone(),
                 track.sequence,
+                track.permit.clone(),
                 result.map(|_| track),
             )
         };
@@ -259,7 +269,7 @@ impl Hub {
             }
             _ => Err(ERROR),
         };
-        if !self.tts_enabled(&profile) || !self.current_audio(sequence) {
+        if !permit.valid() || !self.tts_enabled(&profile) || !self.current_audio(sequence) {
             return;
         }
         match decoded {
@@ -269,6 +279,7 @@ impl Hub {
                 Push::Update(
                     "tts.error",
                     Arc::new(json!({"message":ERROR,"sequence":sequence})),
+                    permit,
                 ),
             ),
         }
