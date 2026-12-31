@@ -93,6 +93,56 @@ fn capabilities(cfg: &Value) -> Value {
         "attachments":false,"asr":false,"mcp":false,"computerUse":false})
 }
 
+#[derive(Default)]
+struct StatePoll {
+    stable: Option<Value>,
+    revision: Value,
+    stream: String,
+}
+impl StatePoll {
+    fn params(&self, profile: &str) -> Value {
+        let mut params = json!({"_profile": profile});
+        if self.revision.is_array() {
+            params["_ifRevision"] = self.revision.clone();
+        }
+        params
+    }
+
+    fn receive(&mut self, hub: &Hub, profile: &str, mut state: Value) {
+        let Some(row) = state.as_object_mut() else {
+            return;
+        };
+        let stream = match row.remove("streamingText") {
+            Some(Value::String(text)) => text,
+            _ => String::new(),
+        };
+        if row.remove("_unchanged") == Some(Value::Bool(true)) {
+            if !self.revision.is_array() {
+                return;
+            }
+        } else {
+            self.revision = row.remove("_revision").unwrap_or_default();
+            if self.stable.as_ref() != Some(&state) {
+                self.stable = Some(state.clone());
+                state["streamingText"] = json!(stream);
+                hub.publish(profile, "state.changed", state);
+            }
+        }
+        if self.stream != stream {
+            let Some(stable) = &self.stable else {
+                return;
+            };
+            self.stream = stream;
+            hub.publish(
+                profile,
+                "generation.delta",
+                json!({"text":self.stream,"conversationId":stable["conversationId"],
+                    "isGenerating":stable["isGenerating"].as_bool().unwrap_or(false)}),
+            );
+        }
+    }
+}
+
 impl Hub {
     async fn chat(&self, source: String, method: &str, params: Value) -> Result<Value> {
         if !self.active() {
@@ -125,8 +175,7 @@ impl Hub {
     pub async fn poll(&self) {
         let mut changed = self.changed();
         let mut settings = self.ctx.settings.clone();
-        let mut stable = None;
-        let mut stream = String::new();
+        let mut poll = StatePoll::default();
         let mut last_user = String::new();
         let mut ticks = interval_at(Instant::now() + POLL, POLL);
         ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -134,8 +183,7 @@ impl Hub {
             let profile = pet_agent::user_key(&self.ctx.cfg());
             let active = self.has_clients(&profile);
             if !active || profile != last_user {
-                stable = None;
-                stream.clear();
+                poll = StatePoll::default();
                 last_user = profile.clone();
             }
             tokio::select! {
@@ -148,38 +196,20 @@ impl Hub {
                 .chat(
                     "android:state".to_owned(),
                     "state.get",
-                    json!({"_profile":profile}),
+                    poll.params(&profile),
                 )
                 .await
             else {
                 continue;
             };
-            if !state.is_object()
+            if changed.has_changed().unwrap_or(true)
                 || !self.has_clients(&profile)
                 || pet_agent::user_key(&self.ctx.cfg()) != profile
             {
+                poll = StatePoll::default();
                 continue;
             }
-            let mut snapshot = state.clone();
-            if let Some(row) = snapshot.as_object_mut() {
-                row.remove("streamingText");
-            }
-            if stable.as_ref() != Some(&snapshot) {
-                self.publish(&profile, "state.changed", state.clone());
-                stable = Some(snapshot);
-            }
-            let new = state["streamingText"].as_str().unwrap_or_default();
-            if stream != new {
-                stream = new.to_owned();
-                self.publish(
-                    &profile,
-                    "generation.delta",
-                    json!({
-                        "text":stream,"conversationId":state["conversationId"],
-                        "isGenerating":state["isGenerating"].as_bool().unwrap_or(false),
-                    }),
-                );
-            }
+            poll.receive(self, &profile, state);
         }
     }
 }
@@ -228,7 +258,7 @@ impl Session {
         let source = format!("android:{}", self.client.id);
         let mut settings = self.hub.ctx.settings.clone();
         let mut close = self.close.clone();
-        let result = tokio::select! {
+        let mut result = tokio::select! {
             biased;
             _=close.wait_for(|code|*code!=0)=>return Err("UNAVAILABLE"),
             _=settings.wait_for(|cfg|!self.client.authorized(cfg)||self.client.profile!=pet_agent::user_key(cfg))=>return Err("PROFILE_UNAVAILABLE"),
@@ -241,6 +271,9 @@ impl Session {
             if let Some(track) = stream {
                 track.accept();
             }
+        }
+        if let Some(row) = result.as_object_mut() {
+            row.retain(|key, _| !key.starts_with('_'));
         }
         Ok(result)
     }

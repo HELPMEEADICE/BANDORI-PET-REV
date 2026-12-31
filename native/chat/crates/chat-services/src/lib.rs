@@ -35,6 +35,7 @@ pub struct ChatService {
 
 struct Inner {
     db: Database,
+    connection_id: String,
     config: PathBuf,
     assets: PathBuf,
     prompts: pet_agent::PromptStore,

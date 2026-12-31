@@ -1,4 +1,5 @@
 use super::*;
+mod lifecycle;
 use crate::{test_support::Host, Event};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use futures_util::{SinkExt, StreamExt};

@@ -22,11 +22,14 @@
 - `Notify { title, text, reply }` 由主机提交系统通知并回复是否成功。提醒的屏幕展示不能以入队代替展示回执。
 - `Patch { expected, changes, reply }` 在主机对比所列键并原子合并，失败返回 false。调用后需要经 reload 获得新快照。
 - `Chat { source, method, params, reply }` 经 chat-host 专管道发 kind=request，携带独立 id、来源 android:<uuid> 或 android:state、method、params、expires_ms，3.5 秒超时。回复 result 或 error。断开立即清理未答复项。
+- `android:state` 是仅限内部状态轮询的来源。120 毫秒内最多发出一个未完成请求，最后一个授权设备退出后暂停。私有 `_ifRevision` 含进程内连接标识、SQLite 本地和外部写入计数、活动会话及生成状态。修订相同时只返回流式文本，跳过完整历史读取。设备传入的内部字段先剥离，变更标识只留在本机。
 - `PresentScreen { context, text, reply }` 请求 compact 展示并等待真实回执，context 含 character、instance、user_key、conv_id、request、expires_ms。compact 在展示后核对消息尾部并保存历史，主机仅在 presented 时用回执中的 conv_id 发送 SCREEN_HISTORY。服务依据回执触发语音和冷却。状态通过 `ScreenStatus(Value)` 发布。
 - `set_lip_queue(paths[0])` 在启动后绑定一次当前 main-in 映射。语音工作线程通过 pet-ipc 原生 LipFrame 发送口型和结束归零，UI 线程不转发逐帧数据。
 - `facts.characters` 为可选系统通知角色 ID 列表。气泡目标必须可见，定位消息的 instance 必须匹配，宽高必须为正。只有启用屏幕感知且有可用目标时，单个可取消工作线程才会检查前台策略、身份和会话尾部、Windows 活动会话及默认输入桌面。截图之前与模型每次实际写入之前复核。权限撤销再立即恢复也会改变路由代次。沿用已有 pet-screen 的 Scope::Python 选择显示器，该枚举表示抓屏范围，不会调用 Python。原有 Linux 和 macOS 路径只依靠系统抓屏权限，尚无与 Windows 锁屏检查等价的证据。
 
 ## 基准与验证
+
+2026-12-31 15:39 UTC，新增陪伴状态测试。pet-services 67 单元及 4 HTTP 集成通过，bandori-chat 37、chat-services 59 通过，原有 5 个桌面和 2 个 ASR 用例依赖实机/模型，在此命令中未执行。三个 crate 的 Clippy 以 `--all-targets --no-deps -- -D warnings` 通过。SQLite 临时库验证了同一连接和第二连接的写入、重开后修订失效、私聊清单、群聊不可见、完成消息不重复发送。授权设备测试覆盖请求中途换用户、未授权方法、无客户停止轮询、串行轮询及迟到结果丢弃。
 
 2026-12-31 15:33 UTC，Rust 服务 64 个单测及 4 个 HTTP 集成测试、严格 Clippy 通过。基线归档的提醒、屏幕、桌面测试共 146 项及 3 个子测试通过。当前配置、历史及平台安全 24 项和 3 个子测试及 Ruff 通过。屏幕用合成图像和隔离 TLS 服务，未读取用户桌面。移除 5 个无调用方的 Python 运行时模块，继续保留设置页使用的 screen_awareness_config、reminder_core、proactive_care_policy 及电脑工具引用的 capture_safety。
 

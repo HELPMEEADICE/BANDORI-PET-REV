@@ -174,6 +174,13 @@ impl ChatService {
         Ok(result)
     }
 
+    /// Compare revisions on one SQLite connection only. Both total_changes
+    /// and data_version can have the same initial values after a reopen.
+    pub fn companion_revision(&self) -> Result<Value> {
+        let revision = self.call("change_revision", &json!({}))?;
+        Ok(json!([self.inner.connection_id, revision]))
+    }
+
     /// All private summaries for the active profile in companion wire format.
     /// The gateway applies its character filter and page limit after this query.
     pub fn companion_conversations(&self) -> Result<Vec<Value>> {

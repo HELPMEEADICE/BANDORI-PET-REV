@@ -70,6 +70,7 @@ impl ChatService {
             inner: Arc::new(Inner {
                 config: config_path.to_owned(),
                 db,
+                connection_id: crate::storage::unique_suffix(),
                 assets: assets.to_owned(),
                 prompts: pet_agent::PromptStore::new(assets.to_owned()),
                 attachments: db_path
