@@ -68,6 +68,9 @@ impl ChatService {
         Ok(Self {
             plugins: None,
             inner: Arc::new(Inner {
+                turns: Arc::new(tokio::sync::Semaphore::new(16)),
+                memory: Arc::new(tokio::sync::Semaphore::new(4)),
+                lifetime: tokio::sync::watch::channel(()).0,
                 config: config_path.to_owned(),
                 db,
                 connection_id: crate::storage::unique_suffix(),

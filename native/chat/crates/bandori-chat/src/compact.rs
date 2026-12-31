@@ -324,7 +324,7 @@ struct ScreenLine {
 struct Turn {
     conv: Conversation,
     token: CancelToken,
-    events: Receiver<ReplyEvent>,
+    events: chat_services::ReplyEvents,
     submitted: String,
     output: String,
     speech: Option<SpeechInput>,

@@ -18,15 +18,29 @@ pub(crate) fn configure(request: &mut Request, timeout: Duration) {
     request.idle = timeout;
 }
 
-pub(crate) fn http_error(status: u16) -> String {
-    let kind = match status {
+fn category(status: u16) -> &'static str {
+    match status {
         401 | 403 => "api_key",
         402 | 429 => "quota",
         404 => "model_not_found",
         408 | 502..=504 => "network",
         _ => "provider",
+    }
+}
+
+pub(crate) fn http_error(status: u16) -> String {
+    format!("HTTP {status} ({})", category(status))
+}
+
+pub fn http_message(language: &str, status: u16, class: &str) -> String {
+    let kind = match class {
+        "quota" | "api_key" | "model_not_found" | "network" => class,
+        _ => category(status),
     };
-    format!("HTTP {status} ({kind})")
+    let translation = crate::translation(language, &format!("LLMErrorHint.{kind}"))
+        .or_else(|| crate::translation(language, "LLMErrorHint.unknown"))
+        .unwrap_or_default();
+    format!("HTTP {status}\n\n{translation}")
 }
 
 pub(crate) async fn json_response(request: Request) -> Result<Value> {

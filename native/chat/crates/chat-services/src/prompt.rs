@@ -35,11 +35,19 @@ impl ChatService {
         if string(&cfg["llm_aux_api_key"]).is_empty() && string(&cfg["llm_api_key"]).is_empty() {
             return self.apply_analysis(&assistant.character, fallback, false);
         }
+        // A slow extraction endpoint must not retain the DB or grow the
+        // background queue. Overload uses the same local relationship rule.
+        let Ok(permit) = self.inner.memory.clone().try_acquire_owned() else {
+            return self.apply_analysis(&assistant.character, fallback, false);
+        };
         let endpoint = Endpoint::new(cfg, true)?;
-        let service = self.clone();
+        let owner = std::sync::Arc::downgrade(&self.inner);
+        let mut lifetime = self.inner.lifetime.subscribe();
         let conv = conv.clone();
         let source = user.id;
         let reply = assistant.id;
+        let source_text = user.content.clone();
+        let reply_text = assistant.content.clone();
         let character = assistant.character.clone();
         let snapshot = self.relationship(&character)?;
         let input = json!({"character":self.display_name(&character),"user":user.content,
@@ -50,12 +58,20 @@ impl ChatService {
             {"role":"user","content":input.to_string()}
         ]);
         let rt = pet_llm::runtime()?;
-        rt.spawn_blocking(move || {
-            let result=rt.block_on(endpoint.generate(messages));
+        rt.spawn(async move {
+            let result = tokio::select! {
+                biased;
+                _ = lifetime.changed() => return,
+                result = endpoint.generate(messages) => result,
+            };
+            rt.spawn_blocking(move || {
+            let _permit = permit;
+            let Some(inner) = owner.upgrade() else { return; };
+            let service = ChatService {inner, plugins:None};
             // A deleted or regenerated turn must not contribute stale memories.
             if service.settings().is_err()
-                || service.message(&conv, reply).is_err()
-                || service.message(&conv, source).is_err()
+                || !service.message(&conv, reply).is_ok_and(|m|m.content == reply_text)
+                || !service.message(&conv, source).is_ok_and(|m|m.content == source_text)
             {
                 return;
             }
@@ -79,6 +95,7 @@ impl ChatService {
                 }] = json!(source);
                 let _ = service.call("apply_memory_extraction", &args);
             }
+            });
         });
         Ok(())
     }

@@ -105,6 +105,10 @@ pub fn text(input: &str) -> u64 {
 pub fn output(out: &pet_llm::Output) -> u64 {
     let mut counts = Counts::default();
     counts.add(&out.text);
+    for action in out.action_tags() {
+        counts.add("[]");
+        counts.add(action);
+    }
     counts.add(&out.reasoning);
     for call in out.calls.values() {
         counts.add(&call.name);

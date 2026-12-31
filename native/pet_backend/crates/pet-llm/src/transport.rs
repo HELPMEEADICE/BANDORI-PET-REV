@@ -312,6 +312,47 @@ async fn error_hint(mut response: Response) -> &'static str {
         .any(|s| text.contains(s))
     {
         "Unsupported tools"
+    } else if [
+        "quota",
+        "billing",
+        "balance",
+        "credit",
+        "payment required",
+        "余额",
+        "额度",
+        "欠费",
+        "账单",
+    ]
+    .iter()
+    .any(|s| text.contains(s))
+    {
+        "quota"
+    } else if [
+        "api key",
+        "api_key",
+        "unauthorized",
+        "authentication",
+        "invalid token",
+        "forbidden",
+        "鉴权",
+        "密钥",
+        "未授权",
+    ]
+    .iter()
+    .any(|s| text.contains(s))
+    {
+        "api_key"
+    } else if [
+        "model_not_found",
+        "model not found",
+        "model does not exist",
+        "unknown model",
+        "模型不存在",
+    ]
+    .iter()
+    .any(|s| text.contains(s))
+    {
+        "model_not_found"
     } else {
         ""
     }

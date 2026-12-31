@@ -7,7 +7,7 @@ use std::{
     borrow::Cow,
     sync::{
         atomic::{AtomicBool, Ordering},
-        mpsc::{self, Receiver, Sender},
+        mpsc::{self, Receiver, SyncSender, TrySendError},
         Arc,
     },
     time::Duration,
@@ -69,11 +69,8 @@ async fn direct_speech(cfg: &Value, out: &pet_llm::Output, trace: &mut Value, to
     if cfg["tts_enabled"] != true || cfg["tts_preset"] != "irodori" || out.text.trim().is_empty() {
         return;
     }
-    let mut content = out.text.trim().to_owned();
-    for action in &out.actions {
-        content.push_str(&format!("[{action}]"));
-    }
-    let call = match pet_agent::emotion::generate(cfg, &content).await {
+    let content = out.annotated_text();
+    let call = match pet_agent::emotion::generate(cfg, content.trim()).await {
         Ok(direction) => {
             total.merge(direction.usage);
             trace["llm_usage"] = json!(total);
@@ -97,7 +94,8 @@ async fn direct_speech(cfg: &Value, out: &pet_llm::Output, trace: &mut Value, to
 async fn generate_reply(
     endpoint: &Endpoint,
     body: &Arc<Value>,
-    tx: &Sender<ReplyEvent>,
+    tx: &SyncSender<ReplyEvent>,
+    language: &str,
 ) -> Result<pet_llm::Output> {
     use pet_llm::Event;
     let mut stream = endpoint.start_shared(Arc::clone(body))?;
@@ -105,24 +103,99 @@ async fn generate_reply(
         match event {
             Event::Deltas(batch) => {
                 for d in batch {
-                    emit(
-                        tx,
-                        ReplyEvent::Delta {
-                            text: d.text,
-                            reasoning: d.reasoning,
-                        },
-                    )?;
+                    // The old signal contract exposes reasoning before content.
+                    // A receiver can cancel after the first half of a delta.
+                    if !d.reasoning.is_empty() {
+                        emit(
+                            tx,
+                            ReplyEvent::Delta {
+                                text: String::new(),
+                                reasoning: d.reasoning,
+                            },
+                        )
+                        .await?;
+                    }
+                    if !d.text.is_empty() {
+                        emit(
+                            tx,
+                            ReplyEvent::Delta {
+                                text: d.text,
+                                reasoning: String::new(),
+                            },
+                        )
+                        .await?;
+                    }
                 }
             }
             Event::Finished(out) => return Ok(*out),
             Event::Error(e) => return Err(e),
-            Event::Http(status, _) => return Err(format!("模型请求失败（HTTP {status}）")),
+            Event::Http(status, "Unsupported tools") if body.get("tools").is_some() => {
+                let mode = if endpoint.responses {
+                    "Responses"
+                } else {
+                    "Chat Completions"
+                };
+                return Err(format!("当前模型不支持 {mode} 工具调用（HTTP {status}）"));
+            }
+            Event::Http(status, hint) => {
+                return Err(pet_agent::http_message(language, status, hint))
+            }
             _ => break,
         }
     }
     Err("模型请求已中断".into())
 }
-type Reply = (CancelToken, Receiver<ReplyEvent>);
+pub type Reply = (CancelToken, ReplyEvents);
+
+/// Dropping the consumer cancels its in-flight stream, including an MCP call
+/// that might otherwise wait until its deadline. A stop can race a full queue.
+/// Suppress late deltas, but still deliver committed rows and side effects.
+pub struct ReplyEvents {
+    rx: Receiver<ReplyEvent>,
+    cancel: CancelToken,
+}
+
+impl ReplyEvents {
+    fn deliver(&self, event: ReplyEvent) -> Option<ReplyEvent> {
+        if !self.cancel.is_cancelled() {
+            return Some(event);
+        }
+        match event {
+            ReplyEvent::Delta { .. } | ReplyEvent::Started { .. } => None,
+            ReplyEvent::Error(_) | ReplyEvent::Done => Some(ReplyEvent::Cancelled),
+            _ => Some(event),
+        }
+    }
+
+    pub fn try_recv(&self) -> std::result::Result<ReplyEvent, mpsc::TryRecvError> {
+        loop {
+            if let Some(event) = self.deliver(self.rx.try_recv()?) {
+                return Ok(event);
+            }
+        }
+    }
+
+    pub fn recv_timeout(
+        &self,
+        timeout: Duration,
+    ) -> std::result::Result<ReplyEvent, mpsc::RecvTimeoutError> {
+        let start = std::time::Instant::now();
+        loop {
+            let item = self
+                .rx
+                .recv_timeout(timeout.saturating_sub(start.elapsed()))?;
+            if let Some(event) = self.deliver(item) {
+                return Ok(event);
+            }
+        }
+    }
+}
+
+impl Drop for ReplyEvents {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
 enum Input {
     Send(String, Vec<Value>),
     Retry(i64, Option<String>),
@@ -136,8 +209,25 @@ enum Source {
     Companion,
 }
 
-fn emit(tx: &Sender<ReplyEvent>, event: ReplyEvent) -> Result<()> {
-    tx.send(event).map_err(|_| "聊天窗口已关闭".into())
+const EVENT_CAPACITY: usize = 256;
+// The desktop polls std receivers from its event loop. Only the producer
+// waits on backpressure. A cancelled turn can discard a blocked delta and
+// still send its terminal status, even while the model is stalled.
+async fn emit(tx: &SyncSender<ReplyEvent>, mut event: ReplyEvent) -> Result<()> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        match tx.try_send(event) {
+            Ok(()) => return Ok(()),
+            Err(TrySendError::Disconnected(_)) => return Err("聊天窗口已关闭".into()),
+            Err(TrySendError::Full(pending)) => {
+                if tokio::time::Instant::now() >= deadline {
+                    return Err("聊天窗口长时间未响应".into());
+                }
+                event = pending;
+                tokio::time::sleep(Duration::from_millis(8)).await;
+            }
+        }
+    }
 }
 
 impl ChatService {
@@ -175,8 +265,16 @@ impl ChatService {
         )
     }
     fn start(&self, conv: &Conversation, input: Input, source: Source) -> Reply {
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(EVENT_CAPACITY);
         let token = CancelToken::new();
+        let rx = ReplyEvents {
+            rx,
+            cancel: token.clone(),
+        };
+        let Ok(permit) = self.inner.turns.clone().try_acquire_owned() else {
+            let _ = tx.try_send(ReplyEvent::Error("当前对话请求过多".into()));
+            return (token, rx);
+        };
         let cancel = token.clone();
         let service = self.clone();
         let conv = conv.clone();
@@ -189,14 +287,21 @@ impl ChatService {
         };
         // The turn also performs synchronous storage and plugin work.
         rt.spawn_blocking(move || {
-            let result=rt.block_on(async {
-                tokio::select!{
+            let _permit = permit;
+            rt.block_on(async {
+                let terminal = tokio::select! {
                     biased;
-                    _=cancel.cancelled()=>Ok(ReplyEvent::Cancelled),
-                    result=service.run(&conv,input,source,&tx,&cancel)=>if cancel.is_cancelled(){Ok(ReplyEvent::Cancelled)}else{result.map(|_|ReplyEvent::Done)},
-                }
+                    _ = cancel.cancelled() => ReplyEvent::Cancelled,
+                    result = service.run(&conv, input, source, &tx, &cancel) => {
+                        if cancel.is_cancelled() {
+                            ReplyEvent::Cancelled
+                        } else {
+                            result.map(|_| ReplyEvent::Done).unwrap_or_else(ReplyEvent::Error)
+                        }
+                    },
+                };
+                let _ = emit(&tx, terminal).await;
             });
-            let _ = tx.send(result.unwrap_or_else(ReplyEvent::Error));
         });
         (token, rx)
     }
@@ -292,7 +397,7 @@ impl ChatService {
         conv: &Conversation,
         input: Input,
         source: Source,
-        tx: &Sender<ReplyEvent>,
+        tx: &SyncSender<ReplyEvent>,
         cancel: &CancelToken,
     ) -> Result<()> {
         if source == Source::Companion && conv.is_group() {
@@ -309,7 +414,7 @@ impl ChatService {
                 match self.command(conv, text)? {
                     Command::Message => {}
                     Command::Notify { text, settings } => {
-                        return emit(tx, ReplyEvent::Local { text, settings })
+                        return emit(tx, ReplyEvent::Local { text, settings }).await
                     }
                     Command::Auto(topic) => auto = Some(topic),
                 }
@@ -324,7 +429,8 @@ impl ChatService {
                     text: format!("已开启自动聊天模式。{topic}"),
                     settings: Value::Null,
                 },
-            )?;
+            )
+            .await?;
             Message::default()
         } else {
             // A companion may resume an unanswered user turn. It cannot
@@ -338,7 +444,7 @@ impl ChatService {
                 (Source::Companion, Input::Retry(..)) => return Err("NOT_RETRYABLE".into()),
                 (_, input) => self.save_input(conv, input)?,
             };
-            emit(tx, ReplyEvent::UserSaved(user.clone()))?;
+            emit(tx, ReplyEvent::UserSaved(user.clone())).await?;
             user
         };
         let observation = self.attachment_summary(&cfg, &user).await?;
@@ -377,7 +483,8 @@ impl ChatService {
                     text,
                     settings: Value::Null,
                 },
-            )?;
+            )
+            .await?;
         }
         let rounds = if auto.is_some() { 30 } else { 1 };
         for round in 0..rounds {
@@ -412,7 +519,8 @@ impl ChatService {
                     ReplyEvent::Started {
                         character: character.clone(),
                     },
-                )?;
+                )
+                .await?;
                 let mut messages = self.messages(
                     &cfg,
                     conv,
@@ -436,7 +544,8 @@ impl ChatService {
                 let mut body = Arc::new(body);
                 let mut trace = json!({});
                 let mut total = Usage::default();
-                let mut calls = vec![];
+                let mut calls = Vec::new();
+                let mut executed: Vec<&str> = Vec::new();
                 let max_tool_rounds = if tool_cfg["llm_auto_continue_enabled"] == true {
                     tool_cfg["llm_auto_continue_max_turns"]
                         .as_u64()
@@ -447,17 +556,21 @@ impl ChatService {
                 };
                 let max_tool_rounds = max_tool_rounds.max(if computer { 8 } else { 3 });
                 let mut tool_rounds = 0;
+                let mut total_calls = 0;
                 let mut out = loop {
                     let result = async {
                         tools.verify_observations(self, cancel)?;
-                        generate_reply(&endpoint, &body, tx).await
+                        generate_reply(&endpoint, &body, tx, string(&cfg["language"])).await
                     }
                     .await;
                     let mut out = result.map_err(|e| {
-                        if calls.is_empty() {
+                        if executed.is_empty() {
                             e
                         } else {
-                            format!("{e}。已执行的工具不会回滚，请勿重复执行。")
+                            format!(
+                                "{e}。已执行的工具不会回滚，请勿重复执行。{}",
+                                executed.join("、")
+                            )
                         }
                     })?;
                     total.merge(Usage::for_round(&out.usage, &body, || usage::output(&out)));
@@ -469,15 +582,16 @@ impl ChatService {
                         return Err("该请求不允许调用工具".into());
                     }
                     tool_rounds += 1;
-                    if tool_rounds > max_tool_rounds || calls.len() + out.calls.len() > 32 {
+                    total_calls += out.calls.len();
+                    if tool_rounds > max_tool_rounds || total_calls > 32 {
                         return Err("工具调用次数超过上限".into());
                     }
-                    for (index, call) in out.calls.iter_mut() {
+                    for (index, call) in out.calls.values_mut().enumerate() {
                         if call.arguments.trim().is_empty() {
                             call.arguments = "{}".to_owned();
                         }
                         if call.id.is_empty() {
-                            call.id = format!("call_{}_{index}", calls.len())
+                            call.id = format!("call_{}_{index}", tool_rounds - 1)
                         }
                     }
                     let body = Arc::make_mut(&mut body);
@@ -514,6 +628,24 @@ impl ChatService {
                             return Err("会话已修改，已放弃工具调用".into());
                         }
                         let result = tools.execute(self, &client, call, cancel).await;
+                        // Only fixed categories may reach diagnostic messages.
+                        // Never reflect provider-controlled names or arguments.
+                        if result.is_ok() {
+                            let name = match call.name.as_str() {
+                                "create_alarm" => "create_alarm",
+                                "start_pomodoro" => "start_pomodoro",
+                                "poke_user" => "poke_user",
+                                "continue_conversation" => "continue_conversation",
+                                "web_search" => "web_search",
+                                "web_fetch" => "web_fetch",
+                                n if n.starts_with("computer_") => "computer",
+                                n if n.starts_with("mcp__") => "MCP",
+                                _ => "plugin",
+                            };
+                            if !executed.contains(&name) {
+                                executed.push(name);
+                            }
+                        }
                         if let Some(message) = tools.poke.take() {
                             emit(
                                 tx,
@@ -521,7 +653,8 @@ impl ChatService {
                                     character: character.clone(),
                                     message,
                                 },
-                            )?;
+                            )
+                            .await?;
                         }
                         let split = call.name == "continue_conversation"
                             && result.is_ok()
@@ -534,7 +667,8 @@ impl ChatService {
                                     text: String::new(),
                                     settings,
                                 },
-                            )?;
+                            )
+                            .await?;
                         }
                         if call.name.starts_with("computer_") {
                             // The keyboard/clipboard payload, observations and
@@ -544,6 +678,14 @@ impl ChatService {
                             calls.push(json!({"name":call.name,"arguments":call.arguments,"result":content}));
                         }
                         if split {
+                            let sources = crate::web::sources(
+                                &mut out.text,
+                                &mut tools.sources,
+                                &mut out.sources,
+                            );
+                            if !sources.is_empty() {
+                                trace["web_search_sources"] = json!(sources);
+                            }
                             trace["tool_calls"] = Value::Array(std::mem::take(&mut calls));
                             if !out.actions.is_empty() {
                                 trace["actions"] = json!(out.actions)
@@ -563,13 +705,14 @@ impl ChatService {
                                 cancel,
                             )?;
                             tail = Some(msg.clone());
-                            emit(tx, ReplyEvent::AssistantSaved(msg))?;
+                            emit(tx, ReplyEvent::AssistantSaved(msg)).await?;
                             emit(
                                 tx,
                                 ReplyEvent::Started {
                                     character: character.clone(),
                                 },
-                            )?;
+                            )
+                            .await?;
                             trace = json!({});
                             total = Usage::default();
                             out.text.clear();
@@ -594,9 +737,10 @@ impl ChatService {
                 if !calls.is_empty() {
                     trace["tool_calls"] = Value::Array(calls);
                 }
-                out.sources.append(&mut tools.sources);
-                if !out.sources.is_empty() {
-                    trace["web_search_sources"] = json!(out.sources)
+                let sources =
+                    crate::web::sources(&mut out.text, &mut tools.sources, &mut out.sources);
+                if !sources.is_empty() {
+                    trace["web_search_sources"] = json!(sources)
                 }
                 if !out.actions.is_empty() {
                     trace["actions"] = json!(out.actions)
@@ -609,9 +753,7 @@ impl ChatService {
                             format!("{display}："),
                             format!("{display}:"),
                         ] {
-                            if let Some(body) = out.text.trim_start().strip_prefix(&prefix) {
-                                out.text = body.trim().into();
-                            }
+                            out.strip_speaker_prefix(&prefix);
                         }
                     }
                 }
@@ -633,7 +775,7 @@ impl ChatService {
                 if auto.is_none() {
                     let _ = self.update_memory(&cfg, conv, &user, &msg, &out.actions);
                 }
-                emit(tx, ReplyEvent::AssistantSaved(msg))?;
+                emit(tx, ReplyEvent::AssistantSaved(msg)).await?;
             }
         }
         if auto.is_some() {
@@ -643,8 +785,73 @@ impl ChatService {
                     text: "自动聊天已达到最大轮次 (30)，已自动停止。".into(),
                     settings: Value::Null,
                 },
-            )?;
+            )
+            .await?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod channel_tests {
+    use super::*;
+
+    #[test]
+    fn cancel_after_reasoning_hides_same_frame_content_and_late_errors() {
+        let (tx, rx) = mpsc::sync_channel(EVENT_CAPACITY);
+        let cancel = CancelToken::new();
+        let output = ReplyEvents {
+            rx,
+            cancel: cancel.clone(),
+        };
+        for (text, reasoning) in [("", "first"), ("hidden", ""), ("late", "")] {
+            tx.send(ReplyEvent::Delta {
+                text: text.into(),
+                reasoning: reasoning.into(),
+            })
+            .unwrap();
+        }
+        tx.send(ReplyEvent::Error("late provider failure".into()))
+            .unwrap();
+        assert!(
+            matches!(output.try_recv(),Ok(ReplyEvent::Delta{reasoning,..}) if reasoning=="first")
+        );
+        cancel.cancel();
+        assert!(matches!(output.try_recv(), Ok(ReplyEvent::Cancelled)));
+        assert!(matches!(output.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    }
+
+    #[tokio::test]
+    async fn bounded_delta_queue_backpressure_is_interruptible() {
+        let (tx, rx) = mpsc::sync_channel(EVENT_CAPACITY);
+        let cancel = CancelToken::new();
+        let output = ReplyEvents {
+            rx,
+            cancel: cancel.clone(),
+        };
+        for _ in 0..EVENT_CAPACITY {
+            tx.try_send(ReplyEvent::Delta {
+                text: "stream".into(),
+                reasoning: String::new(),
+            })
+            .unwrap();
+        }
+        assert!(matches!(
+            tx.try_send(ReplyEvent::Done),
+            Err(TrySendError::Full(_))
+        ));
+        let pending = emit(&tx, ReplyEvent::Done);
+        tokio::pin!(pending);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), &mut pending)
+                .await
+                .is_err()
+        );
+        drop(output);
+        assert!(cancel.is_cancelled());
+        assert!(tokio::time::timeout(Duration::from_secs(1), pending)
+            .await
+            .unwrap()
+            .is_err());
     }
 }

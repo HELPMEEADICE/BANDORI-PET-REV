@@ -43,12 +43,52 @@ pub struct Output {
     pub complete: bool,
     pub(crate) terminal: bool,
     pub(crate) tags: bool,
+    // Index the actions in displayed UTF-8 text. Only the optional speech
+    // director reconstructs tags, without ever copying hidden reasoning.
+    action_offsets: Vec<(usize, usize)>,
     items: BTreeMap<String, usize>,
     thinking: bool,
     pending: String,
 }
 
 impl Output {
+    pub fn action_tags(&self) -> impl Iterator<Item = &str> {
+        self.action_offsets
+            .iter()
+            .filter_map(|(_, i)| self.actions.get(*i).map(String::as_str))
+    }
+
+    pub fn annotated_text(&self) -> std::borrow::Cow<'_, str> {
+        if self.action_offsets.is_empty() {
+            return std::borrow::Cow::Borrowed(&self.text);
+        }
+        let mut content = String::with_capacity(self.text.len());
+        let mut start = 0;
+        for &(pos, index) in &self.action_offsets {
+            let (Some(part), Some(action)) = (self.text.get(start..pos), self.actions.get(index))
+            else {
+                continue;
+            };
+            content.push_str(part);
+            content.push('[');
+            content.push_str(action);
+            content.push(']');
+            start = pos;
+        }
+        content.push_str(&self.text[start..]);
+        std::borrow::Cow::Owned(content)
+    }
+
+    pub fn strip_speaker_prefix(&mut self, prefix: &str) {
+        if let Some(rest) = self.text.trim_start().strip_prefix(prefix) {
+            let consumed = self.text.len() - rest.trim_start().len();
+            self.text.drain(..consumed);
+            for (offset, _) in &mut self.action_offsets {
+                *offset = offset.saturating_sub(consumed);
+            }
+        }
+    }
+
     pub(crate) fn append(
         &mut self,
         raw: &str,
@@ -102,8 +142,20 @@ impl Output {
                     .bytes()
                     .all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c))
             {
-                if !token.eq_ignore_ascii_case("done") && !self.actions.iter().any(|a| a == token) {
-                    self.actions.push(token.to_owned())
+                if !self.thinking && !token.eq_ignore_ascii_case("done") {
+                    if self.action_offsets.len() >= 1024 {
+                        return Err("Too many action tags".into());
+                    }
+                    let index = self
+                        .actions
+                        .iter()
+                        .position(|a| a == token)
+                        .unwrap_or_else(|| {
+                            self.actions.push(token.to_owned());
+                            self.actions.len() - 1
+                        });
+                    self.action_offsets
+                        .push((self.text.len() + text.len(), index));
                 }
             } else if !action
                 && matches!(
@@ -329,4 +381,32 @@ fn merge(dest: &mut Value, src: &Value) {
     } else {
         *dest = src.clone()
     }
+}
+
+#[test]
+fn speech_preserves_tag_positions_but_never_includes_private_reasoning() {
+    let mut output = Output {
+        tags: true,
+        ..Default::default()
+    };
+    let mut deltas = vec![];
+    for chunk in [
+        "<think>secret[cry]</think> 【甲】 [sm",
+        "ile]哈[smile]哈🙂[wink]",
+    ] {
+        output.append(chunk, "", &mut deltas, false).unwrap();
+    }
+    assert_eq!(output.actions, ["smile", "wink"]);
+    assert_eq!(output.reasoning, "secret");
+    assert_eq!(
+        output.annotated_text(),
+        " 【甲】 [smile]哈[smile]哈🙂[wink]"
+    );
+    output.strip_speaker_prefix("【甲】");
+    assert_eq!(output.text, "哈哈🙂");
+    assert_eq!(output.annotated_text(), "[smile]哈[smile]哈🙂[wink]");
+    assert_eq!(
+        output.action_tags().collect::<Vec<_>>(),
+        ["smile", "smile", "wink"]
+    );
 }

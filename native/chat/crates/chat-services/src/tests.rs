@@ -269,7 +269,7 @@ fn server(responses: Vec<String>) -> (String, Receiver<(String, Value)>) {
     (url, rx)
 }
 
-fn events(rx: Receiver<ReplyEvent>) -> Vec<ReplyEvent> {
+fn events(rx: crate::ReplyEvents) -> Vec<ReplyEvent> {
     let mut out = Vec::new();
     loop {
         let msg = rx.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -626,6 +626,18 @@ fn model_memory_is_scoped_to_the_originating_profile_and_message() {
         thread::sleep(Duration::from_millis(15));
     }
     panic!("memory extraction did not complete");
+}
+
+#[test]
+fn overload_rejects_new_turns_without_mutating_the_active_conversation() {
+    let (_tmp, svc) = setup(json!({}));
+    let conv = private(&svc);
+    let permits = svc.inner.turns.clone().try_acquire_many_owned(16).unwrap();
+    let result = events(svc.send(&conv, "ignored".into(), vec![]).1);
+    assert!(matches!(result.as_slice(),[ReplyEvent::Error(e)] if e.contains("过多")));
+    assert!(svc.history(&conv, None, 100).unwrap().is_empty());
+    drop(permits);
+    assert_eq!(svc.inner.turns.available_permits(), 16);
 }
 
 fn tool_call(name: &str, args: Value) -> String {

@@ -131,7 +131,7 @@ pub struct Desktop {
     drafts: Drafts,
     files: Vec<Value>,
     imports: Option<imports::ImageImports>,
-    reply: Option<Job<ReplyEvent>>,
+    reply: Option<chat_services::Reply>,
     voice: Option<Job<VoiceEvent>>,
     dictation: Option<Dictation>,
     speech_input: Option<chat_services::SpeechInput>,

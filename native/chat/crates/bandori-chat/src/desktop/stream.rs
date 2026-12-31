@@ -150,7 +150,12 @@ impl Desktop {
         }
         Ok(())
     }
-    pub(super) fn start(&mut self, job: Job<ReplyEvent>, submitted: Option<Draft>, remote: bool) {
+    pub(super) fn start(
+        &mut self,
+        job: chat_services::Reply,
+        submitted: Option<Draft>,
+        remote: bool,
+    ) {
         self.sender.computer.replace(None);
         self.stop_audio();
         self.ui.set_suggestions(model(vec![]));

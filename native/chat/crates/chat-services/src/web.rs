@@ -237,9 +237,77 @@ fn parse_results(html: &str, base: &Url, max: usize) -> Result<Vec<Value>> {
     Ok(hits)
 }
 
+/// Consume standalone source objects used by older compatible providers.
+/// Do not strip unrelated or malformed JSON. Prefer the first source title
+/// supplied by a local search over annotations repeated by the model.
+pub(crate) fn sources(
+    content: &mut String,
+    search: &mut Vec<Value>,
+    annotations: &mut Vec<Value>,
+) -> Vec<Value> {
+    use std::sync::LazyLock;
+    static INLINE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?s)\{\s*"(?:web_search_sources|search_sources|sources)"\s*:\s*\[.*?\]\s*\}"#)
+            .expect("source metadata pattern")
+    });
+    let mut seen = std::collections::HashSet::new();
+    let mut result = Vec::new();
+    let mut add = |source: &Value| {
+        let url = string(&source["url"]);
+        let title = string(&source["title"]);
+        if !url.is_empty() && seen.insert(url.to_owned()) {
+            result.push(json!({"url":url,"title":if title.is_empty(){url}else{title}}));
+        }
+    };
+    for item in search.drain(..).chain(annotations.drain(..)) {
+        add(&item);
+    }
+    let mut clean = String::new();
+    let mut last = 0;
+    for item in INLINE.find_iter(content) {
+        let Ok(value) = serde_json::from_str::<Value>(item.as_str()) else {
+            continue;
+        };
+        let Some(list) = ["web_search_sources", "search_sources", "sources"]
+            .iter()
+            .find_map(|k| value[*k].as_array())
+        else {
+            continue;
+        };
+        for source in list {
+            add(source);
+        }
+        clean.push_str(&content[last..item.start()]);
+        last = item.end();
+    }
+    if last != 0 {
+        clean.push_str(&content[last..]);
+        clean.truncate(clean.trim_end().len());
+        *content = clean;
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn inline_sources_preserve_provider_order_and_invalid_json() {
+        let mut txt =
+            r#"reply {"sources":[{"url":"one"},{"url":"two"}]}{"sources":[oops]}"#.to_owned();
+        let mut hits = vec![json!({"url":"one","title":"Title"})];
+        let mut annotations = vec![json!({"url":"one","title":"Other"})];
+        let items = sources(&mut txt, &mut hits, &mut annotations);
+        assert_eq!(txt, r#"reply {"sources":[oops]}"#);
+        assert_eq!(
+            items,
+            json!([{"url":"one","title":"Title"},{"url":"two","title":"two"}])
+                .as_array()
+                .unwrap()
+                .clone()
+        );
+        assert!(hits.is_empty() && annotations.is_empty());
+    }
     #[test]
     fn disallows_ambiguous_hosts_and_mixed_public_private_answers() {
         for raw in [

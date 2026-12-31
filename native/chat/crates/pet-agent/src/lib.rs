@@ -14,7 +14,7 @@ pub mod usage;
 pub use connection::{list_models, test_connection};
 pub use memory::{memory_context, relationship, translation, user_key};
 pub use prompt::{catalog, clean_description, outfit_context, PromptStore};
-pub use transport::{complete, vision};
+pub use transport::{complete, http_message, vision};
 
 use serde_json::{json, Value};
 use std::{path::PathBuf, sync::Arc, time::Duration};

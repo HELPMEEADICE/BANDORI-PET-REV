@@ -21,7 +21,7 @@ use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 pub use asr::{asr_microphones, devices::asr_devices, test_microphone};
 pub use attachments::remote::PendingImage;
-pub use model::CancelToken;
+pub use model::{CancelToken, Reply, ReplyEvents};
 pub use pet_speech::SpeechInput;
 pub use voice::VoiceEvent;
 
@@ -34,6 +34,9 @@ pub struct ChatService {
 }
 
 struct Inner {
+    turns: Arc<tokio::sync::Semaphore>,
+    memory: Arc<tokio::sync::Semaphore>,
+    lifetime: tokio::sync::watch::Sender<()>,
     db: Database,
     connection_id: String,
     config: PathBuf,
