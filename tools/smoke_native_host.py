@@ -36,7 +36,7 @@ def resources(proc):
 
 
 class Host:
-    def __init__(self, binary, folder, env, *, safe_mode=False):
+    def __init__(self, binary, folder, env, *, safe_mode=False, installed_root=None):
         self.counter = 0
         self.children = {}
         self.responses = queue.Queue(256)
@@ -45,7 +45,8 @@ class Host:
         env = dict(env)
         env.pop("BANDORI_PLUGIN_SAFE_MODE", None)
         flags = ["--safe-mode"] if safe_mode else []
-        self.proc = subprocess.Popen([binary, "--stdio", *flags, "--root", folder], cwd=folder,
+        self.proc = subprocess.Popen([binary, "--stdio", *flags, "--root", installed_root or folder,
+                                      "--data-dir", folder], cwd=folder,
                                      env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      text=True, encoding="utf-8")
         self.owner = psutil.Process(self.proc.pid)

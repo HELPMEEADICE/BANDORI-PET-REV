@@ -24,6 +24,10 @@ use windows_sys::Win32::{
 };
 
 const ICON: u32 = WM_APP + 101;
+const ICON_ID: u32 = 1;
+// NIN_KEYSELECT in the Shell headers is NIN_SELECT | NINF_KEY.
+const KEY_SELECT: u32 = NIN_SELECT | 1;
+const TRAY_CLICK: u32 = WM_APP + 108;
 const COMMAND: u32 = WM_APP + 102;
 const RESUME: u32 = WM_APP + 103;
 const DISPLAY: u32 = WM_APP + 104;
@@ -55,6 +59,26 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
     // synchronous notifications to the message loop without user pointers.
     unsafe {
         match msg {
+            ICON => {
+                // Explorer can send the callback directly to this procedure,
+                // bypassing the MSG returned from GetMessageW. Posted callbacks
+                // also reach here via DispatchMessageW. Never enter a modal menu
+                // inside the shell's synchronous call.
+                let packed = l as u32;
+                let event = packed & 0xffff;
+                let id = packed >> 16;
+                if (if id == 0 {
+                    w == ICON_ID as usize
+                } else {
+                    id == ICON_ID
+                }) && matches!(
+                    event,
+                    WM_LBUTTONUP | NIN_SELECT | KEY_SELECT | WM_RBUTTONUP | WM_CONTEXTMENU
+                ) {
+                    PostMessageW(hwnd, TRAY_CLICK, 0, event as LPARAM);
+                }
+                return 0;
+            }
             WM_POWERBROADCAST
                 if matches!(w as u32, PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND) =>
             {
@@ -142,8 +166,8 @@ impl Tray {
                                 3 => send(Action::Toggle),
                                 _ => {}
                             },
-                            ICON => match msg.lParam as u32 {
-                                WM_LBUTTONUP => send(Action::Settings),
+                            TRAY_CLICK if msg.hwnd == state.hwnd => match msg.lParam as u32 {
+                                WM_LBUTTONUP | NIN_SELECT | KEY_SELECT => send(Action::Settings),
                                 WM_RBUTTONUP | WM_CONTEXTMENU => {
                                     if let Some(action) = state.menu() {
                                         send(action)
@@ -255,7 +279,7 @@ impl Window {
         NOTIFYICONDATAW {
             cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: self.hwnd,
-            uID: 1,
+            uID: ICON_ID,
             uCallbackMessage: ICON,
             hIcon: self.icon,
             szTip: field(&self.spec.tooltip),
@@ -457,4 +481,57 @@ fn plain_typing_is_never_captured() {
     assert_eq!(shortcut("A"), None);
     assert_eq!(shortcut("Ctrl+Alt+B"), Some((MOD_CONTROL | MOD_ALT, 66)));
     assert_eq!(shortcut("Ctrl+A+B"), None);
+}
+
+#[test]
+fn sent_and_posted_shell_callbacks_reach_the_same_tray_loop_once() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, PeekMessageW, SendMessageW,
+    };
+
+    let state = Window::create(Spec {
+        icon: std::path::PathBuf::new(),
+        tooltip: "BandoriPet callback test".into(),
+        items: Vec::new(),
+        hotkeys: serde_json::Value::Null,
+    })
+    .unwrap();
+    let window = state.hwnd;
+    // SAFETY: The window is owned by this thread for the whole test. Only
+    // scalar values are sent and the loop never enters a real popup.
+    unsafe {
+        let mut msg = MSG::default();
+        for event in [WM_LBUTTONUP, WM_RBUTTONUP, WM_CONTEXTMENU, KEY_SELECT] {
+            for queued in [false, true] {
+                if queued {
+                    assert_ne!(PostMessageW(window, ICON, 1, event as LPARAM), 0);
+                    assert_ne!(PeekMessageW(&mut msg, window, ICON, ICON, PM_REMOVE), 0);
+                    DispatchMessageW(&msg);
+                } else {
+                    SendMessageW(window, ICON, 1, event as LPARAM);
+                }
+                assert_ne!(
+                    PeekMessageW(&mut msg, window, TRAY_CLICK, TRAY_CLICK, PM_REMOVE),
+                    0
+                );
+                assert_eq!(msg.lParam as u32, event);
+                assert_eq!(
+                    PeekMessageW(&mut msg, window, TRAY_CLICK, TRAY_CLICK, PM_REMOVE),
+                    0
+                );
+            }
+        }
+        SendMessageW(window, ICON, 2, WM_RBUTTONUP as LPARAM);
+        SendMessageW(window, ICON, 1, WM_MOUSEMOVE as LPARAM);
+        assert_eq!(
+            PeekMessageW(&mut msg, window, TRAY_CLICK, TRAY_CLICK, PM_REMOVE),
+            0
+        );
+        SendMessageW(window, ICON, 0, ((ICON_ID << 16) | NIN_SELECT) as LPARAM);
+        assert_ne!(
+            PeekMessageW(&mut msg, window, TRAY_CLICK, TRAY_CLICK, PM_REMOVE),
+            0
+        );
+        assert_eq!(msg.lParam, NIN_SELECT as LPARAM);
+    }
 }
