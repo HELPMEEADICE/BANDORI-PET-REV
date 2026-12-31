@@ -33,11 +33,19 @@ impl Default for WindowWork {
 }
 impl WindowWork {
     fn begin(&self) -> bool {
-        self.refresh
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |active| {
-                Some(if active == 0 { 1 } else { 2 })
-            })
-            .is_ok_and(|previous| previous == 0)
+        let mut active = self.refresh.load(Ordering::Relaxed);
+        loop {
+            let next = if active == 0 { 1 } else { 2 };
+            match self.refresh.compare_exchange_weak(
+                active,
+                next,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return active == 0,
+                Err(current) => active = current,
+            }
+        }
     }
     fn changed_while_reading(&self) -> bool {
         self.refresh.swap(0, Ordering::Relaxed) == 2
