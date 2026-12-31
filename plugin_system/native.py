@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from bandori_core import _pet_plugin as backend
-from .models import PluginManifest
+from .models import PluginError, PluginManifest
 from .paths import PluginPaths, PluginStateStore, plugin_paths
 from .sdk import PluginContext
 
@@ -94,6 +94,18 @@ class NativePluginLoader:
         self.journal_key = f"{self.component}:{os.getpid()}"
         self._journal_active = False
 
+    def _mutate_journal(self, update):
+        # Several native components can start at once. Reapply only the
+        # idempotent journal patch to a fresh snapshot, never a stale document.
+        for attempt in range(8):
+            try:
+                return self.state.mutate(update)
+            except PluginError as exc:
+                if attempt == 7 or not str(exc).startswith((
+                    "Plugin state changed during edit", "Could not access plugin state",
+                )):
+                    raise
+
     def recover_stale_sessions(self) -> list[str]:
         quarantined: list[str] = []
         component = self.component
@@ -102,6 +114,7 @@ class NativePluginLoader:
             return quarantined
 
         def update(state):
+            quarantined.clear()
             journals = state.get("native_startup_journal", {})
             if not isinstance(journals, dict):
                 state["native_startup_journal"] = {}
@@ -125,7 +138,7 @@ class NativePluginLoader:
                         quarantined.append(plugin_id)
                 journals.pop(key, None)
 
-        self.state.mutate(update)
+        self._mutate_journal(update)
         return quarantined
 
     def load_all(self) -> list[LoadedNativePlugin]:
@@ -187,7 +200,7 @@ class NativePluginLoader:
                 journals = state.get("native_startup_journal", {})
                 if isinstance(journals, dict):
                     journals.pop(self.journal_key, None)
-            self.state.mutate(update)
+            self._mutate_journal(update)
             self._journal_active = False
         self.loaded.clear()
 
@@ -265,14 +278,14 @@ class NativePluginLoader:
         return LoadedNativePlugin(plugin_id, module, host, deactivate if callable(deactivate) else None)
 
     def _disable_failed_plugin(self, plugin_id: str, error: BaseException) -> None:
-        detail = "".join(traceback.format_exception(type(error), error, error.__traceback__))
+        detail = f"{type(error).__name__} loading native {self.component} plugin"
         def update(state):
             item = state.get("plugins", {}).get(plugin_id)
             if isinstance(item, dict):
                 item["enabled"] = False
                 item["disabled_reason"] = f"native_load_failed:{self.component}"
-                item["last_fault"] = detail[-8000:]
-        self.state.mutate(update)
+                item["last_fault"] = detail
+        self._mutate_journal(update)
 
     def _write_journal(self, *, loaded: list[str], loading: str, ready: bool, clean: bool) -> None:
         def update(state):
@@ -285,4 +298,4 @@ class NativePluginLoader:
                 "ready": bool(ready),
                 "clean": bool(clean),
             }
-        self.state.mutate(update)
+        self._mutate_journal(update)

@@ -90,6 +90,27 @@ fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut temp = tempfile::NamedTempFile::new_in(parent)?;
     temp.write_all(bytes)?;
     temp.as_file().sync_all()?;
+    // Windows scanners and concurrent readers can briefly prevent a rename
+    // even after the new file has been flushed. Retry the very same sealed
+    // file, keeping the existing document intact on permanent failures.
+    #[cfg(windows)]
+    {
+        let mut backoff = [1, 2, 4, 8, 16, 32].into_iter();
+        loop {
+            match temp.persist(path) {
+                Ok(_) => break,
+                Err(err) if matches!(err.error.raw_os_error(), Some(5 | 32 | 33)) => {
+                    let Some(delay) = backoff.next() else {
+                        return Err(err.error);
+                    };
+                    temp = err.file;
+                    std::thread::sleep(Duration::from_millis(delay));
+                }
+                Err(err) => return Err(err.error),
+            }
+        }
+    }
+    #[cfg(not(windows))]
     temp.persist(path).map_err(|err| err.error)?;
     Ok(())
 }
@@ -286,5 +307,27 @@ mod tests {
         let err = storage_call(data, "abc", "storage.set", "x", json!(true)).unwrap_err();
         assert_eq!(err.code, "storage_corrupt");
         assert_eq!(fs::read(path).unwrap(), b"bad");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn transient_reader_does_not_lose_a_write() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("state.json");
+        replace(&path, b"old").unwrap();
+        // Simulate a reader that denies FILE_SHARE_DELETE until close.
+        let file = OpenOptions::new()
+            .read(true)
+            .share_mode(3)
+            .open(&path)
+            .unwrap();
+        let reader = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(18));
+            drop(file);
+        });
+        replace(&path, b"new").unwrap();
+        reader.join().unwrap();
+        assert_eq!(fs::read(path).unwrap(), b"new");
     }
 }

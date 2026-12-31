@@ -131,7 +131,11 @@ impl Supervisor {
         }
         host.closing.set(true);
         commands.close();
-        host.notify("app.shutdown", &json!({}), None);
+        host.notify(
+            "app.shutdown",
+            &json!({"reason":"application_shutdown"}),
+            None,
+        );
         host.shutdown_workers().await;
         for peer in host.peers.borrow().values() {
             peer.close();
@@ -266,10 +270,7 @@ impl Supervisor {
             .authorize(peer.key, "plugin", method)?;
         match method {
             "plugin.ready" => self.ready(&id),
-            "plugin.fault" => {
-                self.record_fault(&id, "Plugin reported an execution failure")
-                    .await?
-            }
+            "plugin.fault" => self.worker_report(&id, peer.key).await?,
             "log.write" => self.log(&id, &params).await?,
             _ => {
                 struct Busy<'a>(&'a Peer);

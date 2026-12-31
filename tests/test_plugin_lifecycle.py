@@ -1,28 +1,28 @@
-"""Qt object ownership across nested plugin RPC calls."""
+"""Qt object ownership, authentication and children of the real Rust host."""
+import json
 import os
-from threading import Event
-from uuid import uuid4
+import time
 
+import psutil
 import pytest
-from PySide6.QtCore import QEvent, QTimer
+from PySide6.QtCore import QEvent
 from PySide6.QtNetwork import QLocalSocket
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from plugin_system.bridge import PluginComponentBridge
 from plugin_system.paths import plugin_paths
-from plugin_system.protocol import RpcPeer
-from plugin_system.supervisor import PluginSupervisor
+from plugin_system.protocol import RpcPeer, RpcRemoteError
+from tests.native_plugin_host import NativeHost, wait_until
 
 
 @pytest.fixture
 def components(tmp_path, monkeypatch):
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     app = QApplication.instance() or QApplication([])
-    monkeypatch.setenv("BANDORI_PET_IPC_SERVER_NAME", "lifecycle-" + uuid4().hex)
-    monkeypatch.setenv("BANDORI_PLUGIN_RPC_NAME", "")
-    monkeypatch.setenv("BANDORI_PLUGIN_COMPONENT_TOKEN", "")
-    host = PluginSupervisor(paths=plugin_paths(tmp_path))
+    monkeypatch.delenv("BANDORI_PLUGIN_RPC_NAME", raising=False)
+    monkeypatch.delenv("BANDORI_PLUGIN_COMPONENT_TOKEN", raising=False)
+    host = NativeHost(plugin_paths(tmp_path / "home"))
     bridge = PluginComponentBridge("settings")
     try:
         yield app, host, bridge
@@ -33,19 +33,28 @@ def components(tmp_path, monkeypatch):
 
 
 def drain(app, host, bridge):
-    # Let both endpoints observe EOF before checking ownership. A DeferredDelete
-    # needs an explicit flush when no outer app.exec() is running.
+    # Explicitly drain DeferredDelete when no outer app.exec() is running.
     for _ in range(100):
         app.processEvents()
         app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-        if not host._peers and bridge.peer is None:
+        if bridge.peer is None and (host.process.poll() is not None or not host.admin("diagnostics")["peers"]):
             break
         QTest.qWait(5)
-    for parent in (host, bridge):
-        assert not parent.findChildren(RpcPeer)
-        assert not parent.findChildren(QLocalSocket)
-    assert not host.findChildren(QTimer)
-    assert not host._sessions and not host._peers and not host._component_peers
+    assert not bridge.findChildren(RpcPeer)
+    assert not bridge.findChildren(QLocalSocket)
+    if host.process.poll() is None:
+        assert not host.admin("diagnostics")["peers"]
+
+
+def package(path, plugin_id, source):
+    path.mkdir()
+    (path / "plugin.json").write_text(json.dumps({
+        "schema_version": 1, "id": plugin_id, "name": "Lifecycle", "version": "1.0",
+        "api": ">=1", "app": ">=1", "language": "python", "entrypoints": {"worker": "main.py"},
+        "permissions": {"events": {"intercept": ["test.before"], "observe": ["app.shutdown"]}},
+    }), encoding="utf-8")
+    (path / "main.py").write_text(source, encoding="utf-8")
+    return path
 
 
 def test_repeated_close_releases_connections_and_never_schedules_reconnect(components):
@@ -71,7 +80,7 @@ def test_rejected_auth_retries_without_retaining_failed_peers(components, monkey
     monkeypatch.setenv("BANDORI_PLUGIN_COMPONENT_TOKEN", host.component_token)
     assert bridge.connect()
     assert not bridge._connect_timer.isActive()
-    next(iter(host._peers)).socket.abort()
+    host.close()
     drain(app, host, bridge)
     assert bridge._connect_timer.isActive()
 
@@ -79,81 +88,126 @@ def test_rejected_auth_retries_without_retaining_failed_peers(components, monkey
 def test_close_during_handshake_cancels_pending_connection(components, monkeypatch):
     app, host, bridge = components
     reentrant = []
-    authenticate = host._authenticate
+    call = RpcPeer.call
 
-    def close_during_auth(peer, params):
-        result = authenticate(peer, params)
-        reentrant.append(bridge.connect())
-        bridge.close()
+    def close_during_auth(peer, method, params, **kwargs):
+        result = call(peer, method, params, **kwargs)
+        if method == "auth":
+            reentrant.append(bridge.connect())
+            bridge.close()
         return result
 
-    monkeypatch.setattr(host, "_authenticate", close_during_auth)
+    monkeypatch.setattr(RpcPeer, "call", close_during_auth)
     assert not bridge.connect()
     assert reentrant == [False]
     drain(app, host, bridge)
     assert not bridge._connect_timer.isActive()
-    monkeypatch.setattr(host, "_authenticate", authenticate)
+    monkeypatch.setattr(RpcPeer, "call", call)
     assert bridge.connect()
 
 
-def test_close_during_update_stops_follow_up_work(components, monkeypatch):
-    app, host, _ = components
-    started, finish = Event(), Event()
-    requested, published = [], []
-    host.plugin_update_available.connect(lambda *args: published.append(args))
-    monkeypatch.setattr(host.installer, "list_installed", lambda: [
-        {"id": key, "active": {"manifest": {"update_url": "https://example.org"}}}
-        for key in ("first", "second")
-    ])
-
-    def check_update(plugin_id):
-        requested.append(plugin_id)
-        started.set()
-        finish.wait(5)
-        return {"update_available": True, "latest_version": "2.0"}
-
-    monkeypatch.setattr(host.installer, "check_update", check_update)
-    assert host.check_updates_async()
-    try:
-        assert started.wait(3)
-        assert not host.check_updates_async()
-        host.close()
-    finally:
-        finish.set()
-        host._update_thread.join(3)
-    app.processEvents()
-    assert not host._update_thread.is_alive()
-    assert requested == ["first"]
-    assert not published
-    assert not host.check_updates_async()
+def test_close_during_update_stops_follow_up_work(components, tmp_path):
+    _, host, bridge = components
+    root = package(tmp_path / "version", "org.test.update", "def activate(ctx): pass")
+    preview = bridge.plugin_admin("stage_local", {"path": str(root)})
+    assert preview["manifest"]["id"] == "org.test.update"
+    assert host.admin("diagnostics")["previews"] == 1
+    # A staged update, unlike an installed package, is owned by this host.
+    host.close()
+    assert not any(host.paths.staging.iterdir())
+    with NativeHost(host.paths) as replacement:
+        with pytest.raises(RpcRemoteError) as expired:
+            replacement.admin("commit", token=preview["token"], enable=True)
+        assert expired.value.code == "invalid_params"
+        assert not replacement.admin("list")
+        assert not replacement.children()
 
 
-def test_close_continues_after_one_managed_worker_fails(components, monkeypatch, caplog):
+def test_close_continues_after_one_managed_worker_fails(components, tmp_path):
     app, host, bridge = components
     assert bridge.connect()
-    first, second = object(), object()
-    host._processes.update(first=first, second=second)
-    stopped, reaped = [], []
-
-    def stop(plugin_id, *, reason):
-        assert reason == "application_shutdown"
-        stopped.append(plugin_id)
-        if plugin_id == "first":
-            raise OSError("cleanup failed")
-        host._processes.pop(plugin_id)
-
-    def reap(process):
-        reaped.append(process)
-        host._processes.pop("first")
-
-    monkeypatch.setattr(host, "stop_plugin", stop)
-    monkeypatch.setattr("plugin_system.supervisor.reap_worker", reap)
+    for name, action in [("first", "while True: pass"), ("second", "context.storage.set('reason', reason)")]:
+        root = package(tmp_path / name, f"org.test.{name}", f"""
+def activate(ctx):
+    global context
+    context = ctx
+    ctx.events.on("app.shutdown", lambda payload: ctx.storage.set("shutdown", True))
+def deactivate(reason):
+    {action}
+""")
+        host.wait_ready(host.install(root))
+    children = host.children()
+    start = time.monotonic()
     host.close()
     host.close()
+    assert time.monotonic() - start < 5
     bridge.close()
     drain(app, host, bridge)
-    assert stopped == ["first", "second"]
-    assert reaped == [first]
-    assert "Failed to stop managed plugin first" in caplog.text
+    assert not any(child.is_running() for child in children)
+    assert host.read_storage("org.test.second") == {"reason": "application_shutdown", "shutdown": True}
     assert "BANDORI_PLUGIN_COMPONENT_TOKEN" not in os.environ
     assert "BANDORI_PLUGIN_RPC_NAME" not in os.environ
+
+
+def test_slow_callback_is_killed_and_reload_replaces_the_lease(components, tmp_path):
+    _, host, bridge = components
+    root = package(tmp_path / "slow", "org.test.slow", """
+def activate(ctx):
+    def slow(data):
+        while True: pass
+    ctx.events.on("test.before", slow)
+""")
+    plugin_id = host.install(root)
+    old = host.wait_ready(plugin_id)
+    result = bridge.dispatch_event("test.before", {})
+    assert result["errors"] == [{"plugin_id": plugin_id, "error": "timeout"}]
+    host.wait_fault(plugin_id)
+    assert not bridge.has_event_subscribers("test.before")
+    host.admin("reload", plugin_id=plugin_id)
+    assert host.wait_ready(plugin_id) != old
+
+
+def test_circuit_breaker_stops_three_crashes(components, tmp_path):
+    _, host, _ = components
+    root = package(tmp_path / "crash", "org.test.crash", "def activate(ctx): pass")
+    plugin_id = host.install(root)
+    for count in (1, 2, 3):
+        pid = host.wait_ready(plugin_id)
+        children = host.children()
+        assert pid in [child.pid for child in children]
+        psutil.Process(pid).kill()
+        host.wait_fault(plugin_id, count)
+        wait_until(lambda: not any(child.is_running() for child in children))
+        if count < 3:
+            host.admin("reload", plugin_id=plugin_id)
+    state = host.state.plugin(plugin_id)
+    assert len(state["faults"]) == 3 and not state["enabled"]
+    assert state["disabled_reason"] == "circuit_breaker"
+    host.admin("reload", plugin_id=plugin_id)
+    assert not host.children()
+
+
+def test_activation_deadline_reaps_stuck_worker(components, tmp_path):
+    _, host, _ = components
+    root = package(tmp_path / "timeout", "org.test.timeout", "def activate(ctx):\n    while True: pass\n")
+    plugin_id = host.install(root)
+    wait_until(lambda: host.children())
+    host.wait_fault(plugin_id, timeout=15)
+    assert "timed out" in host.state.plugin(plugin_id)["last_fault"]
+    assert not host.children()
+
+
+def test_component_identity_cannot_manage_another_plugin(components):
+    _, host, _ = components
+    bridge = PluginComponentBridge("chat")
+    try:
+        assert bridge.connect()
+        with pytest.raises(RpcRemoteError) as denied:
+            bridge.plugin_admin("list")
+        assert denied.value.code == "unauthorized"
+        with pytest.raises(RpcRemoteError) as denied:
+            bridge.native_transport("org.test.missing").call("storage.get", {"key": "unknown"})
+        assert denied.value.code == "unauthorized"
+        assert not host.storage_path("org.test.missing").exists()
+    finally:
+        bridge.close()

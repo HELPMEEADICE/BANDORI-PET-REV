@@ -49,9 +49,19 @@ impl Lifecycle {
 }
 
 /// Deduplicate the usual exception / process exit pair within two seconds.
-pub fn record_fault(mut faults: Vec<f64>, now: f64) -> (Vec<f64>, bool) {
+pub fn record_fault(faults: Vec<f64>, now: f64) -> (Vec<f64>, bool) {
+    record_worker_fault(faults, now, false)
+}
+
+/// Rapid restarts are independent failures. Within a single process retain
+/// the legacy deduplication window for a fault notification followed by exit.
+pub fn record_worker_fault(
+    mut faults: Vec<f64>,
+    now: f64,
+    first_in_worker: bool,
+) -> (Vec<f64>, bool) {
     faults.retain(|value| value.is_finite() && now - value <= 600.);
-    if faults.last().is_none_or(|last| now - last > 2.) {
+    if first_in_worker || faults.last().is_none_or(|last| now - last > 2.) {
         faults.push(now);
     }
     let disabled = faults.len() >= 3;
@@ -182,6 +192,14 @@ mod tests {
     }
     #[test]
     fn circuit_breaker() {
+        assert_eq!(
+            record_worker_fault(vec![1., 1.5], 2., true),
+            (vec![1., 1.5, 2.], true)
+        );
+        assert_eq!(
+            record_worker_fault(vec![1., 1.5], 2., false),
+            (vec![1., 1.5], false)
+        );
         assert_eq!(record_fault(vec![1., 601.], 603.), (vec![601.], false));
         assert_eq!(
             record_fault(vec![10., 20.], 23.),

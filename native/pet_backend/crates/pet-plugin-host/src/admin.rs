@@ -446,7 +446,8 @@ impl Supervisor {
             && active["execution"] == "managed"
         {
             if let Err(error) = self.start_worker(&id, active) {
-                self.record_fault(&id, "Worker failed to launch").await?;
+                self.record_fault(&id, "Worker failed to launch", true)
+                    .await?;
                 return Err(error);
             }
         }

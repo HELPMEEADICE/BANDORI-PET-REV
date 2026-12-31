@@ -10,12 +10,9 @@ from pathlib import Path
 from typing import Any
 
 from .models import PluginError, PluginManifest
-from .sdk import PluginContext, SDK_PUBLIC_ATTRIBUTE_NAMES, _json_value, managed_context_view
+from .sdk import PluginContext, _json_value, managed_context_view
 
 
-LUA_MAX_MEMORY = 64 * 1024 * 1024
-LUA_HOOK_INSTRUCTION_INTERVAL = 10_000
-LUA_HOOK_MAX_TICKS = 2_000
 SAFE_IMPORT_ROOTS = frozenset({
     "abc", "array", "base64", "binascii", "bisect", "calendar", "collections",
     "contextlib", "copy", "csv", "dataclasses", "datetime", "decimal", "enum",
@@ -40,10 +37,6 @@ class ManagedPluginRuntime:
         self.context = PluginContext(manifest.id, transport)
         self.module = None
         self.deactivate_callback = None
-        self._lua = None
-        self._lua_begin_hook = None
-        self._lua_clear_hook = None
-        self._lua_value_converter = lambda value: value
         self._original_import = builtins.__import__
         self._audit_hook_enabled = bool(install_audit_hook)
         self._python_paths = [self.root, self.root / "vendor"]
@@ -52,8 +45,6 @@ class ManagedPluginRuntime:
     def activate(self) -> None:
         if self.manifest.language == "python":
             self._activate_python()
-        elif self.manifest.language == "lua":
-            self._activate_lua()
         else:
             raise PluginError(f"Unsupported language in the Python worker: {self.manifest.language}")
 
@@ -62,31 +53,16 @@ class ManagedPluginRuntime:
         self.deactivate_callback = None
         if callable(callback):
             try:
-                self._invoke(callback, reason)
+                callback(reason)
             except Exception:
                 self.context.log.error(traceback.format_exc())
         self.context.close()
-        if self._lua is not None:
-            try:
-                self._lua.gccollect()
-            except Exception:
-                pass
-            self._lua = None
 
     def invoke_callback(self, callback_id: str, payload: Any) -> Any:
         callback = self.context._callbacks.get(str(callback_id))
         if callback is None:
             raise KeyError(f"Unknown plugin callback: {callback_id}")
-        return _json_value(self._invoke(callback, payload))
-
-    def _invoke(self, callback, *args):
-        if self._lua is None:
-            return callback(*args)
-        self._lua_begin_hook(LUA_HOOK_MAX_TICKS, LUA_HOOK_INSTRUCTION_INTERVAL)
-        try:
-            return callback(*(self._lua_value_converter(value) for value in args))
-        finally:
-            self._lua_clear_hook()
+        return _json_value(callback(payload))
 
     def _plugin_local_import_exists(self, root_name: str) -> bool:
         relative = Path(*root_name.split("."))
@@ -249,127 +225,3 @@ class ManagedPluginRuntime:
         self.module = module
         self.deactivate_callback = getattr(module, "deactivate", None)
         activate(managed_context_view(self.context))
-
-    def _activate_lua(self) -> None:
-        try:
-            from lupa.luajit21 import LuaRuntime
-        except ImportError as exc:
-            raise PluginError(f"LuaJIT plugin runtime is unavailable: {exc}") from exc
-
-        converter = {"value": lambda value: value}
-
-        def getter(obj, attribute):
-            raw_name = attribute.decode("utf-8") if isinstance(attribute, bytes) else attribute
-            if isinstance(obj, dict):
-                if raw_name in obj:
-                    return obj[raw_name]
-                name = str(raw_name)
-                if name in obj:
-                    return obj[name]
-                raise KeyError(name)
-            if isinstance(obj, (list, tuple)):
-                try:
-                    index = int(raw_name)
-                except (TypeError, ValueError, OverflowError) as exc:
-                    raise IndexError(raw_name) from exc
-                if index < 1 or index > len(obj):
-                    return None
-                return obj[index - 1]
-            name = str(raw_name)
-            if name.startswith("_") or name not in SDK_PUBLIC_ATTRIBUTE_NAMES:
-                raise AttributeError(f"Lua plugin attribute access denied: {name}")
-            value = getattr(obj, name)
-            if callable(value):
-                return lambda *args, _call=value: converter["value"](_call(*args))
-            return converter["value"](value)
-
-        def setter(_obj, attribute, _value):
-            name = attribute.decode("utf-8") if isinstance(attribute, bytes) else str(attribute)
-            raise AttributeError(f"Lua plugin attribute writes are denied: {name}")
-
-        lua = LuaRuntime(
-            unpack_returned_tuples=True,
-            register_eval=False,
-            register_builtins=False,
-            attribute_handlers=(getter, setter),
-            max_memory=LUA_MAX_MEMORY,
-        )
-
-        def to_lua_value(value):
-            if isinstance(value, dict):
-                table = lua.table()
-                for key, child in value.items():
-                    table[str(key)] = to_lua_value(child)
-                return table
-            if isinstance(value, (list, tuple)):
-                table = lua.table()
-                for index, child in enumerate(value, start=1):
-                    table[index] = to_lua_value(child)
-                return table
-            return value
-
-        converter["value"] = to_lua_value
-        self._lua_value_converter = to_lua_value
-        self._lua_begin_hook = lua.execute(
-            "local d=debug; return function(max_ticks, interval) "
-            "local ticks=0; d.sethook(function() ticks=ticks+1; "
-            "if ticks>max_ticks then error('plugin instruction limit exceeded', 2) end "
-            "end, '', interval) end"
-        )
-        self._lua_clear_hook = lua.execute(
-            "local d=debug; return function() d.sethook() end"
-        )
-
-        loaded: dict[str, Any] = {}
-
-        def load_module(name):
-            module_name = str(name or "")
-            if not module_name or not all(
-                part and part.replace("_", "a").isalnum()
-                for part in module_name.split(".")
-            ):
-                raise PluginError(f"Invalid Lua module name: {module_name!r}")
-            if module_name in loaded:
-                return loaded[module_name]
-            relative = Path(*module_name.split("."))
-            candidates = [
-                (self.root / relative).with_suffix(".lua"),
-                self.root / relative / "init.lua",
-            ]
-            module_path = next((item.resolve() for item in candidates if item.is_file()), None)
-            if module_path is None or not module_path.is_relative_to(self.root):
-                raise PluginError(f"Lua module was not found in the plugin package: {module_name}")
-            source = module_path.read_text(encoding="utf-8-sig")
-            self._lua_begin_hook(LUA_HOOK_MAX_TICKS, LUA_HOOK_INSTRUCTION_INTERVAL)
-            try:
-                value = lua.execute(source, "@" + module_path.as_posix())
-            finally:
-                self._lua_clear_hook()
-            loaded[module_name] = True if value is None else value
-            return loaded[module_name]
-
-        lua.globals()["__bandori_plugin_require"] = load_module
-        lua.execute(
-            "local loader=__bandori_plugin_require; __bandori_plugin_require=nil; "
-            "require=function(name) return loader(name) end; "
-            "ffi=nil; os=nil; io=nil; debug=nil; package=nil; python=nil; "
-            "load=nil; loadstring=nil; loadfile=nil; dofile=nil"
-        )
-        entry = (self.root / self.manifest.entrypoints["worker"]).resolve()
-        if not entry.is_relative_to(self.root) or not entry.is_file():
-            raise PluginError("Managed Lua entrypoint is outside the plugin root")
-        source = entry.read_text(encoding="utf-8-sig")
-        self._lua = lua
-        self._lua_begin_hook(LUA_HOOK_MAX_TICKS, LUA_HOOK_INSTRUCTION_INTERVAL)
-        try:
-            module = lua.execute(source, "@" + entry.as_posix())
-        finally:
-            self._lua_clear_hook()
-        if module is None:
-            raise PluginError("Managed Lua entrypoint must return a plugin table")
-        activate = module["activate"]
-        if activate is None:
-            raise PluginError("Managed Lua plugin table must define activate(ctx)")
-        self.module = module
-        self.deactivate_callback = module["deactivate"]
-        self._invoke(activate, self.context)

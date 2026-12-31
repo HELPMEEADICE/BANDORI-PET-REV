@@ -5,8 +5,8 @@ use crate::{
     Error, PluginOptions, Result,
 };
 use pet_plugin_core::{
-    can_enable, grant_subset, load_state, lock_state, native_enabled, record_fault, save_state,
-    valid_plugin_id, Lifecycle, Manifest,
+    can_enable, grant_subset, load_state, lock_state, native_enabled, record_worker_fault,
+    save_state, valid_plugin_id, Lifecycle, Manifest,
 };
 use serde_json::{json, Value};
 use std::{
@@ -44,6 +44,7 @@ struct Worker {
     state: watch::Sender<Control>,
     done: watch::Receiver<bool>,
     grants: Value,
+    reported: Option<Instant>,
 }
 #[derive(Default)]
 pub struct Workers {
@@ -235,7 +236,8 @@ impl Supervisor {
                 if item["execution"] == "managed" {
                     if let Err(e) = self.start_worker(id, item) {
                         tracing::warn!(code = e.code(), "Managed plugin failed to start");
-                        self.record_fault(id, "Worker failed to launch").await?;
+                        self.record_fault(id, "Worker failed to launch", true)
+                            .await?;
                     }
                 } else if state["native_safe_mode"] != true
                     && native_enabled(item)
@@ -350,16 +352,26 @@ impl Supervisor {
                 state,
                 done: finished,
                 grants,
+                reported: None,
             },
         );
         let host = self.clone();
         let id = id.to_owned();
         spawn_local(async move {
             let fault = supervise(child, rx).await;
+            let reported = host
+                .workers
+                .borrow()
+                .entries
+                .get(&id)
+                .and_then(|w| w.reported);
             let expected = host.cleanup_worker(&id);
-            if !expected && !host.closing.get() {
+            if !expected
+                && !host.closing.get()
+                && reported.is_none_or(|t| t.elapsed() > Duration::from_secs(2))
+            {
                 if let Some(reason) = fault {
-                    if let Err(e) = host.record_fault(&id, reason).await {
+                    if let Err(e) = host.record_fault(&id, reason, reported.is_none()).await {
                         tracing::error!(code = e.code(), "Plugin fault could not be recorded");
                     }
                 }
@@ -463,7 +475,31 @@ impl Supervisor {
         }
     }
 
-    pub async fn record_fault(self: &Rc<Self>, id: &str, message: &'static str) -> Result<()> {
+    pub async fn worker_report(self: &Rc<Self>, id: &str, key: u64) -> Result<()> {
+        let first = {
+            let mut workers = self.workers.borrow_mut();
+            let w = workers
+                .entries
+                .get_mut(id)
+                .filter(|w| w.peer == Some(key))
+                .ok_or_else(denied)?;
+            if w.reported
+                .is_some_and(|t| t.elapsed() <= Duration::from_secs(2))
+            {
+                return Ok(());
+            }
+            w.reported.replace(Instant::now()).is_none()
+        };
+        self.record_fault(id, "Plugin reported an execution failure", first)
+            .await
+    }
+
+    pub async fn record_fault(
+        self: &Rc<Self>,
+        id: &str,
+        message: &'static str,
+        first: bool,
+    ) -> Result<()> {
         if !valid_plugin_id(id) {
             return Ok(());
         }
@@ -485,7 +521,7 @@ impl Supervisor {
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_secs_f64();
-            let (faults, disabled) = record_fault(old, now);
+            let (faults, disabled) = record_worker_fault(old, now, first);
             item["faults"] = json!(faults);
             item["last_fault"] = json!(message);
             if disabled {
