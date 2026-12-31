@@ -47,6 +47,7 @@ class PluginComponentBridge(QObject):
             self._connecting = peer
             peer.register_handler("component.service.invoke", self._invoke_service)
             peer.register_handler("callback.invoke", self._invoke_native_callback)
+            peer.register_handler("callback.notify", self._invoke_native_callback)
             peer.register_handler(
                 "component.contributions.changed",
                 lambda _params: self.contributions_changed.emit(),

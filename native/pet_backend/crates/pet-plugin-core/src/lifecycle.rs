@@ -132,7 +132,8 @@ impl Sessions {
         if entry.retiring
             && !matches!(
                 method,
-                "" | "storage.get"
+                "" | "log.write"
+                    | "storage.get"
                     | "storage.set"
                     | "storage.keys"
                     | "storage.delete"

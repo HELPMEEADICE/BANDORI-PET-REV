@@ -1,0 +1,28 @@
+[package]
+name = "pet-plugin-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+pet-plugin-core.workspace = true
+pet-plugin-package.workspace = true
+pet-plugin-rpc.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tempfile.workspace = true
+getrandom = "0.4"
+subtle = "2"
+base64 = "0.22"
+encoding_rs = "0.8"
+url = "2"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "rustls-tls-native-roots"] }
+tokio = { version = "1", features = ["rt", "macros", "sync", "time", "net", "io-util", "process"] }
+
+[target.'cfg(windows)'.dependencies]
+pet-process.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true

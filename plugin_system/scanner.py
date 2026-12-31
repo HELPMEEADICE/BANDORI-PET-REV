@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import ast
+import json
 import platform
-import re
 from pathlib import Path
 
 from bandori_core import _pet_plugin as native
@@ -41,36 +41,37 @@ def _syntax_facts(tree: ast.AST):
         stack.extend(reversed(list(ast.iter_child_nodes(node))))
 
 
-def _scan_lua(path: str, text: str, managed: bool) -> list[SecurityFinding]:
-    findings: list[SecurityFinding] = []
+def _scan_python(relative: str, text: str, managed: bool) -> list[dict]:
     try:
-        from lupa.luajit21 import LuaRuntime
-
-        parser = LuaRuntime(
-            register_eval=False,
-            register_builtins=False,
-            max_memory=8 * 1024 * 1024,
-        )
-        parser.compile(text)
-    except ImportError:
-        findings.append(SecurityFinding(
-            rule="LUA_SCANNER_UNAVAILABLE",
+        tree = ast.parse(text, filename=relative)
+    except SyntaxError as exc:
+        return [SecurityFinding(
+            rule="PY_SYNTAX_ERROR",
             severity="high",
-            message="Lua syntax validation is unavailable",
-            path=path,
-            blocking=managed,
-        ))
-    except Exception as exc:
-        match = re.search(r":(\d+):", str(exc))
-        findings.append(SecurityFinding(
-            rule="LUA_SYNTAX_ERROR",
-            severity="high",
-            message=f"Lua source cannot be parsed: {exc}",
-            path=path,
-            line=int(match.group(1)) if match else 0,
+            message=f"Python source cannot be parsed: {exc.msg}",
+            path=relative,
+            line=int(exc.lineno or 0),
             blocking=True,
-        ))
-    return findings
+        ).to_dict()]
+    return native.python_findings(relative, managed, list(_syntax_facts(tree)))
+
+
+def inspect_python_sources(root: Path, request: Path, reply: Path) -> None:
+    """Inspect the Rust installer's private staging tree without importing it."""
+    root = root.resolve(strict=True)
+    if request.resolve(strict=True).parent != root.parent or reply.resolve().parent != root.parent:
+        raise ValueError("Invalid plugin inspection paths")
+    options = json.loads(request.read_text(encoding="utf-8"))
+    results = []
+    for relative in options["sources"]:
+        path = (root / relative).resolve(strict=True)
+        if not path.is_relative_to(root) or path.suffix.lower() != ".py" or path.stat().st_size > 16 << 20:
+            raise ValueError("Invalid plugin inspection input")
+        results.extend(_scan_python(relative, path.read_text(encoding="utf-8-sig"), options["managed"]))
+        if len(results) > 20_000:
+            raise ValueError("Too many Python security findings")
+    with reply.open("x", encoding="utf-8") as stream:
+        json.dump(results, stream, ensure_ascii=False)
 
 
 def scan_plugins(root: Path) -> list[dict]:
@@ -106,21 +107,15 @@ def scan_plugin_directory(
             ))
             continue
         if suffix == ".py":
-            try:
-                tree = ast.parse(text, filename=relative)
-            except SyntaxError as exc:
-                findings.append(SecurityFinding(
-                    rule="PY_SYNTAX_ERROR",
-                    severity="high",
-                    message=f"Python source cannot be parsed: {exc.msg}",
-                    path=relative,
-                    line=int(exc.lineno or 0),
-                    blocking=True,
-                ))
-                continue
-            inspection["findings"].extend(native.python_findings(relative, managed, list(_syntax_facts(tree))))
+            inspection["findings"].extend(_scan_python(relative, text, managed))
         else:
-            findings.extend(_scan_lua(relative, text, managed))
+            try:
+                validate_entrypoint(root, relative, language="lua")
+            except PluginError as exc:
+                findings.append(SecurityFinding(
+                    rule="LUA_SYNTAX_ERROR", severity="high", message=str(exc),
+                    path=relative, blocking=True,
+                ))
     for entrypoint in inspection["wasm"]:
         try:
             validate_entrypoint(root, entrypoint)

@@ -1,11 +1,10 @@
-//! Protocol v1, shared with plugin_system/protocol.py. The supervisor provides
-//! QLocalServer::fullServerName (a named pipe on Windows, a socket on Unix).
-use anyhow::{ensure, Context, Result};
-pub use pet_plugin_rpc::MAX_MESSAGE_BYTES as MAX_MESSAGE;
-use pet_plugin_rpc::{
+//! Synchronous local RPC for isolated WASM and Lua workers.
+pub use crate::MAX_MESSAGE_BYTES as MAX_MESSAGE;
+use crate::{
     decode, event_message, read_frame, request_message, response_message, write_frame,
     PendingRequests,
 };
+use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{
     collections::VecDeque,
@@ -30,12 +29,13 @@ pub struct Peer {
 
 // Windows synchronous pipe operations have no portable socket timeout.
 // A stalled host call must also be bounded for fire-and-forget notifications.
-fn watchdog() -> SyncSender<Option<Duration>> {
+fn watchdog(language: &str) -> SyncSender<Option<Duration>> {
     let (tx, rx) = mpsc::sync_channel(2);
+    let language = language.to_ascii_uppercase();
     std::thread::spawn(move || {
         while let Ok(Some(timeout)) = rx.recv() {
             if let Err(RecvTimeoutError::Timeout) = rx.recv_timeout(timeout) {
-                eprintln!("WASM host RPC timed out");
+                eprintln!("{language} host RPC timed out");
                 std::process::exit(70);
             }
         }
@@ -47,7 +47,7 @@ fn watchdog() -> SyncSender<Option<Duration>> {
 mod tests;
 
 impl Peer {
-    pub fn connect(plugin_id: &str) -> Result<Self> {
+    pub fn connect(plugin_id: &str, language: &str) -> Result<Self> {
         let name = env::var("BANDORI_PLUGIN_RPC_NAME")?;
         let token = env::var("BANDORI_PLUGIN_RPC_TOKEN")?;
         ensure!(
@@ -55,19 +55,35 @@ impl Peer {
             "missing plugin RPC environment"
         );
         #[cfg(windows)]
-        let stream = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(name)?;
+        let stream = {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                match std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(&name)
+                {
+                    Ok(stream) => break stream,
+                    // ERROR_PIPE_BUSY while the server opens its next instance.
+                    Err(e)
+                        if e.raw_os_error() == Some(231)
+                            && std::time::Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(Duration::from_millis(10))
+                    }
+                    Err(e) => return Err(e.into()),
+                }
+            }
+        };
         #[cfg(unix)]
         let stream = Stream::connect(name)?;
         let mut peer = Self {
             stream,
-            callback_prefix: format!("wasm:{plugin_id}:"),
+            callback_prefix: format!("{language}:{plugin_id}:"),
             next_id: 0,
             requests: PendingRequests::default(),
             pending: VecDeque::new(),
-            deadline: watchdog(),
+            deadline: watchdog(language),
         };
         let auth = peer.request(
             "auth",
@@ -83,7 +99,7 @@ impl Peer {
         Ok(peer)
     }
 
-    pub fn next(&mut self) -> Result<Value> {
+    pub fn receive(&mut self) -> Result<Value> {
         let data = match self.pending.pop_front() {
             Some(frame) => frame,
             None => read_frame(&mut self.stream)?,
@@ -186,7 +202,7 @@ impl Peer {
                     if msg["method"] == "plugin.ping" {
                         self.reply(&msg["id"], json!({"ok":true}))?;
                     } else {
-                        self.reject(&msg["id"], "plugin_busy", "WASM callback already running")?;
+                        self.reject(&msg["id"], "plugin_busy", "Plugin callback already running")?;
                     }
                 }
                 _ => {

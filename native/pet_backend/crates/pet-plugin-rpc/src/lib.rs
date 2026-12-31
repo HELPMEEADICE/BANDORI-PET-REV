@@ -1,6 +1,8 @@
 //! Plugin Protocol v1, independent of the worker transport and event loop.
 mod frame;
 mod pending;
+#[cfg(feature = "worker")]
+pub mod worker;
 
 pub use frame::{decode, encode_message, read_frame, write_frame, FrameDecoder, FrameEncoder};
 pub use pending::PendingRequests;

@@ -1,7 +1,7 @@
 //! The only guest import is a synchronous, capability-checked JSON call.
 //! Validation and activation use the same linker. No start section may run.
-use super::rpc::{Peer, MAX_MESSAGE};
 use anyhow::{ensure, Context, Result};
+use pet_plugin_rpc::worker::{Peer, MAX_MESSAGE};
 use serde_json::{json, Value};
 use std::{fs::File, io::Read, path::Path};
 use wasmi::{

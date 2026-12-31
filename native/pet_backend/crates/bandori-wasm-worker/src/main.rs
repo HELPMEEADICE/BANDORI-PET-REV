@@ -1,10 +1,9 @@
 //! Dedicated worker for a single managed wasm32 plugin. No WASI, Python or Qt.
 mod guest;
-mod rpc;
 
 use anyhow::{bail, ensure, Context, Result};
 use guest::Guest;
-use rpc::Peer;
+use pet_plugin_rpc::worker::Peer;
 use serde_json::json;
 use std::{env, path::Path};
 
@@ -17,7 +16,7 @@ fn main() -> Result<()> {
         }
         [mode, root, entry, id] if mode == "--run" => {
             let id = id.to_str().context("invalid plugin id")?;
-            let mut peer = Peer::connect(id)?;
+            let mut peer = Peer::connect(id, "wasm")?;
             let mut guest = match Guest::load(Path::new(root), Path::new(entry)) {
                 Ok(guest) => guest,
                 Err(error) => {
@@ -53,7 +52,7 @@ fn run(guest: &mut Guest, plugin_id: &str) -> Result<()> {
         &json!({"plugin_id":plugin_id, "language":"wasm"}),
     )?;
     loop {
-        let msg = guest.peer().next()?;
+        let msg = guest.peer().receive()?;
         let params = &msg["params"];
         let id = &msg["id"];
         let request = msg["kind"] == "request";

@@ -5,11 +5,9 @@ import json
 import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from uuid import uuid4
 
 import pytest
 from PySide6.QtCore import QTimer
-from PySide6.QtTest import QSignalSpy
 from PySide6.QtWidgets import QApplication
 
 from bandori_core import _pet_plugin as backend
@@ -18,7 +16,7 @@ from plugin_system.bridge import PluginComponentBridge
 from plugin_system.protocol import RpcRemoteError
 from plugin_system.registry import permission_allowed
 from plugin_system.scanner import scan_plugins
-from plugin_system.supervisor import PluginSupervisor
+from tests.native_plugin_host import NativeHost, wait_until
 
 ID = "org.test.lifecycle"
 
@@ -92,74 +90,69 @@ def test_atomic_storage_and_stale_writer(tmp_path):
     assert store.plugin(ID)["enabled"]
 
 
-def test_real_host_with_versioned_permissions(tmp_path, monkeypatch):
+def test_real_host_with_versioned_permissions(tmp_path):
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     app = QApplication.instance() or QApplication([])
-    monkeypatch.setenv("BANDORI_PET_IPC_SERVER_NAME", "launch-" + uuid4().hex)
-    monkeypatch.setenv("BANDORI_PLUGIN_RPC_NAME", "")
-    monkeypatch.setenv("BANDORI_PLUGIN_COMPONENT_TOKEN", "")
-    host = PluginSupervisor(paths=plugin_paths(tmp_path / "home"))
-    settings = PluginComponentBridge("settings")
-    try:
-        assert settings.connect()
-        ready = QSignalSpy(host.plugin_started)
-        ticks = []
-        for i in (1, 2):
-            folder = package(tmp_path / str(i), f"{i}.0")
-            QTimer.singleShot(0, lambda: ticks.append(True))
-            preview = settings.plugin_admin("stage_local", {"path": str(folder)})
-            assert ticks
-            settings.plugin_admin("commit", {"token": preview["token"], "enable": True})
-            assert ready.count() >= i or ready.wait(8000)
-            assert host._lifecycle.is_ready(ID)
-            assert host.dispatch_event("test.before", {})["payload"]["observed"]
-            assert host.services.resolve("test.echo").handler({"echo": i}) == {"echo": i}
-            host._require_event_permission(ID, "intercept", "test.before")
-            with pytest.raises(RpcRemoteError, match="granted"):
-                host._require_event_permission(ID, "intercept", "private.before")
-        host.reload_plugin(ID)
-        assert ready.count() >= 3 or ready.wait(8000)
-        assert host._read_storage(ID)["runs"] == 3
-        host.stop_plugin(ID)
-        host.installer.set_permissions(ID, {})
-        with pytest.raises(RpcRemoteError, match="granted"):
-            host._require_event_permission(ID, "intercept", "test.before")
-        assert not host.events.subscriptions("test.before")
-        assert host.services.resolve("test.echo") is None
-        host.installer.uninstall(ID)
-        assert host._read_storage(ID)["runs"] == 3
-        assert not host.installer.list_installed()
-        assert not any(host.paths.staging.iterdir())
-    finally:
-        settings.close()
-        host.close()
-        app.processEvents()
-    assert not host._processes and not host._plugin_peers
+    with NativeHost(plugin_paths(tmp_path / "home")) as host:
+        settings = PluginComponentBridge("settings")
+        try:
+            assert settings.connect()
+            ticks = []
+            for i in (1, 2):
+                folder = package(tmp_path / str(i), f"{i}.0")
+                QTimer.singleShot(0, lambda: ticks.append(True))
+                preview = settings.plugin_admin("stage_local", {"path": str(folder)})
+                assert len(ticks) == i
+                settings.plugin_admin("commit", {"token": preview["token"], "enable": True})
+                pid = host.wait_ready(ID)
+                assert host.dispatch_event("test.before", {})["payload"]["observed"]
+                with host.settings_transport() as transport:
+                    assert transport.call("services.call", {
+                        "service": "test.echo", "payload": {"echo": i}
+                    }) == {"echo": i}
+                assert not settings.has_event_subscribers("private.before")
+                with pytest.raises(RpcRemoteError) as denied:
+                    settings.plugin_admin("set_permissions", {
+                        "plugin_id": ID, "permissions": {"events": {"intercept": ["private.before"]}},
+                    })
+                assert denied.value.code == "unauthorized"
+                assert host.wait_ready(ID) == pid
+            settings.plugin_admin("reload", {"plugin_id": ID})
+            assert host.wait_ready(ID) != pid
+            assert host.read_storage(ID)["runs"] == 3
+            host.set_enabled(ID, False)
+            settings.plugin_admin("set_permissions", {"plugin_id": ID, "permissions": {}})
+            assert not settings.has_event_subscribers("test.before")
+            with host.settings_transport() as transport, pytest.raises(RpcRemoteError) as missing:
+                transport.call("services.call", {"service": "test.echo", "payload": {}})
+            assert missing.value.code == "service_not_found"
+            settings.plugin_admin("uninstall", {"plugin_id": ID})
+            assert host.read_storage(ID)["runs"] == 3
+            assert not settings.plugin_admin("list")
+            assert not any(host.paths.staging.iterdir())
+        finally:
+            settings.close()
+            app.processEvents()
+        assert not host.admin("status")
+        wait_until(lambda: not host.admin("diagnostics")["peers"])
 
 
-def test_stop_cannot_revoke_replacement_started_by_stopped_slot(tmp_path, monkeypatch):
+def test_stop_cannot_revoke_replacement_started_by_stopped_slot(tmp_path):
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     app = QApplication.instance() or QApplication([])
-    monkeypatch.setenv("BANDORI_PET_IPC_SERVER_NAME", "restart-" + uuid4().hex)
-    monkeypatch.setenv("BANDORI_PLUGIN_RPC_NAME", "")
-    monkeypatch.setenv("BANDORI_PLUGIN_COMPONENT_TOKEN", "")
-    host = PluginSupervisor(paths=plugin_paths(tmp_path / "home"))
-    try:
-        preview = host.installer.stage_local(package(tmp_path / "source"))
-        host.installer.commit(preview.token, enable=True)
-        ready = QSignalSpy(host.plugin_started)
-        host.start_plugin(ID)
-        assert ready.count() or ready.wait(8000)
-        host.plugin_stopped.connect(host.start_plugin)
-        host.stop_plugin(ID)
-        assert ready.count() >= 2 or ready.wait(8000)
-        assert host._lifecycle.is_ready(ID)
-        assert host.services.resolve("test.echo").handler({"data": 1}) == {"data": 1}
-        assert host._read_storage(ID)["runs"] == 2
-    finally:
-        host.close()
+    with NativeHost(plugin_paths(tmp_path / "home")) as host:
+        host.install(package(tmp_path / "source"))
+        old = host.wait_ready(ID)
+        # The old connection's EOF can race with the replacement's auth.
+        host.admin("reload", plugin_id=ID)
+        assert host.wait_ready(ID) != old
         app.processEvents()
-
+        with host.settings_transport() as transport:
+            assert transport.call("services.call", {
+                "service": "test.echo", "payload": {"data": 1}
+            }) == {"data": 1}
+        assert host.read_storage(ID)["runs"] == 2
+        assert host.admin("diagnostics")["peers"] <= 2
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows open file without FILE_SHARE_DELETE")
 def test_locked_storage_replacement_preserves_file(tmp_path):

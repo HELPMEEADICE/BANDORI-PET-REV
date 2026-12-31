@@ -21,14 +21,27 @@ MAX_WORKER_RSS = 256 * 1024 * 1024
 
 
 def _arguments() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="BandoriPet managed plugin worker")
-    parser.add_argument("--plugin-id", required=True)
-    parser.add_argument("--plugin-root", required=True)
-    return parser.parse_args()
+    parser = argparse.ArgumentParser(description="BandoriPet Python plugin worker")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--plugin-id")
+    mode.add_argument("--inspect-python", type=Path, nargs=3, metavar=("ROOT", "REQUEST", "REPLY"))
+    mode.add_argument("--native-component", choices=("main", "pet", "chat", "radial"))
+    parser.add_argument("--plugin-root")
+    args = parser.parse_args()
+    if args.plugin_id and not args.plugin_root:
+        parser.error("A managed worker requires --plugin-root")
+    return args
 
 
 def main() -> int:
     args = _arguments()
+    if args.inspect_python:
+        from plugin_system.scanner import inspect_python_sources
+        inspect_python_sources(*args.inspect_python)
+        return 0
+    if args.native_component:
+        from plugin_system.native_component import run_component
+        return run_component(args.native_component)
     root = Path(args.plugin_root).resolve()
     manifest = PluginManifest.from_bytes((root / "plugin.json").read_bytes())
     if manifest.id != args.plugin_id or manifest.execution != "managed":
