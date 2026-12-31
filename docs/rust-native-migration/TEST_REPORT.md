@@ -69,3 +69,22 @@ qa-bus2 隔离复跑通过 106 项及 14 个子测试。覆盖设置 ACK 迟到�
 
 - workspacetest2 在 Windows GNU 工具链下使用后端工作区 --locked --offline --workspace --all-targets，586 passed，0 failed，3 ignored。三项分别为 SMAA 边缘、DirectComposition 窗口重配和内存 DC 基准，不将其记入本轮通过。
 - 真实回执小组 txn1 中已销毁测试窗口被 fixture 再次 deleteLater 引起 1 失败。清理前检查 isValid，txn2（test_settings_transactions 和 test_settings_model_list_responsiveness）14 项通过，4.46 s。事务组由运行中的 Rust 主机和注册为设置的测试子进程交换回执，测试端可延迟回执，验证事件循环和被关闭的 Qt 对象。没有向第三方模型发送请求。
+
+## 2026-12-31 UTC 托盘修复与收尾
+
+在独立安装目录 08，原生鼠标和 SendMessageTimeoutW 都无法唤出窗口，PostMessageW 可以。8780665 由窗口过程识别传统及带图标 ID 的回调，投递给托盘线程，避免在 Explorer 的同步调用内进入菜单。回归单测还验证其他图标和鼠标移动不触发动作。
+
+第二次复现见 popup1.log。展开菜单后删除测试图标并切换语言，TrackPopupMenu 的嵌套消息循环消费了命令，关闭后图标未按配置更新恢复。d37ff95 在菜单结束时处理有界队列，转交快捷键和退出请求。popup3（Debug）和 popup4（Release）都验证图标恢复、菜单中更新配置、单独快捷键及展开时退出。快捷键只向自己的 HWND 投递 WM_HOTKEY。真实鼠标仅在图标仍属于测试进程且位置一致时发送。
+
+- tray49full1 在测试图标移动后主动中止。tray49full2 发现枚举窗口与读取类名间菜单已销毁。b179d59 只处理该处 ERROR_INVALID_WINDOW_HANDLE，其他错误仍失败。tray49full3 全部通过。
+- 安装目录 10 的隔离副本，tray10installed.log 通过 Explorer 真鼠标、同步发送和异步投递三种路径。每次确认右键可见原生 #32768 菜单、左键真实 Qt 窗口、最小化后恢复原 PID、再关闭并核对映射。主机 36732 和两只 Pixel 128820、109700 无 Python 或 Qt。设置 71700、34084、81460 关闭后均退出。主机结束时回收 5 个子进程。
+- popup10installed.log 同一发行主程序配合独立测试角色，TaskbarCreated 通知后首轮检查即恢复，定时兜底 4922 ms。菜单中切语言、快捷键、展开时退出通过。ai-smoke-desktop10.log 另测双宠、聊天、轮盘及两次真实设置。包内主程序 SHA-256 为 `81288e6f18a7fcb31f15faa66469b73cce6b99f7a8a4c8f4a4d82b7734633dba`，与实际验收副本一致。
+- closing-platform 的 bandori-host 33、pet-config 41、pet-platform 10 项通过。Windows 和 Linux 目标的收尾组件 Clippy 拒绝所有警告，双工作区 fmt 和全仓 Ruff 通过。wl-windows1 的 22 项包含 3 个合成 Hyprland 探针测试。首次授权回归错误地从公开接口读取受保护字段，被拒绝。改为核对持久值并断言公开读写被拒后 closing-txn2 共 16 项通过。
+- 早期 qa-desktop2 通过 1460 项与 213 子测试，跳过 Unix 专用 resource 测试 1 项。qa-units6 运行 413 项，含同一平台跳过 1 项。随后 qa-desktop-sidecar3 有 1531 项及 213 子测试通过，1 项误用了旧 Release 插件探针。e126279 修正后该项和 32 项 Release 隔离回归通过。另一次扩大插件测试为 136/137，8a436d7 修正混合目录期望后 WASM 两构建各通过 9 项。最终冻结版本专项结果见 [BUILD.md](BUILD.md)。没有重跑最终代码的所有测试组合。
+
+复测时使用独立测试目录。第二个命令还需要构建 runtime_peer 示例。有 --explorer 的测试会操作自己图标处的鼠标，需本地已解锁且空闲的 Windows 桌面。
+
+```powershell
+venv/Scripts/python tools/smoke_native_tray_clicks.py --program <冻结目录>/BandoriPet.exe --explorer
+venv/Scripts/python tools/smoke_native_tray.py --program <冻结目录>/BandoriPet.exe
+```

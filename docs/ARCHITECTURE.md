@@ -1,52 +1,36 @@
 # 运行时架构与所有权
 
-本文描述源码启动和冻结应用共用的业务边界。模型格式与平台限制见 [Neocari 后端](NEOCARI_BACKEND.md)，协议细节见 [IPC](rust-ipc.md) 和 [聊天宿主](rust-chat-host.md)。本轮变更的测量方法见 [性能与验证](PERFORMANCE_OPTIMIZATION.md)。
+源码版和安装版共用 Rust 入口 `BandoriPet`。旧开发命令 `python main.py` 通过 `os.execv` 移交控制权。设置与首次向导继续使用 Python、PySide6 和原有 Qt 页面。
 
 ## 进程与入口
 
-| 进程 | 入口与所有者 | 主要职责 |
+| 组件 | 所有者 | 主要职责 |
 | --- | --- | --- |
-| 主进程 | `main.py` 创建 Qt 应用和托盘 | 启动编排、设置提交、系统事件、服务接线、进程回收 |
-| 单个宠物 | `PetProcesses` 启动 `bandori-pet-native` | Rust 窗口、模型播放、物理、命中、动作、透明合成与位置上报 |
-| 设置 | `settings_process.py` | 独立 Qt 事件循环、表单和选择状态、模型导入、预览与对主进程的提交请求 |
-| 聊天与迷你窗口 | `NativePetServices` 及原生聊天控制器启动 `bandori-chat` | 每个实例维护自己的窗口状态，Rust 负责会话、语音、工具与流式事件 |
-| 轮盘 | 原生轮盘控制器启动 `bandori-radial` | 原生菜单展示、输入与选择回执 |
-| 托管插件 | `PluginSupervisor` 持有 `PluginWorkerProcess` | Python/Lua 由 `plugin_worker.py` 承载，WASM 使用独立 Rust Worker。进程内原生插件由 `NativePluginLoader` 管理 |
-
-`pet_process.py` 仍供旧工具从命令行启动原生程序。主进程直接启动 Rust 可执行文件。平台专用窗口实现、Qt 插件桥、冻结入口和逐个扩展构建脚本仍有调用者。
+| BandoriPet | bandori-host | 数据目录锁、运行时状态、配置事务、路由、平台事件、服务和子进程回收 |
+| 桌宠 | 每个实例独立的 bandori-pet-native | 窗口、Live2D、VRM、Pixel、物理、输入、透明合成、位置和动作 |
+| 聊天、迷你窗口 | 主机启动 bandori-chat，发行名 chat_process | Slint 窗口、会话、语音、工具和流式事件 |
+| 轮盘 | 主机启动 bandori-radial | 原生输入、菜单与选择回执 |
+| 设置与向导 | 按需启动 settings_process | 独立 Qt 事件循环、表单、导入导出、预览和异步提交 |
+| 插件 | pet-plugin-host | 发现、授权、服务分派、RPC、故障隔离及回收。按类型启动 bandori-lua-worker、bandori-wasm-worker 或 plugin_worker |
 
 ## 主进程生命周期
 
-1. 入口确定数据目录、配置、安全模式与平台参数。先连接外部退出处理，再创建服务和插件。模型目录用同一个 `ModelManager` 实例发布给主进程使用者。重扫先完整构造新目录，发现失败时保留上一次可用数据。
-2. 注册插件服务、托盘和 IPC，读取已发现的模型并启动首批宠物。无可用配置时启动设置向导。使用会话、提醒、NapCat、本地 HTTP 服务和清理任务由 Qt 延迟启动。进入退出阶段后跳过尚未开始的回调。
-3. `PetProcesses.current` 只决定当前哪些实例可以发送业务事件。切换时旧实例按 ID 定向退役，窗口创建失败或弹窗重入不得把旧实例加回新列表。`OwnedProcesses` 保留所有代的进程句柄，直至读完输出、收到退出或确认启动失败。
-4. 托盘退出、信号和外部 Qt 退出进入同一条关停路径。先通知子进程和取消工作线程，再处理退出回调。单个通知异常独立记录。超时仍执行原有强制回收和失败退出策略。全局看门狗为 1.5 秒，失去响应的第三方插件仍有可能触发该限制。
-5. `UsageSession` 在取得会话后启动五分钟心跳，结束记录抛错也会关闭数据库。原生插件日志写入失败时仍关闭托管插件。一个托管进程停止失败时继续回收其余进程和 RPC 连接。
+1. 主机解析安装、资源、数据路径与启动参数，独占数据目录中的锁文件，初始化日志、配置和独立 IPC 会话。
+2. Rust 发现模型，管理平台托盘、快捷键、服务和各角色。需要首次引导或显式打开设置时启动 Qt。关闭设置不会结束正常桌宠。
+3. 主机区分当前代、候选代和退役实例。切换和故障恢复使用独立身份，拒绝已退役实例的事件。启动有登记期限和有限重试，聊天使用聚焦序号避免关闭与立即重开的竞态。
+4. 托盘、会话结束、信号和主机命令通向统一关停路径。停止接受新工作，取消任务并收回子进程。重启使用同一宿主程序和原有路径参数。
 
 ## 数据流与线程边界
 
-- **IPC**　`pet-ipc` 负责共享内存、通道、身份校验、瞬态合并及原生转发。批内位置解析结果可以复用，派发时须按当时的注册表再次验证来源。Python 的 `MainIpc` 在等待线程阻塞等待通知，通过排队信号唤醒 Qt。只订阅业务主题，关闭时解除连接、唤醒并回收等待线程。启动失败可用新的会话名重试。
-- **业务事件**　`BusinessEvents` 按读取顺序处理每条消息，某一条失败不会丢弃同批其余事件。原生事件的实例取自发送者，旧实例被拒绝。位置快照直接从路由器读取，UI 无需重发 Rust 已送达的副本。
-- **设置与持久化**　`SettingsIngress` 和 `SettingsRelay` 保持来源、顺序及回执约束。`settings_owner.apply_owner_settings` 先保存，再更新选择和按需重启。导入数据包才加载专用校验。普通设置与导入继续走各自的提交路径。配置原子写入和跨进程锁由 `pet-config` 实现。
-- **异步页面**　设置进程在 Qt 主线程提交 UI 结果。详情图和元数据各保留一个运行任务和最新待处理请求，离页、变更选择和关闭时使旧结果失效。LLM 档案读取与表单匹配集中在 `llm_profiles.py`。同一清单的动作只解析一次，向导复用首次扫描，手动重查与导入后仍会更新。
-- **本地服务**　`LocalIntegrations` 持有 HTTP 服务和按需打开的数据库，持锁区间与等待 Qt 回执分开。关闭后无法从迟到的请求重新打开连接。`NapcatReplies` 管理客户端、回复线程和超时计时器。断线、重连和超时都撤销旧回复，线程的实际退出信号负责释放对象。
-- **插件**　`plugin_system/main_services.py` 注册带权限的服务，窗口和宠物操作复用 `MainRuntimeController`。写入前事件只暴露敏感值标记，禁止插件补丁重定向敏感键。认证、授权、事件处理和熔断仍由宿主与原生插件库执行。更新检查退出后停止后续请求与通知。已在途的网络请求仍受原超时约束。
+- **IPC**　`pet-ipc` 负责共享内存、身份、可靠队列、瞬时合并和转发。Rust 订阅业务事件。高频位置和口型保留二进制通道。[接口与时序](rust-native-migration/RUNTIME_API.md)
+- **设置**　`RuntimeClient` 通过子进程私管道发送版本化请求。页面保存携带原值，主机检查冲突后用 `pet-config` 写入并传播变更。敏感项不会通过公共配置接口公开。设置窗口在 Qt 线程接收回执，离线编辑通过本地绑定。详情图、预览和元数据随当前选择失效。
+- **平台**　Windows 使用独立 HWND 线程，同步和排队的 Explorer 回调统一由窗口过程识别。右键菜单返回后排空待处理更新。Linux 使用 StatusNotifierItem 和桌面门户，macOS 保留 AppKit 主线程。[平台与渲染验证](rust-native-migration/RENDERER.md)
+- **服务**　`pet-services` 负责本地 HTTP、WebSocket、外部消息、陪伴、提醒及会话管理。SQLite 的 SQL、迁移和事务由 `pet-db` 实现。音频、屏幕、更新和调度复用已有原生库。[服务记录](rust-native-migration/SERVICES.md)
+- **对话**　`pet-agent`、`chat-services` 复用 `pet-llm`、`pet-memory`、`pet-mcp`、`pet-speech`，处理提示词、上下文、Chat Completions、Responses、语音和工具轮次。敏感能力按调用方复核。[AI 验证](rust-native-migration/AI.md)
+- **插件**　`pet-plugin-host` 在服务调用和实际执行边界检查权限。宿主只允许指定配置和消息，保留插件 SDK 与按需 Python 兼容组件。[权限与限制](rust-native-migration/PLUGINS.md)
 
-## Python 与 Rust 的分工
+## 图形和构建
 
-| 范围 | Python | Rust |
-| --- | --- | --- |
-| 模型与图形 | 目录快照、配置选择、启动参数、设置页预览 | `pet-assets` 发现与校验，`pet-behavior` 和 `pet-input` 处理行为，`pet-live2d`、`pet-vrm`、`pet-pixel` 更新模型，`pet-render` 和 `pet-window` 呈现 |
-| 对话与记忆 | 提醒、外部集成和设置测试用工作线程，提示词、上下文和工具轮次编排 | `pet-llm` 协议和传输，`pet-memory` 记忆，`chat-services` 原生聊天业务，`pet-mcp` 工具客户端 |
-| 数据 | `DatabaseManager` 保持 Python 调用契约，服务负责连接生命周期 | `pet-db` 持有 SQL、事务、迁移和保留规则。群聊新增只修正受影响的会话，全局维护仍覆盖所有需要清理的会话 |
-| 系统服务 | Qt 交互、授权提示、桌面适配和任务调度 | `pet-audio`、`pet-screen`、`pet-process`、`pet-scheduler`、`pet-update` 提供各自的原生能力 |
+`pet-assets` 发现与校验模型，`pet-behavior` 和 `pet-input` 处理行为，`pet-live2d`、`pet-vrm`、`pet-pixel` 更新模型，`pet-render` 和 `pet-window` 负责呈现。模型更新与 GPU 提交解耦。隐藏窗口仍可截图，恢复显示后提交当前状态。VRM 更新仅重算受弹簧影响的子树，按实际材质建立管线。
 
-聊天模型请求在工具轮次间共享不可变请求体，修改前按需取得独占数据。Python 工作线程共用取消、响应释放与文本累积逻辑，保留 Chat Completions 和 Responses 各自的格式与后续工具请求规则。按角色缓存提示词文件版本，避免每个请求扫描全部角色。
-
-模型更新与 GPU 提交解耦。只有获得可用呈现表面或显式截图时才上传最新网格。隐藏窗口仍可截图，恢复显示后提交当前状态。VRM 更新只重算受弹簧影响的子树，按实际材质建立管线。保留原帧率、物理精度、透明度、命中及深度写入设置。
-
-## 构建与迁移约束
-
-两个 Cargo 工作区各自锁定依赖，聊天工作区直接复用宠物工作区中的底层 crate。运行 `python tools/build_extensions.py --debug` 一次构建全部 11 个 PyO3 扩展，也可以在后面指定模块名。安装前检查每个模块只有一个目标产物，继续逐个执行加载校验。发布和冻结构建仍可使用各自原有入口。运行时不自动调用 Cargo。
-
-本轮清除了点击路径中的无效遍历、只写状态位、重复动作候选集合、重复设置快照和原生库中已无引用的直接依赖。插件 SDK、配置兼容导出、各平台分支和基准依赖均保留。包级依赖仍存在双向引用，例如提醒调用对话服务，而对话服务读取核心配置。入口和服务边界按资源所有者划分，暂未将这些包强行改成单向分层。
+两个 Cargo 工作区分别锁定 GUI 依赖，原生业务库通过路径依赖复用。PyO3 绑定在适配层。开发扩展可用 `python tools/build_extensions.py --debug --side-by-side` 构建。发行包独立构建所需组件，运行时不调用 Cargo。[构建方法](rust-native-migration/BUILD.md) · [迁移矩阵](rust-native-migration/MIGRATION_MATRIX.md) · [验收边界](rust-native-migration/REMAINING_WORK.md)
