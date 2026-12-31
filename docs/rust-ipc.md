@@ -37,7 +37,7 @@ Chat / Compact / Pet / 提醒音频工作线程
 | A 原生消费者 | `native/pet_backend/src/{ipc,main}.rs` | Pet 绑定实例，处理控制、模型动作、视线、拖动、位置与口型。Live2D、VRM、Pixel 共用入口 |
 | A 聊天及音频 | `native/chat/crates/{chat-host,chat-services,bandori-chat}`、`pet-audio`、`pet-audio-python/src/lip.rs` | Chat 和 Compact 独立注册。语音线程直接写帧，Compact 自行定位，提醒播放按音频进度发送口型 |
 | B 业务订阅 | `bandori_core/main_ipc.py`、`main.py`、`bandori_ui/native_pet_services.py` | 以当前 QProcess 和配置验证 UI 事件，保存位置、菜单、服装、屏幕条件、外部 AI 和气泡业务 |
-| C 主动命令 | `bandori_core/{ipc_bus,native_pet,native_chat,native_chat_gateway,native_radial}.py`、`bandori_audio/`、`bandori_core/alarm_manager.py` | 构造启动参数、请求设备和配置、决定展示与授权、发送指令。Python 不采样原生语音口型 |
+| C 主动命令 | `bandori_core/{ipc_bus,native_pet,native_chat,native_chat_gateway}.py`、`bandori_audio/`、`bandori_core/alarm_manager.py` | 构造启动参数、请求设备和配置、决定展示与授权、发送指令。Python 不采样原生语音口型 |
 | D 兼容 | `settings_process.py`、`settings_bus.py`、`shared_memory_ipc.py`、`mapped_memory.py`、`plugin_worker.py`、`plugin_system/` | 设置子进程收据及管道后备、旧 API、插件权限和独立工作进程 RPC |
 | E 已接管 | `pet-ipc-python/src/router.rs` 绑定上述 Rust 服务 | 取消原主线程定时读包、通用转发分支和 Python peer 字典。原消息分类、Envelope 辅助、位置合并与一次性发送缓存使用 Rust |
 | 独立服务 | `pet-process`、`pet-screen`、`pet-scheduler`、`bandori_services/`、`bandori_chat/` | 子进程回收、屏幕采集、调度和外部业务。屏幕请求、数据库提交、MCP、Android TLS、插件授权等保留服务自身边界 |
@@ -145,12 +145,17 @@ owner 已退出后删除 `.shm`。活跃队列的重复 create 不会清空数�
 
 ### 环形菜单独立通道
 
-首次右键请求时，主程序创建私有映射文件，并通过 `--commands PATH --parent-pid PID`
-启动 `bandori-radial`。Rust 从最早保留的命令开始读取。父进程等到 stdout 的
-`READY` 后再按序发布已暂存的请求。每批最多七条，留一个槽给退出请求。
-发布完成后，父进程为每条命令向 stdin 写入一行 `WAKE`。子进程消费命令后从 stdout
-返回 `ACK`，父进程收到整批回执后才发布下一批。ACK 用于释放槽位，窗口打开和关闭
-另有状态事件。空闲期间无需定时轮询。父进程以原有的 OwnedProcesses 等待退出和回收映射。
+首次右键请求时，Rust 主机创建随机文件名的私有映射队列，通过 `--commands PATH --parent-pid PID`
+启动 `bandori-radial`。主机等到 stdout 的 `READY` 后按序提交已暂存的请求。
+环形队列有 8 个 32 KiB 的槽位，最多 7 条命令等待回执，另留一个槽给退出请求。
+每次发布成功后，主机向菜单 stdin 写入一行 `WAKE`。菜单处理命令后向 stdout 写入
+`ACK` 释放一个槽位。窗口打开和关闭另有状态事件。
+
+主机最多暂存 256 条命令，仅合并相邻的显示器快照。遇到读锁时保留原命令，
+在回执或维护时重试。超过 10 秒没有进展则回收该菜单进程。菜单输入和输出通道分别
+容纳 16 条命令和 128 条事件，阻塞读写在后台线程执行。输出队列过载时菜单报错退出，
+避免丢失回执后继续使用残缺会话。Windows 在最后一个文件句柄关闭时删除临时映射。
+Unix 由映射所有者正常关闭，父进程意外退出时由菜单检测管道断开并清理。
 
 除 `EXIT`、`WAKE`、`READY`、`ACK` 外，消息使用命令名、制表符和 UTF-8 JSON 对象。
 窗口协议使用 `version: 1`。单个窗口的消息同时携带 `character_id` 和 `request_id`。
@@ -158,7 +163,6 @@ owner 已退出后删除 `.shm`。活跃队列的重复 create 不会清空数�
 | 方向 | 消息 | 语义 |
 | --- | --- | --- |
 | 父 → 子 | SHOW | 新请求取代同角色的上次请求。传递菜单项、锁定值、原始点击坐标与坐标空间、输出标识和工作区 |
-| 父 → 子 | CHAT | 插件批准或改写为聊天的动作。只接受有待处理 ACT 的当前请求一次 |
 | 父 → 子 | CLOSE / DROP | 关闭对应请求 / 移除已离线角色的窗口 |
 | 父 → 子 | SYNC / SCREENS | 同步全局拖动锁 / 输出列表、缩放、工作区和备用鼠标位置。仅在有活动菜单时发送 |
 | 子 → 父 | STATE | `state` 为 `OPEN` 或 `CLOSED` |
@@ -168,9 +172,11 @@ owner 已退出后删除 `.shm`。活跃队列的重复 create 不会清空数�
 无法通过事件补丁把点击转给别的角色。设置保存失败时，父进程向菜单回传已保存的锁定值。
 角色移除、桌宠重启或菜单子进程退出后，旧请求失效。菜单进程崩溃后再次右键会启动新进程。
 
-聊天按钮的 `SHOW.chat` 仅含 `pet`、`group_characters` 和 `hook`。默认由菜单直接启动或聚焦聊天主窗，只有插件拦截需要返回 `ACT`。已运行的独立 Chat 在控制队列直接读取 `FOCUS_CHAT`，无需主程序从入站队列再次广播。
+所有按钮均通过 `ACT` 返回主机。聊天主窗由 `bandori-host` 管理，其私有服务管道和菜单相互独立。
+菜单不再接受聊天程序路径、启动参数或转发服务消息。旧版 `CHAT_CONFIG`、`CHAT_FRAME` 和
+`CHAT_EXIT` 无法触发聊天操作。独立协议客户端对当前点击发送的 `CHAT` 只会收到一次
+`CHAT_ERROR`。详见[菜单打开聊天](rust-radial.md#从菜单打开聊天)。
 
-私有管道上的聊天服务消息不占菜单队列槽位，也不产生 ACK。父进程在 READY 和首次 WAKE 之间写入一次 `CHAT_CONFIG`，仅此通道可指定可执行路径和固定参数。菜单启动的 Chat 通过 `CHAT_FRAME` 与父进程交换最多 2 MiB 的服务帧，`generation` 区分同一菜单进程内的聊天实例。`CHAT_EXIT` 只释放对应实例的网关，`CHAT_ERROR` 用于显示错误。详见[聊天进程边界](rust-chat-host.md#进程边界)。
 
 ## 构建和验收
 

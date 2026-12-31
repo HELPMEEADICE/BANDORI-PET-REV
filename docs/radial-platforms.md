@@ -27,16 +27,19 @@ X11 的逐像素透明需要合成器。Xvfb 等没有合成器的环境使用 S
 在仓库根目录按 [快速开始](../README.md) 准备开发环境。Linux 编译需要 pkg-config 和 Fontconfig 开发文件。要检查彩色表情和中文标签，在 Linux 上安装 Noto Color Emoji 和 Noto Sans CJK。
 
 ```sh
+cargo build --locked --manifest-path native/pet_backend/Cargo.toml -p bandori-host -p bandori-lua-worker
+cargo build --locked --manifest-path native/pet_backend/Cargo.toml -p bandori-host --example runtime_peer
+cargo build --locked --manifest-path native/pet_backend/Cargo.toml -p pet-plugin-host --example plugin_test_host
 cargo build --release --locked --manifest-path native/chat/Cargo.toml -p bandori-radial
 cargo test --locked --manifest-path native/chat/Cargo.toml -p bandori-radial
 export BANDORI_RUST_RADIAL_EXE="${CARGO_TARGET_DIR:-$PWD/native/chat/target}/release/bandori-radial"
 python -m pytest -q tests/test_native_radial.py
 ```
 
-桌面测试需要图形会话。在 Linux 无显示器环境，可用 `xvfb-run -a` 启动测试。它覆盖 X11 路径，无法验证合成透明、Wayland 伴侣或 AppKit。需要单独验证原生 Wayland 时，在已登录的 Wayland 会话中使用以下命令。
+桌面测试需要图形会话。在 Linux 无显示器环境，可用 `xvfb-run -a` 启动测试。它覆盖 X11 路径，无法验证合成透明、Wayland 伴侣或 AppKit。需要单独验证原生 Wayland 时，先按[原生主机构建步骤](rust-radial.md)构建 Release 版本。在已登录的 Wayland 会话中使用以下命令。
 
 ```sh
-env -u DISPLAY QT_QPA_PLATFORM=wayland python main.py
+env -u DISPLAY native/pet_backend/target/release/BandoriPet --root .
 ```
 
 1. 在主屏及副屏靠近四角的位置右键，检查按钮是否完整、空隙是否透明。移动到缩放比例不同的屏幕，重复打开并核对命中位置。
