@@ -211,20 +211,48 @@ def activate_native(host):
     assert not host.state.load()["native_startup_journal"]
 
 
-def test_native_main_and_radial_share_state_without_overwriting_each_other(tmp_path):
+def test_native_components_share_state_but_have_separate_operation_grants(tmp_path):
     paths = plugin_paths(tmp_path / "home")
     plugin = package(tmp_path / "native", """
+from plugin_system.protocol import RpcRemoteError
+
 def activate_native(host):
-    host.api.storage.set(host.component, True)
+    if host.component in ("pet", "chat"):
+        try:
+            host.controller.request("app.quit")
+        except RpcRemoteError as denied:
+            host.api.storage.set(host.component + "_denied", denied.code)
+        if host.component == "pet":
+            host.window.hide()
+            host.window.show()
+        else:
+            host.controller.call("open_chat", False)
+        host.api.storage.set(host.component, list(host.controller.operations()))
+    else:
+        if host.component == "radial":
+            host.controller({"character_id": "fixture"})
+            host.objects["close_menu"]("fixture")
+        host.api.storage.set(host.component, True)
 """, native=True)
     manifest = json.loads((plugin / "plugin.json").read_bytes())
-    manifest["entrypoints"]["radial"] = "main.py"
+    components = ("main", "pet", "chat", "radial")
+    manifest["entrypoints"] = dict.fromkeys(components, "main.py")
     (plugin / "plugin.json").write_text(json.dumps(manifest), encoding="utf-8")
     with NativeHost(paths) as installer:
         installer.install(plugin)
     with NativeHost(paths) as host:
-        host.wait_ready("native:main")
-        host.wait_ready("native:radial")
-        assert host.read_storage(ID) == {"main": True, "radial": True}
-        assert len(host.state.load()["native_startup_journal"]) == 2
+        for component in components:
+            host.wait_ready("native:" + component)
+        assert host.read_storage(ID) == {
+            "main": True, "radial": True,
+            "pet": ["pet.info", "pet.visibility.set"],
+            "chat": ["chat.info", "chat.interrupt", "chat.message.local", "chat.send", "open_chat"],
+            "chat_denied": "unauthorized", "pet_denied": "unauthorized",
+        }
+        assert host.history("app.quit") == []
+        assert host.history("pet.visibility.set") == [{"visible": False}, {"visible": True, "force": False}]
+        assert host.history("windows.open_chat") == [{"show": False}]
+        assert host.history("radial.show_payload") == [{"character_id": "fixture"}]
+        assert host.history("radial.close_menu") == [{"character_id": "fixture"}]
+        assert len(host.state.load()["native_startup_journal"]) == len(components)
     assert not host.state.load()["native_startup_journal"]

@@ -20,7 +20,7 @@ from .protocol import ProtocolError, RpcRemoteError
 
 
 class Controller:
-    _services = {
+    _main_services = {
         "quit": "app.quit",
         "open_chat": "windows.open_chat",
         "open_settings": "windows.open_settings",
@@ -29,8 +29,21 @@ class Controller:
         "broadcast_ipc": "ipc.broadcast",
     }
 
-    def __init__(self, bridge: PluginComponentBridge):
+    # Present only this component's API. Rust checks the authenticated
+    # component again for every request, even direct calls to request().
+    _component_services = {
+        "main": _main_services,
+        "pet": {name: name for name in ("pet.info", "pet.visibility.set")},
+        "chat": {
+            "open_chat": "windows.open_chat",
+            **{name: name for name in ("chat.info", "chat.send", "chat.message.local", "chat.interrupt")},
+        },
+        "radial": {"show_payload": "radial.show_payload", "close_menu": "radial.close_menu"},
+    }
+
+    def __init__(self, bridge: PluginComponentBridge, component: str):
         self.bridge = bridge
+        self._services = self._component_services[component]
         self._local = {}
 
     def bind(self, **operations):
@@ -134,7 +147,7 @@ class ComponentApp(QApplication):
         super().__init__(sys.argv)
         self.setQuitOnLastWindowClosed(False)
         self.bridge = PluginComponentBridge(f"native:{component}", self)
-        self.controller = Controller(self.bridge)
+        self.controller = Controller(self.bridge, component)
         self.main_component = component == "main"
         self.retiring = False
 

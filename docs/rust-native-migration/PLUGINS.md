@@ -105,3 +105,11 @@ Rust 聊天进程通过独立父子管道获取经授权的工具与页面快照
 新增 `test_inspector_and_worker_only_receive_their_own_environment` 在实际检查与激活两次启动中仅记录合成标志是否可见，不序列化任何环境变量值。修复后该测试及全部 14 个生命周期测试通过，见 `plugin-env-after.log`。这项环境隔离不能替代操作系统沙箱，仍须按插件信任级别及显式授权使用本地代码。
 
 隔离环境复测插件服务、后端、生命周期、RPC、签名、SDK、Qt 插件页面与 WASM，共 129 项通过，见 `plugin-env-suite.log`。解释器退出时仍有 `ResourceWarning`，报告 29 个无法回收对象。单独运行 8 个 Qt 插件页面测试后排空 DeferredDelete，再显式收集，存活的 QProcess、顶层窗口、gc.garbage 均为 0，退出警告仍存在。不导入项目、仅构造一个 QApplication 并导入 QFluentWidgets 时，退出也出现同类警告，报告 53 个对象。对照日志为 `plugin-ui-gc.log` 和 `qfluent-gc-control.log`，这组数据无法证明第三方组件内部完全释放。
+
+### 多组件权限复验
+
+`test_native_components_share_state_but_have_separate_operation_grants` 扩展了原先的 main 与 radial 双组件写入测试。四个独立 Python 组件同时激活同一插件并写入私有存储，每个组件都产生独立的启动记录，正常退出后全部清除。原先 pet、chat 的 `operations()` 错误列出退出、原始 IPC、打开设置等主控接口。Rust 原本已在调用时拒绝越权请求，见 `plugin-component-before.log`。现在控制器只展示该组件具备的接口。原生组件以直接 RPC 尝试 `app.quit` 时返回 `unauthorized`，且主机调用历史为空。此处区别于受管插件缺少用户授权时的 `permission_denied`。测试还验证宠物显示和隐藏、聊天开窗与轮盘打开及关闭参数。
+
+18:12 UTC 使用专用隔离目录、最新组件源代码、真实 Rust 驱动以及 Python、WASM、Lua 工作进程运行插件、子进程与父进程监视回归。`plugin-component-all.log` 共 135 项通过，耗时 64.26 秒，Qt 进程退出时仍有已记录的第三方 GC 警告。使用第 08 版宿主和聊天程序的另一组原生聊天插件、轮盘、渲染器、监视及生命周期测试共 60 项通过，耗时 59.36 秒，见 `plugins-renderer-close-final.log`。两个集合含重叠的进程测试，不能相加成唯一用例数。
+
+对 Python 私有对象猴子补丁的既有限制仍在。原生扩展可以修改本进程代理对象、使用已授权的公开接口，不能覆盖 Rust 内部函数或其他进程的 Qt 对象。未接入生产插件市场，也未下载外部插件。
