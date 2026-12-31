@@ -13,7 +13,7 @@ from PySide6.QtWidgets import QApplication
 from plugin_system.bridge import PluginComponentBridge
 from plugin_system.paths import plugin_paths
 from plugin_system.protocol import RpcPeer, RpcRemoteError
-from tests.native_plugin_host import NativeHost, wait_until
+from tests.native_plugin_host import NativeHost, ROOT, wait_until
 
 
 @pytest.fixture
@@ -185,6 +185,26 @@ def test_circuit_breaker_stops_three_crashes(components, tmp_path):
     assert state["disabled_reason"] == "circuit_breaker"
     host.admin("reload", plugin_id=plugin_id)
     assert not host.children()
+
+
+def test_abrupt_owner_death_reaps_python_and_lua_and_allows_reconnect(components, tmp_path):
+    app, host, bridge = components
+    assert bridge.connect()
+    python_id = host.install(package(tmp_path / "py", "org.test.peer", "def activate(ctx): pass"))
+    lua_id = host.install(ROOT / "examples/plugins/lua_managed")
+    pids = {host.wait_ready(python_id), host.wait_ready(lua_id)}
+    workers = host.children()
+    assert len(pids) == 2 and pids.issubset({process.pid for process in workers})
+    host.close(abrupt=True)
+    drain(app, host, bridge)
+    assert bridge._connect_timer.isActive()
+    assert not any(process.is_running() for process in workers)
+    with NativeHost(host.paths) as replacement:
+        assert bridge.connect()
+        for identity in (python_id, lua_id):
+            assert replacement.wait_ready(identity) not in pids
+        assert replacement.admin("diagnostics")["peers"] == 3
+        bridge.close()
 
 
 def test_activation_deadline_reaps_stuck_worker(components, tmp_path):

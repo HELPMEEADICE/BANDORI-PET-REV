@@ -171,7 +171,7 @@ class NativeHost:
     def __exit__(self, *_):
         self.close()
 
-    def close(self):
+    def close(self, *, abrupt=False):
         if self._closed:
             return
         self._closed = True
@@ -182,8 +182,15 @@ class NativeHost:
                 os.environ[key] = value
         children = self.children() if self.process.poll() is None else []
         try:
+            if abrupt:
+                assert self.process.poll() is None and children
+                self.process.kill()
             self.process.stdin.close()
-            assert self.process.wait(timeout=6) == 0
+            code = self.process.wait(timeout=6)
+            if abrupt:
+                assert code != 0
+            else:
+                assert code == 0
         finally:
             if self.process.poll() is None:
                 self.process.kill()
