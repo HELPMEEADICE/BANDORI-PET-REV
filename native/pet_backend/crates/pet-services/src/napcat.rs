@@ -296,13 +296,14 @@ async fn generate(
     cfg: &Value,
     mut jobs: mpsc::Receiver<Value>,
     replies: mpsc::Sender<Outbound>,
+    budget: Duration,
 ) {
     let mut work = FuturesUnordered::new();
     loop {
         tokio::select! {
             job = jobs.recv(), if work.len() < 4 => {
                 let Some(event) = job else { return; };
-                work.push(timeout(REQUEST_TIMEOUT,prepare(ctx,cfg,event)));
+                work.push(timeout(budget,prepare(ctx,cfg,event)));
             }
             Some(result) = work.next(), if !work.is_empty() => match result {
                 Ok(Some(out)) => if replies.send(out).await.is_err() { return; },
@@ -311,6 +312,37 @@ async fn generate(
             },
         }
     }
+}
+
+async fn deliver<S: futures_util::Sink<Message> + Unpin>(
+    ctx: &Context,
+    cfg: &Value,
+    write: &mut S,
+    reply: Outbound,
+) -> bool {
+    if changed(cfg, &ctx.cfg()) || ctx.stopped() {
+        return false;
+    }
+    let message = Message::Text(reply.action.to_string().into());
+    if !matches!(
+        timeout(Duration::from_secs(5), write.send(message)).await,
+        Ok(Ok(()))
+    ) {
+        return false;
+    }
+    if changed(cfg, &ctx.cfg()) || ctx.stopped() {
+        return false;
+    }
+    let overlay = json!({
+        "source":"napcat","state":"stream","mode":"replace",
+        "title":ctx.tr("ChatIntegration.napcat_reply_title","已回复 QQ"),
+        "text":reply.text,"action":"smile","ttl_ms":9000,
+        "anchor_to_pet":true,"character":reply.character,
+    });
+    if !ctx.reliable("CHAT_EVENT", &overlay).await {
+        tracing::warn!("NapCat reply overlay rejected");
+    }
+    true
 }
 
 async fn session(ctx: &Context, cfg: &Value, request: Request) {
@@ -345,24 +377,8 @@ async fn session(ctx: &Context, cfg: &Value, request: Request) {
     };
     let writer = async {
         while let Some(reply) = replies.recv().await {
-            if changed(cfg, &ctx.cfg()) || ctx.stopped() {
+            if !deliver(ctx, cfg, &mut write, reply).await {
                 return;
-            }
-            let message = Message::Text(reply.action.to_string().into());
-            if !matches!(
-                timeout(Duration::from_secs(5), write.send(message)).await,
-                Ok(Ok(()))
-            ) {
-                return;
-            }
-            let overlay = json!({
-                "source":"napcat","state":"stream","mode":"replace",
-                "title":ctx.tr("ChatIntegration.napcat_reply_title","已回复 QQ"),
-                "text":reply.text,"action":"smile","ttl_ms":9000,
-                "anchor_to_pet":true,"character":reply.character,
-            });
-            if !ctx.broadcast("CHAT_EVENT", &overlay) {
-                tracing::warn!("NapCat reply overlay rejected");
             }
         }
     };
@@ -370,7 +386,7 @@ async fn session(ctx: &Context, cfg: &Value, request: Request) {
         biased;
         _ = receiver => (),
         _ = ingest(ctx,cfg,incoming,jobs) => (),
-        _ = generate(ctx,cfg,queue,output) => (),
+        _ = generate(ctx,cfg,queue,output,REQUEST_TIMEOUT) => (),
         _ = writer => (),
     }
 }
@@ -412,6 +428,9 @@ pub(crate) async fn supervise(mut ctx: Context) {
         }
     }
 }
+
+#[cfg(test)]
+mod lifecycle;
 
 #[cfg(test)]
 mod tests {

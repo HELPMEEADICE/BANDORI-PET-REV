@@ -1,6 +1,6 @@
 # 后台服务迁移记录
 
-基线为 `1dbf09b23d4ced1502d171143f753d685331dce5`。本页追踪 `pet-services` 模块。音乐弹性子进程、配置持久化、IPC 和使用会话由宿主直接管理。聊天服务提供方负责 `pet-agent` 和 `pet-speech`。
+基线为 `1dbf09b23d4ced1502d171143f753d685331dce5`。本页追踪 `pet-services` 模块。音乐弹性子进程、配置持久化和 IPC 由宿主直接管理。聊天服务提供方负责 `pet-agent` 和 `pet-speech`。
 
 | 旧模块及职责 | 调用方 → 依赖 | 所有者和生命周期 | 常驻、Qt／Python | 目标模块 | 状态、测试与删除条件 |
 |---|---|---|---|---|---|
@@ -11,6 +11,8 @@
 | bandori_core/event_db_manager、special_event_manager | main → 资源 JSON、系统通知 | 首次及本地午夜检查，每日一次 | 常驻，Qt + Python | events | [~] 生日配置、跨年、失败重试测试后清理定时器 |
 | bandori_companion/companion_server、companion_security，bandori_core/native_chat_gateway | Chat gateway → TLS、WebSocket、chat-host 私管道 | 仅启用后绑定局域网端口，设备认证与 profile 隔离 | 按配置，Qt + Python | companion | [~] 配对、撤销、权限、音频分片和回执测试后清理网络服务，保留设置配对界面 |
 | bandori_audio/tts_manager、tts_common | 提醒、屏幕 → TTS 和 pet-audio | 最新一次语音独占，取消清口型 | 按需，Qt + Python | voice → pet-speech | [~] 语音、口型和关闭验证后移除运行时调用，测试控件独立核对 |
+| bandori_services/usage_session | main → pet-db | 启动后 1.3 秒建立独立连接，300 秒心跳，关闭时结束一次 | 常驻，Qt + Python | usage | [x] 故障注入、提前退出和真实 SQLite 关账验证通过，已删除旧模块 |
+| main.apply_chat_attachment_retention | main → bandori_chat/chat_attachment_manager → pet-db | 显式启用才在启动后 2.5 秒及每 6 小时清理受管副本和数据库引用，修改设置时立即重新评估 | 定时，Qt + Python | attachments | [x] 临时目录、时间边界、禁止递归和引用清理通过，设置页保留手动清理入口 |
 
 ## 主机边界
 
@@ -25,6 +27,8 @@
 - `facts.characters` 为可选系统通知角色 ID 列表。气泡目标必须可见，定位消息的 instance 必须匹配，宽高必须为正。只有启用屏幕感知且有可用目标时，单个可取消工作线程才会检查前台策略、身份和会话尾部、Windows 活动会话及默认输入桌面。截图之前与模型每次实际写入之前复核。权限撤销再立即恢复也会改变路由代次。沿用已有 pet-screen 的 Scope::Python 选择显示器，该枚举表示抓屏范围，不会调用 Python。原有 Linux 和 macOS 路径只依靠系统抓屏权限，尚无与 Windows 锁屏检查等价的证据。
 
 ## 基准与验证
+
+2026-12-31 15:16 UTC，39 个单元和 3 个 HTTP 集成测试通过，Clippy 严格检查通过。`tests/test_main_shutdown_policy.py` 中的 UsageSession 和 NapCat 工作线程用例分别迁入 `src/usage.rs` 与 `src/napcat/lifecycle.rs`。覆盖 UsageSession 的 start / heartbeat / end 失败、双重关闭、提前退出、配置重载不重复建账，以及本地 OneBot + 模型回环上的成功、写入失败、超时、换连接、断线、停用和 SQLite 去重。
 
 Windows GNU，CPython 3.11.3，隔离 git archive。执行 `venv/Scripts/python native/pet_backend/crates/pet-services/tests/http_measure.py --baseline .runtime/migration/base`。短连接每次向本机 AI 端口发一个带鉴权的 JSON 请求，预热 20 次，再采样 500 次。2026-12-31 首轮旧版 P50 / P95 / P99 为 0.671 / 16.151 / 24.799 毫秒，全部请求及回调均通过校验。并行构建期间单轮数据只用于建立可复现的起点。正式对照需要相同条件交替运行。
 

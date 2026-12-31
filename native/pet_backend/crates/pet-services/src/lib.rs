@@ -4,6 +4,7 @@
 //! The callback passed to [Services::start] must be nonblocking. A successful
 //! return means enqueued, never that the user saw a message.
 
+mod attachments;
 mod care;
 mod companion;
 mod context;
@@ -17,6 +18,7 @@ mod schedule;
 mod screen;
 #[cfg(test)]
 mod test_support;
+mod usage;
 mod voice;
 
 use context::Context;
@@ -197,10 +199,13 @@ async fn run(
     let voice = tokio::spawn(voice::run(ctx.clone(), silent));
     let (stop_companion, closing) = oneshot::channel();
     let companion = tokio::spawn(companion::supervise(ctx.clone(), frames, closing));
+    let (end_session, end) = oneshot::channel();
+    let usage = tokio::spawn(usage::supervise(ctx.clone(), end));
     tasks.spawn(napcat::supervise(ctx.clone()));
     tasks.spawn(http::supervise(ctx.clone(), http::Endpoint::Ai));
     tasks.spawn(http::supervise(ctx.clone(), http::Endpoint::Chat));
     tasks.spawn(events::run(ctx.clone()));
+    tasks.spawn(attachments::supervise(ctx.clone()));
     tasks.spawn(schedule::supervise(ctx.clone()));
     tasks.spawn(screen::supervise(ctx.clone(), tests, resume));
     loop {
@@ -215,9 +220,13 @@ async fn run(
     ctx.store.interrupt();
     let _ = silence.send(());
     let _ = stop_companion.send(());
+    let _ = end_session.send(());
     tasks.shutdown().await;
     if companion.await.is_err() {
         tracing::error!("companion supervisor failed");
+    }
+    if usage.await.is_err() {
+        tracing::error!("usage supervisor failed");
     }
     if voice.await.is_err() {
         tracing::error!("speech worker failed");
