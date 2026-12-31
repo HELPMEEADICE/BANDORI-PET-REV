@@ -116,7 +116,7 @@ pub(super) struct Advertisement {
     name: String,
 }
 impl Advertisement {
-    pub fn start(endpoint: &Endpoint) -> Result<Self> {
+    pub(super) fn info(endpoint: &Endpoint) -> Result<ServiceInfo> {
         let name = endpoint.name.replace('.', "-");
         let local = &name[..name.floor_char_boundary(name.len().min(48))];
         let fullname = format!("{}-{}", local, endpoint.short_id());
@@ -125,7 +125,7 @@ impl Advertisement {
             ("name", &endpoint.name[..]),
             ("v", "1"),
         ];
-        let info = ServiceInfo::new(
+        ServiceInfo::new(
             "_bandoripet._tcp.local.",
             &fullname,
             &format!("{}.", endpoint.hostname()),
@@ -133,8 +133,11 @@ impl Advertisement {
             endpoint.port,
             &properties[..],
         )
-        .map_err(|_| "invalid companion advertisement")?
-        .enable_addr_auto();
+        .map_err(|_| "invalid companion advertisement")
+        .map(ServiceInfo::enable_addr_auto)
+    }
+    pub fn start(endpoint: &Endpoint) -> Result<Self> {
+        let info = Self::info(endpoint)?;
         let daemon = ServiceDaemon::new().map_err(|_| "mDNS unavailable")?;
         let registration = Self {
             daemon,

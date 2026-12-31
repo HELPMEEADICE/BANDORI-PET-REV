@@ -193,6 +193,9 @@ impl Fixture {
         assert_eq!(msg["data"]["profileAvailable"], true);
         assert_eq!(msg["data"]["state"]["mode"], "private");
         assert_eq!(msg["data"]["capabilities"]["webSearch"], false);
+        for key in ["tts", "actions", "memory", "relationship"] {
+            assert_eq!(msg["data"]["capabilities"][key], true);
+        }
         client
     }
 
@@ -417,4 +420,65 @@ fn incomplete_identity_does_not_replace_existing_certificate() {
     assert!(identity::load(dir.path(), &endpoint).is_err());
     assert_eq!(fs::read(&path).unwrap(), b"orphaned");
     assert!(!root.join("identity-key.pem").exists());
+}
+
+#[tokio::test]
+async fn replay_forwards_only_the_issuing_devices_stream_once() {
+    let mut fixture = Fixture::new(true).await;
+    let mut origin = fixture.client(DEVICE).await;
+    let mut other = fixture.client(SECOND).await;
+    for _ in 0..2 {
+        fixture.rpc.recv().await.unwrap();
+    }
+    let fake = Uuid::new_v4().simple().to_string();
+    send(
+        &mut origin,
+        json!({"v":1,"id":"replay","method":"tts.replay","params":{
+            "conversationId":2,"messageId":9,"_stream":fake
+        }}),
+    )
+    .await;
+    assert_eq!(
+        until(&mut origin, "id", "replay").await["result"]["accepted"],
+        true
+    );
+    let (source, method, params) = fixture.rpc.recv().await.unwrap();
+    assert_eq!(source, format!("android:{DEVICE}"));
+    assert_eq!(method, "tts.replay");
+    let stream = params["_stream"].as_str().unwrap();
+    assert_eq!(stream.len(), 32);
+    assert_ne!(stream, fake);
+    assert_eq!(
+        params,
+        json!({"_profile":"alpha","_stream":stream,"conversationId":2,"messageId":9})
+    );
+    for (token, part, data) in [
+        (fake.as_str(), 0, b"RIFFtest".as_slice()),
+        (stream, 0, b"RIFFtest"),
+        (stream, 1, b"WAVE"),
+        (stream, 1, b"WAVE"),
+    ] {
+        fixture
+            .frames
+            .send(json!({"stream":token,"device":SECOND,"character":"a",
+            "part":part,"bytes":STANDARD.encode(data),"last":part==1}))
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        until(&mut origin, "event", "tts.started").await["data"]["streamId"],
+        stream
+    );
+    for i in 0..2u32 {
+        let Message::Binary(packet) = frame(&mut origin).await else {
+            panic!("expected PCM")
+        };
+        assert_eq!(&packet[22..26], &i.to_be_bytes());
+    }
+    assert_eq!(read(&mut origin).await["event"], "tts.finished");
+    for device in [&mut origin, &mut other] {
+        send(device, json!({"v":1,"id":"barrier","method":"state.get"})).await;
+        assert_eq!(until(device, "id", "barrier").await["ok"], true);
+    }
+    fixture.stop().await;
 }

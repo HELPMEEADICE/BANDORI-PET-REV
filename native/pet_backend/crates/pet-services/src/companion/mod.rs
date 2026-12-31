@@ -121,6 +121,33 @@ async fn run(
     result
 }
 
+async fn bind(addr: std::net::Ipv4Addr, port: u16) -> Result<TcpListener> {
+    TcpListener::bind((addr, port))
+        .await
+        .map_err(|_| "companion port unavailable")
+}
+
+/// Keep registration and teardown off the WSS executor. A pending
+/// registration is joined on shutdown, even if the socket stops first.
+async fn advertised<T: Send + 'static>(
+    register: impl FnOnce() -> Result<T> + Send + 'static,
+    serve: impl std::future::Future<Output = Result<()>>,
+) -> Result<()> {
+    let registration =
+        spawn_blocking(move || register().map_err(|reason| tracing::warn!("{reason}")).ok());
+    let result = serve.await;
+    match registration.await {
+        Ok(Some(value)) => {
+            if spawn_blocking(move || drop(value)).await.is_err() {
+                tracing::warn!("companion mDNS teardown failed");
+            }
+        }
+        Ok(None) => {}
+        Err(_) => tracing::warn!("companion mDNS registration failed"),
+    }
+    result
+}
+
 async fn activate(
     ctx: &Context,
     cfg: &Value,
@@ -136,15 +163,9 @@ async fn activate(
     if ctx.stopped() || !endpoint.matches(&ctx.cfg()) {
         return Ok(());
     }
-    let listener = TcpListener::bind(("0.0.0.0", endpoint.port))
-        .await
-        .map_err(|_| "companion port unavailable")?;
+    let listener = bind(std::net::Ipv4Addr::UNSPECIFIED, endpoint.port).await?;
     let service = endpoint.clone();
-    let _advertisement = spawn_blocking(move || identity::Advertisement::start(&service))
-        .await
-        .ok()
-        .and_then(|v| v.map_err(|reason| tracing::warn!("{reason}")).ok());
-    run(
+    let serving = run(
         ctx.clone(),
         endpoint,
         listener,
@@ -152,8 +173,8 @@ async fn activate(
         frames,
         pet_speech::decode_audio,
         stop,
-    )
-    .await
+    );
+    advertised(move || identity::Advertisement::start(&service), serving).await
 }
 
 pub(super) async fn supervise(

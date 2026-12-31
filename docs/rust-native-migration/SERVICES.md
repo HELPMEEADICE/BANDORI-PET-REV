@@ -29,6 +29,15 @@
 
 ## 基准与验证
 
+2026-12-31 15:41 UTC，pet-services 72 个单元、4 个 HTTP 集成、Clippy 通过。真实回环 WSS 的两台模拟设备验证了 `tts.replay` 重放、伪造来源、PCM 分片及重复包处理。测试还覆盖了解码中换用户、开始新一次播放、端口冲突、挂起的 mDNS 注册与异步注销、无凭据的公告字段。基线仅运行不会启动局域网监听的 8 个旧伴侣测试。其余 4 个原来会绑定通配地址的测试改用受限回环和模拟 mDNS，未在局域网广播。
+
+| 原用例 | 原生验证 |
+|---|---|
+| test_native_chat 的 remote_send、profile_switch、android_state_requests | companion/tests/lifecycle 的 private_requests、polling_is_serial 验证输入过滤、换用户、拒绝方法、单个在途 RPC 和禁止迟到结果 |
+| test_native_chat 的 companion_audio、test_companion_server_protocol 的音频测试 | companion/tests 的 replay_forwards、stream_is_bound 和 lifecycle 的 switch_or_newer_playback 验证一次性流、错误分片、合成 PCM 编号及迟到解码。旧非原生 Qt 逐段推送已由原生单次 WAV 分片取代，保留 BPAT 序号 |
+| test_companion_server_protocol 的授权、监听和公告 | companion/tests 的 pinned_wss_pair 及 lifecycle 的 occupied_port、pairing_refuses、advertisement、shutdown_waits 覆盖设备、来源、吊销、限速、冲突、异步注册、关闭 |
+| test_companion_controller | bandori-chat 的 desktop/remote::tests 及 companion/tests/lifecycle 的 polling_is_serial 覆盖私有字段、历史、群组、流式去重、数据库版本及订阅 |
+
 2026-12-31 15:39 UTC，新增陪伴状态测试。pet-services 67 单元及 4 HTTP 集成通过，bandori-chat 37、chat-services 59 通过，原有 5 个桌面和 2 个 ASR 用例依赖实机/模型，在此命令中未执行。三个 crate 的 Clippy 以 `--all-targets --no-deps -- -D warnings` 通过。SQLite 临时库验证了同一连接和第二连接的写入、重开后修订失效、私聊清单、群聊不可见、完成消息不重复发送。授权设备测试覆盖请求中途换用户、未授权方法、无客户停止轮询、串行轮询及迟到结果丢弃。
 
 2026-12-31 15:33 UTC，Rust 服务 64 个单测及 4 个 HTTP 集成测试、严格 Clippy 通过。基线归档的提醒、屏幕、桌面测试共 146 项及 3 个子测试通过。当前配置、历史及平台安全 24 项和 3 个子测试及 Ruff 通过。屏幕用合成图像和隔离 TLS 服务，未读取用户桌面。移除 5 个无调用方的 Python 运行时模块，继续保留设置页使用的 screen_awareness_config、reminder_core、proactive_care_policy 及电脑工具引用的 capture_safety。

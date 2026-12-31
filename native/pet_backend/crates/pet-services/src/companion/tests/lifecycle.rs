@@ -1,6 +1,129 @@
 use super::*;
 use crate::companion::hub::{Push, Session};
 
+#[tokio::test]
+async fn occupied_port_is_an_error_and_reusable_after_close() {
+    const LOCALHOST: std::net::Ipv4Addr = std::net::Ipv4Addr::LOCALHOST;
+    let occupied = bind(LOCALHOST, 0).await.unwrap();
+    let port = occupied.local_addr().unwrap().port();
+    assert_eq!(
+        bind(LOCALHOST, port).await.unwrap_err(),
+        "companion port unavailable"
+    );
+    drop(occupied);
+    drop(bind(LOCALHOST, port).await.unwrap());
+}
+
+#[tokio::test]
+async fn advertisement_exposes_only_public_instance_name_and_version() {
+    let (_host, session) = session().await;
+    let endpoint = &session.hub.endpoint;
+    let record = identity::Advertisement::info(endpoint).unwrap();
+    assert_eq!(record.get_type(), "_bandoripet._tcp.local.");
+    assert_eq!(record.get_port(), endpoint.port);
+    assert_eq!(record.get_properties().len(), 3);
+    assert_eq!(
+        record.get_property_val_str("instance"),
+        Some(endpoint.id.as_str())
+    );
+    assert_eq!(
+        record.get_property_val_str("name"),
+        Some(endpoint.name.as_str())
+    );
+    assert_eq!(record.get_property_val_str("v"), Some("1"));
+}
+
+#[tokio::test]
+async fn shutdown_waits_for_pending_mdns_and_releases_it_off_the_event_loop() {
+    use std::{sync::mpsc as channel, thread};
+    struct Published(oneshot::Sender<thread::ThreadId>);
+    struct Guard(Option<Published>);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            if let Some(record) = self.0.take() {
+                record.0.send(thread::current().id()).unwrap();
+            }
+        }
+    }
+    let runtime = thread::current().id();
+    let (begin, entered) = oneshot::channel();
+    let (unregister, unregistered) = oneshot::channel();
+    let (release, permit) = channel::sync_channel(1);
+    let (early, closed) = oneshot::channel();
+    let mut server = tokio::spawn(advertised(
+        move || {
+            begin.send(thread::current().id()).unwrap();
+            permit.recv_timeout(TIMEOUT).unwrap();
+            Ok(Guard(Some(Published(unregister))))
+        },
+        async move {
+            early.send(()).unwrap();
+            Ok(())
+        },
+    ));
+    assert_ne!(timeout(TIMEOUT, entered).await.unwrap().unwrap(), runtime);
+    timeout(TIMEOUT, closed).await.unwrap().unwrap();
+    assert!(timeout(Duration::from_millis(60), &mut server)
+        .await
+        .is_err());
+    release.send(()).unwrap();
+    timeout(TIMEOUT, server).await.unwrap().unwrap().unwrap();
+    assert_ne!(unregistered.await.unwrap(), runtime);
+}
+
+fn blocked_decoder(
+    root: &Path,
+    bytes: &[u8],
+) -> std::result::Result<pet_audio::DecodedAudio, String> {
+    fs::write(root.join("decoding"), []).unwrap();
+    let started = std::time::Instant::now();
+    while !root.join("continue").exists() {
+        assert!(started.elapsed() < TIMEOUT);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    fixture_decoder(root, bytes)
+}
+
+#[tokio::test]
+async fn switch_or_newer_playback_during_decode_suppresses_old_audio() {
+    for switched in [true, false] {
+        let (host, mut session) = session().await;
+        session.ready(true);
+        host.settings
+            .send_modify(|v| Arc::make_mut(v)["tts_enabled"] = json!(true));
+        let hub = session.hub.clone();
+        let pending = audio::Pending::new(&session, hub.next_call()).unwrap();
+        let token = pending.token();
+        pending.accept();
+        let (tx, mut rx) = mpsc::channel(1);
+        let decoder = tokio::spawn(async move { hub.audio_loop(&mut rx, blocked_decoder).await });
+        tx.send(
+            json!({"part":0,"stream":token,"last":true,"bytes":STANDARD.encode(b"RIFFtestWAVE")}),
+        )
+        .await
+        .unwrap();
+        drop(tx);
+        timeout(TIMEOUT, async {
+            while !host.ctx.assets.join("decoding").exists() {
+                sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        if switched {
+            host.settings
+                .send_modify(|v| Arc::make_mut(v)["active_user_profile"] = json!("beta"));
+        } else {
+            audio::Pending::new(&session, session.hub.next_call())
+                .unwrap()
+                .accept();
+        }
+        fs::write(host.ctx.assets.join("continue"), []).unwrap();
+        timeout(TIMEOUT, decoder).await.unwrap().unwrap();
+        assert!(session.events.try_recv().is_err());
+    }
+}
+
 async fn session() -> (Host, Session) {
     let mut host = Host::new(
         json!({

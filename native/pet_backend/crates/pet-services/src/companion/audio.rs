@@ -44,6 +44,9 @@ pub(super) struct Streams {
     /// turn. Wait for acceptance if the frame gets polled before the reply.
     waiting: HashMap<Uuid, watch::Sender<bool>>,
     current: Option<Track>,
+    // Keep the high-water mark after taking a completed frame out of the
+    // queue, so an earlier acceptance or slow decoder cannot overtake it.
+    latest: u64,
 }
 
 pub(super) struct Pending {
@@ -75,11 +78,8 @@ impl Pending {
     }
     pub fn accept(self) {
         if let Ok(mut audio) = self.hub.audio.lock() {
-            if audio
-                .current
-                .as_ref()
-                .is_none_or(|current| current.sequence < self.track.sequence)
-            {
+            if audio.latest < self.track.sequence {
+                audio.latest = self.track.sequence;
                 audio.current = Some(Track {
                     origin: self.track.origin,
                     profile: self.track.profile.clone(),
@@ -178,6 +178,12 @@ impl Decoded {
 }
 
 impl Hub {
+    pub fn current_audio(&self, sequence: u64) -> bool {
+        self.audio
+            .lock()
+            .is_ok_and(|audio| audio.latest == sequence)
+    }
+
     pub fn cancel_audio(&self, origin: Uuid) {
         if let Ok(mut audio) = self.audio.lock() {
             if audio
@@ -253,7 +259,7 @@ impl Hub {
             }
             _ => Err(ERROR),
         };
-        if !self.tts_enabled(&profile) {
+        if !self.tts_enabled(&profile) || !self.current_audio(sequence) {
             return;
         }
         match decoded {
