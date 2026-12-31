@@ -162,8 +162,8 @@ impl Popup {
         let [ox, oy, ..] = placement.screen.geometry;
         let scale = placement.screen.scale;
         let dest = POINT {
-            x: ox + ((placement.x - ox) as f64 * scale).round() as i32,
-            y: oy + ((placement.y - oy) as f64 * scale).round() as i32,
+            x: physical(ox, placement.x, scale),
+            y: physical(oy, placement.y, scale),
         };
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
@@ -259,6 +259,11 @@ impl Popup {
         }
     }
 }
+fn physical(origin: i32, logical: i32, scale: f64) -> i32 {
+    let offset = (f64::from(logical) - f64::from(origin)) * scale;
+    (f64::from(origin) + offset.round()) as i32
+}
+
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut host = Host::default();
     let mut windows: HashMap<String, Popup> = HashMap::new();
@@ -375,5 +380,18 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         {
             return Err(io::Error::last_os_error().into());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::physical;
+
+    #[test]
+    fn scales_offsets_relative_to_negative_monitor_origins_and_clamps_overflow() {
+        assert_eq!(physical(-2560, -2160, 1.25), -2060);
+        assert_eq!(physical(3840, 4240, 1.5), 4440);
+        assert_eq!(physical(i32::MAX, i32::MIN, 2.), i32::MIN);
+        assert_eq!(physical(i32::MIN, i32::MAX, 2.), i32::MAX);
     }
 }

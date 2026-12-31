@@ -299,6 +299,7 @@ impl Host {
     }
     fn tick_at(&mut self, now: Instant) -> Option<Duration> {
         let mut animating = false;
+        let mut opening = false;
         self.views.retain(|id, v| {
             if !v.advance(now, id) {
                 state(id, v.request_id, "CLOSED");
@@ -306,6 +307,9 @@ impl Host {
                 return false;
             }
             animating |= !matches!(v.phase, Phase::Open) || v.flip.is_some();
+            // The first frame may round to entirely transparent. Take one
+            // early sample, then return to the normal animation cadence.
+            opening |= v.revision == 0 && matches!(v.phase, Phase::Opening(_));
             if v.dirty {
                 self.renderer.as_mut().unwrap().paint(
                     &v.items,
@@ -321,6 +325,35 @@ impl Host {
             }
             true
         });
-        animating.then_some(Duration::from_millis(6))
+        animating.then_some(Duration::from_millis(if opening { 1 } else { 6 }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transparent_opening_gets_one_early_sample_then_returns_to_normal_cadence() {
+        let mut host = Host::default();
+        let msg = json!({"character_id":"sample","version":1,"request_id":1,
+            "items":[{"action":"motion","color":[0,80,100]}]});
+        assert!(host.command(&format!("SHOW\t{msg}")));
+        let Phase::Opening(start) = host.views["sample"].phase else {
+            panic!("expected opening animation")
+        };
+        assert_eq!(host.tick_at(start), Some(Duration::from_millis(1)));
+        let center_alpha = (190 * 380 + 190) * 4 + 3;
+        assert!(host.views["sample"].frame.center_opacity.abs() <= f64::EPSILON);
+        assert_eq!(host.views["sample"].pixels[center_alpha], 0);
+        let first = start + Duration::from_millis(1);
+        assert_eq!(host.tick_at(first), Some(Duration::from_millis(6)));
+        assert!(host.views["sample"].frame.center_opacity > 1. / 255.);
+        assert!(host.views["sample"].pixels[center_alpha] > 0);
+        assert!(host.tick_at(start + Duration::from_millis(180)).is_none());
+        assert_eq!(host.views["sample"].frame.center_opacity, 1.);
+        let revision = host.views["sample"].revision;
+        assert!(host.tick_at(start + Duration::from_secs(1)).is_none());
+        assert_eq!(host.views["sample"].revision, revision);
     }
 }
