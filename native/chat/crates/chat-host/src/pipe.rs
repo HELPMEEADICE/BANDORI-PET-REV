@@ -13,6 +13,7 @@ const MAX_EVENTS: usize = 256;
 pub(crate) struct Pipe {
     read: Receiver<Value>,
     write: SyncSender<Vec<u8>>,
+    pub(crate) drained: Option<Receiver<()>>,
     deferred: VecDeque<Value>,
     seq: u64,
     pub(crate) hooks: bool,
@@ -56,6 +57,7 @@ impl Pipe {
     pub(crate) fn open() -> Self {
         let (input, read) = mpsc::sync_channel(MAX_EVENTS);
         let (write, output) = mpsc::sync_channel::<Vec<u8>>(MAX_EVENTS);
+        let (finished, drained) = mpsc::sync_channel(1);
         std::thread::spawn(move || {
             if let Err(e) = read_frames(io::stdin().lock(), input) {
                 eprintln!("chat parent input: {e}");
@@ -72,10 +74,12 @@ impl Pipe {
                     break;
                 }
             }
+            let _ = finished.send(());
         });
         Self {
             read,
             write,
+            drained: Some(drained),
             deferred: VecDeque::new(),
             seq: 0,
             hooks: false,
@@ -146,9 +150,18 @@ impl Pipe {
                     events.push(Event::Shutdown);
                     break;
                 }
-                Some("focus") if !compact => events.push(Event::Focus(
-                    frame["character"].as_str().unwrap_or("").to_owned(),
-                )),
+                Some("focus") if !compact => {
+                    let character = frame["character"].as_str().unwrap_or("").to_owned();
+                    events.push(match frame.get("seq") {
+                        None => Event::Focus(character),
+                        Some(value) => {
+                            let Some(seq) = value.as_u64().filter(|s| *s != 0) else {
+                                continue;
+                            };
+                            Event::FocusRequest { character, seq }
+                        }
+                    });
+                }
                 Some("contributions") if !compact => {
                     self.hooks = frame["hooks"] == true;
                     if frame["items"].is_array() {
@@ -253,6 +266,7 @@ mod tests {
             Pipe {
                 read,
                 write,
+                drained: None,
                 deferred: VecDeque::new(),
                 seq: 0,
                 hooks: true,
@@ -260,6 +274,32 @@ mod tests {
             tx,
             rx,
         )
+    }
+
+    #[test]
+    fn only_valid_private_focus_sequences_reach_the_desktop() {
+        let (mut pipe, tx, _rx) = fixture();
+        for seq in [json!(null), json!(0), json!(-1), json!("1"), json!(11)] {
+            tx.send(json!({"kind":"focus","character":"雪","seq":seq}))
+                .unwrap();
+        }
+        tx.send(json!({"kind":"focus","character":"old"})).unwrap();
+        let mut events = Vec::new();
+        pipe.poll(false, &mut events);
+        assert_eq!(
+            events,
+            [
+                Event::FocusRequest {
+                    character: "雪".into(),
+                    seq: 11
+                },
+                Event::Focus("old".into()),
+            ]
+        );
+        tx.send(json!({"kind":"focus","seq":12})).unwrap();
+        events.clear();
+        pipe.poll(true, &mut events);
+        assert!(events.is_empty());
     }
 
     #[test]

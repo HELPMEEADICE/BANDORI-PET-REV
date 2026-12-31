@@ -278,7 +278,7 @@ impl Host {
         }
         let pipe = args.stdio.then(Pipe::open);
         if let Some(p) = pipe.as_ref() {
-            p.send(json!({"kind":"ready","compact":args.compact}))?;
+            p.send(json!({"kind":"ready","compact":args.compact,"focus_ack":!args.compact}))?;
         }
         Ok(Some(Self {
             _instance: lock,
@@ -292,6 +292,11 @@ impl Host {
         }))
     }
 
+    /// Taken once by the process owner. Wait only after dropping the event
+    /// loop's timer (and its sole Host), never inside a window callback.
+    pub fn take_output_drain(&mut self) -> Option<std::sync::mpsc::Receiver<()>> {
+        self.pipe.as_mut()?.drained.take()
+    }
     pub fn poll(&mut self) -> Vec<Event> {
         if self
             .parent
@@ -383,6 +388,16 @@ impl Host {
         Ok(())
     }
 
+    pub fn focused(&self, seq: u64) -> Result<()> {
+        self.emit(json!({"kind":"focused","seq":seq}))
+    }
+    pub fn closing(&self, exiting: bool, presented: Option<u64>) -> Result<()> {
+        let mut message = json!({"kind":"closing","exiting":exiting});
+        if let Some(seq) = presented {
+            message["seq"] = json!(seq);
+        }
+        self.emit(message)
+    }
     pub fn compact_reply(&self, character: &str, command: &str, data: Value) -> Result<()> {
         self.emit(json!({"kind":"compact","character":character,"command":command,"data":data}))
     }

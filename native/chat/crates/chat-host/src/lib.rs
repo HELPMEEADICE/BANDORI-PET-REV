@@ -31,6 +31,12 @@ pub struct Args {
 pub enum Event {
     Shutdown,
     Focus(String),
+    /// A private parent request. Public IPC can focus a window but cannot
+    /// acknowledge a sequence number on the parent's behalf.
+    FocusRequest {
+        character: String,
+        seq: u64,
+    },
     Settings,
     History(Value),
     Poke(Value),

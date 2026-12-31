@@ -69,9 +69,10 @@ fn run() -> Result {
     if !args.compact && args.character.is_empty() {
         return Err("No character selected. Supply --character.".into());
     }
-    let Some(host) = Host::open(&args)? else {
+    let Some(mut host) = Host::open(&args)? else {
         return Ok(());
     };
+    let drained = host.take_output_drain();
     let service = ChatService::open(&args.config, &args.db, &args.base_dir)?;
     // Keep the event loop alive when the companion is headless or no pet is hovered.
     let timer = Timer::default();
@@ -115,6 +116,14 @@ fn run() -> Result {
         slint::run_event_loop_until_quit()
     };
     timer.stop();
+    drop(timer);
+    // The final closing/response frames share the regular stdout writer.
+    // A parent which stopped reading must never hold shutdown indefinitely.
+    if let Some(done) = drained {
+        if done.recv_timeout(Duration::from_millis(250)).is_err() {
+            eprintln!("chat parent output did not drain before exit");
+        }
+    }
     result.map_err(|e| e.to_string())
 }
 fn main() {

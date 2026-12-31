@@ -61,6 +61,38 @@ struct Speaker {
     message: slint::SharedString,
 }
 
+/// Only the latest parent focus request can be satisfied by the next frame.
+/// RedrawRequested is observed just before Slint draws. The next timer tick
+/// runs after that handler returns, so no focus is acknowledged during show().
+#[derive(Default)]
+struct FocusAcks {
+    requested: Cell<Option<u64>>,
+    presented: Cell<Option<u64>>,
+    sent: Cell<Option<u64>>,
+}
+
+impl FocusAcks {
+    fn redraw(&self) {
+        if let Some(seq) = self.requested.take() {
+            self.presented.set(Some(seq));
+        }
+    }
+
+    fn notify(&self, send: impl FnOnce(u64) -> Result) {
+        if let Some(seq) = self.presented.get() {
+            if self.sent.get() != Some(seq) && send(seq).is_ok() {
+                self.sent.set(Some(seq));
+            }
+        }
+    }
+
+    fn close(&self) -> Option<u64> {
+        self.requested.set(None);
+        self.sent.set(None);
+        self.presented.take()
+    }
+}
+
 // Host events are processed before queued Slint actions. Stamp each action
 // when it is emitted, so changing the target or reopening the editor cannot
 // deliver the previous window's draft or a stale message index.
@@ -68,6 +100,7 @@ struct WindowInputs {
     tx: mpsc::Sender<(u64, Input)>,
     generation: Cell<u64>,
     computer: RefCell<Option<CancelToken>>,
+    focus: FocusAcks,
 }
 
 impl WindowInputs {
@@ -78,6 +111,7 @@ impl WindowInputs {
                 tx,
                 generation: Cell::default(),
                 computer: RefCell::default(),
+                focus: FocusAcks::default(),
             }),
             rx,
         )
@@ -112,6 +146,7 @@ pub struct Desktop {
     ui: ChatWindow,
     view: ViewData,
     host: Host,
+    exiting: bool,
     inputs: Receiver<(u64, Input)>,
     sender: Rc<WindowInputs>,
     cursor: Rc<std::cell::Cell<(i32, i32)>>,
@@ -234,11 +269,22 @@ impl Desktop {
         let sender = tx.clone();
         let cursor = Rc::new(std::cell::Cell::new((0, 0)));
         let pointer = cursor.clone();
-        ui.window().on_winit_window_event(move |_, ev| {
+        ui.window().on_winit_window_event(move |window, ev| {
             let send = |kind: &str, i, text| {
                 let _ = tx.send((kind.into(), i, text));
             };
             match ev {
+                WindowEvent::RedrawRequested if tx.focus.requested.get().is_some() => {
+                    // Wayland does not expose the mapped state. In that case
+                    // Slint's visibility and a redraw on the live surface suffice.
+                    if window.is_visible()
+                        && window.with_winit_window(|w| {
+                            w.is_visible() != Some(false) && w.is_minimized() != Some(true)
+                        }) == Some(true)
+                    {
+                        tx.focus.redraw();
+                    }
+                }
                 WindowEvent::CursorMoved { position, .. } => {
                     pointer.set((position.x.round() as i32, position.y.round() as i32))
                 }
@@ -276,6 +322,7 @@ impl Desktop {
             ui,
             view,
             host,
+            exiting: false,
             inputs,
             sender,
             cursor,
@@ -424,6 +471,18 @@ impl Desktop {
         }
     }
     fn close(&mut self, force: bool) -> Result {
+        if self.exiting {
+            return Ok(());
+        }
+        let exiting = force || !flag(&self.view.cfg, "companion_enabled");
+        if self.visible || exiting {
+            // A parent may receive another hotkey as soon as hide() returns.
+            // Publish our last completed presentation before releasing the HWND.
+            if let Err(error) = self.host.closing(exiting, self.sender.focus.close()) {
+                eprintln!("chat closing notification: {error}");
+            }
+        }
+        self.exiting = exiting;
         self.invalidate_editor();
         #[cfg(windows)]
         self.drop_target.take();
@@ -449,10 +508,15 @@ impl Desktop {
                     "group_chat_sidebar_ratio":self.ui.get_ratio(),"group_chat_sidebar_collapsed":self.ui.get_collapsed()
                 })){eprintln!("Chat preferences: {e}")}
             }
-            self.ui.hide().map_err(|e| e.to_string())?;
+            if let Err(error) = self.ui.hide() {
+                if !exiting {
+                    return Err(error.to_string());
+                }
+                eprintln!("chat hide: {error}");
+            }
             self.visible = false;
         }
-        if force || !flag(&self.view.cfg, "companion_enabled") {
+        if exiting {
             self.stop();
             self.stop_audio();
             slint::quit_event_loop().map_err(|e| e.to_string())?;
@@ -664,9 +728,16 @@ impl Desktop {
         }
     }
     fn poll(&mut self) -> Result {
+        if self.exiting {
+            return Ok(());
+        }
+        self.sender.focus.notify(|seq| self.host.focused(seq));
         for event in self.host.poll() {
             if let Err(e) = self.event(event) {
                 self.ui.set_status(e.into());
+            }
+            if self.exiting {
+                return Ok(());
             }
         }
         while let Ok((generation, (kind, i, text))) = self.inputs.try_recv() {
@@ -675,6 +746,9 @@ impl Desktop {
             }
             if let Err(e) = self.action(&kind, i, &text) {
                 self.ui.set_status(e.into())
+            }
+            if self.exiting {
+                return Ok(());
             }
         }
         if self.avatar_click.is_some_and(|t| t <= Instant::now()) {
@@ -724,6 +798,32 @@ impl Desktop {
 #[cfg(test)]
 mod input_tests {
     use super::*;
+
+    #[test]
+    fn close_never_acknowledges_a_request_without_a_completed_redraw() {
+        let focus = FocusAcks::default();
+        focus.requested.set(Some(7));
+        assert_eq!(focus.close(), None);
+        focus.redraw();
+        focus.notify(|_| panic!("closed presentation"));
+        focus.requested.set(Some(8));
+        focus.requested.set(Some(9));
+        focus.redraw();
+        focus.notify(|seq| {
+            assert_eq!(seq, 9);
+            Err("bounded writer busy".into())
+        });
+        assert_eq!(focus.sent.get(), None);
+        focus.notify(|seq| {
+            assert_eq!(seq, 9);
+            Ok(())
+        });
+        assert_eq!(focus.sent.get(), Some(9));
+        focus.notify(|_| panic!("duplicate confirmation"));
+        focus.requested.set(Some(10));
+        assert_eq!(focus.close(), Some(9));
+        assert_eq!(focus.close(), None);
+    }
 
     #[test]
     fn queued_actions_do_not_cross_conversations_or_profiles() {

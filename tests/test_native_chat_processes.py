@@ -176,7 +176,8 @@ class Native:
         self.reader = threading.Thread(target=self._receive, daemon=True)
         self.reader.start()
         stack.callback(self.close)
-        assert self.wait(kind="ready")["compact"] is compact
+        self.ready = self.wait(kind="ready")
+        assert self.ready["compact"] is compact
 
     def _receive(self):
         try:
@@ -246,6 +247,54 @@ class Native:
             self.reader.join(timeout=TIMEOUT)
             self.process.stdout.close()
             self.process.stdin.close()
+
+
+@pytest.mark.parametrize("companion", [False, True] if os.name == "nt" else [True])
+def test_private_focus_acknowledges_the_presented_window_before_exit(tmp_path, companion):
+    shutil.copy2(Path(EXE).resolve(strict=True), tmp_path / PACKAGED_NAME)
+    (tmp_path / "config.json").write_text(json.dumps({
+        "character": "a", "models": [{"character": "a"}], "companion_enabled": companion,
+    }), encoding="utf-8")
+    with ExitStack() as stack:
+        chat = Native(stack, tmp_path, {}, compact=False)
+        assert chat.ready["focus_ack"] is True
+        chat.send(kind="focus", character="a", seq=91)
+        assert chat.wait(kind="focused")["seq"] == 91
+        if os.name == "nt":
+            import ctypes as ct
+            from ctypes import wintypes as win
+
+            user = ct.WinDLL("user32", use_last_error=True)
+            user.PostMessageW.argtypes = [win.HWND, win.UINT, win.WPARAM, win.LPARAM]
+            user.GetWindowThreadProcessId.argtypes = [win.HWND, ct.POINTER(win.DWORD)]
+            user.IsWindowVisible.argtypes = [win.HWND]
+            user.GetClientRect.argtypes = [win.HWND, ct.POINTER(win.RECT)]
+            handles = []
+
+            @ct.WINFUNCTYPE(win.BOOL, win.HWND, win.LPARAM)
+            def collect(hwnd, _):
+                pid = win.DWORD()
+                user.GetWindowThreadProcessId(hwnd, ct.byref(pid))
+                rect = win.RECT()
+                # Ignore the backend's auxiliary zero-size top-level HWND.
+                if (pid.value == chat.process.pid and user.IsWindowVisible(hwnd)
+                        and user.GetClientRect(hwnd, ct.byref(rect)) and rect.right >= 200 and rect.bottom >= 200):
+                    handles.append(hwnd)
+                return True
+
+            assert user.EnumWindows(collect, 0)
+            assert len(handles) == 1
+            assert user.PostMessageW(handles[0], 0x0010, 0, 0)  # WM_CLOSE
+            assert chat.wait(kind="closing") == {"kind": "closing", "seq": 91, "exiting": not companion}
+        if companion:
+            assert chat.process.poll() is None
+            chat.send(kind="focus", character="a", seq=92)
+            assert chat.wait(kind="focused")["seq"] == 92
+            chat.send(kind="shutdown")
+            assert chat.wait(kind="closing") == {"kind": "closing", "seq": 92, "exiting": True}
+        assert chat.process.wait(timeout=TIMEOUT) == 0
+        chat.log.seek(0)
+        assert b"did not drain" not in chat.log.read()
 
 
 def test_dual_process_chat_and_compact(tmp_path, monkeypatch):

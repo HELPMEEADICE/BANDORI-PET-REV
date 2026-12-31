@@ -15,16 +15,24 @@ fn public_message(c: &Conversation, m: &Message) -> Value {
     json!({"id":m.id.to_string(),"conversationId":c.id,"role":m.role,"content":m.content,"timestamp":timestamp(&m.created_at)})
 }
 impl Desktop {
+    fn focus_window(&mut self, character: String, seq: Option<u64>) -> Result {
+        self.show()?;
+        if let Some(seq) = seq {
+            self.sender.focus.requested.set(Some(seq));
+            self.ui.window().request_redraw();
+        }
+        if !character.is_empty() && self.active.key() != character {
+            self.idle()?;
+            self.switch(latest(&self.view.svc, &[character])?)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn event(&mut self, event: Event) -> Result {
         match event {
             Event::Shutdown => self.close(true)?,
-            Event::Focus(character) => {
-                self.show()?;
-                if !character.is_empty() && self.active.key() != character {
-                    self.idle()?;
-                    self.switch(latest(&self.view.svc, &[character])?)?;
-                }
-            }
+            Event::Focus(character) => self.focus_window(character, None)?,
+            Event::FocusRequest { character, seq } => self.focus_window(character, Some(seq))?,
             Event::Settings => {
                 let new = ChatService::open(
                     &self.view.args.config,
