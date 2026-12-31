@@ -21,10 +21,8 @@ pub struct Models {
 }
 impl Models {
     pub fn scan(&mut self, assets: &Path, data: &Path) -> Result<()> {
-        let mapping: BTreeMap<String, String> =
-            serde_json::from_str(include_str!("../revue.json"))?;
         let mut index = BTreeMap::new();
-        for name in ["models", "revue_starlight_models"] {
+        for name in ["models", pet_assets::collection::REVUE] {
             let mut roots = vec![CatalogRoot {
                 path: assets.join(name),
                 override_folders: false,
@@ -45,11 +43,10 @@ impl Models {
                 let id = if name == "models" {
                     stem
                 } else {
-                    let Some((id, _)) = mapping.iter().find(|(id, v)| **v == stem || **id == stem)
-                    else {
+                    let Some(id) = pet_assets::collection::revue_id(&stem) else {
                         continue;
                     };
-                    id.clone()
+                    id.into()
                 };
                 index.insert(id, costumes);
             }

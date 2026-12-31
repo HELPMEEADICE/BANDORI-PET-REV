@@ -30,6 +30,8 @@ const DISPLAY: u32 = WM_APP + 104;
 const END: u32 = WM_APP + 105;
 const TASKBAR: u32 = WM_APP + 106;
 const EXIT: u32 = WM_APP + 107;
+const CHECK_TRAY: usize = 1;
+const VISIBILITY_MS: u32 = 5000;
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
@@ -130,8 +132,9 @@ impl Tray {
                             END => send(Action::Exit),
                             RESUME => send(Action::Resume),
                             DISPLAY => send(Action::Displays),
-                            TASKBAR => {
-                                state.install();
+                            TASKBAR => state.install(),
+                            WM_TIMER if msg.hwnd == state.hwnd && msg.wParam == CHECK_TRAY => {
+                                state.check_visibility();
                             }
                             WM_HOTKEY => match msg.wParam {
                                 1 => send(Action::Chat),
@@ -200,6 +203,7 @@ struct Window {
     icon: HICON,
     spec: Spec,
     registered: Vec<i32>,
+    available: Option<bool>,
 }
 impl Window {
     fn create(spec: Spec) -> io::Result<Self> {
@@ -238,8 +242,12 @@ impl Window {
                 icon: null_mut(),
                 spec,
                 registered: vec![],
+                available: None,
             };
             window.configure();
+            if SetTimer(hwnd, CHECK_TRAY, VISIBILITY_MS, None) == 0 {
+                tracing::warn!("tray visibility timer unavailable");
+            }
             Ok(window)
         }
     }
@@ -255,35 +263,39 @@ impl Window {
             ..Default::default()
         }
     }
-    fn install(&self) {
-        // SAFETY: the shell copies the structure during each synchronous call.
-        unsafe {
-            if Shell_NotifyIconW(NIM_ADD, &self.data()) == 0
-                && Shell_NotifyIconW(NIM_MODIFY, &self.data()) == 0
-            {
-                tracing::warn!("notification area unavailable")
-            }
+    fn install(&mut self) {
+        // SAFETY: both the data and copied HICON outlive these synchronous calls.
+        let data = self.data();
+        let available = unsafe {
+            Shell_NotifyIconW(NIM_ADD, &data) != 0 || Shell_NotifyIconW(NIM_MODIFY, &data) != 0
+        };
+        if self.available.replace(available) != Some(available) && !available {
+            tracing::warn!("notification area unavailable, will retry")
+        }
+    }
+    fn check_visibility(&mut self) {
+        // A no-op modify tests registration without rewriting the image or
+        // showing the icon if the user has chosen to hide it in Explorer.
+        let data = NOTIFYICONDATAW {
+            uFlags: 0,
+            ..self.data()
+        };
+        // SAFETY: Explorer copies our complete fixed-size structure.
+        if unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) } == 0 {
+            self.install();
+        } else {
+            self.available = Some(true);
         }
     }
     fn configure(&mut self) {
-        let path: Vec<_> = self
-            .spec
-            .icon
-            .as_os_str()
-            .encode_wide()
-            .chain([0])
-            .collect();
-        // SAFETY: LoadImageW copies a null-terminated filesystem path. Icons
-        // loaded without LR_SHARED must be destroyed exactly once.
+        // SAFETY: load_icon returns only owned handles. The default application
+        // icon is shared, so we take a private copy before storing it.
         unsafe {
-            let next = LoadImageW(
-                null_mut(),
-                path.as_ptr(),
-                IMAGE_ICON,
-                0,
-                0,
-                LR_LOADFROMFILE | LR_DEFAULTSIZE,
-            );
+            let mut next = load_icon(&self.spec.icon);
+            if next.is_null() {
+                tracing::warn!("failed to load tray image");
+                next = CopyIcon(LoadIconW(null_mut(), IDI_APPLICATION));
+            }
             if !next.is_null() {
                 if !self.icon.is_null() {
                     DestroyIcon(self.icon);
@@ -362,6 +374,7 @@ impl Drop for Window {
         // SAFETY: all resources were acquired on this thread and are no
         // longer used after the final notification removal.
         unsafe {
+            KillTimer(self.hwnd, CHECK_TRAY);
             for id in self.registered.drain(..) {
                 UnregisterHotKey(self.hwnd, id);
             }
@@ -373,6 +386,54 @@ impl Drop for Window {
         }
     }
 }
+fn load_icon(path: &std::path::Path) -> HICON {
+    if path
+        .file_name()
+        .is_some_and(|name| name == "revue_starlight.png")
+    {
+        // Windows accepts a PNG as an RT_ICON resource. Only pass the trusted
+        // embedded image to the raw resource parser, never arbitrary bytes.
+        #[repr(align(4))]
+        struct Png<const N: usize>([u8; N]);
+        let png = Png(*include_bytes!(
+            "../../../../../band_logo/revue_starlight.png"
+        ));
+        // SAFETY: the resource is DWORD aligned and lives until the call
+        // returns. LR_SHARED is intentionally absent: the window owns it.
+        return unsafe {
+            CreateIconFromResourceEx(
+                png.0.as_ptr(),
+                png.0.len() as u32,
+                1,
+                0x00030000,
+                0,
+                0,
+                LR_DEFAULTSIZE,
+            )
+        };
+    }
+    let wide: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: the path remains NUL-terminated until LoadImageW returns.
+    unsafe {
+        LoadImageW(
+            null_mut(),
+            wide.as_ptr(),
+            IMAGE_ICON,
+            0,
+            0,
+            LR_LOADFROMFILE | LR_DEFAULTSIZE,
+        )
+    }
+}
+
+#[test]
+fn collection_png_creates_an_owned_icon() {
+    let icon = load_icon(std::path::Path::new("revue_starlight.png"));
+    assert!(!icon.is_null());
+    // SAFETY: no shell registration references this test image.
+    assert_ne!(unsafe { DestroyIcon(icon) }, 0);
+}
+
 fn shortcut(text: &str) -> Option<(u32, u32)> {
     let mut flags = 0;
     let mut vk = None;

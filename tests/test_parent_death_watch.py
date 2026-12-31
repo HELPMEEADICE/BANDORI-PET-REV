@@ -40,8 +40,9 @@ def test_native_shutdown_runs_before_parent_death_relaunch():
 
 
 def test_windows_tray_icon_gets_periodic_reshow_timer():
-    source = Path("bandori_ui/tray_utils.py").read_text(encoding="utf-8")
-
-    assert 'sys.platform.startswith("win")' in source
-    assert "_bandori_visibility_timer" in source
-    assert "timer.timeout.connect(lambda: reshow(0))" in source
+    source = Path("native/pet_backend/crates/pet-platform/src/win_tray.rs").read_text(encoding="utf-8")
+    assert "SetTimer(hwnd, CHECK_TRAY, VISIBILITY_MS, None)" in source
+    assert "VISIBILITY_MS: u32 = 5000" in source
+    assert "WM_TIMER if msg.hwnd == state.hwnd && msg.wParam == CHECK_TRAY" in source
+    assert "state.check_visibility()" in source and "TASKBAR => state.install()" in source
+    assert "KillTimer(self.hwnd, CHECK_TRAY)" in source

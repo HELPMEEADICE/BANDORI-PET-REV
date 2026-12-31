@@ -580,7 +580,7 @@ impl Runtime {
         if let Some(service) = &self.bridge.services {
             service.reload(self.config.value.clone());
         }
-        if ["language", "revue_theme", "global_hotkeys"]
+        if ["language", "revue_theme", "character", "global_hotkeys"]
             .iter()
             .any(|k| patch.get(k).is_some())
         {

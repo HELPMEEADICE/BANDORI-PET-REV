@@ -26,6 +26,8 @@ def test_school_cast_and_local_resources():
     cast = [key for school in schools for key in school["characters"]]
     assert len(cast) == len(set(cast)) == 32
     assert set(cast) == outfits.keys() == REVUE_PACKS.keys()
+    assets = ROOT / "native/pet_backend/crates/pet-assets/src/revue.json"
+    assert json.loads(assets.read_bytes()) == REVUE_PACKS
     assert len(set(REVUE_PACKS.values())) == 32
     assert all(name.isalpha() and name.isascii() and name.islower() for name in REVUE_PACKS.values())
     assert sum(len(item["costumes"]) for item in outfits.values()) == 1019

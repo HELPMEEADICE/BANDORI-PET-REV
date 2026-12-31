@@ -1,6 +1,6 @@
 //! Discover and crop portraits for chat, group avatars and the compact window.
 use image::{imageops, ImageReader, Limits, RgbaImage};
-use pet_assets::{ArchiveCache, ArchiveRevision};
+use pet_assets::{collection::pack, ArchiveCache, ArchiveRevision};
 use serde_json::Value;
 use slint::{Image, SharedPixelBuffer};
 use std::cell::RefCell;
@@ -9,47 +9,6 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
 const EXTENSIONS: [&str; 3] = ["png", "jpg", "webp"];
-
-// Stable profile keys from bandori_models/collections_data.py. Some model
-// names (e.g. Maya and Rui) are also names in the regular collection.
-fn pack(id: &str) -> (&str, &str) {
-    let stem = match id {
-        "rs_101" => "karen",
-        "rs_102" => "hikari",
-        "rs_103" => "mahiru",
-        "rs_104" => "claudine",
-        "rs_105" => "maya",
-        "rs_106" => "junna",
-        "rs_107" => "nana",
-        "rs_108" => "futaba",
-        "rs_109" => "kaoruko",
-        "rs_201" => "tamao",
-        "rs_202" => "ichie",
-        "rs_203" => "fumi",
-        "rs_204" => "rui",
-        "rs_205" => "yuyuko",
-        "rs_301" => "aruru",
-        "rs_302" => "misora",
-        "rs_303" => "lalafin",
-        "rs_304" => "tsukasa",
-        "rs_305" => "shizuha",
-        "rs_401" => "akira",
-        "rs_402" => "michiru",
-        "rs_403" => "meifan",
-        "rs_404" => "shiori",
-        "rs_405" => "yachiyo",
-        "rs_406" => "stella",
-        "rs_407" => "shiro",
-        "rs_408" => "ryoko",
-        "rs_409" => "minku",
-        "rs_410" => "kuina",
-        "rs_501" => "koharu",
-        "rs_502" => "suzu",
-        "rs_503" => "hisame",
-        _ => return ("models", id),
-    };
-    ("revue_starlight_models", stem)
-}
 
 fn crop_bounds(image: &RgbaImage, head: bool) -> (u32, u32, u32) {
     let (w, h) = image.dimensions();

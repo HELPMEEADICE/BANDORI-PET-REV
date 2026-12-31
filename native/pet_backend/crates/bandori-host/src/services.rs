@@ -230,9 +230,10 @@ impl Runtime {
         ];
         items.extend(self.bridge.tray_items.clone());
         items.push((label("MainTray.exit", "Exit"), Action::Exit, true));
+        let (revue, icon) = tray_brand(&self.config.value, &self.install.root);
         let spec = Spec {
-            icon: self.install.root.join("logo.ico"),
-            tooltip: if self.config.value["revue_theme"] == true {
+            icon,
+            tooltip: if revue {
                 "Revue Starlight".into()
             } else {
                 label("MainTray.tooltip", "BandoriPet")
@@ -588,6 +589,41 @@ impl Runtime {
             }
         }
     }
+}
+
+fn tray_brand(config: &Value, root: &std::path::Path) -> (bool, std::path::PathBuf) {
+    let revue = config["revue_theme"].as_bool().unwrap_or_else(|| {
+        let character = config["character"].as_str().unwrap_or_default();
+        pet_assets::collection::pack(character).0 == pet_assets::collection::REVUE
+    });
+    if revue {
+        let icon = root.join("band_logo/revue_starlight.png");
+        if icon.is_file() {
+            return (true, icon);
+        }
+    }
+    (revue, root.join("logo.ico"))
+}
+
+#[test]
+fn tray_follows_legacy_collection_until_given_an_explicit_preference() -> Result<()> {
+    let folder = tempfile::tempdir()?;
+    let root = folder.path();
+    let fallback = root.join("logo.ico");
+    let theme = root.join("band_logo/revue_starlight.png");
+    let mut config = serde_json::json!({"character":"rs_204", "revue_theme":null});
+    assert_eq!(tray_brand(&config, root), (true, fallback.clone()));
+    std::fs::create_dir(root.join("band_logo"))?;
+    std::fs::write(&theme, [])?;
+    assert_eq!(tray_brand(&config, root), (true, theme.clone()));
+    config["revue_theme"] = Value::Bool(false);
+    assert_eq!(tray_brand(&config, root), (false, fallback.clone()));
+    config["character"] = Value::from("rui");
+    config["revue_theme"] = Value::Null;
+    assert_eq!(tray_brand(&config, root), (false, fallback));
+    config["revue_theme"] = Value::Bool(true);
+    assert_eq!(tray_brand(&config, root), (true, theme));
+    Ok(())
 }
 
 #[cfg(test)]
