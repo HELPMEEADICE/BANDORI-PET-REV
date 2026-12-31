@@ -60,11 +60,12 @@ def install(folder, *, roles=("anon",), config=None, missing=(), plans=(), dev=F
 
 
 class Host:
-    def __init__(self, root, options=(), *, plugin_home=None, session=None, ipc_directory=None):
+    def __init__(self, root, options=(), *, plugin_home=None, session=None, ipc_directory=None,
+                 tray=False, program=None, renderer_snapshot=False):
         self.root = root
         self.fixture = root / "fixture"
-        self.cmd = [executable("BandoriPet"), "--root", root, "--data-dir", root,
-                    "--stdio", "--no-tray", "--safe-mode", *options]
+        self.cmd = [program or executable("BandoriPet"), "--root", root, "--data-dir", root,
+                    "--stdio", "--safe-mode", *([] if tray else ["--no-tray"]), *options]
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("BANDORI_", "OPENAI_", "ANTHROPIC_"))}
         if plugin_home is not None:
             assert Path(plugin_home).resolve() == root.resolve() / "plugins"
@@ -72,6 +73,8 @@ class Host:
             self.env["BANDORI_PET_PLUGIN_HOME"] = str(plugin_home)
         if session is not None:
             self.env["BANDORI_PET_IPC_SERVER_NAME"] = session
+        if renderer_snapshot:
+            self.env["BANDORI_PET_SNAPSHOT"] = str(root / "renderer.png")
         self.env["BANDORI_PLUGIN_COMPONENT_TOKEN"] = "fixture-must-be-stripped"
         self.env["BANDORI_PLUGIN_RPC_TOKEN"] = "fixture-must-be-stripped"
         self.env["BANDORI_CHAT_SNDFILE_DLL"] = self.env["BANDORI_CHAT_PORTAUDIO_DLL"] = "untrusted.dll"
