@@ -10,7 +10,6 @@ import stat
 import tempfile
 import time
 import uuid
-from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote
@@ -90,19 +89,11 @@ def _publish_identity(path: Path, data: bytes) -> bytes:
     return result
 
 
-@dataclass(frozen=True, slots=True)
-class AuthenticatedDevice:
-    device_id: str
-    name: str
-    profile_key: str
-
-
 class CompanionSecurityStore:
-    """Persistent identity and hashed per-device credentials.
+    """Qt pairing and revocation controls backed by the shared configuration.
 
-    The short-lived bootstrap token is kept in config so the settings and chat
-    processes can coordinate. Long-lived device credentials are never stored
-    in plaintext on the desktop.
+    Only the token digest and expiry are persisted. The Rust TLS listener
+    consumes the short-lived credential and authenticates paired devices.
     """
 
     def __init__(self, config):
@@ -201,61 +192,6 @@ class CompanionSecurityStore:
             __import__("json").dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         ).decode("ascii").rstrip("=")
         return {"payload": payload, "uri": f"{PAIRING_URI_SCHEME}?data={quote(encoded)}"}
-
-    def pair_device(self, *, bootstrap_token: str, device_id: str, device_name: str, credential: str) -> AuthenticatedDevice:
-        self.reload()
-        expires_at = int(self.config.get("companion_pairing_expires_at", 0) or 0)
-        expected = str(self.config.get("companion_pairing_token_hash", "") or "")
-        if not expected or expires_at < _utc_millis() or not secrets.compare_digest(expected, _token_hash(bootstrap_token)):
-            raise PermissionError("PAIRING_EXPIRED")
-        try:
-            device_id = str(uuid.UUID(str(device_id)))
-        except (ValueError, AttributeError) as exc:
-            raise ValueError("INVALID_DEVICE_ID") from exc
-        credential = str(credential or "")
-        if len(credential) < 32:
-            raise ValueError("WEAK_CREDENTIAL")
-        profile_key = str(self.config.get("companion_pairing_profile_key", "default") or "default")
-        devices = [item for item in self.config.get("companion_paired_devices", []) if isinstance(item, dict)]
-        devices = [item for item in devices if str(item.get("id", "")) != device_id]
-        devices.append({
-            "id": device_id,
-            "name": str(device_name or "Android")[:80],
-            "credential_hash": _token_hash(credential),
-            "profile_key": profile_key,
-            "created_at": _utc_millis(),
-            "last_seen_at": _utc_millis(),
-        })
-        self.config.set("companion_paired_devices", devices)
-        self.config.set("companion_pairing_token_hash", "")
-        self.config.set("companion_pairing_expires_at", 0)
-        _save_config(self.config)
-        return AuthenticatedDevice(device_id, str(device_name or "Android")[:80], profile_key)
-
-    def authenticate(self, device_id: str, credential: str) -> AuthenticatedDevice | None:
-        self.reload()
-        credential_hash = _token_hash(credential)
-        devices = [item for item in self.config.get("companion_paired_devices", []) if isinstance(item, dict)]
-        matched = None
-        for item in devices:
-            if str(item.get("id", "")) != str(device_id or ""):
-                continue
-            if secrets.compare_digest(str(item.get("credential_hash", "")), credential_hash):
-                matched = item
-            break
-        if matched is None:
-            return None
-        matched["last_seen_at"] = _utc_millis()
-        self.config.set("companion_paired_devices", devices)
-        try:
-            _save_config(self.config)
-        except Exception:
-            pass
-        return AuthenticatedDevice(
-            str(matched.get("id", "")),
-            str(matched.get("name", "Android") or "Android"),
-            str(matched.get("profile_key", "default") or "default"),
-        )
 
     def revoke(self, device_id: str) -> bool:
         self.reload()

@@ -369,4 +369,14 @@ async fn pairing_refuses_expired_tokens_invalid_device_and_credential_then_consu
         1
     );
     assert_eq!(ctx.cfg()["companion_pairing_token_hash"], "");
+    let cfg = ctx.cfg();
+    let stored = &cfg["companion_paired_devices"][0];
+    assert_eq!(stored["profile_key"], "alpha");
+    assert_eq!(stored["name"], "测试");
+    assert_eq!(stored["credential_hash"], auth::hash(CREDENTIAL));
+    assert_eq!(stored["created_at"], stored["last_seen_at"]);
+    assert!(stored["created_at"].as_i64().unwrap() > 0);
+    assert_eq!(cfg["companion_pairing_expires_at"], 0);
+    assert!(!cfg.to_string().contains(TOKEN));
+    assert!(!cfg.to_string().contains(CREDENTIAL));
 }
