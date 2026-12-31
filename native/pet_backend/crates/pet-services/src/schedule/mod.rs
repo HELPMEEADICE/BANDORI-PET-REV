@@ -5,6 +5,7 @@ pub(crate) mod calendar;
 mod normalize;
 mod notify;
 mod plan;
+pub(crate) use notify::same_route;
 
 use crate::context::{text, Context};
 use calendar::now;
@@ -74,7 +75,10 @@ async fn schedule(mut ctx: Context, queue: mpsc::Sender<notify::Reminder>) {
     let mut initial = true;
     sleep(Duration::from_millis(1200)).await;
     loop {
-        let before = ctx.settings.borrow_and_update().clone();
+        let (before, permissions) = {
+            let cfg = ctx.settings.borrow_and_update();
+            (cfg.clone(), notify::Permissions::issue(&ctx.routes))
+        };
         let cfg = pending.project(&before);
         let at = now();
         let mut plan = plan::make(&ctx, &cfg, at, initial);
@@ -113,6 +117,7 @@ async fn schedule(mut ctx: Context, queue: mpsc::Sender<notify::Reminder>) {
                 .send(notify::Reminder {
                     message,
                     cfg: before.clone(),
+                    permissions: permissions.clone(),
                     deadline,
                 })
                 .await

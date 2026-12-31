@@ -8,6 +8,7 @@ use tokio::time::timeout;
 fn reminder(ctx: &Context) -> notify::Reminder {
     notify::Reminder {
         cfg: ctx.cfg(),
+        permissions: notify::Permissions::issue(&ctx.routes),
         deadline: Instant::now() + Duration::from_secs(8),
         message: json!({"kind":"alarm","description":"fixture reminder","character":"one"}),
     }
@@ -44,6 +45,68 @@ async fn four_generations_refill_slots_and_profile_change_cancels_pending_models
     for item in pending {
         item.disconnected().await;
     }
+    drop(sender);
+    timeout(Duration::from_secs(2), worker)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(host.events.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn quick_profile_switch_revokes_both_queued_and_inflight_reminders() {
+    let model = Model::bind().await;
+    let cfg = json!({"llm_api_key":"fixture","llm_model_id":"demo","llm_api_url":model.url(),
+        "active_user_profile":"alpha","user_profiles":[{"key":"alpha"},{"key":"beta"}],
+        "tts_enabled":true});
+    let mut host = Host::new(cfg.clone(), Value::Null);
+    let toggle = || {
+        let mut interim = cfg.clone();
+        interim["active_user_profile"] = json!("beta");
+        host.ctx.routes.reload(&host.settings, interim);
+        host.ctx.routes.reload(&host.settings, cfg.clone());
+    };
+    let (sender, queue) = mpsc::channel(2);
+    sender.send(reminder(&host.ctx)).await.unwrap();
+    toggle();
+    let ctx = host.ctx.clone();
+    let worker = tokio::spawn(async move { notify::run(&ctx, queue).await });
+    assert!(timeout(Duration::from_millis(120), model.0.accept())
+        .await
+        .is_err());
+    assert!(!host.ctx.data.join("data.db").exists());
+    sender.send(reminder(&host.ctx)).await.unwrap();
+    let request = model.request().await;
+    toggle();
+    request.disconnected().await;
+    drop(sender);
+    timeout(Duration::from_secs(2), worker)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(host.events.try_recv().is_err());
+    assert!(!host.ctx.voice.busy());
+}
+
+#[tokio::test]
+async fn changing_model_credentials_revokes_the_prompt_but_preserves_the_local_alarm() {
+    let model = Model::bind().await;
+    let cfg = json!({"llm_api_key":"fixture","llm_model_id":"demo","llm_api_url":model.url()});
+    let mut host = Host::new(cfg.clone(), Value::Null);
+    let (sender, queue) = mpsc::channel(1);
+    let ctx = host.ctx.clone();
+    let worker = tokio::spawn(async move { notify::run(&ctx, queue).await });
+    sender.send(reminder(&host.ctx)).await.unwrap();
+    let request = model.request().await;
+    let mut rotated = cfg.clone();
+    rotated["llm_api_key"] = json!("replaced");
+    host.ctx.routes.reload(&host.settings, rotated);
+    host.ctx.routes.reload(&host.settings, cfg);
+    request.disconnected().await;
+    let Event::Broadcast(message) = host.event().await else {
+        panic!("missing fallback alarm");
+    };
+    assert!(message.starts_with("REMINDER_EVENT\t") && message.contains("fixture reminder"));
     drop(sender);
     timeout(Duration::from_secs(2), worker)
         .await

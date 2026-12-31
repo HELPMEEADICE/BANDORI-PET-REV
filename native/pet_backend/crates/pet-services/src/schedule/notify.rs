@@ -7,7 +7,24 @@ use tokio::{
     time::{timeout_at, Instant},
 };
 
+#[derive(Clone)]
+pub(super) struct Permissions {
+    profile: crate::Permit,
+    model: crate::Permit,
+    speech: crate::Permit,
+}
+impl Permissions {
+    pub fn issue(routes: &crate::authority::Routes) -> Self {
+        Self {
+            profile: routes.profile.issue(),
+            model: routes.reminder.issue(),
+            speech: routes.speech.issue(),
+        }
+    }
+}
+
 pub(super) struct Reminder {
+    pub permissions: Permissions,
     pub message: Value,
     pub cfg: Arc<Value>,
     pub deadline: Instant,
@@ -79,7 +96,7 @@ fn default_message(ctx: &Context, message: &Value, name: &str) -> String {
         .replace("{purpose}", &purpose)
 }
 
-fn same_route(before: &Value, after: &Value) -> bool {
+pub(crate) fn same_route(before: &Value, after: &Value) -> bool {
     [
         "llm_api_url",
         "llm_api_key",
@@ -100,6 +117,7 @@ fn same_route(before: &Value, after: &Value) -> bool {
 async fn generate(ctx: &Context, reminder: &Reminder, name: &str) -> Option<pet_agent::Reply> {
     let cfg = &reminder.cfg;
     if Instant::now() >= reminder.deadline
+        || !reminder.permissions.model.valid()
         || !same_route(cfg, &ctx.cfg())
         || ["api_url", "api_key", "model_id"].iter().any(|key| {
             text(&cfg[format!("llm_aux_{key}")]).is_empty()
@@ -114,7 +132,7 @@ async fn generate(ctx: &Context, reminder: &Reminder, name: &str) -> Option<pet_
         let role = character.to_owned();
         let agent = ctx.agent.clone();
         ctx.store
-            .with(move |db| {
+            .with_if(&reminder.permissions.model, move |db| {
                 agent
                     .memory_context(db, &profile, &role)
                     .map_err(pet_db::Error::Invalid)
@@ -124,7 +142,7 @@ async fn generate(ctx: &Context, reminder: &Reminder, name: &str) -> Option<pet_
     } else {
         String::new()
     };
-    if ctx.stopped() || !same_route(cfg, &ctx.cfg()) {
+    if ctx.stopped() || !reminder.permissions.model.valid() || !same_route(cfg, &ctx.cfg()) {
         return None;
     }
     let instruction = ctx.tr("Reminder.llm_instruction", "");
@@ -135,19 +153,26 @@ async fn generate(ctx: &Context, reminder: &Reminder, name: &str) -> Option<pet_
 }
 
 async fn deliver(ctx: &Context, reminder: Reminder) {
+    let permit = &reminder.permissions;
+    if !permit.profile.valid() {
+        return;
+    }
     let character = text(&reminder.message["character"]);
     let name = ctx.display_name(character);
     let mut settings = ctx.settings.clone();
     let reply = tokio::select! {
         biased;
-        _=settings.wait_for(|v|!same_route(&reminder.cfg,v))=>None,
+        _=settings.wait_for(|v|!permit.model.valid() || !same_route(&reminder.cfg,v))=>None,
         result=timeout_at(reminder.deadline,generate(ctx,&reminder,&name))=>result.ok().flatten(),
     };
-    if ctx.stopped() || pet_agent::user_key(&ctx.cfg()) != pet_agent::user_key(&reminder.cfg) {
+    if ctx.stopped()
+        || !permit.profile.valid()
+        || pet_agent::user_key(&ctx.cfg()) != pet_agent::user_key(&reminder.cfg)
+    {
         return;
     }
     let (body, action) = match reply {
-        Some(r) if !r.text.is_empty() => (
+        Some(r) if permit.model.valid() && !r.text.is_empty() => (
             r.text,
             r.actions
                 .into_iter()
@@ -160,18 +185,23 @@ async fn deliver(ctx: &Context, reminder: Reminder) {
         ),
     };
     let submitted = if ctx.cfg()["reminder_display_mode"] == "system" {
-        ctx.notify(name, body.clone()).await
+        ctx.notify_if(name, body.clone(), Some(permit.profile.clone()))
+            .await
     } else {
         let event = json!({
             "source":"reminder","state":"done","mode":"replace_raw","title":name,
             "text":body,"action":action,"ttl_ms":18000,"anchor_to_pet":true,"character":character
         });
-        ctx.reliable("REMINDER_EVENT", &event).await
+        ctx.reliable_if("REMINDER_EVENT", &event, Some(&permit.profile))
+            .await
     };
     if !submitted {
         tracing::warn!("reminder delivery failed");
     }
-    if pet_agent::user_key(&ctx.cfg()) == pet_agent::user_key(&reminder.cfg) {
+    if permit.profile.valid()
+        && permit.speech.valid()
+        && pet_agent::user_key(&ctx.cfg()) == pet_agent::user_key(&reminder.cfg)
+    {
         ctx.voice.speak(ctx, character, &body);
     }
 }

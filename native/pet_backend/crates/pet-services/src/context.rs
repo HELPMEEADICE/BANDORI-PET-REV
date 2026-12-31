@@ -63,16 +63,9 @@ impl Store {
         }
     }
 
-    pub async fn with<T: Send + 'static>(
-        &self,
-        f: impl FnOnce(&Database) -> Result<T> + Send + 'static,
-    ) -> Result<T> {
-        self.with_if(None, f).await
-    }
-
     pub async fn with_if<T: Send + 'static>(
         &self,
-        authorization: Option<crate::Permit>,
+        authorization: &crate::Permit,
         f: impl FnOnce(&Database) -> Result<T> + Send + 'static,
     ) -> Result<T> {
         let permit = self
@@ -81,14 +74,15 @@ impl Store {
             .acquire_owned()
             .await
             .map_err(|_| Error::Closed)?;
-        if authorization.as_ref().is_some_and(|p| !p.valid()) {
+        if !authorization.valid() {
             return Err(Error::Closed);
         }
+        let authorization = authorization.clone();
         let db = self.database().await?;
         let stopping = self.stopping.clone();
         spawn_blocking(move || {
             let _permit = permit;
-            if stopping.load(Ordering::Acquire) || authorization.is_some_and(|p| !p.valid()) {
+            if stopping.load(Ordering::Acquire) || !authorization.valid() {
                 return Err(Error::Closed);
             }
             f(&db)
@@ -99,7 +93,7 @@ impl Store {
 
     #[cfg(test)]
     pub async fn call(&self, op: &'static str, args: Value) -> Result<Value> {
-        self.with(move |db| db.call(op, &args)).await
+        self.database().await?.call(op, &args)
     }
 
     /// A blocking job queued behind another database user can start after
@@ -110,8 +104,7 @@ impl Store {
         op: &'static str,
         args: Value,
     ) -> Result<Value> {
-        self.with_if(Some(permit.clone()), move |db| db.call(op, &args))
-            .await
+        self.with_if(permit, move |db| db.call(op, &args)).await
     }
 }
 
@@ -177,11 +170,20 @@ impl Context {
     }
 
     pub async fn reliable(&self, topic: &str, payload: &Value) -> bool {
+        self.reliable_if(topic, payload, None).await
+    }
+
+    pub async fn reliable_if(
+        &self,
+        topic: &str,
+        payload: &Value,
+        permit: Option<&crate::Permit>,
+    ) -> bool {
         for delay in [0, 40, 100, 250, 500] {
             if delay != 0 {
                 tokio::time::sleep(Duration::from_millis(delay)).await;
             }
-            if self.stopped() {
+            if self.stopped() || permit.is_some_and(|p| !p.valid()) {
                 return false;
             }
             if self.broadcast(topic, payload) {

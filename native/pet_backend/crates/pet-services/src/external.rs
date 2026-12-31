@@ -65,7 +65,7 @@ pub(crate) async fn store(ctx: &Context, event: Value, permit: &crate::Permit) -
     // of a potentially large OneBot payload over the SQLite operation.
     let (event, mut result) = ctx
         .store
-        .with_if(Some(permit.clone()), move |db| {
+        .with_if(permit, move |db| {
             let mut args = json!({});
             args["event"] = event;
             let result = db.call("add_external_chat_message", &args)?;

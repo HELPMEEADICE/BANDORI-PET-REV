@@ -14,7 +14,7 @@ use tokio::{
 
 const FIRST: Duration = Duration::from_millis(2500);
 const PERIOD: Duration = Duration::from_secs(6 * 60 * 60);
-fn policy(cfg: &Value) -> Option<i64> {
+pub(crate) fn policy(cfg: &Value) -> Option<i64> {
     (cfg["chat_attachment_auto_cleanup_enabled"] == true)
         .then(|| number(&cfg["chat_attachment_retention_days"], 30).clamp(1, 3650))
 }
@@ -119,23 +119,30 @@ fn remove_old(root: &Path, cutoff: Clock, authorized: impl Fn() -> bool) -> io::
     Ok(removed)
 }
 
-async fn clean(ctx: &Context, days: i64, now: Clock) -> pet_db::Result<usize> {
+async fn clean(
+    ctx: &Context,
+    days: i64,
+    now: Clock,
+    permit: &crate::Permit,
+) -> pet_db::Result<usize> {
     let owner = ctx.clone();
+    let guard = permit.clone();
     let root = ctx.data.join("chat_attachments");
     let count = spawn_blocking(move || {
         remove_old(&root, now - TimeDelta::days(days), || {
-            !owner.stopped() && policy(&owner.cfg()) == Some(days)
+            guard.valid() && !owner.stopped() && policy(&owner.cfg()) == Some(days)
         })
     })
     .await
     .map_err(|_| pet_db::Error::Closed)??;
-    if !ctx.stopped() && policy(&ctx.cfg()) == Some(days) {
+    if permit.valid() && !ctx.stopped() && policy(&ctx.cfg()) == Some(days) {
         let owner = ctx.clone();
+        let guard = permit.clone();
         ctx.store
-            .with(move |db| {
+            .with_if(permit, move |db| {
                 let root = owner.data.join("chat_attachments");
                 safe_root(&root)?;
-                if !owner.stopped() && policy(&owner.cfg()) == Some(days) {
+                if guard.valid() && !owner.stopped() && policy(&owner.cfg()) == Some(days) {
                     db.call("sanitize_attachments", &json!({"attachment_dir":root}))?;
                 }
                 Ok(())
@@ -147,19 +154,27 @@ async fn clean(ctx: &Context, days: i64, now: Clock) -> pet_db::Result<usize> {
 
 pub(crate) async fn supervise(ctx: Context) {
     let mut settings = ctx.settings.clone();
-    let mut current = policy(&settings.borrow_and_update());
+    let (mut current, mut permit) = {
+        let cfg = settings.borrow_and_update();
+        (policy(&cfg), ctx.routes.retention.issue())
+    };
     let started = Instant::now();
     let mut next = started + FIRST;
     loop {
         tokio::select! {
             result=settings.changed()=>{
                 if result.is_err(){return;}
-                let latest=policy(&settings.borrow_and_update());
-                if current!=latest{current=latest;next=Instant::now();}
+                let cfg = settings.borrow_and_update();
+                let latest=policy(&cfg);
+                if current!=latest || !permit.valid(){
+                    current=latest;
+                    permit=ctx.routes.retention.issue();
+                    next=Instant::now();
+                }
             }
             _=sleep_until(next),if current.is_some()=>{
                 if let Some(days)=current{
-                    if clean(&ctx,days,Local::now().naive_local()).await.is_err(){
+                    if clean(&ctx,days,Local::now().naive_local(),&permit).await.is_err() && permit.valid(){
                         tracing::warn!("chat attachment cleanup failed");
                     }
                 }
@@ -209,7 +224,12 @@ mod tests {
             fs::write(path, b"fixture").unwrap();
         }
         let now = stamp("20200103000000-a").unwrap();
-        assert_eq!(clean(&host.ctx, 1, now).await.unwrap(), 0);
+        assert_eq!(
+            clean(&host.ctx, 1, now, &host.ctx.routes.retention.issue())
+                .await
+                .unwrap(),
+            0
+        );
         assert!(before.is_file());
         assert!(!host.ctx.data.join("data.db").exists());
         let db = &host.ctx.store;
@@ -230,13 +250,27 @@ mod tests {
         .unwrap();
         host.settings.send_replace(std::sync::Arc::new(json!({
             "chat_attachment_auto_cleanup_enabled":true,"chat_attachment_retention_days":1})));
-        assert_eq!(clean(&host.ctx, 1, now).await.unwrap(), 1);
+        let old = host.ctx.cfg();
+        let stale = host.ctx.routes.retention.issue();
+        host.ctx.routes.reload(
+            &host.settings,
+            json!({"chat_attachment_auto_cleanup_enabled":false}),
+        );
+        host.ctx.routes.reload(&host.settings, (*old).clone());
+        assert_eq!(clean(&host.ctx, 1, now, &stale).await.unwrap(), 0);
+        assert!(before.is_file());
+        assert_eq!(
+            clean(&host.ctx, 1, now, &host.ctx.routes.retention.issue())
+                .await
+                .unwrap(),
+            1
+        );
         assert!(!before.exists());
         assert!(boundary.is_file() && recent.is_file() && sub.join("nested.txt").is_file());
         let raw = host
             .ctx
             .store
-            .with(|db| {
+            .with_if(&host.ctx.routes.retention.issue(), |db| {
                 db.with_connection(|c| {
                     Ok(
                         c.query_row("SELECT attachments_json FROM messages", [], |row| {

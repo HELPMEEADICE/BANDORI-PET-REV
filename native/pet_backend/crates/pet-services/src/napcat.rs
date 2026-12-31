@@ -370,7 +370,10 @@ async fn deliver<S: futures_util::Sink<Message> + Unpin>(
         "text":reply.text,"action":"smile","ttl_ms":9000,
         "anchor_to_pet":true,"character":reply.character,
     });
-    if !ctx.reliable("CHAT_EVENT", &overlay).await {
+    if !ctx
+        .reliable_if("CHAT_EVENT", &overlay, Some(&route.permit))
+        .await
+    {
         tracing::warn!("NapCat reply overlay rejected");
     }
     true

@@ -53,6 +53,9 @@ pub(crate) struct Routes {
     pub companion: Authority,
     pub mobile_profile: Authority,
     pub devices: crate::companion::ActiveDevices,
+    pub retention: Authority,
+    pub reminder: Authority,
+    pub profile: Authority,
 }
 
 impl Routes {
@@ -62,6 +65,15 @@ impl Routes {
                 return false;
             }
             let profile = pet_agent::user_key(old) != pet_agent::user_key(&cfg);
+            if profile {
+                self.profile.revoke();
+            }
+            if !crate::schedule::same_route(old, &cfg) {
+                self.reminder.revoke();
+            }
+            if crate::attachments::policy(old) != crate::attachments::policy(&cfg) {
+                self.retention.revoke();
+            }
             if !crate::screen::same_route(old, &cfg) || profile {
                 self.screen.revoke();
             }
