@@ -1,4 +1,4 @@
-//! Save transactions for the Python application's shared settings document.
+//! Save transactions for the shared settings document.
 
 use std::fs::{self, File, OpenOptions};
 use std::io;
@@ -23,20 +23,40 @@ impl<'a> AppConfigTransaction<'a> {
         })
     }
 
-    /// Readers and writers must lock the same marker across atomic replacements.
-    pub fn lock(path: &Path) -> io::Result<File> {
+    /// The owner must keep draining IPC while another process owns the lock.
+    /// Callers can report contention to an editor or retry on a later tick.
+    pub fn try_begin(path: &'a Path) -> io::Result<Self> {
+        let file = Self::marker(path)?;
+        FileExt::try_lock_exclusive(&file).map_err(|err| {
+            if err.raw_os_error() == fs2::lock_contended_error().raw_os_error()
+                || err.kind() == io::ErrorKind::WouldBlock
+            {
+                io::Error::new(io::ErrorKind::WouldBlock, "configuration busy")
+            } else {
+                err
+            }
+        })?;
+        Ok(Self { path, _lock: file })
+    }
+
+    fn marker(path: &Path) -> io::Result<File> {
         let mut lock_name = path.as_os_str().to_os_string();
         lock_name.push(".lock");
         let lock_path = Path::new(&lock_name);
         if let Some(parent) = lock_path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let lock = OpenOptions::new()
+        OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
-            .open(lock_path)?;
+            .open(lock_path)
+    }
+
+    /// Readers and writers must lock the same marker across atomic replacements.
+    pub fn lock(path: &Path) -> io::Result<File> {
+        let lock = Self::marker(path)?;
         let deadline = Instant::now() + Duration::from_secs(10);
         while let Err(error) = FileExt::try_lock_exclusive(&lock) {
             if error.raw_os_error() != fs2::lock_contended_error().raw_os_error()
@@ -48,7 +68,7 @@ impl<'a> AppConfigTransaction<'a> {
             if Instant::now() >= deadline {
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
-                    format!("Timed out waiting for config lock: {}", lock_path.display()),
+                    format!("Timed out waiting for config lock: {}.lock", path.display()),
                 ));
             }
             std::thread::sleep(Duration::from_millis(50));

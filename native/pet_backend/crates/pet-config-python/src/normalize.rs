@@ -268,10 +268,7 @@ pub fn mcp<'py>(servers: &Bound<'py, PyList>) -> PyResult<Vec<Dict<'py>>> {
 
 #[pyfunction]
 pub fn screen(d: &Dict<'_>) -> PyResult<()> {
-    for (key, default, min, max) in [
-        ("screen_awareness_interval_minutes", 30, 5, 120),
-        ("screen_awareness_max_screenshot_width", 1920, 640, 1920),
-    ] {
+    for (key, default, min, max) in SCREEN_LIMITS {
         if d.contains(key)? {
             d.set_item(key, number(d, key, default)?.clamp(min, max))?;
         }
@@ -292,30 +289,9 @@ pub fn screen(d: &Dict<'_>) -> PyResult<()> {
     if d.contains(key)? {
         d.set_item(key, first(d, &[key])?)?;
     }
-    let key = "screen_awareness_character_mode";
-    if d.contains(key)? {
-        d.set_item(
-            key,
-            choice(
-                &field(d, key)?.to_string_lossy(),
-                "random_visible",
-                &["default", "fixed"],
-            ),
-        )?;
-    }
-    for (key, default, alt) in [
-        ("screen_awareness_model_mode", "main", "aux"),
-        ("screen_awareness_display_mode", "floating", "system"),
-    ] {
+    for key in SCREEN_CHOICES {
         if d.contains(key)? {
-            d.set_item(
-                key,
-                choice(
-                    &field(d, key)?.to_string_lossy().to_lowercase(),
-                    default,
-                    &[alt],
-                ),
-            )?;
+            d.set_item(key, screen_choice(key, &field(d, key)?.to_string_lossy()))?;
         }
     }
     Ok(())

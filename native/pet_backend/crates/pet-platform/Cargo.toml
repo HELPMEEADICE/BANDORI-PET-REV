@@ -12,10 +12,11 @@ tracing.workspace = true
 tokio = {version="1",features=["sync"]}
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = {version="0.61",features=["Win32_Globalization","Win32_Foundation","Win32_System_LibraryLoader","Win32_UI_WindowsAndMessaging","Win32_UI_Shell","Win32_UI_HiDpi","Win32_UI_Input_KeyboardAndMouse","Win32_Graphics_Gdi","Win32_System_Registry","Win32_System_JobObjects","Win32_Security","Win32_System_Threading"]}
+windows-sys = {version="0.61",features=["Win32_System_Performance","Win32_Globalization","Win32_Foundation","Win32_System_LibraryLoader","Win32_UI_WindowsAndMessaging","Win32_UI_Shell","Win32_UI_HiDpi","Win32_UI_Input_KeyboardAndMouse","Win32_Graphics_Gdi","Win32_System_Registry","Win32_System_JobObjects","Win32_Security","Win32_System_Threading"]}
 
 
 [target.'cfg(any(target_os = "linux",target_os = "macos"))'.dependencies]
+libc.workspace = true
 global-hotkey = "0.7"
 image = {workspace=true, features=["ico"]}
 

@@ -67,7 +67,7 @@ impl Runtime {
             return self.settings_line(peer, kind, raw);
         }
         if kind == "SETTINGS" && !peer.starts_with("owned-settings-") {
-            return self.submit_settings(peer, serde_json::from_str(raw)?, false);
+            return self.submit_settings(peer, raw, false, true);
         }
         Ok(())
     }
@@ -91,14 +91,13 @@ impl Runtime {
                     self.receipt(line)?
                 }
             }
-            "SETTINGS" => self.submit_settings(peer, serde_json::from_str(raw)?, owned)?,
+            "SETTINGS" => self.submit_settings(peer, raw, owned, false)?,
             "MODEL" => {
                 let mut parts = raw.split('\t');
                 let c = parts.next().context("missing character")?;
                 let s = parts.next().context("missing costume")?;
                 if !c.is_empty()
                     && !s.is_empty()
-                    && (!self.wizard || self.launched)
                     && !self
                         .roles
                         .iter()
@@ -123,7 +122,12 @@ impl Runtime {
         Ok(())
     }
 
-    fn submit_settings(&mut self, peer: &str, mut payload: Value, owned: bool) -> Result<()> {
+    pub fn legacy_settings(&mut self, raw: &str) -> Result<()> {
+        self.submit_settings(&self.settings_peer.clone(), raw, true, true)
+    }
+
+    fn submit_settings(&mut self, peer: &str, raw: &str, owned: bool, legacy: bool) -> Result<()> {
+        let mut payload: Value = serde_json::from_str(raw)?;
         let obj = payload.as_object_mut().context("invalid settings")?;
         let test = obj.remove("screen_awareness_test_requested") == Some(Value::Bool(true));
         let operation = obj.remove("screen_settings_operation").unwrap_or(json!(""));
@@ -137,11 +141,37 @@ impl Runtime {
         }
         let import = op.starts_with("import:");
         let result = (|| {
+            ensure!(
+                crate::config::exact_integers(raw.as_bytes()),
+                "integer out of range"
+            );
+            ensure!(
+                !test || !op.is_empty(),
+                "screen test requires an operation id"
+            );
+            if legacy && !import && owned {
+                // The former line-based settings owner accepted the receiver
+                // selection, never account credentials or prompt overrides.
+                obj.retain(|key, _| {
+                    !key.starts_with("llm_")
+                        || matches!(
+                            key.as_str(),
+                            "llm_api_url" | "llm_aux_api_url" | "llm_model_id" | "llm_aux_model_id"
+                        )
+                });
+            }
             if import {
                 let (stamp, nonce) = op[7..].split_once(':').context("invalid import")?;
                 let order = (stamp.parse::<u64>()?, nonce.to_string());
                 ensure!(
-                    owned && !test && !nonce.is_empty() && order > self.last_import,
+                    owned
+                        && !test
+                        && !nonce.is_empty()
+                        && order > self.last_import
+                        && stamp.len() <= 20
+                        && stamp.bytes().all(|b| b.is_ascii_digit())
+                        && pet_platform::monotonic_ns()
+                            .is_some_and(|now| order.0 > 0 && order.0 <= now),
                     "invalid import order"
                 );
                 self.last_import = order;

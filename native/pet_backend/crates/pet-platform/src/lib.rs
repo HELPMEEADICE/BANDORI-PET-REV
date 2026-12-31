@@ -1,6 +1,8 @@
 //! Platform adapters for the desktop owner.
 use serde_json::{json, Value};
 
+mod clock;
+pub use clock::monotonic_ns;
 pub use pet_window::{auto_start_enabled, set_auto_start};
 
 #[cfg(windows)]

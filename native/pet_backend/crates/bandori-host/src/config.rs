@@ -18,10 +18,53 @@ fn timestamp(path: &std::path::Path) -> Option<(SystemTime, u64)> {
     let m = fs::metadata(path).ok()?;
     Some((m.modified().ok()?, m.len()))
 }
+/// serde_json promotes integer literals outside i64/u64 to f64 by default.
+/// Reject those *before* any transaction, without changing feature flags in
+/// every crate sharing serde_json. The JSON parser validates the grammar.
+pub fn exact_integers(raw: &[u8]) -> bool {
+    let mut pos = 0;
+    while let Some(&byte) = raw.get(pos) {
+        match byte {
+            b'"' => {
+                pos += 1;
+                while let Some(&b) = raw.get(pos) {
+                    pos += 1;
+                    match b {
+                        b'\\' => pos += 1,
+                        b'"' => break,
+                        _ => {}
+                    }
+                }
+            }
+            b'-' | b'0'..=b'9' => {
+                let start = pos;
+                while raw
+                    .get(pos)
+                    .is_some_and(|b| matches!(b, b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E'))
+                {
+                    pos += 1;
+                }
+                let bytes = &raw[start..pos];
+                if bytes.len() >= 19 && !bytes.iter().any(|b| matches!(b, b'e' | b'E' | b'.')) {
+                    let Ok(text) = std::str::from_utf8(bytes) else {
+                        return false;
+                    };
+                    if text.parse::<i64>().is_err() && text.parse::<u64>().is_err() {
+                        return false;
+                    }
+                }
+            }
+            _ => pos += 1,
+        }
+    }
+    true
+}
+
 fn document(tx: &AppConfigTransaction<'_>) -> Result<Value> {
     let Some(bytes) = tx.read_current(false)? else {
         return Ok(json!({}));
     };
+    ensure!(exact_integers(&bytes), "configuration integer out of range");
     let doc: Value =
         serde_json::from_slice(&bytes).context("invalid config.json; original file preserved")?;
     ensure!(doc.is_object(), "config root must be an object");
@@ -47,6 +90,9 @@ pub fn sensitive(key: &str) -> bool {
             "credentials",
             "pairing",
             "profiles",
+            "prompt",
+            "persona",
+            "device_key",
             "mcp_servers",
         ]
         .iter()
@@ -61,6 +107,24 @@ pub fn public_patch(patch: &Value) -> Value {
     patch.clone()
 }
 fn normalize(key: &str, v: &mut Value, default: &Value) -> Result<()> {
+    if key == "compact_ai_window_auto_hide_seconds" {
+        let value = v
+            .as_f64()
+            .or_else(|| v.as_str()?.trim().parse::<i64>().ok().map(|n| n as f64));
+        *v = json!((value.unwrap_or(8.) as i64).clamp(1, 600));
+        return Ok(());
+    }
+    if key == "moc3_visible_height" {
+        let height = v
+            .as_f64()
+            .or_else(|| v.as_str()?.trim().parse::<f64>().ok());
+        *v = json!(height
+            .filter(|n| n.is_finite())
+            .unwrap_or(500.)
+            .round_ties_even()
+            .clamp(500., 800.) as i64);
+        return Ok(());
+    }
     if key == "dark_theme" && v.is_boolean() {
         return Ok(());
     }
@@ -84,10 +148,7 @@ fn normalize(key: &str, v: &mut Value, default: &Value) -> Result<()> {
         );
     }
     let range = match key {
-        "ai_status_port" | "chat_integration_port" => Some((1024, 65535)),
-        "compact_ai_window_auto_hide_seconds" => Some((1, 600)),
-        "screen_awareness_interval_minutes" => Some((5, 120)),
-        "screen_awareness_max_screenshot_width" => Some((640, 1920)),
+        "ai_status_port" | "chat_integration_port" | "companion_port" => Some((1024, 65535)),
         _ => None,
     };
     if let Some((lo, hi)) = range {
@@ -176,9 +237,14 @@ impl Store {
         timestamp(&self.path) != self.stamp
     }
     pub fn reload(&mut self) -> Result<Value> {
-        let tx = AppConfigTransaction::begin(&self.path)?;
+        let tx = if self.stamp.is_none() && self.revision == 0 {
+            AppConfigTransaction::begin(&self.path)?
+        } else {
+            AppConfigTransaction::try_begin(&self.path)?
+        };
         let mut next = self.defaults.clone();
         overlay(&mut next, document(&tx)?)?;
+        pet_config::normalize::screen_settings(next.as_object_mut().context("invalid defaults")?);
         let stamp = timestamp(&self.path);
         drop(tx);
         self.adopt(next, stamp)
@@ -205,10 +271,11 @@ impl Store {
         expected: Option<&Value>,
         import: bool,
     ) -> Result<Value> {
-        let tx = AppConfigTransaction::begin(&self.path)?;
+        let tx = AppConfigTransaction::try_begin(&self.path)?;
         let mut disk = document(&tx)?;
         let mut latest = self.defaults.clone();
         overlay(&mut latest, disk.clone())?;
+        pet_config::normalize::screen_settings(latest.as_object_mut().context("invalid defaults")?);
         if let Some(e) = expected {
             ensure!(
                 e.as_object()
@@ -219,6 +286,7 @@ impl Store {
             );
         }
         let changes = patch.as_object_mut().context("expected patch")?;
+        pet_config::normalize::screen_settings(changes);
         if import {
             let allowed: Vec<String> = serde_json::from_str(include_str!("../import_keys.json"))?;
             changes.retain(|k, _| allowed.contains(k) && !SECRET_KEYS.contains(&k.as_str()));
@@ -325,6 +393,32 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn oversized_integer_literals_never_round_to_floats() {
+        assert!(exact_integers(br#"{"nested":[-9223372036854775808,18446744073709551615,2.5e100],"s":"\"99999999999999999999999"}"#));
+        assert!(!exact_integers(b"[-9223372036854775809]"));
+        assert!(!exact_integers(
+            br#"{"extra":[{"n":18446744073709551616}]}"#
+        ));
+    }
+
+    #[test]
+    fn concurrent_writer_cannot_stall_owner_or_lose_updates() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("config.json");
+        let mut owner = Store::open(path.clone())?;
+        let transaction = AppConfigTransaction::begin(&path)?;
+        let start = std::time::Instant::now();
+        let error = owner.patch(json!({"fps":72}), None, false).unwrap_err();
+        assert!(error.to_string().contains("busy"));
+        assert!(start.elapsed() < std::time::Duration::from_secs(1));
+        transaction.commit(br#"{"show_fps":true}"#)?;
+        owner.patch(json!({"fps":72}), None, false)?;
+        assert_eq!(owner.value["show_fps"], true);
+        assert_eq!(Store::open(path)?.value["fps"], 72);
+        Ok(())
+    }
+
     #[test]
     fn preserves_unknown_and_rejects_stale_updates() -> Result<()> {
         let dir = tempfile::tempdir()?;
