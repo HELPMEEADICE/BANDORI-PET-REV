@@ -11,7 +11,7 @@
 | bandori_core/event_db_manager、special_event_manager | main → 资源 JSON、系统通知 | 首次及本地午夜检查，每日一次 | 常驻，Qt + Python | events | [x] 生日开关、跨年、失败重试、挂起恢复调度通过，已清理 Qt 定时器。提示词所用 event_db_manager 随 LLM 迁移 |
 | bandori_companion/companion_server、companion_controller、companion_security，bandori_core/native_chat_gateway | Chat gateway → TLS、WebSocket、chat-host 私管道 | 仅启用后绑定局域网端口，设备认证与 profile 隔离 | 按配置，Qt + Python | companion | [x] 配对、撤销、权限、音频分片和回执回环测试通过，已清理 Python 网络服务、网关和身份认证逻辑，保留 Qt 配对与撤销控件 |
 | bandori_audio/tts_manager、tts_realtime、tts_common | 提醒、屏幕、设置试听 → TTS 和 pet-audio | 最新一次语音独占，取消清口型。试听请求由设置进程持有 | 按需，Qt + Python | voice → pet-speech，Qt → audio.test_speech | [~] 语音、双宠口型、原生和离线试听及断线关闭已验证，旧单测迁移后清理 |
-| bandori_models/outfit_description，bandori_ui/native_pet_services，bandori_core/main_events | 就绪模型 → NATIVE_CONTROL → 渲染器 → pet-agent → 配置 | 单独临时目录，按实例绑定，最多两路并发，关闭或换角色取消 | 按配置，Qt + Python | outfit、outfit/capture | [~] 真机 Live2D、Pixel、回环模型与缓存通过。旧模型提示词及原生服务调用方清理后删除 Worker，保留设置规范化 |
+| bandori_models/outfit_description，bandori_ui/native_pet_services，bandori_core/main_events | 就绪模型 → NATIVE_CONTROL → 渲染器 → pet-agent → 配置 | 单独临时目录，按实例绑定，最多两路并发，关闭或换角色取消 | 按配置，Qt + Python | outfit、outfit/capture | [x] 真机 Live2D、Pixel、回环模型与缓存通过。清理旧提示词调用方和 Python Worker 后，独立设置规范化及生命周期共 5 项测试通过 |
 | bandori_services/usage_session | main → pet-db | 启动后 1.3 秒建立独立连接，300 秒心跳，关闭时结束一次 | 常驻，Qt + Python | usage | [x] 故障注入、提前退出和真实 SQLite 关账验证通过，已删除旧模块 |
 | main.apply_chat_attachment_retention | main → bandori_chat/chat_attachment_manager → pet-db | 显式启用才在启动后 2.5 秒及每 6 小时清理受管副本和数据库引用，修改设置时立即重新评估 | 定时，Qt + Python | attachments | [x] 临时目录、时间边界、禁止递归和引用清理通过，设置页保留手动清理入口 |
 
