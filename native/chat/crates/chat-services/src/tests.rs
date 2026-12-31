@@ -607,6 +607,14 @@ fn model_memory_is_scoped_to_the_originating_profile_and_message() {
     let (_tmp, svc) =
         setup(json!({"llm_api_url":url,"llm_model_id":"mock","llm_api_key":"synthetic"}));
     let conv = private(&svc);
+    for character in ["__global__", "a"] {
+        svc.call(
+            "add_character_memory",
+            &json!({"character":character,"user_key":svc.user_key(),"kind":"note",
+                "content":"旧偏好","importance":45,"source_group_message_id":78}),
+        )
+        .unwrap();
+    }
     let result = events(svc.send(&conv, "我喜欢陶艺".into(), vec![]).1);
     assert!(
         matches!(result.last(), Some(ReplyEvent::Done)),
@@ -614,10 +622,16 @@ fn model_memory_is_scoped_to_the_originating_profile_and_message() {
     );
     let id = svc.history(&conv, None, 2).unwrap()[0].id;
     requests.recv_timeout(Duration::from_secs(2)).unwrap();
-    assert_eq!(
-        requests.recv_timeout(Duration::from_secs(2)).unwrap().1["stream"],
-        false
-    );
+    let extraction = requests.recv_timeout(Duration::from_secs(2)).unwrap().1;
+    assert_eq!(extraction["stream"], false);
+    let input: Value =
+        serde_json::from_str(extraction["messages"][1]["content"].as_str().unwrap()).unwrap();
+    for key in ["global_memories", "memories"] {
+        assert_eq!(
+            input[key],
+            json!([{"kind":"note","content":"旧偏好","importance":45}])
+        );
+    }
     for _ in 0..100 {
         let snapshot = svc.relationship("a").unwrap();
         if snapshot["global_memories"][0]["content"] == "喜欢陶艺" {

@@ -85,6 +85,13 @@ fn probe(prompts: &PromptStore, case: Value) -> Value {
             NaiveDate::parse_from_str(case[3].as_str().unwrap(), "%Y-%m-%d").unwrap()
         )),
         "emotion" => emotion::request("fixture", case[1].as_str().unwrap(), case[2] == true),
+        "user_key" => json!(pet_agent::user_key(&case[1])),
+        "relationship" => json!(pet_agent::relationship(
+            &case[1],
+            case[2].as_str().unwrap(),
+            case[3].as_str().unwrap()
+        )),
+        "memory_system" => pet_agent::catalog()["MEMORY_EXTRACTOR_SYSTEM_PROMPT"].clone(),
         "actions" => json!(text::actions(case[1].as_str().unwrap())),
         "thinking" => json!(text::split_thinking(
             case[1].as_str().unwrap(),

@@ -3,6 +3,22 @@ use chrono::Local;
 use pet_agent::catalog;
 use serde_json::{json, Value};
 
+/// Only facts and their relevance belong in an auxiliary model request.
+/// Keep profile keys, SQLite IDs, timestamps and source references local.
+fn extraction_memories(rows: &Value) -> Vec<Value> {
+    rows.as_array()
+        .into_iter()
+        .flatten()
+        .map(|row| {
+            json!({
+                "kind": row["kind"],
+                "content": row["content"],
+                "importance": row["importance"],
+            })
+        })
+        .collect()
+}
+
 impl ChatService {
     fn persona(&self, cfg: &Value, character: &str) -> String {
         self.inner
@@ -52,7 +68,8 @@ impl ChatService {
         let snapshot = self.relationship(&character)?;
         let input = json!({"character":self.display_name(&character),"user":user.content,
             "assistant":assistant.content.chars().take(1200).collect::<String>(),
-            "memories":snapshot["memories"],"global_memories":snapshot["global_memories"]});
+            "memories":extraction_memories(&snapshot["memories"]),
+            "global_memories":extraction_memories(&snapshot["global_memories"])});
         let messages = json!([
             {"role":"system","content":catalog()["MEMORY_EXTRACTOR_SYSTEM_PROMPT"]},
             {"role":"user","content":input.to_string()}

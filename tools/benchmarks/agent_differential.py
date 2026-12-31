@@ -11,15 +11,15 @@ import json
 from pathlib import Path
 import subprocess
 import sys
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 def cases(baseline):
     sys.path.insert(0, str(baseline))
-    from bandori_core import event_db_manager
+    from bandori_core import event_db_manager, i18n_manager, relationship_memory
     from bandori_llm import emotion_tool, llm_manager, llm_thinking, token_usage
 
-    for module in (llm_manager, token_usage, emotion_tool, event_db_manager):
+    for module in (llm_manager, token_usage, emotion_tool, event_db_manager, relationship_memory, i18n_manager):
         if not Path(module.__file__).resolve().is_relative_to(baseline):
             raise RuntimeError(f"Not the requested baseline: {module.__name__}")
 
@@ -96,6 +96,27 @@ def cases(baseline):
         for limit in (0, 2, 12, 40, 100):
             expected = token_usage.estimate_untracked_history_usage(history[:n], input_overhead=17, history_limit=limit)
             yield ["untracked", history[:n], 17, limit], expected
+    yield ["memory_system"], relationship_memory.MEMORY_EXTRACTOR_SYSTEM_PROMPT
+    for config in [
+        {}, {"user_name": " Alice "}, {"user_name": " Bob ", "pov_mode": "role", "pov_role_character": " a "},
+        {"active_user_profile": "a", "user_profiles": [{"key": "b"}], "user_name": " Alice "},
+        {"active_user_profile": "a", "user_profiles": [{"key": "b"}, {"key": " a "}]},
+    ]:
+        yield ["user_key", config], relationship_memory.user_key_from_config(config)
+    db = Mock()
+    for language in sorted((baseline / "lang").glob("*.json")):
+        i18n_manager.set_language(language.stem)
+        for index, affection in enumerate([0, 25, 40, 55, 70, 85]):
+            name = "" if index == 0 else "Alice"
+            snapshot = {
+                "state": {"affection": affection, "trust": 31, "familiarity": 65, "mood_intensity": 24,
+                          "mood": ["calm", "happy", "excited", "shy", "surprised", "tired"][index]},
+                "global_memories": [{"kind": "profile", "content": "synthetic preference"}] if index % 2 else [],
+                "memories": [{"kind": "note", "content": "synthetic memory"}] if index > 1 else [],
+            }
+            db.get_relationship_context.return_value = snapshot
+            expected = relationship_memory.build_relationship_context(db, "a", name)
+            yield ["relationship", snapshot, language.stem, name], expected
 
 
 def main():
