@@ -8,7 +8,7 @@ from bandori_llm.llm_api_compat import (
     sanitize_chat_body_for_url,
 )
 from bandori_audio.tts_manager import _translate_to_selected_language
-from bandori_llm.vision_fallback import analyze_images_with_aux_model
+from tests.native_llm import fixture, plain, run_probe
 
 
 def _json_response(content: str):
@@ -64,22 +64,17 @@ def test_non_deepseek_chat_body_drops_reasoning_message_extension():
 
 
 def test_aux_vision_request_uses_compatible_user_agent():
-    requests = []
-
-    def open_url(request, timeout):
-        requests.append((request, timeout))
-        return _json_response("用户正在编辑代码。")
-
-    with patch("bandori_llm.vision_fallback.native.open_request", side_effect=open_url):
-        result = analyze_images_with_aux_model(
-            "https://example.com/v1",
-            "secret",
-            "vision-model",
-            ["data:image/png;base64,abc"],
-        )
-
-    assert result == "用户正在编辑代码。"
-    assert requests[0][0].get_header("User-agent") == OPENAI_COMPAT_USER_AGENT
+    answer = "用户正在编辑代码。"
+    reply = plain({"choices": [{"message": {"content": "<think>private</think>" + answer}}]})
+    with fixture(reply) as (port, requests):
+        result = run_probe("llm_probe", dict(port=port, vision=True, key=True))
+    assert result == answer
+    (path, headers, request), = requests
+    assert path == "/v1/chat/completions"
+    assert headers["User-Agent"] == OPENAI_COMPAT_USER_AGENT
+    assert headers["Authorization"] == "Bearer dummy"
+    assert request["model"] == "vision-model"
+    assert request["messages"][1]["content"][-1]["image_url"]["url"] == "data:image/png;base64,abc"
 
 
 def test_aux_translation_request_uses_compatible_user_agent():

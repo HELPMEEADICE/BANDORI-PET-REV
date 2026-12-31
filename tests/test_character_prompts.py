@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 
 from bandori_llm import character_prompts as prompts
-from bandori_llm.llm_manager import default_character_persona_prompt
+from bandori_llm.character_prompts import default_character_persona_prompt
 
 
 def write_catalog(root, key, display, prefix=""):

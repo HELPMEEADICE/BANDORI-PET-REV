@@ -11,7 +11,6 @@ import pytest
 
 from bandori_core import _pet_llm
 from bandori_llm import native
-from bandori_llm.llm_manager import LLMStreamWorker
 
 
 @pytest.fixture
@@ -50,6 +49,7 @@ def endpoint():
                 self.end_headers()
                 self.wfile.write(b'data: {"choices":[{"delta":{"content":"first"}}]}\n\n')
             if model in ("stall", "midstream"):
+                self.close_connection = True
                 started.set()
                 self.connection.settimeout(4)
                 try:
@@ -87,16 +87,19 @@ def endpoint():
             thread.join()
 
 
+def stream(url, name, key=None):
+    return _pet_llm.start(url, {"Authorization": "Bearer " + (key or name)}, {"stream": True, "model": name}, 5)
+
+
 def test_isolation_and_configuration(endpoint):
     assert _pet_llm.BACKEND == "rust-pet-llm"
     url, counts, *_ = endpoint
 
     def generate(i):
         name = f"model-{i}"
-        worker = LLMStreamWorker(url, name, name, [])
-        worker._stream_once([], False)
-        assert worker.finish_reason == "stop"
-        return worker._full_text
+        events = list(native.events(stream(url, name)))
+        assert events[-1][0] == "finished" and events[-1][1]["finish_reason"] == "stop"
+        return "".join(text for kind, batch in events if kind == "delta" for text, _ in batch)
 
     with ThreadPoolExecutor(5) as pool:
         assert list(pool.map(generate, range(10))) == [f"model-{i}" for i in range(10)]
@@ -106,12 +109,10 @@ def test_isolation_and_configuration(endpoint):
 def test_get_retry_but_no_generation_retry_or_echo(endpoint):
     url, counts, *_ = endpoint
     assert native.read_json(_pet_llm.start(url, {}, None, 3)) == {}
-    worker = LLMStreamWorker(url, "dummy-secret", "reject", [])
-    errors = []
-    worker.error.connect(errors.append)
-    worker.run()
+    request = stream(url, "reject", key="dummy-secret")
+    kind, (status, hint) = request.receive()
+    assert kind == "http" and status == 429 and "dummy-secret" not in hint
     assert counts == ["GET", "GET", "reject"]
-    assert "429" in errors[0] and "dummy-secret" not in errors[0]
 
 
 def test_drop_releases_stalled_request(endpoint):
@@ -127,39 +128,55 @@ def test_worker_cancel_and_signal_thread(endpoint):
     # A separate process avoids installing a QCoreApplication before GUI tests.
     url, _, started, disconnected = endpoint
     subprocess.run([sys.executable, "-c", """
-from PySide6.QtCore import QCoreApplication, QObject, Slot, QTimer, QThread
-from bandori_llm.llm_manager import LLMStreamWorker
+from PySide6.QtCore import QCoreApplication, QObject, QThread, QTimer, Signal, Slot
+from bandori_services.network_worker import CancelableNetworkWorker
+from bandori_llm import native
 import sys
 app = QCoreApplication([])
 seen = []
+class Probe(CancelableNetworkWorker):
+    chunk = Signal(str,str)
+    def run(self):
+        request = native.Request(sys.argv[1], {"Authorization":"Bearer qt"}, {"model":"qt", "stream":True})
+        handle = self.open_url(request, 3)
+        try:
+            for kind, batch in native.events(handle):
+                if kind == "delta":
+                    for text, reasoning in batch:
+                        self.chunk.emit(text, reasoning)
+        finally:
+            handle.close()
+            self._release_response(handle)
 class Receiver(QObject):
     @Slot(str,str)
     def delta(self, text, reasoning):
         seen.append((text, QThread.currentThread()==app.thread()))
 receiver=Receiver()
-worker=LLMStreamWorker(sys.argv[1], 'qt', 'qt', [])
-worker.chunk_received.connect(receiver.delta)
+worker=Probe()
+worker.chunk.connect(receiver.delta)
 worker.start()
 QTimer.singleShot(5000, app.quit)
 worker.finished.connect(app.quit)
 app.exec()
 assert worker.wait(2000) and seen==[('qt', True)], seen
 """, url], check=True, timeout=12)
-    worker = LLMStreamWorker(url, "stall", "stall", [])
-    worker.start()
+    from bandori_services.network_worker import CancelableNetworkWorker
+
+    worker = CancelableNetworkWorker()
+    response = worker.open_url(native.Request(url, {}, {"model": "stall", "stream": True}), 5)
     try:
         assert started.wait(3)
     finally:
         worker.cancel()
-        assert worker.wait(2000)
     assert disconnected.wait(2)
-    assert not worker._full_text and worker._active_response is None
+    assert response.receive() == ("cancelled", None)
+    assert worker._active_response is None
+
 
 def test_size_limit_and_truncated_tools(endpoint):
     url, *_ = endpoint
-    worker = LLMStreamWorker(url, "oversize", "oversize", [])
     with pytest.raises(RuntimeError, match="too large"):
-        worker._stream_once([], False)
+        list(native.events(stream(url, "oversize")))
     incomplete = {"type": "response.output_item.added", "output_index": 0,
                   "item": {"type": "function_call", "name": "a", "arguments": "{}"}}
     partial = {"choices": [{"delta": {"tool_calls": [{"function": {"name": "a", "arguments": "{"}}]}}]}
@@ -185,10 +202,9 @@ def test_endpoint_paths_and_history():
 
 
 def test_ordinary_json_instead_of_stream(endpoint):
-    from bandori_llm.llm_manager import ResponsesStreamWorker
-    worker = ResponsesStreamWorker(endpoint[0], "plain", "plain", [])
-    worker._stream_once([], "", [])
-    assert worker._response_id == "json" and worker._full_text == "plain"
+    events = list(native.events(stream(endpoint[0], "plain")))
+    assert events[0] == ("delta", [("plain", "")])
+    assert events[-1][0] == "finished" and events[-1][1]["id"] == "json"
 
 
 def test_cancel_has_one_terminal_event_and_request_repr_is_private(endpoint):

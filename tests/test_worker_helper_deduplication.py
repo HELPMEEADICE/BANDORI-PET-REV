@@ -1,15 +1,27 @@
 from types import SimpleNamespace
 
-from bandori_llm.llm_manager import _auto_continue_limit, _prefetch_web_search_context
+import pytest
+
 from bandori_audio.tts_manager import _CancelableTTSWorker, TTSRequestWorker, TTSTranslationWorker
+from tests.native_llm import Turn, chat_call, chat_frame, sse
 
 
-def test_stream_workers_share_auto_continue_and_prefetch_helpers():
-    assert _auto_continue_limit({}) == 0
-    assert _auto_continue_limit({"llm_auto_continue_enabled": True, "llm_auto_continue_max_turns": 99}) == 20
-    assert _auto_continue_limit({"llm_auto_continue_enabled": True, "llm_auto_continue_max_turns": "bad"}) == 5
-    assert _auto_continue_limit({"llm_auto_continue_enabled": True, "llm_auto_continue_max_turns": float("inf")}) == 5
-    assert _prefetch_web_search_context({"_latest_user_text": "latest news"}) == ""
+@pytest.mark.parametrize("configured,expected", [(1, 1), ("bad", 5), (None, 5), (99, 20)])
+def test_continue_limit_is_shared_by_stream_turns(configured, expected):
+    rounds = [sse(chat_call("continue_conversation", content=str(i), call_id="")) for i in range(expected - 1)]
+    turn = Turn(*rounds, sse(chat_frame("last")), llm_auto_continue_enabled=True,
+                llm_auto_continue_max_turns=configured)
+    assert turn.last["content"] == "last" and len(turn.messages) == expected
+    for i, request in enumerate(turn.bodies):
+        names = [t["function"]["name"] for t in request["tools"]]
+        assert ("continue_conversation" in names) == (i + 1 < expected)
+
+
+def test_no_unrequested_prefetch_or_auto_continuation():
+    turn = Turn(sse(chat_frame("done")), text="latest news")
+    assert len(turn.requests) == 1
+    names = {tool["function"]["name"] for tool in turn.bodies[0]["tools"]}
+    assert "web_search" not in names and "continue_conversation" not in names
 
 
 def test_tts_workers_inherit_one_translation_decision():

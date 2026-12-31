@@ -1,5 +1,5 @@
 from bandori_llm.llm_thinking import split_thinking_text
-from bandori_llm.vision_fallback import _strip_thinking_text
+from tests.native_llm import agent
 
 
 def test_closed_reasoning_tags_are_removed_from_visible_text():
@@ -50,6 +50,6 @@ def test_orphan_reasoning_close_tag_preserves_existing_reasoning():
 
 
 def test_aux_vision_uses_the_same_reasoning_filter():
-    assert _strip_thinking_text(
-        "<thinking>识别截图细节</thinking>用户正在编辑代码。"
-    ) == "用户正在编辑代码。"
+    assert agent("thinking",
+        "<thinking>识别截图细节</thinking>用户正在编辑代码。", ""
+    )[0] == "用户正在编辑代码。"

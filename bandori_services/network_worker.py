@@ -31,10 +31,11 @@ class CancelableNetworkWorker(QThread):
         self._cancel_event.set()
         with self._response_lock:
             response = self._active_response
+            self._active_response = None
         if response is not None:
             try:
                 response.close()
-            except Exception:
+            except (OSError, RuntimeError, ValueError):
                 pass
         super().requestInterruption()
 
@@ -54,7 +55,7 @@ class CancelableNetworkWorker(QThread):
         if should_close:
             try:
                 response.close()
-            except Exception:
+            except (OSError, RuntimeError, ValueError):
                 pass
             return False
         return True

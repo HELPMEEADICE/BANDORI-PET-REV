@@ -4,7 +4,7 @@ import unittest
 
 from bandori_chat.chat_commands import handle_command
 from bandori_core.database_manager import DatabaseManager
-from bandori_llm.llm_manager import LLMStreamWorker, ResponsesStreamWorker
+from bandori_core import _pet_llm
 from bandori_llm.token_usage import (
     estimate_messages_tokens,
     estimate_text_tokens,
@@ -267,28 +267,20 @@ class TokenUsageTests(unittest.TestCase):
         self.assertIn("0", result["message"])
 
     def test_chat_stream_worker_reads_usage_chunk(self):
-        worker = LLMStreamWorker("https://example.com/v1", "key", "model", [])
-        worker._process_line(
-            'data: {"choices":[],"usage":{"prompt_tokens":12,'
-            '"completion_tokens":3,"total_tokens":15}}'
+        _, meta = _pet_llm.Replay().feed(
+            b'data: {"choices":[],"usage":{"prompt_tokens":12,'
+            b'"completion_tokens":3,"total_tokens":15}}\n\ndata: [DONE]\n\n',
+            True,
         )
-        worker._usage = merge_token_usage(worker._usage, worker._round_usage)
-
-        self.assertEqual(worker.token_usage["total_tokens"], 15)
+        self.assertEqual(meta["usage"]["total_tokens"], 15)
 
     def test_responses_worker_reads_completed_usage(self):
-        worker = ResponsesStreamWorker(
-            "https://api.openai.com/v1/responses",
-            "key",
-            "model",
-            [],
+        _, meta = _pet_llm.Replay().feed(
+            b'data: {"type":"response.completed","response":{"usage":'
+            b'{"input_tokens":20,"output_tokens":5,"total_tokens":25}}}\n\n',
+            True,
         )
-        worker._process_line(
-            'data: {"type":"response.completed","response":{"usage":'
-            '{"input_tokens":20,"output_tokens":5,"total_tokens":25}}}'
-        )
-
-        self.assertEqual(worker.token_usage["input_tokens"], 20)
+        self.assertEqual(meta["usage"]["input_tokens"], 20)
 
 
 if __name__ == "__main__":
