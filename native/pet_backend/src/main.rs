@@ -8,6 +8,8 @@ mod owner;
 mod role;
 #[cfg(target_os = "linux")]
 mod wayland;
+#[cfg(windows)]
+mod windows_input;
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -104,6 +106,8 @@ struct App {
     entry: ModelEntry,
     bus: ipc::Bus,
     role: Option<role::Role>,
+    #[cfg(windows)]
+    release_point: windows_input::ReleasePoint,
     started: Instant,
     last_frame: Instant,
     last_heartbeat: Instant,
@@ -241,6 +245,8 @@ impl App {
             entry,
             bus,
             role: None,
+            #[cfg(windows)]
+            release_point: windows_input::ReleasePoint::default(),
             started: Instant::now(),
             last_frame: Instant::now(),
             last_heartbeat: Instant::now(),
@@ -931,12 +937,22 @@ impl ApplicationHandler for App {
                 button: MouseButton::Right,
                 ..
             } => {
-                if let Some(cursor) = role.cursor_local() {
+                let cursor = role.cursor_local();
+                #[cfg(windows)]
+                let cursor = self.release_point.resolve(&role.window, cursor);
+                if let Some(cursor) = cursor {
                     if role.hit_test(cursor, self.config.live2d_hit_alpha_threshold, now_ms) {
                         if let Some(position) = role.context_menu_position(cursor) {
+                            tracing::debug!("context menu requested");
                             self.emit("context_menu", position);
+                        } else {
+                            tracing::debug!("context menu ignored without desktop anchor");
                         }
+                    } else {
+                        tracing::debug!("context menu outside model");
                     }
+                } else {
+                    tracing::debug!("context menu ignored after cursor left");
                 }
             }
             WindowEvent::Focused(false) if self.pressed => self.release_left(true),
@@ -1161,6 +1177,8 @@ fn main() {
         let args = Args::parse().map_err(std::io::Error::other)?;
         let mut app = App::new(args)?;
         let mut builder = EventLoop::builder();
+        #[cfg(windows)]
+        app.release_point.install(&mut builder);
         #[cfg(target_os = "linux")]
         {
             if pet_window::is_wayland_session() {
