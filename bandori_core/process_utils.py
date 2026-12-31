@@ -195,6 +195,9 @@ def app_base_dir() -> Path:
 
 
 def app_data_dir() -> Path:
+    managed = os.environ.get("BANDORI_PET_DATA_DIR", "").strip()
+    if managed and os.environ.get("BANDORI_PET_MAIN_PID"):
+        return Path(managed).expanduser()
     if not getattr(sys, "frozen", False) or sys.platform != "darwin":
         return app_base_dir()
 
@@ -267,6 +270,9 @@ def frozen_executable_name(script_name: str) -> str:
 
 
 def process_program_and_args(base_dir: str, script_name: str, args: list[str]) -> tuple[str, list[str]]:
+    if script_name == "main.py":
+        from bandori_core.host_program import host_program
+        return str(host_program(base_dir)), args
     if getattr(sys, "frozen", False):
         return os.path.join(base_dir, frozen_executable_name(script_name)), args
     return sys.executable, [os.path.join(base_dir, script_name), *args]
@@ -310,16 +316,13 @@ def ensure_windows_app_user_model_shortcut(
 
         base_dir = app_base_dir()
         if not target_path:
-            target_path = sys.executable
+            from bandori_core.host_program import host_program
+            target_path = str(host_program(base_dir))
         if not working_dir:
             working_dir = str(base_dir)
         if not icon_path:
             candidate = base_dir / "logo.ico"
             icon_path = str(candidate) if candidate.exists() else target_path
-        if not arguments and not getattr(sys, "frozen", False):
-            main_py = base_dir / "main.py"
-            if main_py.exists():
-                arguments = f'"{main_py}"'
 
         programs.mkdir(parents=True, exist_ok=True)
 
@@ -585,14 +588,9 @@ def ensure_taskbar_icon_identity(
     if base_dir is None:
         base_dir = str(app_base_dir())
     custom_icon = os.path.isfile(icon_path)
-    target_path = sys.executable
-    arguments = ""
-    if getattr(sys, "frozen", False):
-        candidate = os.path.join(base_dir, "BandoriPet.exe")
-        if os.path.exists(candidate):
-            target_path = candidate
-    else:
-        arguments = f'"{os.path.join(base_dir, "main.py")}"'
+    from bandori_core.host_program import host_program
+    target_path = str(host_program(base_dir))
+    arguments = "--settings" if app_id.endswith(".Settings") else ""
     return ensure_windows_app_user_model_shortcut(
         app_id,
         display_name,

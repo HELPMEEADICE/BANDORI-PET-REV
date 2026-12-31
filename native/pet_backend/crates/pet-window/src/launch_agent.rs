@@ -4,7 +4,7 @@ use std::path::Path;
 #[cfg(target_os = "macos")]
 use std::{io, path::PathBuf};
 
-const LABEL: &str = "io.github.bandori-pet-lite";
+const LABEL: &str = "io.github.bandoripet.BandoriPet";
 
 #[cfg(target_os = "macos")]
 fn path() -> io::Result<PathBuf> {

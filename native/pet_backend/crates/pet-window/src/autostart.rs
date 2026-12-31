@@ -11,7 +11,7 @@ fn path() -> io::Result<PathBuf> {
         .filter(|path| path.is_absolute())
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "HOME is not set"))?;
-    Ok(config.join("autostart/io.github.bandori-pet-lite.desktop"))
+    Ok(config.join("autostart/io.github.bandoripet.BandoriPet.desktop"))
 }
 
 // Exec arguments have two escape layers: command quoting, then desktop-entry
@@ -48,7 +48,7 @@ fn desktop_entry(exe: &Path, root: Option<&Path>) -> String {
     command.push(' ');
     command.push_str(&exec_argument(&exe.to_string_lossy()));
     format!(
-        "[Desktop Entry]\nType=Application\nName=BANDORI-PET-LITE\nExec={command}\nTerminal=false\nStartupNotify=false\n"
+        "[Desktop Entry]\nType=Application\nName=BandoriPet\nExec={command}\nTerminal=false\nStartupNotify=false\n"
     )
 }
 

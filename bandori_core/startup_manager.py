@@ -1,10 +1,10 @@
-import ntpath
 import os
 import subprocess
 import sys
 
 from bandori_core.app_info import APP_NAME
-from bandori_core.process_utils import app_base_dir, frozen_executable_name
+from bandori_core.host_program import host_program
+from bandori_core.process_utils import app_base_dir
 
 
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -12,26 +12,11 @@ APP_RUN_VALUE = APP_NAME
 
 
 def is_supported() -> bool:
-    return sys.platform == "win32"
-
-
-def _packaged_main_executable(base_dir: str) -> str:
-    preferred = ntpath.join(base_dir, "BandoriPet.exe")
-    if os.path.exists(preferred):
-        return preferred
-    return ntpath.join(base_dir, frozen_executable_name("main.py"))
+    return sys.platform == "win32" or os.environ.get("BANDORI_STARTUP_ENABLED") in ("0", "1")
 
 
 def startup_command() -> str:
-    base_dir = str(app_base_dir())
-    if getattr(sys, "frozen", False):
-        return subprocess.list2cmdline([_packaged_main_executable(base_dir)])
-    interpreter = sys.executable
-    if sys.platform == "win32" and ntpath.basename(interpreter).lower() == "python.exe":
-        pythonw = ntpath.join(ntpath.dirname(interpreter), "pythonw.exe")
-        if os.path.exists(pythonw):
-            interpreter = pythonw
-    return subprocess.list2cmdline([interpreter, ntpath.join(base_dir, "main.py")])
+    return subprocess.list2cmdline([str(host_program(app_base_dir()))])
 
 
 def _open_run_key(access):
@@ -58,8 +43,11 @@ def current_startup_command() -> str:
 
 
 def is_startup_enabled() -> bool:
+    managed = os.environ.get("BANDORI_STARTUP_ENABLED")
+    if managed in ("0", "1"):
+        return managed == "1"
     current = current_startup_command()
-    return bool(current) and current == startup_command()
+    return bool(current) and os.path.normcase(current.strip('"')) == os.path.normcase(startup_command().strip('"'))
 
 
 def repair_startup_command() -> bool:

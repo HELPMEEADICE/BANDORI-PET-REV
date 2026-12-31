@@ -6,24 +6,16 @@ import bandori_core.startup_manager as startup_manager
 
 
 class StartupManagerTests(unittest.TestCase):
-    def test_source_startup_command_uses_pythonw_and_main_script(self):
+    def test_source_startup_command_launches_the_rust_owner_with_quoted_path(self):
         base_dir = r"C:\repo with spaces\BandoriPet"
-        python = r"C:\Python311\python.exe"
-        pythonw = r"C:\Python311\pythonw.exe"
-
+        program = base_dir + r"\native\pet_backend\target\release\BandoriPet.exe"
         with (
-            patch.object(startup_manager.sys, "frozen", False, create=True),
-            patch.object(startup_manager.sys, "executable", python),
-            patch.object(startup_manager.sys, "platform", "win32"),
             patch.object(startup_manager, "app_base_dir", return_value=base_dir),
-            patch.object(startup_manager.os.path, "exists", return_value=True),
+            patch.object(startup_manager, "host_program", return_value=program) as resolve,
         ):
             command = startup_manager.startup_command()
-
-        self.assertEqual(
-            command,
-            subprocess.list2cmdline([pythonw, base_dir + r"\main.py"]),
-        )
+        resolve.assert_called_once_with(base_dir)
+        self.assertEqual(command, subprocess.list2cmdline([program]))
 
     def test_stale_command_is_not_reported_as_enabled(self):
         with (
@@ -35,7 +27,7 @@ class StartupManagerTests(unittest.TestCase):
             patch.object(
                 startup_manager,
                 "startup_command",
-                return_value=r"C:\repo\pythonw.exe C:\repo\main.py",
+                return_value=r"C:\repo\BandoriPet.exe",
             ),
         ):
             self.assertFalse(startup_manager.is_startup_enabled())
@@ -50,7 +42,7 @@ class StartupManagerTests(unittest.TestCase):
             patch.object(
                 startup_manager,
                 "startup_command",
-                return_value=r"C:\repo\pythonw.exe C:\repo\main.py",
+                return_value=r"C:\repo\BandoriPet.exe",
             ),
             patch.object(startup_manager, "set_startup_enabled") as set_enabled,
         ):

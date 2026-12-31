@@ -410,7 +410,10 @@ pub fn set_auto_start(exe: &Path, enabled: bool) -> std::io::Result<()> {
     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
         let _ = (exe, enabled);
-        Ok(())
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "unsupported login startup",
+        ))
     }
 }
 
@@ -512,14 +515,14 @@ mod registry {
 
     use std::path::Path;
     use windows::core::{w, PCWSTR};
-    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
     use windows::Win32::System::Registry::{
         RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegQueryValueExW, RegSetValueExW, HKEY,
         HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_OPEN_CREATE_OPTIONS, REG_SAM_FLAGS,
         REG_SZ,
     };
 
-    const VALUE_NAME: PCWSTR = w!("BandoriPetLite");
+    const VALUE_NAME: PCWSTR = w!("BandoriPet");
     const KEY_PATH: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
 
     fn open_key(access: REG_SAM_FLAGS) -> Option<HKEY> {
@@ -565,12 +568,10 @@ mod registry {
             .position(|unit| *unit == 0)
             .unwrap_or(buffer.len());
         let value = String::from_utf16_lossy(&buffer[..end]);
-        value.to_ascii_lowercase().contains(
-            &exe.to_string_lossy()
-                .to_ascii_lowercase()
-                .trim_matches('"')
-                .to_owned(),
-        )
+        value
+            .trim()
+            .trim_matches('"')
+            .eq_ignore_ascii_case(&exe.to_string_lossy())
     }
 
     pub fn write_run_value(exe: &Path, enabled: bool) -> std::io::Result<()> {
@@ -596,7 +597,7 @@ mod registry {
             unsafe { RegDeleteValueW(key, VALUE_NAME) }
         };
         let _ = unsafe { RegCloseKey(key) };
-        if status == ERROR_SUCCESS {
+        if status == ERROR_SUCCESS || (!enabled && status == ERROR_FILE_NOT_FOUND) {
             Ok(())
         } else {
             Err(std::io::Error::other(format!(

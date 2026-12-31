@@ -73,7 +73,7 @@ def main():
     parser.add_argument("--group-characters", default="")
     args = parser.parse_args()
     program, arguments = native_program_and_args(
-        app_base_dir(), args.character, args.costume, args.model_path,
+        app_base_dir(), args.character, args.costume, args.model_path, index=args.index,
     )
     if os.name != "nt":
         os.execv(program, [program, *arguments])
