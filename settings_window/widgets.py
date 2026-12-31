@@ -1,7 +1,10 @@
 import sys
+import tempfile
 import weakref
 import warnings
+from pathlib import Path
 
+from PySide6.QtCore import QProcess
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QToolButton
 
@@ -175,14 +178,40 @@ def connect_theme_changed_weak(widget, method_name: str):
     return connection
 
 
+class _PreviewProcess(QProcess):
+    """Own the disposable frame directory until the last child has exited."""
+
+    def __init__(self):
+        super().__init__(QApplication.instance())
+        self.directory = tempfile.TemporaryDirectory(prefix="bandori-preview-")
+        self._retiring = False
+        self.started.connect(self._retire_if_requested)
+        self.finished.connect(self._retire_if_requested)
+        self.errorOccurred.connect(self._retire_if_requested)
+
+    def retire(self):
+        self._retiring = True
+        self._retire_if_requested()
+
+    def _retire_if_requested(self):
+        if not self._retiring:
+            return
+        if self.state() == QProcess.ProcessState.NotRunning:
+            self._retiring = False
+            self.directory.cleanup()
+            self.deleteLater()
+        elif self.state() == QProcess.ProcessState.Running:
+            self.kill()
+
+
 class Live2DPreviewRenderWidget(QLabel):
     """Display an asynchronously rendered Neocari frame without a GL context."""
     def __init__(self, parent=None):
         super().__init__(parent)
-        import tempfile
-        from PySide6.QtCore import QProcess
-        self._directory = tempfile.TemporaryDirectory(prefix="bandori-preview-")
-        self._process = QProcess(self)
+        self._process = _PreviewProcess()
+        self._directory = self._process.directory
+        self.destroyed.connect(self._process.retire)
+        self._process.started.connect(self._cancel_superseded)
         self._process.finished.connect(self._finished)
         self._process.errorOccurred.connect(self._failed)
         self._model_path = ""
@@ -192,20 +221,14 @@ class Live2DPreviewRenderWidget(QLabel):
         self._active_serial = 0
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setMinimumSize(80, 100)
-        process, directory = self._process, self._directory
-        def cleanup(*_):
-            if process.state() != QProcess.ProcessState.NotRunning:
-                process.kill()
-                process.waitForFinished(1000)
-            directory.cleanup()
-        self.destroyed.connect(cleanup)
         self._timeout = QTimer(self)
         self._timeout.setSingleShot(True)
         self._timeout.setInterval(20000)
         self._timeout.timeout.connect(self._process.kill)
 
-    def set_live2d_module(self, module):
-        pass
+    def _cancel_superseded(self):
+        if self._active_serial != self._serial:
+            self._process.kill()
 
     def set_render_quality(self, profile):
         quality = normalize_live2d_quality(profile)
@@ -214,25 +237,21 @@ class Live2DPreviewRenderWidget(QLabel):
             if self._model_path:
                 self.set_model_path(self._model_path)
 
-    def set_static_render(self, enabled):
-        pass
-
     def set_clear_color(self, r, g, b, a):
         self.setStyleSheet(f"background-color: rgb({int(r*255)}, {int(g*255)}, {int(b*255)});")
 
     def set_model_path(self, path):
-        from PySide6.QtCore import QProcess
         self._serial += 1
         self._model_path = path
         self._pixmap = None
         self.clear()
+        self.setToolTip("")
         if self._process.state() != QProcess.ProcessState.NotRunning:
             self._process.kill()
             return  # finished() starts the latest pending request.
         self._start()
 
     def _start(self):
-        from pathlib import Path
         from bandori_core.native_pet import native_executable
         from bandori_core.process_utils import app_base_dir, app_data_dir
         if not self._model_path:
@@ -251,24 +270,38 @@ class Live2DPreviewRenderWidget(QLabel):
             "--root", str(app_data_dir()),
             "--quality", self._quality,
         ])
-        self._process.start()
         self._timeout.start()
+        self._process.start()
 
     def _finished(self, code, status):
         self._timeout.stop()
-        if self._active_serial != self._serial:
+        output = Path(self._output)
+        superseded = self._active_serial != self._serial
+        try:
+            if not superseded:
+                image = QPixmap(str(output)) if code == 0 else QPixmap()
+                if image.isNull():
+                    self._failed()
+                else:
+                    self._pixmap = image
+                    self._rescale()
+        finally:
+            if output.parent == Path(self._directory.name):
+                output.unlink(missing_ok=True)
+        if superseded:
             self._start()
-            return
-        if code == 0:
-            self._pixmap = QPixmap(self._output)
-            self._rescale()
-        else:
-            self._failed()
 
-    def _failed(self, *_):
+    def _failed(self, error=None):
         self._timeout.stop()
+        if self._active_serial != self._serial:
+            if error == QProcess.ProcessError.FailedToStart:
+                self._start()
+            return
+        if error is not None and error != QProcess.ProcessError.FailedToStart:
+            return  # finished() will consume the stderr and retire the frame.
         self.setText(_tr("SettingsWindow.preview_failed_title"))
-        self.setToolTip(bytes(self._process.readAllStandardError()).decode("utf-8", errors="replace"))
+        details = bytes(self._process.readAllStandardError()).decode("utf-8", errors="replace")
+        self.setToolTip(details or self._process.errorString())
 
     def _rescale(self):
         if self._pixmap is not None:
@@ -1120,7 +1153,7 @@ class CostumeItem(QPushButton):
 
 
 class Live2DPreviewBubble(QWidget):
-    def __init__(self, live2d_module, quality_profile="balanced", parent=None):
+    def __init__(self, quality_profile="balanced", parent=None):
         super().__init__(None)
 
         self._current_model_path = ""
@@ -1138,9 +1171,7 @@ class Live2DPreviewBubble(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(26, 10, 10, 10)
         self._live2d_widget = Live2DPreviewRenderWidget(self)
-        self._live2d_widget.set_live2d_module(live2d_module)
         self._live2d_widget.set_render_quality(quality_profile)
-        self._live2d_widget.set_static_render(True)
         self._apply_live2d_background()
         layout.addWidget(self._live2d_widget)
         connect_theme_changed_weak(self, "_on_theme_changed")

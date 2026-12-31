@@ -80,11 +80,10 @@ class SettingsWindow(
     def __init__(self, model_manager, current_char="", current_costume="",
                  current_fps=120, current_opacity=1.0, show_launch=True,
                  start_on_costumes=False, first_run_wizard=False,
-                 config_manager=None, vsync=True, live2d_module=None,
+                 config_manager=None, vsync=True,
                  keep_alive_on_close=False):
         super().__init__()
         self._model_manager = model_manager
-        self._live2d = live2d_module
         characters = model_manager.characters
         self._current_char = current_char or (characters[0] if start_on_costumes and characters else "")
         self._current_costume = current_costume
@@ -116,8 +115,6 @@ class SettingsWindow(
         self._preview_pinned_key = ""
         self._preview_pinned_anchor = None
         self._preview_hover_key = ""
-        self._owns_live2d = False
-        self._live2d_error_shown = False
         self._show_launch = show_launch
         self._start_on_costumes = start_on_costumes
         self._first_run_wizard = bool(first_run_wizard)
@@ -576,40 +573,12 @@ class SettingsWindow(
                     pass
         self._theme_connections.clear()
 
-    def _ensure_live2d_preview_module(self):
-        if self._live2d:
-            return self._live2d
-        try:
-            from bandori_core.native_pet import preview_module as live2d
-
-            self._live2d = live2d
-            self._owns_live2d = True
-            return self._live2d
-        except Exception as exc:
-            if not self._live2d_error_shown:
-                self._live2d_error_shown = True
-                InfoBar.error(
-                    _tr("SettingsWindow.preview_failed_title"),
-                    _tr("SettingsWindow.preview_failed_content", error=str(exc)),
-                    duration=4000,
-                    position=InfoBarPosition.TOP,
-                    parent=self,
-                )
-            return None
-
     def _dispose_live2d_preview(self):
         self._hide_costume_preview()
         if self._preview_bubble is not None:
             self._preview_bubble.close()
             self._preview_bubble.deleteLater()
             self._preview_bubble = None
-        if self._owns_live2d and self._live2d is not None:
-            try:
-                self._live2d.dispose()
-            except Exception:
-                pass
-            self._live2d = None
-            self._owns_live2d = False
 
     def eventFilter(self, watched, event):
         if watched is self._costume_page:
@@ -2851,9 +2820,6 @@ class SettingsWindow(
         return self._costume_key(self._current_char, costume_id)
 
     def _show_costume_preview(self, anchor: QWidget, costume_id: str, pinned: bool = False):
-        live2d_module = self._ensure_live2d_preview_module()
-        if not live2d_module:
-            return
         model_path = self._model_manager.get_model_json_path(self._current_char, costume_id)
         if not model_path:
             return
@@ -2864,7 +2830,7 @@ class SettingsWindow(
         else:
             self._preview_hover_key = key
         if self._preview_bubble is None:
-            self._preview_bubble = Live2DPreviewBubble(live2d_module, self._live2d_quality, self)
+            self._preview_bubble = Live2DPreviewBubble(self._live2d_quality, self)
         self._preview_bubble.set_render_quality(self._live2d_quality)
         self._preview_bubble.show_preview(model_path, anchor)
 

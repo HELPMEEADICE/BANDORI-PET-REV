@@ -115,7 +115,6 @@ def main():
         first_run_wizard=args.first_run_wizard == "1",
         config_manager=cfg,
         vsync=args.vsync == "1",
-        live2d_module=None,
         keep_alive_on_close=False,
     )
     client = None

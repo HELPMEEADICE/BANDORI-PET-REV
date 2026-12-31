@@ -50,10 +50,3 @@ def native_program_and_args(
     ):
         args.extend([flag, str(queue_file_path(key))])
     return str(native_executable(base_dir)), args
-
-
-class _PreviewModule:
-    def dispose(self):
-        pass
-
-preview_module = _PreviewModule()
