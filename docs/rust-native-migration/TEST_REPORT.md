@@ -64,3 +64,8 @@ wizard3 修复验证成功。已将重新启动判断改为比较旧、新模型
 - 后端 workspace-check2 锁定依赖、离线、全工作区全目标检查成功，时长 2m22s。chatfocus1 的 52 项通过，1 项失败，测试向导选择了隔离目录中不存在的 kasumi/default。ackprobe1 确认拒绝原因是模型不可用。保留真实选择检查并为测试添加模拟安装和最终角色确认。
 
 qa-bus2 隔离复跑通过 106 项及 14 个子测试。覆盖设置 ACK 迟到或丢失、启动挂起、失效角色、关闭或隐藏时收到新焦点、旧序号确认、主机关闭、原生 CLI、角色映射和 IPC 路由。
+
+## 18:11 UTC 补充
+
+- workspacetest2 在 Windows GNU 工具链下使用后端工作区 --locked --offline --workspace --all-targets，586 passed，0 failed，3 ignored。三项分别为 SMAA 边缘、DirectComposition 窗口重配和内存 DC 基准，不将其记入本轮通过。
+- 真实回执小组 txn1 中已销毁测试窗口被 fixture 再次 deleteLater 引起 1 失败。清理前检查 isValid，txn2（test_settings_transactions 和 test_settings_model_list_responsiveness）14 项通过，4.46 s。事务组由运行中的 Rust 主机和注册为设置的测试子进程交换回执，测试端可延迟回执，验证事件循环和被关闭的 Qt 对象。没有向第三方模型发送请求。
