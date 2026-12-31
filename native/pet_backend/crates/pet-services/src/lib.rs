@@ -81,7 +81,7 @@ pub struct Services {
     settings: watch::Sender<Arc<Value>>,
     facts: watch::Sender<Arc<Value>>,
     audio: mpsc::Sender<Value>,
-    manual: mpsc::Sender<screen::Manual>,
+    manual: mpsc::Sender<screen::Request>,
     resumed: watch::Sender<u64>,
     routes: Arc<authority::Routes>,
     outfits: mpsc::Sender<outfit::Input>,
@@ -154,7 +154,7 @@ impl Services {
 
     pub fn screen_test(&self, operation: String) -> bool {
         self.manual
-            .try_send((operation, self.routes.screen.issue()))
+            .try_send(screen::Request::new(operation, &self.routes))
             .is_ok()
     }
 
@@ -222,13 +222,13 @@ async fn run(
     ctx: Context,
     mut exit: oneshot::Receiver<()>,
     frames: mpsc::Receiver<Value>,
-    tests: mpsc::Receiver<screen::Manual>,
+    tests: mpsc::Receiver<screen::Request>,
     resume: watch::Receiver<u64>,
     captures: mpsc::Receiver<outfit::Input>,
 ) {
     let mut tasks = JoinSet::new();
     let (silence, silent) = oneshot::channel();
-    let voice = tokio::spawn(voice::run(ctx.clone(), silent));
+    let voice = tokio::spawn(voice::run(ctx.clone(), silent, resume.clone()));
     let (stop_companion, closing) = oneshot::channel();
     let companion = tokio::spawn(companion::supervise(ctx.clone(), frames, closing));
     let (end_session, end) = oneshot::channel();

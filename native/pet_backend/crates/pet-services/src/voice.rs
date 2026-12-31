@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    sync::{oneshot, Notify},
+    sync::{oneshot, watch, Notify},
     time::timeout,
 };
 
@@ -37,6 +37,7 @@ const ROUTE: &[&str] = &[
 
 struct Utterance {
     character: String,
+    source: crate::Permit,
     permit: crate::Permit,
     profile: String,
     body: String,
@@ -77,12 +78,23 @@ impl Voice {
         self.playing.load(Ordering::Acquire)
             || self.latest.lock().map(|v| v.is_some()).unwrap_or(true)
     }
-    pub fn speak(&self, ctx: &Context, character: &str, raw: &str) {
-        let (cfg, permit) = {
-            let cfg = ctx.settings.borrow();
-            (cfg.clone(), ctx.routes.speech.issue())
-        };
-        if cfg["tts_enabled"] != true || ctx.stopped() || character.contains(['\t', '\r', '\n']) {
+    // Both permits belong to the original operation. Reissuing either here
+    // could send a pending remark to a newly selected speech provider.
+    pub fn speak(
+        &self,
+        ctx: &Context,
+        character: &str,
+        raw: &str,
+        source: &crate::Permit,
+        speech: &crate::Permit,
+    ) {
+        let cfg = ctx.cfg();
+        if !source.valid()
+            || !speech.valid()
+            || cfg["tts_enabled"] != true
+            || ctx.stopped()
+            || character.contains(['\t', '\r', '\n'])
+        {
             return;
         }
         let body = body(&ctx.display_name(character), raw);
@@ -95,7 +107,8 @@ impl Voice {
         }
         let next = Utterance {
             character: character.into(),
-            permit,
+            source: source.clone(),
+            permit: speech.clone(),
             profile: pet_agent::user_key(&cfg),
             body,
             config,
@@ -115,7 +128,8 @@ pub(crate) fn same_route(snapshot: &Value, cfg: &Value) -> bool {
 
 impl Utterance {
     fn authorized(&self, cfg: &Value) -> bool {
-        self.permit.valid()
+        self.source.valid()
+            && self.permit.valid()
             && pet_agent::user_key(cfg) == self.profile
             && same_route(&self.config, cfg)
     }
@@ -147,7 +161,11 @@ fn lip(ctx: &Context, character: &str) -> impl FnMut(f32, f32) + Send + 'static 
     }
 }
 
-pub(crate) async fn run(ctx: Context, mut stop: oneshot::Receiver<()>) {
+pub(crate) async fn run(
+    ctx: Context,
+    mut stop: oneshot::Receiver<()>,
+    mut resume: watch::Receiver<u64>,
+) {
     loop {
         let next = ctx.voice.latest.lock().ok().and_then(|mut v| v.take());
         let Some(mut next) = next else {
@@ -181,6 +199,8 @@ pub(crate) async fn run(ctx: Context, mut stop: oneshot::Receiver<()>) {
         let completed = tokio::select! {
             biased;
             _=&mut stop=>{quit=true;false},
+            // Resume invalidates screen work even if configuration is unchanged.
+            _=resume.wait_for(|_| !next.source.valid())=>false,
             _=revoke=>false,
             _=ctx.voice.wait_pending()=>false,
             result=job.wait()=>{
@@ -208,6 +228,52 @@ pub(crate) async fn run(ctx: Context, mut stop: oneshot::Receiver<()>) {
 mod tests {
     use super::*;
 
+    fn speak(ctx: &Context, character: &str, raw: &str) {
+        ctx.voice.speak(
+            ctx,
+            character,
+            raw,
+            &ctx.routes.profile.issue(),
+            &ctx.routes.speech.issue(),
+        );
+    }
+
+    #[tokio::test]
+    async fn resume_revokes_active_screen_speech_without_cancelling_local_alarms() {
+        use crate::test_support::{Host, Model};
+        let model = Model::bind().await;
+        let host = Host::new(
+            json!({"tts_enabled":true,"tts_api_url":model.url(),"tts_preset":"irodori",
+                "tts_streaming":false, "tts_translate_to_selected_language":false}),
+            Value::Null,
+        );
+        let ctx = &host.ctx;
+        let (stop, closing) = oneshot::channel();
+        let (resume, resumed) = watch::channel(0);
+        let task = tokio::spawn(run(ctx.clone(), closing, resumed));
+        let source = ctx.routes.screen.issue();
+        let speech = ctx.routes.speech.issue();
+        ctx.voice.speak(ctx, "甲", "screen", &source, &speech);
+        let active = model.request().await;
+        ctx.routes.screen.revoke();
+        resume.send_replace(1);
+        active.disconnected().await;
+        ctx.voice.speak(ctx, "甲", "stale", &source, &speech);
+        speak(ctx, "甲", "alarm");
+        let alarm = model.request().await;
+        assert_eq!(
+            serde_json::from_str::<Value>(&alarm.data).unwrap()["text"],
+            "alarm"
+        );
+        ctx.routes.screen.revoke();
+        resume.send_replace(2);
+        tokio::task::yield_now().await;
+        assert!(ctx.voice.busy());
+        stop.send(()).unwrap();
+        task.await.unwrap();
+        alarm.disconnected().await;
+    }
+
     #[tokio::test]
     async fn queued_and_active_speech_are_both_revoked_before_new_generation() {
         use crate::test_support::{Host, Model};
@@ -223,15 +289,16 @@ mod tests {
             host.ctx.routes.reload(&host.settings, off);
             host.ctx.routes.reload(&host.settings, cfg.clone());
         };
-        host.ctx.voice.speak(&host.ctx, "甲", "stale");
+        speak(&host.ctx, "甲", "stale");
         toggle();
         let (stop, closing) = oneshot::channel();
-        let task = tokio::spawn(run(host.ctx.clone(), closing));
+        let (_resume, resumed) = watch::channel(0);
+        let task = tokio::spawn(run(host.ctx.clone(), closing, resumed));
         assert!(timeout(Duration::from_millis(70), model.0.accept())
             .await
             .is_err());
         assert!(!host.ctx.voice.busy());
-        host.ctx.voice.speak(&host.ctx, "甲", "current");
+        speak(&host.ctx, "甲", "current");
         let active = model.request().await;
         assert_eq!(
             serde_json::from_str::<Value>(&active.data).unwrap()["text"],
@@ -264,10 +331,11 @@ mod tests {
         let mut queue = Queue::create(&path, 16, 1024).unwrap();
         host.ctx.lip_queue.set(path).unwrap();
         let (stop, closing) = oneshot::channel();
-        let task = tokio::spawn(run(host.ctx.clone(), closing));
-        host.ctx.voice.speak(&host.ctx, "甲", "first");
+        let (_resume, resumed) = watch::channel(0);
+        let task = tokio::spawn(run(host.ctx.clone(), closing, resumed));
+        speak(&host.ctx, "甲", "first");
         let first = model.request().await;
-        host.ctx.voice.speak(&host.ctx, "乙", "second");
+        speak(&host.ctx, "乙", "second");
         first.disconnected().await;
         let second = model.request().await;
         stop.send(()).unwrap();

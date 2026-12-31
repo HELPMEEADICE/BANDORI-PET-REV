@@ -202,7 +202,8 @@ async fn deliver(ctx: &Context, reminder: Reminder) {
         && permit.speech.valid()
         && pet_agent::user_key(&ctx.cfg()) == pet_agent::user_key(&reminder.cfg)
     {
-        ctx.voice.speak(ctx, character, &body);
+        ctx.voice
+            .speak(ctx, character, &body, &permit.profile, &permit.speech);
     }
 }
 

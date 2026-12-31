@@ -27,7 +27,21 @@ use tokio::{
 pub(crate) use target::same_route;
 type Code = &'static str;
 type Result<T> = std::result::Result<T, Code>;
-pub(crate) type Manual = (String, crate::Permit);
+pub(crate) struct Request {
+    operation: String,
+    permit: crate::Permit,
+    speech: crate::Permit,
+}
+
+impl Request {
+    pub fn new(operation: String, routes: &crate::authority::Routes) -> Self {
+        Self {
+            operation,
+            permit: routes.screen.issue(),
+            speech: routes.speech.issue(),
+        }
+    }
+}
 
 struct Status {
     operation: String,
@@ -100,7 +114,7 @@ impl Schedule {
 
 struct Supervisor {
     ctx: Context,
-    tests: mpsc::Receiver<Manual>,
+    tests: mpsc::Receiver<Request>,
     resume: watch::Receiver<u64>,
     worker: Arc<Semaphore>,
     recent: output::Recent,
@@ -115,7 +129,7 @@ impl Supervisor {
         loop {
             let (cfg, scheduled) = {
                 let cfg = settings.borrow_and_update();
-                (cfg.clone(), self.ctx.routes.screen.issue())
+                (cfg.clone(), Request::new(String::new(), &self.ctx.routes))
             };
             let wall = now();
             let first = self.schedule.enabled.is_none();
@@ -159,7 +173,11 @@ impl Supervisor {
                     continue;
                 }
             }
-            let (operation, permit) = operation.unwrap_or_else(|| (String::new(), scheduled));
+            let Request {
+                operation,
+                permit,
+                speech,
+            } = operation.unwrap_or(scheduled);
             self.status.operation = operation;
             self.status.request += 1;
             if !permit.valid() {
@@ -190,9 +208,13 @@ impl Supervisor {
                 Ok((code, message)) => {
                     self.recent
                         .accept(&round.user, &round.target.character, message.clone());
-                    self.ctx
-                        .voice
-                        .speak(&self.ctx, &round.target.character, &message);
+                    self.ctx.voice.speak(
+                        &self.ctx,
+                        &round.target.character,
+                        &message,
+                        &round.permit,
+                        &speech,
+                    );
                     (code, "")
                 }
                 Err(code) => (code, code),
@@ -255,7 +277,7 @@ impl Supervisor {
                     if reporting {self.status.publish(&self.ctx,*progress.borrow_and_update());}
                 }
                 item=self.tests.recv()=>{
-                    let Some((op, permit)) = item else {return Err("cancelled");};
+                    let Some(Request {operation: op, permit, ..}) = item else {return Err("cancelled");};
                     if !permit.valid() || !round.permit.valid() {
                         self.status.operation = op;
                         self.status.last = None;
@@ -302,7 +324,7 @@ impl Supervisor {
 
 pub(super) async fn supervise(
     ctx: Context,
-    tests: mpsc::Receiver<Manual>,
+    tests: mpsc::Receiver<Request>,
     resume: watch::Receiver<u64>,
 ) {
     create(ctx, tests, resume, round::SYSTEM).run().await;
@@ -310,7 +332,7 @@ pub(super) async fn supervise(
 
 fn create(
     ctx: Context,
-    tests: mpsc::Receiver<Manual>,
+    tests: mpsc::Receiver<Request>,
     resume: watch::Receiver<u64>,
     probe: Probe,
 ) -> Supervisor {

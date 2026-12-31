@@ -78,6 +78,47 @@ async fn each_compact_receipt_controls_cooldown_and_speech() {
 }
 
 #[tokio::test]
+async fn a_pending_screen_remark_cannot_be_spoken_by_a_new_or_reenabled_provider() {
+    for change in ["enable", "provider", "revoke_restore"] {
+        let model = Model::bind().await;
+        let (mut host, manual, _resume, task) = setup(&model, FIXTURE);
+        let mut cfg = (*host.ctx.cfg()).clone();
+        cfg["tts_enabled"] = json!(change != "enable");
+        cfg["tts_api_url"] = json!(model.url());
+        host.ctx.routes.reload(&host.settings, cfg.clone());
+        manual.send("probe".into()).await.unwrap();
+        model.request().await.answer("screen remark").await;
+        let reply = loop {
+            match host.event().await {
+                Event::PresentScreen { reply, .. } => break reply,
+                Event::ScreenStatus(_) => (),
+                _ => panic!("unexpected event before presentation"),
+            }
+        };
+        match change {
+            "enable" => cfg["tts_enabled"] = json!(true),
+            "provider" => cfg["tts_api_url"] = json!(format!("{}/different", model.url())),
+            _ => {
+                let mut off = cfg.clone();
+                off["tts_enabled"] = json!(false);
+                host.ctx.routes.reload(&host.settings, off);
+            }
+        }
+        host.ctx.routes.reload(&host.settings, cfg);
+        reply.send("presented".to_owned()).unwrap();
+        await_status(&mut host, "presented").await;
+        assert!(!host.ctx.voice.busy(), "stale voice queued after {change}");
+        assert!(
+            host.ctx.cfg()["proactive_care_policy"]["last_screen_awareness_at"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty())
+        );
+        drop(manual);
+        task.await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn system_requires_real_submission_and_deduplicates_only_for_same_profile() {
     let model = Model::bind().await;
     let (mut host, manual, _resume, task) = setup(&model, FIXTURE);

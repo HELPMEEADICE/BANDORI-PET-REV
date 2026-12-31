@@ -15,12 +15,12 @@ const FIXTURE: Probe = Probe {
     },
 };
 
-struct ManualTests(mpsc::Sender<Manual>, Arc<crate::authority::Routes>);
+struct ManualTests(mpsc::Sender<Request>, Arc<crate::authority::Routes>);
 
 impl ManualTests {
     async fn send(&self, operation: String) -> Result<()> {
         self.0
-            .send((operation, self.1.screen.issue()))
+            .send(Request::new(operation, &self.1))
             .await
             .map_err(|_| "closed")
     }
