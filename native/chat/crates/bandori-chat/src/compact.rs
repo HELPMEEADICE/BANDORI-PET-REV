@@ -954,12 +954,12 @@ impl Bubble {
                         }
                     }
                     if let Some(input) = turn.speech.take() {
-                        input.finish(&message.content);
+                        input.finish_with_emotion(&message.content, message.speech_emotion());
                     } else if flag(&view.cfg, "tts_enabled") && !message.content.trim().is_empty() {
                         let (input, job) = view
                             .svc
                             .speak_with_lips(&self.character, host.lip_sink(&self.character));
-                        input.finish(&message.content);
+                        input.finish_with_emotion(&message.content, message.speech_emotion());
                         self.voice = Some(job);
                     }
                 }

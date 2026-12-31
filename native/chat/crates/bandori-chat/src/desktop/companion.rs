@@ -140,10 +140,11 @@ impl Desktop {
 
     fn begin_speech(&mut self, conversation: Conversation, message: &Message, stream: String) {
         self.companion.speech = Some(Speech {
-            job: self
-                .view
-                .svc
-                .speech_remote(&conversation.members[0], &message.content),
+            job: self.view.svc.speech_remote_with_emotion(
+                &conversation.members[0],
+                &message.content,
+                message.speech_emotion(),
+            ),
             conversation,
             message: message.id,
             stream,

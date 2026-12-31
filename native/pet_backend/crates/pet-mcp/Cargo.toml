@@ -11,7 +11,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 bytes = "1"
 memchr = "2"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "process"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "process", "signal"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "rustls-tls-native-roots", "system-proxy", "json"] }
 
@@ -20,3 +20,7 @@ tempfile.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 getrandom = "0.4"
+pet-process.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true

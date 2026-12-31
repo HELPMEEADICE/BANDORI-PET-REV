@@ -1,53 +1,13 @@
 use crate::{config::string, model::Endpoint, ChatService, Conversation, Message, Result};
 use chrono::Local;
+use pet_agent::catalog;
 use serde_json::{json, Value};
-use std::fs;
-
-/// Embedded snapshot of the application's role and action catalogs in
-/// bandori_llm/character_prompts.py and bandori_core/relationship_memory.py.
-fn catalog() -> &'static Value {
-    static DATA: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
-    DATA.get_or_init(|| {
-        serde_json::from_str(include_str!("prompts.json")).expect("embedded character prompts")
-    })
-}
 
 impl ChatService {
     fn persona(&self, cfg: &Value, character: &str) -> String {
-        let active = string(&cfg["character_persona_active"][character]);
-        if !active.is_empty() {
-            if let Some(preset) = cfg["character_persona_presets"][character]
-                .as_array()
-                .and_then(|rows| {
-                    rows.iter()
-                        .find(|r| r["id"] == active && !string(&r["prompt"]).is_empty())
-                })
-            {
-                return string(&preset["prompt"]).to_owned();
-            }
-        }
-        let name = self.display_name(character);
-        if name.contains(['/', '\\', ':']) || matches!(name, "." | ".." | "") {
-            return String::new();
-        }
-        let dir = if character.starts_with("rs_") {
-            "revue_starlight_characters"
-        } else {
-            "characters"
-        };
-        let mut paths = fs::read_dir(self.inner.assets.join(dir).join(name))
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|ext| ext == "md"))
-            .collect::<Vec<_>>();
-        paths.sort();
-        paths
-            .iter()
-            .filter_map(|p| fs::read_to_string(p).ok())
-            .collect::<Vec<_>>()
-            .join("\n\n")
+        self.inner
+            .prompts
+            .persona(cfg, character, self.display_name(character))
     }
 
     pub fn relationship(&self, character: &str) -> Result<Value> {
@@ -329,6 +289,7 @@ impl ChatService {
         character: &str,
         compact: bool,
         user_id: i64,
+        observation: Option<&str>,
     ) -> Result<Vec<Value>> {
         let (key, default) = if compact {
             ("llm_compact_history_message_limit", 12)
@@ -340,9 +301,13 @@ impl ChatService {
         let mut messages =
             vec![json!({"role":"system","content":self.system_prompt(cfg,conv,character)?})];
         for msg in self.history(conv, None, n)? {
-            let text = self.stored_content(conv, &msg);
-            let content =
-                self.content_parts(&msg, text, msg.id == user_id && msg.role == "user")?;
+            let mut text = self.stored_content(conv, &msg);
+            let current = msg.id == user_id && msg.role == "user";
+            if let Some(note) = observation.filter(|_| current) {
+                text.push_str("\n\n【快速视觉模型观察】\n");
+                text.push_str(note);
+            }
+            let content = self.content_parts(&msg, text, current && observation.is_none())?;
             let mut item = json!({"role":msg.role,"content":content});
             if msg.role == "assistant"
                 && !msg.reasoning.is_empty()
@@ -357,6 +322,10 @@ impl ChatService {
         if messages.last().is_some_and(|m| m["role"] == "assistant") {
             messages.push(json!({"role":"user","content":format!("请由{}自然承接上面的内容继续发言。",self.display_name(character))}));
         }
+        pet_agent::usage::trim_history(
+            &mut messages,
+            cfg["llm_context_token_budget"].as_u64().unwrap_or(0),
+        );
         Ok(messages)
     }
 }

@@ -55,12 +55,12 @@ impl Desktop {
     }
     fn next_speech(&mut self) {
         if self.voice.is_none() {
-            if let Some((speaker, text)) = self.speech_queue.pop_front() {
+            if let Some((speaker, text, emotion)) = self.speech_queue.pop_front() {
                 let (input, job) = self
                     .view
                     .svc
                     .speak_with_lips(&speaker.character, self.host.lip_sink(&speaker.character));
-                input.finish(&text);
+                input.finish_with_emotion(&text, &emotion);
                 self.voice = Some(job);
                 self.speaker = Some(speaker);
             }
@@ -388,7 +388,7 @@ impl Desktop {
                 }
                 if let Some(input) = self.speech_input.take() {
                     self.bind_saved_speech(&m);
-                    input.finish(&m.content);
+                    input.finish_with_emotion(&m.content, m.speech_emotion());
                 } else if self.read_aloud() {
                     self.speech_queue.push_back((
                         Speaker {
@@ -396,6 +396,7 @@ impl Desktop {
                             message: speech_key(&m, false),
                         },
                         m.content.clone(),
+                        m.speech_emotion().to_owned(),
                     ));
                     self.next_speech();
                 }

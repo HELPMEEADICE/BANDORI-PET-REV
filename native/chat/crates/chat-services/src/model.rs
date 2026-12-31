@@ -1,5 +1,6 @@
 use crate::commands::Command;
 use crate::{config::string, tools::Tools, ChatService, Conversation, Message, ReplyEvent, Result};
+use pet_agent::usage::{self, Usage};
 use reqwest::Client;
 use serde_json::{json, Value};
 use std::{
@@ -61,6 +62,38 @@ pub(crate) fn network_error(e: reqwest::Error) -> String {
 }
 
 pub(crate) use pet_llm::Endpoint;
+
+/// The only allowed result of this terminal request is an Irodori direction.
+/// It cannot reach the ordinary tool loop, including on malformed responses.
+async fn direct_speech(cfg: &Value, out: &pet_llm::Output, trace: &mut Value, total: &mut Usage) {
+    if cfg["tts_enabled"] != true || cfg["tts_preset"] != "irodori" || out.text.trim().is_empty() {
+        return;
+    }
+    let mut content = out.text.trim().to_owned();
+    for action in &out.actions {
+        content.push_str(&format!("[{action}]"));
+    }
+    let call = match pet_agent::emotion::generate(cfg, &content).await {
+        Ok(direction) => {
+            total.merge(direction.usage);
+            trace["llm_usage"] = json!(total);
+            trace["emotion_text"] = json!(direction.text);
+            json!({"id":direction.id,"name":"emotion_text",
+                "arguments":json!({"emotion_text":direction.text}).to_string(),"result":direction.text})
+        }
+        Err(_) => {
+            // An incompatible speech tool must not discard the chat reply.
+            trace["emotion_text"] = json!(pet_agent::emotion::DEFAULT);
+            json!({"name":"emotion_text","result":"Failed: speech direction unavailable"})
+        }
+    };
+    if let Some(calls) = trace["tool_calls"].as_array_mut() {
+        calls.push(call);
+    } else {
+        trace["tool_calls"] = json!([call]);
+    }
+}
+
 async fn generate_reply(
     endpoint: &Endpoint,
     body: &Arc<Value>,
@@ -308,6 +341,7 @@ impl ChatService {
             emit(tx, ReplyEvent::UserSaved(user.clone()))?;
             user
         };
+        let observation = self.attachment_summary(&cfg, &user).await?;
         let mut tail = if auto.is_some() {
             self.history(conv, None, 1)?.pop()
         } else {
@@ -326,7 +360,7 @@ impl ChatService {
         }
         let mut tools = Tools::new(
             &tool_cfg,
-            &client,
+            &self.inner.assets,
             source == Source::Companion,
             endpoint.responses,
         )
@@ -379,8 +413,14 @@ impl ChatService {
                         character: character.clone(),
                     },
                 )?;
-                let mut messages =
-                    self.messages(&cfg, conv, &character, source == Source::Compact, user.id)?;
+                let mut messages = self.messages(
+                    &cfg,
+                    conv,
+                    &character,
+                    source == Source::Compact,
+                    user.id,
+                    observation.as_deref(),
+                )?;
                 if computer {
                     let system = string(&messages[0]["content"]);
                     messages[0]["content"] = json!(format!(
@@ -395,7 +435,7 @@ impl ChatService {
                 tools.apply(&mut body, endpoint.responses);
                 let mut body = Arc::new(body);
                 let mut trace = json!({});
-                let mut total = json!({"input_tokens":0,"output_tokens":0,"total_tokens":0});
+                let mut total = Usage::default();
                 let mut calls = vec![];
                 let max_tool_rounds = if tool_cfg["llm_auto_continue_enabled"] == true {
                     tool_cfg["llm_auto_continue_max_turns"]
@@ -420,30 +460,8 @@ impl ChatService {
                             format!("{e}。已执行的工具不会回滚，请勿重复执行。")
                         }
                     })?;
-                    if out.usage.is_object() {
-                        let count = |name: &str, alias: &str| {
-                            out.usage[name]
-                                .as_u64()
-                                .or_else(|| out.usage[alias].as_u64())
-                                .unwrap_or_default()
-                        };
-                        let input = count("input_tokens", "prompt_tokens");
-                        let output = count("output_tokens", "completion_tokens");
-                        for (key, n) in [
-                            ("input_tokens", input),
-                            ("output_tokens", output),
-                            (
-                                "total_tokens",
-                                out.usage["total_tokens"]
-                                    .as_u64()
-                                    .unwrap_or(input.saturating_add(output)),
-                            ),
-                        ] {
-                            total[key] =
-                                json!(total[key].as_u64().unwrap_or_default().saturating_add(n));
-                        }
-                        trace["llm_usage"] = total.clone();
-                    }
+                    total.merge(Usage::for_round(&out.usage, &body, || usage::output(&out)));
+                    trace["llm_usage"] = json!(total);
                     if out.calls.is_empty() {
                         break out;
                     }
@@ -455,6 +473,9 @@ impl ChatService {
                         return Err("工具调用次数超过上限".into());
                     }
                     for (index, call) in out.calls.iter_mut() {
+                        if call.arguments.trim().is_empty() {
+                            call.arguments = "{}".to_owned();
+                        }
                         if call.id.is_empty() {
                             call.id = format!("call_{}_{index}", calls.len())
                         }
@@ -462,10 +483,14 @@ impl ChatService {
                     let body = Arc::make_mut(&mut body);
                     if endpoint.responses {
                         if out.response_id.is_empty() {
-                            return Err("模型未返回可关联的回复编号".into());
+                            // Stateless Responses endpoints may omit the response ID.
+                            // Replay only the calls and their outputs with matching IDs.
+                            let items = body["input"].as_array_mut().ok_or("模型输入格式无效")?;
+                            items.extend(out.calls.values().map(|call|json!({"type":"function_call","call_id":call.id,"name":call.name,"arguments":call.arguments})));
+                        } else {
+                            body["previous_response_id"] = json!(out.response_id);
+                            body["input"] = json!([]);
                         }
-                        body["previous_response_id"] = json!(out.response_id);
-                        body["input"] = json!([]);
                     } else {
                         let mut message = json!({"role":"assistant","content":out.text,"tool_calls":out.calls.values().map(|c|c.chat_json()).collect::<Vec<_>>()});
                         if !out.reasoning.is_empty()
@@ -473,7 +498,10 @@ impl ChatService {
                         {
                             message["reasoning_content"] = json!(out.reasoning);
                         }
-                        body["messages"].as_array_mut().unwrap().push(message);
+                        body["messages"]
+                            .as_array_mut()
+                            .ok_or("模型消息格式无效")?
+                            .push(message);
                     }
                     for call in out.calls.values() {
                         if cancel.is_cancelled() {
@@ -520,6 +548,7 @@ impl ChatService {
                             if !out.actions.is_empty() {
                                 trace["actions"] = json!(out.actions)
                             }
+                            direct_speech(&cfg, &out, &mut trace, &mut total).await;
                             let msg = self.commit_reply(
                                 conv,
                                 tail.as_ref(),
@@ -542,15 +571,18 @@ impl ChatService {
                                 },
                             )?;
                             trace = json!({});
-                            total = json!({"input_tokens":0,"output_tokens":0,"total_tokens":0});
+                            total = Usage::default();
                             out.text.clear();
                         }
                         if endpoint.responses {
-                            body["input"].as_array_mut().unwrap().push(json!({"type":"function_call_output","call_id":call.id,"output":content}));
+                            body["input"].as_array_mut().ok_or("模型输入格式无效")?.push(json!({"type":"function_call_output","call_id":call.id,"output":content}));
                         } else {
-                            body["messages"].as_array_mut().unwrap().push(
-                                json!({"role":"tool","tool_call_id":call.id,"content":content}),
-                            );
+                            body["messages"]
+                                .as_array_mut()
+                                .ok_or("模型消息格式无效")?
+                                .push(
+                                    json!({"role":"tool","tool_call_id":call.id,"content":content}),
+                                );
                         }
                     }
                     tools.append_observation(body, endpoint.responses);
@@ -583,6 +615,7 @@ impl ChatService {
                         }
                     }
                 }
+                direct_speech(&cfg, &out, &mut trace, &mut total).await;
                 let msg = self.commit_reply(
                     conv,
                     tail.as_ref(),

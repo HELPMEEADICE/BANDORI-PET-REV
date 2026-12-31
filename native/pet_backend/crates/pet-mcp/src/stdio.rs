@@ -18,6 +18,42 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
+/// Keep the dead server unreaped until its process group has been retired.
+/// Reaping it first would make its numeric group ID eligible for reuse.
+#[cfg(unix)]
+async fn server_exit(child: &mut tokio::process::Child) {
+    use tokio::signal::unix::{signal, SignalKind};
+    let Some(pid) = child.id() else { return };
+    if let Ok(mut changed) = signal(SignalKind::child()) {
+        loop {
+            // SAFETY: waitid writes into a valid, zeroed siginfo_t and
+            // WNOWAIT leaves Tokio as the sole reaper of this child.
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+            if unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, flags) } != 0 {
+                if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                break;
+            }
+            // SAFETY: a successful WEXITED query initializes si_pid, or the
+            // zeroed field remains zero when the child is still running.
+            if unsafe { info.si_pid() } != 0 {
+                return;
+            }
+            if changed.recv().await.is_none() {
+                break;
+            }
+        }
+    }
+    let _ = child.wait().await;
+}
+
+#[cfg(not(unix))]
+async fn server_exit(child: &mut tokio::process::Child) {
+    let _ = child.wait().await;
+}
+
 #[cfg(not(windows))]
 use tokio::process::{ChildStdin, ChildStdout};
 
@@ -148,6 +184,8 @@ impl Pipe {
         if !cfg.cwd.is_empty() {
             cmd.current_dir(&cfg.cwd);
         }
+        #[cfg(unix)]
+        cmd.process_group(0);
         #[cfg(windows)]
         let (mut child, input, output) = {
             let (input, stdin) = overlapped(false)
@@ -173,6 +211,19 @@ impl Pipe {
             let output = child.stdout.take().ok_or(Error::Closed)?;
             (child, input, output)
         };
+        #[cfg(windows)]
+        let job = {
+            let handle = child.raw_handle().ok_or(Error::Closed)?;
+            // SAFETY: child exclusively owns the live handle returned by
+            // CreateProcess with the required rights throughout attachment.
+            match unsafe { pet_process::windows::Job::attach(handle) } {
+                Ok(job) => job,
+                Err(err) => {
+                    let _ = child.kill().await;
+                    return Err(Error::Spawn(err.kind()));
+                }
+            }
+        };
         let (tx, rx) = mpsc::channel(256);
         let pending = Pending::default();
         let stop = CancellationToken::new();
@@ -193,13 +244,28 @@ impl Pipe {
                 // A descendant may still hold the output handle. Give already
                 // buffered replies a chance to drain, then retire the client.
                 _ = async {
-                    let _ = child.wait().await;
+                    server_exit(&mut child).await;
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 } => Error::Closed,
                 err = read(output, &pending) => err.err().unwrap_or(Error::Closed),
                 err = write(input, rx, &pending, wait) => err.err().unwrap_or(Error::Closed),
             };
             stop.cancel();
+            #[cfg(windows)]
+            drop(job);
+            #[cfg(unix)]
+            if let Some(pid) = child
+                .id()
+                .and_then(|id| i32::try_from(id).ok())
+                .filter(|id| *id > 1)
+            {
+                // SAFETY: the child is still unreaped and exclusively owned by
+                // this task, so its PID cannot be recycled. process_group(0)
+                // put the child and descendants in their own process group.
+                unsafe {
+                    libc::killpg(pid, libc::SIGKILL);
+                }
+            }
             let outstanding =
                 std::mem::take(&mut *pending.lock().unwrap_or_else(|e| e.into_inner()));
             for (_, entry) in outstanding {

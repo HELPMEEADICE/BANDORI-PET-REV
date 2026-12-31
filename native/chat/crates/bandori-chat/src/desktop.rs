@@ -136,7 +136,7 @@ pub struct Desktop {
     dictation: Option<Dictation>,
     speech_input: Option<chat_services::SpeechInput>,
     speaker: Option<Speaker>,
-    speech_queue: std::collections::VecDeque<(Speaker, String)>,
+    speech_queue: std::collections::VecDeque<(Speaker, String, String)>,
     partial: Option<Message>,
     submitted: Option<Draft>,
     remote: bool,

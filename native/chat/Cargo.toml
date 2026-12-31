@@ -1,6 +1,9 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/pet-agent-cli",
+    "crates/pet-agent",
+    "crates/pet-speech",
     "crates/bandori-chat",
     "crates/bandori-radial",
     "crates/chat-core",
@@ -18,6 +21,8 @@ authors = ["BANDORI-PET contributors"]
 repository = "https://github.com/HELPMEEADICE/BANDORI-PET-REV"
 
 [workspace.dependencies]
+pet-agent = { path = "crates/pet-agent" }
+pet-speech = { path = "crates/pet-speech" }
 pet-llm = { path = "../pet_backend/crates/pet-llm" }
 pet-mcp = { path = "../pet_backend/crates/pet-mcp" }
 pet-ipc = { path = "../pet_backend/crates/pet-ipc" }

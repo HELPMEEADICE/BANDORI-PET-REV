@@ -184,6 +184,56 @@ impl ChatService {
         });
     }
 
+    /// Inspect only the images explicitly attached to this turn. The
+    /// auxiliary endpoint must never receive history, other text files,
+    /// system prompts, tools, previous observations or desktop snapshots.
+    pub(crate) async fn attachment_summary(
+        &self,
+        cfg: &Value,
+        msg: &Message,
+    ) -> Result<Option<String>> {
+        if cfg["llm_aux_vision_fallback_enabled"] != true
+            || string(&cfg["llm_aux_model_id"]).is_empty()
+        {
+            return Ok(None);
+        }
+        let images = Message {
+            attachments: msg
+                .attachments
+                .iter()
+                .filter(|item| {
+                    item["type"] == "image"
+                        && string(&item["vision_summary"]).is_empty()
+                        && string(&item["vision_error"]).is_empty()
+                })
+                .cloned()
+                .collect(),
+            ..Default::default()
+        };
+        if images.attachments.is_empty() {
+            return Ok(None);
+        }
+        let content = self.content_parts(&images, String::new(), true)?;
+        let urls = content
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|part| part["image_url"]["url"].as_str())
+            .collect::<Vec<_>>();
+        if urls.len() != images.attachments.len() {
+            return Err("图片附件失效，请重新添加".into());
+        }
+        let summary = pet_agent::vision(
+            cfg,
+            true,
+            &urls,
+            &msg.content,
+            std::time::Duration::from_secs(120),
+        )
+        .await?;
+        Ok(Some(summary.chars().take(6000).collect()))
+    }
+
     pub(crate) fn content_parts(
         &self,
         msg: &Message,

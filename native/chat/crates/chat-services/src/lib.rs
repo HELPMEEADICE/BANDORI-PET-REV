@@ -7,7 +7,6 @@ mod computer;
 mod config;
 mod model;
 mod prompt;
-mod realtime;
 mod storage;
 #[cfg(test)]
 mod tests;
@@ -23,7 +22,7 @@ use std::{collections::HashMap, path::PathBuf, sync::Arc};
 pub use asr::{asr_microphones, devices::asr_devices, test_microphone};
 pub use attachments::remote::PendingImage;
 pub use model::CancelToken;
-pub use realtime::SpeechInput;
+pub use pet_speech::SpeechInput;
 pub use voice::VoiceEvent;
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -38,6 +37,7 @@ struct Inner {
     db: Database,
     config: PathBuf,
     assets: PathBuf,
+    prompts: pet_agent::PromptStore,
     attachments: PathBuf,
     names: HashMap<String, String>,
     user_key: String,
@@ -62,6 +62,12 @@ pub struct Message {
     pub created_at: String,
     pub attachments: Vec<Value>,
     pub tool_trace: Value,
+}
+
+impl Message {
+    pub fn speech_emotion(&self) -> &str {
+        self.tool_trace["emotion_text"].as_str().unwrap_or_default()
+    }
 }
 
 #[derive(Clone, Debug)]

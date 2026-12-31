@@ -36,6 +36,16 @@ for line in sys.stdin:
                 send(*pair)
     elif p['name'] == 'exit':
         sys.exit(7)
+    elif p['name'] == 'descendant':
+        import subprocess
+        descendant = subprocess.Popen([sys.executable, '-c',
+            "import socket,sys,time; sock=socket.create_connection((sys.argv[1],int(sys.argv[2]))); print('started',flush=True); time.sleep(10)",
+            "127.0.0.1", str(p['port'])], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        line = descendant.stdout.readline()
+        if line.strip() != b'started':
+            send(i, repr(line + descendant.stdout.read()))
+            continue
+        send(i, 'started')
     elif p['name'] == 'check':
         print('broken\n\n{}')
         send(999999, 'mismatch')
@@ -45,6 +55,35 @@ for line in sys.stdin:
     else:
         raise AssertionError(p)
 "#;
+
+#[tokio::test]
+async fn closing_stdio_reaps_server_descendants_too() {
+    use tokio::{io::AsyncReadExt, net::TcpListener, time::timeout};
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let client = Client::new(config());
+    let reply = client
+        .request(
+            "tools/call",
+            json!({"name":"descendant","port":port}),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reply, "started");
+    let (mut descendant, _) = timeout(Duration::from_secs(4), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    client.close().await;
+    let closed = timeout(Duration::from_secs(3), descendant.read(&mut [0u8]))
+        .await
+        .unwrap();
+    match closed {
+        Ok(n) => assert_eq!(n, 0),
+        Err(e) => assert_eq!(e.kind(), std::io::ErrorKind::ConnectionReset),
+    }
+}
 
 fn config() -> Config {
     Config {

@@ -26,13 +26,14 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "ahash"
-version = "0.8.12"
+version = "0.8.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5a15f179cd60c4584b8a8c596927aadc462e27f2ca70c04e0071964a73ba7a75"
+checksum = "ee2b2e91eb5db869ce567ad25f44ac14e1e3d1017d9866214b4314c108909860"
 dependencies = [
  "cfg-if",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
+ "serde",
  "version_check",
  "zerocopy",
 ]
@@ -661,11 +662,10 @@ dependencies = [
  "chrono",
  "core-graphics",
  "encoding_rs",
- "futures-util",
  "image",
- "libloading",
  "mime_guess",
  "percent-encoding",
+ "pet-agent",
  "pet-audio",
  "pet-config",
  "pet-db",
@@ -674,6 +674,7 @@ dependencies = [
  "pet-memory",
  "pet-scheduler",
  "pet-screen",
+ "pet-speech",
  "regex",
  "reqwest",
  "sensevkoice",
@@ -681,7 +682,6 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
- "tokio-tungstenite",
  "windows",
  "x11rb",
 ]
@@ -3557,6 +3557,41 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
+name = "pet-agent"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "http-body-util",
+ "httparse",
+ "hyper",
+ "hyper-util",
+ "pet-db",
+ "pet-llm",
+ "regex",
+ "rustls-native-certs",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "webpki-roots 1.0.12",
+]
+
+[[package]]
+name = "pet-agent-cli"
+version = "0.1.0"
+dependencies = [
+ "pet-agent",
+ "pet-config",
+ "pet-db",
+ "pet-ipc",
+ "pet-mcp",
+ "serde_json",
+ "tempfile",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "pet-assets"
 version = "0.1.0"
 dependencies = [
@@ -3634,6 +3669,8 @@ dependencies = [
  "memmap2",
  "serde",
  "serde_json",
+ "sha1",
+ "sha2",
  "thiserror 2.0.21",
  "windows-sys 0.61.2",
 ]
@@ -3654,7 +3691,9 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "getrandom 0.4.3",
+ "libc",
  "memchr",
+ "pet-process",
  "reqwest",
  "serde",
  "serde_json",
@@ -3695,6 +3734,22 @@ dependencies = [
  "thiserror 2.0.21",
  "windows",
  "x11rb",
+]
+
+[[package]]
+name = "pet-speech"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "futures-util",
+ "libloading",
+ "pet-audio",
+ "pet-llm",
+ "regex",
+ "reqwest",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite",
 ]
 
 [[package]]
@@ -4403,7 +4458,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.4.15",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4719,6 +4774,17 @@ name = "sha1"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a978451301f4db1d02937a4ab3ccce137717b81826e79b7d49ffe3244a13c3b8"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.2.17",
+ "digest",
+]
+
+[[package]]
+name = "sha2"
+version = "0.10.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.2.17",
@@ -6393,15 +6459,6 @@ name = "windows-sys"
 version = "0.52.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "282be5f36a8ce781fad8c8ae18fa3f9beff57ec1b52cb3de0789201425d9a33d"
-dependencies = [
- "windows-targets",
-]
-
-[[package]]
-name = "windows-sys"
-version = "0.59.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1e38bc4d79ed67fd075bcc251a1c39b32a1776bbe92e5bef1f0bf1f8c531853b"
 dependencies = [
  "windows-targets",
 ]

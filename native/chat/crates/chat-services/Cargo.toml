@@ -15,11 +15,11 @@ pet-db.workspace = true
 pet-config.workspace = true
 pet-memory.workspace = true
 pet-scheduler.workspace = true
-pet-audio.workspace = true
+pet-agent.workspace = true
+pet-speech.workspace = true
 sensevkoice = { git = "https://github.com/HELPMEEADICE/SenseVKoice", rev = "1e6d07f847d5de8ce03c084daf642f5a282873f2" }
 pet-screen.workspace = true
 base64 = "0.22"
-libloading = "0.8"
 mime_guess = "2"
 percent-encoding = "2"
 encoding_rs = "0.8"
@@ -29,8 +29,6 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 serde.workspace = true
 serde_json.workspace = true
 tokio = { version = "1", features = ["rt", "macros", "sync", "time", "net", "io-util", "process"] }
-tokio-tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots"] }
-futures-util = { version = "0.3", default-features = false, features = ["sink","std"] }
 arboard = { version = "3.6", default-features = false }
 image = { workspace = true, features = ["gif", "webp"] }
 
@@ -44,4 +42,5 @@ x11rb = { workspace = true, features = ["xtest"] }
 core-graphics = { version = "0.23", features = ["highsierra"] }
 
 [dev-dependencies]
+pet-audio.workspace = true
 tempfile.workspace = true

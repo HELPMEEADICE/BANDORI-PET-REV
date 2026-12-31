@@ -1,0 +1,29 @@
+[package]
+name = "pet-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Window-independent dialogue, profile, memory and AI services"
+
+[dependencies]
+pet-llm.workspace = true
+pet-db.workspace = true
+serde_json.workspace = true
+serde.workspace = true
+regex = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+tokio = { version = "1", features = ["macros", "sync", "time", "net", "io-util"] }
+rustls-native-certs = "0.8"
+webpki-roots = "1"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+httparse = "1"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio", "client-proxy", "client-proxy-system"] }
+http-body-util = "0.1"
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[build-dependencies]
+serde_json.workspace = true

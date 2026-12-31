@@ -4,7 +4,7 @@ use crate::{config::string, ChatService, Result};
 use pet_llm::Call;
 use reqwest::Client;
 use serde_json::{json, Value};
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{collections::HashMap, path::Path, sync::Arc, time::Duration};
 use tokio::time::timeout;
 
 const MAX_RESPONSE: usize = 8 * 1024 * 1024;
@@ -31,11 +31,16 @@ impl PluginTools {
     async fn call(&self, id: String, args: Value) -> Result<String> {
         // The host bridge is synchronous. Run it outside the request runtime
         // so cancelling a stalled plugin does not wait for its IPC timeout.
+        static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+        let slot = SLOTS.try_acquire().map_err(|_| "插件调用繁忙")?;
         let (tx, rx) = tokio::sync::oneshot::channel();
         let invoke = self.invoke.clone();
         std::thread::Builder::new()
             .name("chat-plugin".into())
             .spawn(move || {
+                // Keep the slot until the synchronous host request returns,
+                // even if the caller times out or cancels this turn.
+                let _slot = slot;
                 if !tx.is_closed() {
                     let _ = tx.send(invoke(&id, args));
                 }
@@ -77,13 +82,98 @@ fn allowed(cfg: &Value, name: &str) -> bool {
     }
 }
 
+/// Only migrate the two application scripts after normal approval checks.
+/// Never replace tools based on their basename alone. Third-party servers
+/// and wrappers with custom flags retain their authorized command verbatim.
+fn resolve_bundled(config: &mut pet_mcp::Config, assets: &Path, bin: &Path) -> Result<()> {
+    if config.transport != "stdio" {
+        return Ok(());
+    }
+    let command = Path::new(&config.command)
+        .file_name()
+        .and_then(|v| v.to_str())
+        .unwrap_or_default();
+    if !matches!(
+        command,
+        "python" | "python3" | "python.exe" | "pythonw.exe" | "python3.exe"
+    ) {
+        return Ok(());
+    }
+    let Some(script) = config.args.first().map(Path::new) else {
+        return Ok(());
+    };
+    let name = match script.file_name().and_then(|v| v.to_str()) {
+        Some("filesystem_mcp_server.py") => "filesystem-mcp-server",
+        Some("bandori_mcp_server.py") => "bandori-mcp-server",
+        _ => return Ok(()),
+    };
+    let path = Path::new(&config.cwd).join(script);
+    let Some(parent) = path.parent() else {
+        return Ok(());
+    };
+    let parent = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    };
+    let (Ok(parent), Ok(root)) = (parent.canonicalize(), assets.canonicalize()) else {
+        return Ok(());
+    };
+    if parent != root || path.is_symlink() {
+        return Ok(());
+    }
+    let exe = bin.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    if !exe.is_file() {
+        return Err(format!("缺少原生 MCP 服务 {name}"));
+    }
+    config.command = exe.to_str().ok_or("MCP 服务路径无效")?.to_owned();
+    config.args.remove(0);
+    Ok(())
+}
+
+#[cfg(test)]
+mod bundled_tests {
+    use super::*;
+    #[test]
+    fn only_migrate_the_application_script_and_preserve_authorized_arguments() {
+        let root = tempfile::tempdir().unwrap();
+        let external = tempfile::tempdir().unwrap();
+        let command = "python3";
+        let mut cfg = pet_mcp::Config {
+            transport: "stdio".into(),
+            command: command.into(),
+            cwd: external.path().to_str().unwrap().into(),
+            args: vec!["filesystem_mcp_server.py".into(), "授权目录".into()],
+            ..Default::default()
+        };
+        resolve_bundled(&mut cfg, root.path(), root.path()).unwrap();
+        assert_eq!(cfg.command, command);
+        cfg.cwd = root.path().to_str().unwrap().into();
+        assert!(resolve_bundled(&mut cfg, root.path(), root.path()).is_err());
+        let program = root.path().join(format!(
+            "filesystem-mcp-server{}",
+            std::env::consts::EXE_SUFFIX
+        ));
+        std::fs::write(&program, b"fixture").unwrap();
+        resolve_bundled(&mut cfg, root.path(), root.path()).unwrap();
+        assert_eq!(Path::new(&cfg.command), program);
+        assert_eq!(cfg.args, ["授权目录"]);
+    }
+}
+
 impl Server {
-    fn open(cfg: &Value) -> Result<Self> {
+    fn open(cfg: &Value, assets: &Path) -> Result<Self> {
         if !approved(cfg) {
             return Err("未授权使用该 MCP 服务".into());
         }
         let mut config: pet_mcp::Config =
             serde_json::from_value(cfg.clone()).map_err(|_| "无效的 MCP 配置")?;
+        if let Some(bin) = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+        {
+            resolve_bundled(&mut config, assets, &bin)?;
+        }
         config.timeout_seconds = Some(config.timeout_seconds.unwrap_or(30).clamp(3, 120));
         // Preserve the scope of the discovery snapshot. The transport lives
         // until the end of this turn and uses the host's existing Tokio runtime.
@@ -121,7 +211,7 @@ pub(crate) struct Tools {
 }
 
 impl Tools {
-    pub async fn new(cfg: &Value, _client: &Client, remote: bool, responses: bool) -> Result<Self> {
+    pub async fn new(cfg: &Value, assets: &Path, remote: bool, responses: bool) -> Result<Self> {
         let mut tools = Self::default();
         if remote {
             return Ok(tools);
@@ -194,7 +284,7 @@ impl Tools {
                 tools.native.push(item);
                 continue;
             }
-            let Ok(server) = Server::open(cfg) else {
+            let Ok(server) = Server::open(cfg, assets) else {
                 tools.warnings.push(format!(
                     "MCP 服务 {} 未能启动，已跳过",
                     string(&cfg["label"])

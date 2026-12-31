@@ -1,0 +1,89 @@
+[
+  {
+    "name": "bandori_pet_action",
+    "description": "Trigger a Live2D/pixel pet action for a BandoriPet character.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "character": {
+          "type": "string",
+          "description": "Character key, for example arisa or kasumi."
+        },
+        "action": {
+          "type": "string",
+          "description": "Action tag, for example smile, angry, thinking, bye."
+        }
+      },
+      "required": [
+        "character",
+        "action"
+      ]
+    }
+  },
+  {
+    "name": "bandori_ai_event",
+    "description": "Show an AI status/event overlay in BandoriPet.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "type": "string",
+          "description": "idle, thinking, tool, stream, error, done, clear."
+        },
+        "title": {
+          "type": "string",
+          "description": "Short event title."
+        },
+        "text": {
+          "type": "string",
+          "description": "Event text."
+        },
+        "character": {
+          "type": "string",
+          "description": "Optional character key."
+        },
+        "action": {
+          "type": "string",
+          "description": "Optional action hint."
+        }
+      }
+    }
+  },
+  {
+    "name": "bandori_lip_sync",
+    "description": "Set a character lip-sync level from 0 to 1.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "character": {
+          "type": "string",
+          "description": "Character key."
+        },
+        "level": {
+          "type": "number",
+          "description": "Lip level from 0 to 1."
+        }
+      },
+      "required": [
+        "character",
+        "level"
+      ]
+    }
+  },
+  {
+    "name": "bandori_list_characters",
+    "description": "List character keys and display names known to BandoriPet.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    }
+  },
+  {
+    "name": "bandori_health",
+    "description": "Check that the BandoriPet MCP server is running.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    }
+  }
+]

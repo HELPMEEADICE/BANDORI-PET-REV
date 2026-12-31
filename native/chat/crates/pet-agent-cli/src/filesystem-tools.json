@@ -1,0 +1,63 @@
+[
+  {
+    "name": "list_directory",
+    "description": "List files and folders under an allowed directory.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Directory path, absolute or relative to the allowed root."
+        },
+        "limit": {
+          "type": "integer",
+          "description": "Maximum number of entries to return."
+        }
+      }
+    }
+  },
+  {
+    "name": "read_text_file",
+    "description": "Read a text file under an allowed directory.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "File path, absolute or relative to the allowed root."
+        },
+        "max_chars": {
+          "type": "integer",
+          "description": "Maximum characters to return."
+        }
+      },
+      "required": [
+        "path"
+      ]
+    }
+  },
+  {
+    "name": "search_files",
+    "description": "Search file and folder names under an allowed directory.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "Case-insensitive name fragment to search for."
+        },
+        "path": {
+          "type": "string",
+          "description": "Search root, absolute or relative to the allowed root."
+        },
+        "limit": {
+          "type": "integer",
+          "description": "Maximum number of matches to return."
+        }
+      },
+      "required": [
+        "query"
+      ]
+    }
+  }
+]

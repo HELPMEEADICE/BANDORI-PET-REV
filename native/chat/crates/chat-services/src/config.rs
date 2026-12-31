@@ -37,27 +37,7 @@ fn first_profile(cfg: &Value) -> &str {
     .unwrap()
 }
 
-fn user(cfg: &Value) -> String {
-    let role = string(&cfg["pov_role_character"]);
-    if cfg["pov_mode"] == "role" && !role.is_empty() {
-        return format!("__role__:{role}");
-    }
-    let active = string(&cfg["active_user_profile"]);
-    if !active.is_empty()
-        && cfg["user_profiles"]
-            .as_array()
-            .is_some_and(|rows| rows.iter().any(|v| string(&v["key"]) == active))
-    {
-        return active.to_string();
-    }
-    // user_key_from_config and the legacy migration use different fallbacks.
-    let name = string(&cfg["user_name"]);
-    if name.is_empty() {
-        "__default__".into()
-    } else {
-        name.into()
-    }
-}
+use pet_agent::user_key as user;
 
 fn names(assets: &Path) -> HashMap<String, String> {
     let mut names = HashMap::new();
@@ -91,6 +71,7 @@ impl ChatService {
                 config: config_path.to_owned(),
                 db,
                 assets: assets.to_owned(),
+                prompts: pet_agent::PromptStore::new(assets.to_owned()),
                 attachments: db_path
                     .parent()
                     .unwrap_or(Path::new("."))

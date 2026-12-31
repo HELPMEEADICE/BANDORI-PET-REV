@@ -36,6 +36,13 @@ pub struct Decoder {
     body_start: Option<usize>,
 }
 
+/// The server replies to invalid JSON frames. The client tolerates stray
+/// non-JSON lines from third-party servers as long as framing is intact.
+pub enum Frame {
+    Message(Value),
+    InvalidJson,
+}
+
 impl Decoder {
     pub fn feed(&mut self, bytes: &[u8]) -> Result<()> {
         append(&mut self.buf, bytes)
@@ -61,14 +68,24 @@ impl Decoder {
     /// A malformed length makes it unsafe to resynchronize the stream.
     pub fn next_message(&mut self) -> Result<Option<Value>> {
         loop {
+            match self.next_frame()? {
+                Some(Frame::Message(value)) => return Ok(Some(value)),
+                Some(Frame::InvalidJson) => continue,
+                None => return Ok(None),
+            }
+        }
+    }
+
+    pub fn next_frame(&mut self) -> Result<Option<Frame>> {
+        loop {
             if let (Some(start), Some(len)) = (self.body_start, self.length) {
                 let end = start + len;
                 let Some(payload) = self.buf.get(start..end) else {
                     return Ok(None);
                 };
-                let message = parse_json(payload);
+                let message = parse_frame(payload);
                 self.advance(end);
-                if let Ok(message) = message {
+                if let Some(message) = message {
                     return Ok(Some(message));
                 }
                 continue;
@@ -113,9 +130,9 @@ impl Decoder {
                 self.line_start = end + 1;
                 self.scan = self.line_start;
             } else {
-                let message = parse_json(line);
+                let message = parse_frame(line);
                 self.advance(end + 1);
-                if let Ok(message) = message {
+                if let Some(message) = message {
                     return Ok(Some(message));
                 }
             }
@@ -129,6 +146,13 @@ impl Decoder {
         }
         Ok(message)
     }
+}
+
+fn parse_frame(raw: &[u8]) -> Option<Frame> {
+    if raw.trim_ascii().is_empty() {
+        return None;
+    }
+    Some(parse_json(raw).map_or(Frame::InvalidJson, Frame::Message))
 }
 
 fn parse_length(raw: &[u8]) -> Result<usize> {

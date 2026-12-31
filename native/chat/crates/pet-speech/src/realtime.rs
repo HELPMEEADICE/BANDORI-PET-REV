@@ -1,78 +1,132 @@
 //! Qwen continuous text input. The first delivered packet commits the
 //! transport: an HTTP retry after that point would repeat spoken words.
-use crate::{config::string, Result};
+use crate::{string, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use futures_util::{SinkExt, StreamExt};
 use pet_audio::PlaybackPacket;
 use serde_json::{json, Value};
 use std::time::Duration;
-use tokio::{
-    sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender},
-    time::timeout,
-};
+use tokio::{sync::Notify, time::timeout};
 use tokio_tungstenite::{tungstenite::Message, MaybeTlsStream, WebSocketStream};
 
 type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 const SESSION_LIMIT: usize = 4096;
 const PROBE: Duration = Duration::from_secs(2);
 
-pub struct SpeechInput(UnboundedSender<Part>);
-enum Part {
-    Append(String),
-    Finish(String),
+use std::sync::{Arc, Mutex};
+pub(crate) const INPUT_LIMIT: usize = 4 * 1024 * 1024;
+
+// Coalesce deltas while the service connects. A slow provider cannot create
+// an unbounded channel of tiny allocations or lose the authoritative Finish.
+#[derive(Default)]
+struct Pending {
+    next: String,
+    total: usize,
+    final_text: Option<String>,
+    emotion: Option<String>,
+    closed: bool,
 }
+#[derive(Default)]
+struct Mailbox {
+    pending: Mutex<Pending>,
+    ready: Notify,
+}
+pub struct SpeechInput(Arc<Mailbox>);
 impl SpeechInput {
     pub fn append(&self, text: &str) {
-        if !text.is_empty() {
-            let _ = self.0.send(Part::Append(text.into()));
+        if text.is_empty() {
+            return;
         }
+        if let Ok(mut p) = self.0.pending.lock() {
+            if p.closed || p.final_text.is_some() {
+                return;
+            }
+            p.total = p.total.saturating_add(text.len());
+            if p.total <= INPUT_LIMIT {
+                p.next.push_str(text);
+            }
+        }
+        self.0.ready.notify_one();
     }
     /// Supply the final, cleaned message for an HTTP-only TTS backend.
     pub fn finish(&self, text: &str) {
-        let _ = self.0.send(Part::Finish(text.into()));
+        self.finish_with_emotion(text, "");
+    }
+    pub fn finish_with_emotion(&self, text: &str, emotion: &str) {
+        if let Ok(mut p) = self.0.pending.lock() {
+            if p.closed || p.final_text.is_some() {
+                return;
+            }
+            if text.len() > INPUT_LIMIT {
+                p.total = INPUT_LIMIT + 1;
+            } else {
+                p.final_text = Some(text.into());
+                p.emotion =
+                    (!emotion.is_empty() && emotion.len() <= 4096).then(|| emotion.to_owned());
+            }
+        }
+        self.0.ready.notify_one();
     }
 }
-
-pub(crate) struct Source {
-    rx: UnboundedReceiver<Part>,
+impl Drop for SpeechInput {
+    fn drop(&mut self) {
+        if let Ok(mut p) = self.0.pending.lock() {
+            p.closed = true;
+        }
+        self.0.ready.notify_one();
+    }
+}
+pub struct Source {
+    mailbox: Arc<Mailbox>,
     done: bool,
     accumulated: String,
 }
-
-pub(crate) fn input() -> (SpeechInput, Source) {
-    let (tx, rx) = unbounded_channel();
+pub fn input() -> (SpeechInput, Source) {
+    let mailbox = Arc::<Mailbox>::default();
     (
-        SpeechInput(tx),
+        SpeechInput(mailbox.clone()),
         Source {
-            rx,
+            mailbox,
             done: false,
             accumulated: String::new(),
         },
     )
 }
-
 impl Source {
+    pub(crate) fn take_emotion(&self) -> Option<String> {
+        self.mailbox.pending.lock().ok()?.emotion.take()
+    }
     async fn next(&mut self) -> Result<Option<String>> {
         if self.done {
             return Ok(None);
         }
-        match self.rx.recv().await {
-            Some(Part::Append(delta)) => {
-                self.accumulated.push_str(&delta);
-                Ok(Some(delta))
-            }
-            Some(Part::Finish(final_text)) => {
-                self.done = true;
-                let rest = final_text
-                    .strip_prefix(&self.accumulated)
-                    .filter(|s| !s.is_empty())
-                    .map(String::from);
-                if !final_text.is_empty() {
-                    self.accumulated = final_text;
+        loop {
+            {
+                let mut p = self.mailbox.pending.lock().map_err(|_| "语音输入已关闭")?;
+                if p.total > INPUT_LIMIT {
+                    return Err("语音输入过大".into());
                 }
-                Ok(rest)
+                if !p.next.is_empty() {
+                    let delta = std::mem::take(&mut p.next);
+                    self.accumulated.push_str(&delta);
+                    return Ok(Some(delta));
+                }
+                if let Some(final_text) = p.final_text.take() {
+                    self.done = true;
+                    let rest = final_text
+                        .strip_prefix(&self.accumulated)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from);
+                    if !final_text.is_empty() {
+                        self.accumulated = final_text;
+                    }
+                    return Ok(rest);
+                }
+                if p.closed {
+                    return Err("语音输入已关闭".into());
+                }
             }
-            None => Err("语音输入已关闭".into()),
+            self.mailbox.ready.notified().await;
         }
     }
     pub async fn full_text(&mut self) -> Result<&str> {
@@ -267,5 +321,30 @@ async fn receive(socket: &mut Socket) -> Result<Value> {
             Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
             _ => return Err("实时语音连接已断开".into()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn queued_deltas_are_coalesced_and_the_final_text_wins() {
+        let (input, mut source) = input();
+        for _ in 0..8192 {
+            input.append("喵");
+        }
+        input.finish("最终文字");
+        drop(input);
+        assert_eq!(source.next().await.unwrap().unwrap(), "喵".repeat(8192));
+        assert_eq!(source.full_text().await.unwrap(), "最终文字");
+    }
+    #[tokio::test]
+    async fn oversized_input_and_an_abandoned_producer_terminate() {
+        let (writer, mut reader) = input();
+        writer.append(&"x".repeat(INPUT_LIMIT + 1));
+        assert!(reader.next().await.is_err());
+        let (writer, mut reader) = input();
+        drop(writer);
+        assert!(reader.next().await.is_err());
     }
 }

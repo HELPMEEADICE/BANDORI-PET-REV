@@ -193,10 +193,12 @@ fn managed_copies_only_and_images_in_current_prompt_only() {
         )
         .unwrap();
     let old = svc
-        .messages(&json!({}), &conv, "a", false, msg.id + 1)
+        .messages(&json!({}), &conv, "a", false, msg.id + 1, None)
         .unwrap();
     assert_eq!(old[1]["content"], "图像");
-    let current = svc.messages(&json!({}), &conv, "a", false, msg.id).unwrap();
+    let current = svc
+        .messages(&json!({}), &conv, "a", false, msg.id, None)
+        .unwrap();
     assert_eq!(
         current[1]["content"][1]["image_url"]["url"],
         "data:image/png;base64,YWJj"
@@ -320,6 +322,118 @@ fn chat_stream_splits_thoughts_actions_and_persists_usage() {
     assert_eq!(history.len(), 2);
     assert_eq!(history[0].content, "改写");
     assert_eq!(history[1].content, "第二次");
+}
+
+#[test]
+fn stateless_responses_replays_call_and_matching_output_without_duplicate_tools() {
+    let call = json!({"type":"response.completed","response":{"output":[{"type":"function_call","call_id":"poke-id","name":"poke_user","arguments":""}]}});
+    let done = json!({"type":"response.completed","response":{"output":[{"type":"message","content":[{"type":"output_text","text":"done"}]}]}});
+    let (url, requests) = server(vec![
+        format!("data: {call}\n\n"),
+        format!("data: {done}\n\n"),
+    ]);
+    let (_tmp, svc) =
+        setup(json!({"llm_api_url":url,"llm_api_mode":"responses","llm_model_id":"mock"}));
+    let conv = private(&svc);
+    let list = events(svc.send(&conv, "please poke".into(), vec![]).1);
+    assert!(matches!(list.last(), Some(ReplyEvent::Done)), "{list:?}");
+    assert_eq!(
+        list.iter()
+            .filter(|e| matches!(e, ReplyEvent::Poke { .. }))
+            .count(),
+        1
+    );
+    requests.recv().unwrap();
+    let second = requests.recv().unwrap().1;
+    assert!(second.get("previous_response_id").is_none());
+    assert_eq!(
+        second["input"][1],
+        json!({"type":"function_call","call_id":"poke-id","name":"poke_user","arguments":"{}"})
+    );
+    assert_eq!(second["input"][2]["type"], "function_call_output");
+    assert_eq!(second["input"][2]["call_id"], "poke-id");
+    assert_eq!(svc.history(&conv, None, 1).unwrap()[0].content, "done");
+}
+
+#[test]
+fn auxiliary_vision_only_sees_attached_images_and_the_question() {
+    let (url, requests) = server(vec![
+        json!({"choices":[{"message":{"content":"<think>private-analysis</think>observation"}}]})
+            .to_string(),
+        reply("visible"),
+    ]);
+    let (tmp, svc) = setup(
+        json!({"llm_api_url":url,"llm_model_id":"main","llm_aux_model_id":"eyes",
+        "llm_aux_vision_fallback_enabled":true}),
+    );
+    let conv = private(&svc);
+    user(&svc, &conv, "history-hidden-from-aux");
+    let image = tmp.path().join("test.png");
+    fs::write(&image, b"fixture").unwrap();
+    let text = tmp.path().join("test.txt");
+    fs::write(&text, b"text-hidden-from-aux").unwrap();
+    let list = events(
+        svc.send(
+            &conv,
+            "question".into(),
+            vec![
+                svc.import_attachment(&image).unwrap(),
+                svc.import_attachment(&text).unwrap(),
+            ],
+        )
+        .1,
+    );
+    assert!(matches!(list.last(), Some(ReplyEvent::Done)), "{list:?}");
+    let aux = requests.recv().unwrap().1;
+    assert_eq!(aux["model"], "eyes");
+    assert!(aux.get("tools").is_none());
+    let body = aux.to_string();
+    assert!(body.contains("data:image/png;base64,") && body.contains("question"));
+    assert!(!body.contains("hidden-from-aux"));
+    let main = requests.recv().unwrap().1.to_string();
+    assert!(main.contains("observation") && main.contains("text-hidden-from-aux"));
+    assert!(!main.contains("data:image/") && !main.contains("private-analysis"));
+}
+
+#[test]
+fn speech_direction_is_terminal_and_does_not_authorize_arbitrary_tools() {
+    let direction = |name: &str| {
+        json!({"choices":[{"message":{"tool_calls":[{"id":"speech",
+        "function":{"name":name,"arguments":json!({"emotion_text":"元気に話す"}).to_string()}}]}}],
+        "usage":{"input_tokens":9,"output_tokens":2}})
+        .to_string()
+    };
+    let (url, requests) = server(vec![
+        reply("one[smile]"),
+        direction("emotion_text"),
+        reply("two"),
+        direction("poke_user"),
+    ]);
+    let (_tmp, svc) = setup(
+        json!({"llm_api_url":url,"llm_model_id":"mock","tts_enabled":true,"tts_preset":"irodori"}),
+    );
+    let conv = private(&svc);
+    for expected in ["元気に話す", pet_agent::emotion::DEFAULT] {
+        let list = events(svc.send(&conv, "chat".into(), vec![]).1);
+        assert!(matches!(list.last(), Some(ReplyEvent::Done)), "{list:?}");
+        assert!(!list.iter().any(|e| matches!(e, ReplyEvent::Poke { .. })));
+        requests.recv().unwrap();
+        let body = requests.recv().unwrap().1;
+        assert_eq!(body["tool_choice"]["function"]["name"], "emotion_text");
+        assert_eq!(body["tools"].as_array().unwrap().len(), 1);
+        let msg = &svc.history(&conv, None, 1).unwrap()[0];
+        assert_eq!(msg.speech_emotion(), expected);
+        assert_eq!(msg.tool_trace["llm_usage"]["estimated"], true);
+        assert!(
+            msg.tool_trace["llm_usage"]["total_tokens"]
+                .as_u64()
+                .unwrap()
+                > 11
+        );
+        if expected != pet_agent::emotion::DEFAULT {
+            assert_eq!(body["messages"][1]["content"], "one[smile]");
+        }
+    }
 }
 
 #[test]
@@ -635,6 +749,7 @@ fn cross_chat_only_includes_related_conversations_in_current_profile() {
                 "a",
                 false,
                 last.id,
+                None,
             )
             .unwrap();
         let system = body[0]["content"].as_str().unwrap();
