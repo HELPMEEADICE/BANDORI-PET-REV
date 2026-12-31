@@ -13,6 +13,8 @@ mod settings;
 mod windows;
 
 fn main() -> anyhow::Result<()> {
+    #[cfg(windows)]
+    pet_process::windows::isolate_standard_handles()?;
     if std::env::args_os()
         .nth(1)
         .is_some_and(|v| v == "--test-speech")
@@ -35,14 +37,21 @@ fn start(install: paths::Install) -> anyhow::Result<()> {
         .worker_threads(2)
         .enable_all()
         .build()?;
+    let restart_args = install.restart_args();
     let outcome = pool.block_on(runtime::run(install));
     pool.shutdown_timeout(std::time::Duration::from_secs(2));
     let restart = outcome.inspect_err(|error| tracing::error!(%error,"runtime failed"))?;
     tracing::info!(restart, "runtime stopped");
     if restart {
-        std::process::Command::new(std::env::current_exe()?)
-            .args(std::env::args_os().skip(1).filter(|a| a != "--stdio"))
+        use std::process::{Command, Stdio};
+        Command::new(std::env::current_exe()?)
+            .args(restart_args)
             .env_remove("BANDORI_PET_IPC_SERVER_NAME")
+            .env_remove("BANDORI_PET_RESTARTED_FROM_CHILD")
+            .env_remove("BANDORI_PET_MAIN_PID")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .spawn()?;
     }
     Ok(())

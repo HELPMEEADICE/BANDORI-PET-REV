@@ -86,6 +86,24 @@ def test_critical_child_restart_has_a_finite_backoff(tmp_path):
         assert h.call("diagnostics.ipc")["event_overflow"] == 0
 
 
+def test_renderer_recovery_keeps_the_leader_and_follower_slots(tmp_path):
+    with running(tmp_path, roles=("anon", "rana")) as h:
+        expected = ["anon", "rana"]
+        previous = {name: h.pet(name) for name in expected}
+        for name in ("anon", "anon", "rana"):
+            pid = previous[name]
+            h.write(pid, dict(op="crash"))
+            h.until(lambda s: all(c["pid"] != pid for c in s["children"]))
+            replacement = h.pet(name)
+            assert replacement != pid
+            previous[name] = replacement
+            assert [p["character"] for p in h.status()["pets"]] == expected
+            for index, character in enumerate(expected):
+                assert h.pet(character) == previous[character]
+                args = h.start(previous[character])["args"]
+                assert args[args.index("--index") + 1] == str(index)
+
+
 def test_reopening_settings_disconnects_old_private_channel(tmp_path):
     with running(tmp_path, options=("--settings",)) as h:
         pet = h.pet()
@@ -164,3 +182,80 @@ def test_chat_notification_only_reloads_committed_state_and_never_discloses_desc
         assert "error" in h.receive(h.request("config.get", key="alarms"))
         assert json.loads(h.wait_line(observer, "control", "SETTINGS\t").split("\t", 1)[1]) == ["alarms"]
         assert not any("local only" in m for m in h.logs(observer, "control"))
+
+
+@pytest.mark.parametrize("requester", ["diagnostic", "settings"])
+def test_restart_hands_off_without_inheriting_pipes_or_one_shot_windows(tmp_path, requester):
+    """Restart an installed host, observe a new process tree and close it via its new owner."""
+    from tests.native_runtime import executable
+
+    root = install(tmp_path / "重启 controller + space")
+    first = Host(root, options=("--chat", "--settings", "--debug"), session="explicit-old-session")
+    replacement = None
+    old_ids = set()
+
+    def new_child(kind):
+        deadline = time.monotonic() + 9
+        while time.monotonic() < deadline:
+            for record in first.fixture.glob("*.jsonl"):
+                pid = int(record.stem)
+                if pid in old_ids:
+                    continue
+                starts = first.logs(pid, "start")
+                if starts and json.loads(starts[0])["kind"] == kind and first.logs(pid, "attached"):
+                    return pid, json.loads(starts[0])
+            time.sleep(.025)
+        raise AssertionError(f"restart did not launch {kind}")
+
+    try:
+        first.pet()
+        settings = first.child("settings")
+        first.child("chat")
+        old_ids.update(first.children)
+        first.call("config.patch", changes={"fps": 53})
+        if requester == "diagnostic":
+            assert first.call("runtime.restart") is True
+        else:
+            first.write(settings, 'RUNTIME' + '\t' + json.dumps(
+                dict(version=1, id=700, method="runtime.restart", params={})))
+        assert first.proc.wait(timeout=8) == 0
+        pet, start = new_child("pet")
+        replacement = psutil.Process(int(start["owner"]))
+        first.reader.join(2)
+        first.logger.join(2)
+        assert not first.reader.is_alive() and not first.logger.is_alive()
+        assert not any(p.is_running() for p in first.children.values())
+        assert replacement.pid != first.proc.pid
+        assert executable("BandoriPet").samefile(replacement.exe())
+        assert psutil.Process(pet).ppid() == replacement.pid
+        args = replacement.cmdline()[1:]
+        assert "--safe-mode" in args and "--no-tray" in args and "--debug" in args
+        assert not set(args).intersection({"--chat", "--stdio", "--settings"})
+        assert Path(args[args.index("--root") + 1]).samefile(root)
+        assert Path(args[args.index("--data-dir") + 1]).samefile(root)
+        assert first.saved()["fps"] == 53
+        renderer_args = start["args"]
+        restart_exe, restart_args = json.loads(renderer_args[renderer_args.index("--restart-command") + 1])
+        assert Path(restart_exe).samefile(replacement.exe()) and restart_args == args
+        current, = root.glob("bandori-ipc-*/*.session")
+        assert current.read_text(encoding="utf-8") != "explicit-old-session"
+        assert {p.pid for p in replacement.children()} == {pet}
+        if requester == "settings":
+            frames = [json.loads(msg.partition("\t")[2]) for msg in first.recorded(settings, "stdin", "RUNTIME\t")]
+            assert [m["result"] for m in frames if m.get("id") == 700] == [True]
+        first.write(pet, "OPEN_SETTINGS")
+        new_settings, info = new_child("settings")
+        assert int(info["owner"]) == replacement.pid
+        first.write(new_settings, "EXIT")
+        assert replacement.wait(9) in (0, None)
+        assert not any(psutil.pid_exists(pid) for pid in (new_settings, pet))
+        assert not list(root.rglob("*.shm")) and not list(root.rglob("*.session"))
+    finally:
+        try:
+            # Only the replacement belonging to this temporary installation.
+            if replacement is not None and replacement.is_running():
+                if executable("BandoriPet").samefile(replacement.exe()) and str(root) in replacement.cmdline():
+                    replacement.kill()
+                    replacement.wait(5)
+        finally:
+            first.stop()

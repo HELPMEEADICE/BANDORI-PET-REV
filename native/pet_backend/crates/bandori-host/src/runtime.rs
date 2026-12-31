@@ -35,6 +35,8 @@ pub enum Event {
 }
 
 pub struct Role {
+    // Stable renderer slot also controls which pet may recover a dead owner.
+    index: usize,
     pub model: Model,
     pub instance: String,
     pub id: Token,
@@ -239,14 +241,28 @@ impl Runtime {
         Ok(())
     }
     pub fn stop(&mut self) {
+        self.stop_after_reply(false);
+    }
+
+    pub fn stop_after_reply(&mut self, settings_request: bool) {
         if self.stopping {
             return;
         }
         self.stopping = true;
         self.jobs.close();
         self.plugin_notify("app.shutdown", json!({}));
-        if let Err(e) = self.publish("SHUTDOWN") {
-            tracing::error!(%e,"shutdown broadcast failed")
+        // A settings client requesting restart must observe its reply and
+        // then EOF on a single FIFO. An independent SHUTDOWN frame can win
+        // the race and cause it to exit before reading its own reply.
+        let exclude = if settings_request {
+            self.settings_peer.as_str()
+        } else {
+            ""
+        };
+        match self.router.publish("SHUTDOWN", exclude, false) {
+            Ok(true) => {}
+            Ok(false) => tracing::error!("shutdown broadcast could not be queued"),
+            Err(e) => tracing::error!(%e,"shutdown broadcast failed"),
         }
         self.close_radial();
         self.children.shutdown();
@@ -290,13 +306,16 @@ impl Runtime {
             .arg(&model.costume)
             .arg("--model-path")
             .arg(&model.path);
-        if !self.install.stdio {
-            let args: Vec<_> = std::env::args()
-                .skip(1)
-                .filter(|arg| !matches!(arg.as_str(), "--chat" | "--settings"))
-                .collect();
-            cmd.arg("--restart-command")
-                .arg(json!([std::env::current_exe()?, args]).to_string());
+        if !self.install.stdio && index == 0 {
+            let args = self.install.restart_args();
+            let args: Option<Vec<_>> = args.iter().map(|arg| arg.to_str()).collect();
+            let exe = std::env::current_exe()?;
+            if let (Some(exe), Some(args)) = (exe.to_str(), args) {
+                cmd.arg("--restart-command")
+                    .arg(serde_json::to_string(&(exe, args))?);
+            } else {
+                tracing::warn!("renderer recovery requires UTF-8 installation paths");
+            }
         }
         let id = self
             .children
@@ -310,15 +329,20 @@ impl Runtime {
             self.children.retire(id, Duration::ZERO);
             return Err(e.into());
         }
-        self.roles.push(Role {
-            model,
-            instance,
-            id,
-            mode: String::new(),
-            visible: false,
-            pressed: false,
-            music: true,
-        });
+        let slot = self.roles.partition_point(|r| r.index < index);
+        self.roles.insert(
+            slot,
+            Role {
+                index,
+                model,
+                instance,
+                id,
+                mode: String::new(),
+                visible: false,
+                pressed: false,
+                music: true,
+            },
+        );
         Ok(())
     }
     fn replace(&mut self, models: Vec<Model>) -> Result<()> {
@@ -582,7 +606,7 @@ impl Runtime {
                             self.retries.push(Retry {
                                 when: Instant::now() + delay,
                                 model: role.model,
-                                index,
+                                index: role.index,
                             });
                         } else {
                             tracing::error!("pet crash limit reached")

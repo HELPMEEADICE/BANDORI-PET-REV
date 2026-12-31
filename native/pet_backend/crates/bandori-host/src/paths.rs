@@ -2,6 +2,7 @@ use anyhow::{bail, Context, Result};
 use fs2::FileExt;
 use std::{
     env,
+    ffi::OsString,
     fs::{self, File},
     path::{Path, PathBuf},
     process::Command,
@@ -143,6 +144,28 @@ impl Install {
             dev,
             _instance: instance,
         }))
+    }
+
+    /// Recovery starts in the installation directory. Resolve paths here,
+    /// before the current working directory or the invocation can change.
+    /// One-shot window requests and diagnostic pipe ownership never transfer.
+    pub fn restart_args(&self) -> Vec<OsString> {
+        let mut args = vec![
+            "--root".into(),
+            self.root.as_os_str().to_owned(),
+            "--data-dir".into(),
+            self.data.as_os_str().to_owned(),
+        ];
+        for (enabled, flag) in [
+            (self.safe, "--safe-mode"),
+            (self.debug, "--debug"),
+            (!self.tray, "--no-tray"),
+        ] {
+            if enabled {
+                args.push(flag.into());
+            }
+        }
+        args
     }
 
     pub fn executable(&self, name: &str) -> Result<PathBuf> {

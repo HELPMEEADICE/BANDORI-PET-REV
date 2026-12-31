@@ -95,6 +95,36 @@ pub mod windows {
         OpenProcess, WaitForSingleObject, INFINITE, PROCESS_SYNCHRONIZE,
     };
 
+    /// A parent can pass inheritable standard handles to a GUI executable.
+    /// Redirecting a later child's stdio does not itself revoke those copies.
+    /// Call at process entry, before creating any threads or children.
+    pub fn isolate_standard_handles() -> io::Result<()> {
+        use windows_sys::Win32::Foundation::{
+            GetHandleInformation, SetHandleInformation, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE,
+        };
+
+        for handle in [
+            io::stdin().as_raw_handle(),
+            io::stdout().as_raw_handle(),
+            io::stderr().as_raw_handle(),
+        ] {
+            if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+                continue;
+            }
+            let mut flags = 0;
+            // SAFETY: these are borrowed standard handles, never closed here.
+            // Some GUI launches have no console or a stale console handle.
+            if unsafe { GetHandleInformation(handle, &mut flags) } != 0
+                && flags & HANDLE_FLAG_INHERIT != 0
+                // SAFETY: only change the inheritance bit on our own handle.
+                && unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) } == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        Ok(())
+    }
+
     pub fn open(pid: u32) -> std::io::Result<OwnedHandle> {
         // SAFETY: OpenProcess returns a fresh handle owned by this caller or null.
         let raw = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };

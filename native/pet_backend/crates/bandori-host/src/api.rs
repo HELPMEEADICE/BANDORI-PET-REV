@@ -253,6 +253,7 @@ impl Runtime {
         }
     }
     pub fn request(&mut self, line: &str, owner: Option<Token>) {
+        let mut stop_after_reply = false;
         let response = match serde_json::from_str::<Request>(line) {
             Ok(req) => {
                 let id = req.id;
@@ -297,6 +298,12 @@ impl Runtime {
                     }
                 } else if matches!(req.method, Method::Submit) && owner.is_none() {
                     Err("forbidden")
+                } else if matches!(req.method, Method::Shutdown | Method::Restart)
+                    || (matches!(req.method, Method::Submit) && req.params["command"] == "EXIT")
+                {
+                    self.restart = matches!(req.method, Method::Restart);
+                    stop_after_reply = true;
+                    Ok(json!(true))
                 } else {
                     self.execute(owner, req).map_err(|e| {
                         let message = e.to_string();
@@ -323,6 +330,9 @@ impl Runtime {
             }
         };
         self.respond(owner, response);
+        if stop_after_reply {
+            self.stop_after_reply(owner.is_some());
+        }
     }
     pub fn complete_request(&mut self, owner: Option<Token>, id: u64, stamp: u64, response: Value) {
         if self
@@ -500,10 +510,7 @@ impl Runtime {
                     json!({"pid":std::process::id(),"revision":self.config.revision,"children":self.children.status(),"pets":self.pets(),"wizard":self.wizard,"radial":self.windows.opened(),"compact":self.windows.compact}),
                 )
             }
-            Method::Shutdown | Method::Restart => {
-                self.restart = matches!(req.method, Method::Restart);
-                self.stop();
-            }
+            Method::Shutdown | Method::Restart => bail!("invalid direct lifecycle dispatch"),
             Method::Subscribe => {
                 let topics: Vec<String> = serde_json::from_value(p["topics"].clone())?;
                 ensure!(
