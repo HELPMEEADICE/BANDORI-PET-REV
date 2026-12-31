@@ -14,7 +14,7 @@ from plugin_system.bridge import PluginComponentBridge
 from plugin_system.installer import PluginInstaller
 from plugin_system.models import PluginError, PluginManifest
 from plugin_system.paths import plugin_paths
-from tests.native_plugin_host import NativeHost
+from tests.native_plugin_host import NativeHost, binary
 from plugin_system.wasm_worker import worker_path
 
 
@@ -91,7 +91,9 @@ def chat(supervisor):
 def test_rust_worker_callbacks_storage_and_shutdown(supervisor, example, chat):
     supervisor.set_enabled(example, True)
     pid = supervisor.wait_ready(example)
-    assert Path(psutil.Process(pid).exe()).resolve() == worker_path()
+    # The offline validator prefers installed/release builds. The supervisor
+    # must run exactly the worker from the profile selected by the test host.
+    assert Path(psutil.Process(pid).exe()).resolve() == binary("bandori-wasm-worker").resolve()
     assert not any("python" in child.name().lower() for child in supervisor.children())
 
     result = chat.dispatch_event("chat.message.before", {"text": "你好"})

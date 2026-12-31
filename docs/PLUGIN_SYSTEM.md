@@ -107,7 +107,7 @@ configuration service, pet click, chat message, tray, radial, chat action and
 declared settings controls. A declaration alone does not cause events to fire.
 
 - `app.started`, `app.shutdown`, `config.write.before`, `config.written`
-- `settings.apply.before`
+- `settings.apply.before` is reserved. The desktop settings editor does not send its full draft to plugins.
 - `pet.click.before`, `pet.clicked`, `pet.motion.before`, `pet.motion.started`,
   `pet.position.changed`
 - `chat.message.before`, `chat.message.sent`, `llm.prompt.before`,
@@ -357,12 +357,26 @@ ten-minute authorized temporary reference with 512 KiB chunk reads. Text filesys
 operations have a 2 MiB limit. Native manifests are
 intent documentation only and cannot constrain native code.
 
-Managed settings/configuration events replace token, password, API-key and secret
-values with opaque markers. The host restores the original values after event patches;
-reading secrets is only available through an explicitly granted `secrets.read`
-capability. `config.get` also redacts secrets recursively inside configuration
-objects and arrays, including API profiles and MCP server credentials, unless
-that permission is granted. Native plugins are not redacted.
+Settings and configuration events replace private values with opaque markers.
+The Rust host checks the requested and effective operation, including results
+from hooks. `config.write` permits scalar presentation preferences listed in
+[`policy.rs`](../native/pet_backend/crates/pet-plugin-host/src/policy.rs).
+The same rules cover every entry in native configuration patches, including
+the expected values used for conflict detection. An unauthorized change rejects
+the whole patch. Users control credentials, endpoints, OS and automation
+permissions in the settings editor.
+
+Reading private fields via `config.get` requires an explicit `secrets.read`
+grant. Unprivileged profile and MCP server queries retain public metadata and
+mask nested credentials, URLs and launch parameters. The native controller
+returns the public view. Native code still runs with the user's OS privileges.
+Install only trusted native extensions.
+
+`ipc.raw` permits single-line broadcasts on custom topics such as
+`org.example.status`. The host reserves application control topics, including
+`NATIVE_CONTROL`, `SETTINGS` and `SHUTDOWN`. Use typed services for application
+operations. The native main extension can query the `peers` snapshot and use its
+local `lock`. The runtime keeps private queue handles and its session identifier.
 
 ## Scan and signing
 
