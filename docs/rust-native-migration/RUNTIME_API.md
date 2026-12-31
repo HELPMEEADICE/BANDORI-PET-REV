@@ -1,3 +1,36 @@
-# 运行时协议
+# Rust 运行时接口 v1
 
-保留 BDIPC01! 的四条环及独立 BDLEVEL! 通道。顺序和消息类型见 [IPC](../rust-ipc.md)。设置私有管道与控制环区分，禁止向全局事件广播凭据。实际接口随集成测试更新。
+主机从拥有者继承匿名管道。仅显式 --stdio 时外部控制器可用。Qt 子进程通过自己独有的 stdin 和 stdout，使用 RUNTIME 加一个制表符作为前缀。两者按 UTF-8 JSON 行传输。命令行和普通日志不携带请求正文，插件走独立 RPC，不授予 RuntimeClient。未启用此控制器的正常桌面启动不读取 stdin。
+
+## 消息
+
+```json
+{"version":1,"id":11,"method":"config.get","params":{"key":"fps"}}
+{"version":1,"id":11,"result":{"value":120,"revision":1}}
+{"version":1,"id":12,"error":{"code":"conflict"}}
+{"version":1,"event":"configuration.changed","data":{"revision":2,"changes":{"fps":60}}}
+```
+
+id 在每个连接内是无符号 64 位整数。请求可附加 expires_ms 表示 Unix 毫秒绝对截止时间。未提供的后台任务默认 30 秒，最大 120 秒。回应顺序由任务完成顺序决定。当前错误分类包括 malformed、version、timeout、forbidden、invalid_request、conflict、busy、unavailable、connection_failed、update_unavailable 和 database。超时后取消尚未返回的请求，晚到结果由连接代数和任务编号拒绝。主线程不等待网络。Qt worker_call 只能在工作线程使用。
+
+| 调用 | 主要参数与效果 |
+| --- | --- |
+| runtime.status / runtime.shutdown / runtime.restart | 返回主机 PID、子进程、实例、位置、向导状态、活动菜单和配置版本。普通设置通道不能调用 shutdown |
+| runtime.subscribe / runtime.cancel | topics 替换本连接的订阅，支持 configuration.changed、process.exited、pet.event、window.ready。取消以 params.id 定位本连接任务 |
+| config.get / config.patch | key 或 changes，可传 revision、expected。版本或预期值不匹配时拒绝。受保护字段不可直接读取 |
+| models.list / models.switch / character.list | 按角色列出可用装扮，使用 character 和可选 costume 定位，切换时以目录中存在的资源为准 |
+| pet.reload / pet.control | 重扫再启动选定实例。控制器可发 position、status、motion、expression、visibility，主机覆盖 character、instance 和 command |
+| chat.open / radial.open | 打开或聚焦，可指定 character。轮盘需要活动实例 |
+| settings.open / settings.close / settings.command | 按需启动、复用或关闭。command 仅限所有者启动的设置进程私有管道 |
+| llm.test_connection / llm.list_models | 向指定配置的服务发请求，仅在用户操作时调用。测试以回环服务代替外部提供方 |
+| memory.context / database.usage | 按 character 读取记忆上下文，按 period 读取今天、week 或 all |
+| audio.list_devices / scheduler.reload / screen.status | 获取麦克风、重载当前调度配置、查询屏幕服务状态 |
+| plugin.status / platform.displays / diagnostics.ipc | 插件状态、显示器与鼠标、四队列计数 |
+| update.version / update.check | 读取版本与架构。check 根据本机渠道查询发布元数据，下载和安装另需显式操作 |
+
+## 可靠性和权限
+
+- 业务事件进入容量 256 的主机队列。子进程写入队列 32 帧，诊断输出 64 帧，后台最多并发 16 项。Qt 端最多 64 个在途请求，限制每帧 2 MiB。管道意外断开时清理该连接的请求，重新打开设置会新建受管通道、重订阅并查询状态。不会在断线后自动重复可能付费的请求。
+- 设置保存和导入用 screen_settings_operation 标识，缓存最近 128 个操作回执。丢包时只通过 SCREEN_SETTINGS_QUERY 查询回执，不能重发测试命令。设置进程退出前读完管道尾部，随后同步控制环。旧代的迟到事件不可提交新改动。
+- 不改变 [原 IPC](../rust-ipc.md) 的 BDIPC01! 四个环、BDLEVEL! 音频级别、口型、拖动和位置编码。共享环的发送者标识不能替代私有授权。配置含敏感字段时只广播失效字段名。高频实时数据在 Rust 内合并，常规 Qt 窗口只跟踪控制通道。
+- 工作实现与具体字段见 native/pet_backend/crates/bandori-host/src/api.rs、settings.rs 和 bandori_core/runtime_client.py。
