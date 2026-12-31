@@ -26,7 +26,12 @@ SUFFIX = ".exe" if os.name == "nt" else ""
 
 
 def binary(name: str) -> Path:
-    for profile in ("release", "debug"):
+    # CI's build_test_artifacts builds debug. Never silently pick stale
+    # release workers from a prior local package build when both exist.
+    requested = os.environ.get("BANDORI_PLUGIN_TEST_PROFILE")
+    if requested not in (None, "release", "debug"):
+        raise ValueError("BANDORI_PLUGIN_TEST_PROFILE must be debug or release")
+    for profile in (requested,) if requested else ("debug", "release"):
         target = TARGET / profile / (name + SUFFIX)
         if target.is_file():
             return target

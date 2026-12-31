@@ -335,9 +335,9 @@ Release 标签应为同一版本号或加 `v` 前缀（例如 `v3.2.1`）。手�
 | macOS | `BandoriPet-<版本>-macos-x86_64.{dmg,zip}` | `BandoriPet-<版本>-macos-arm64.{dmg,zip}` |
 
 六个目标分别在对应架构的 GitHub 托管 Runner 上原生构建，使用 Python 3.13。
-构建工具、Qt 和LuaJIT 插件运行时版本固定在
-[`installer/build-constraints.txt`](installer/build-constraints.txt)，第三方源码版本
-固定在工作流中；Windows 显式安装 Inno Setup 6.7.3。
+Python 构建工具和 Qt 的版本固定在 [`installer/build-constraints.txt`](installer/build-constraints.txt)。
+LuaJIT 由 Rust 插件工作进程构建，`mlua` 和 `luajit-src` 的版本见 [Cargo.lock](native/pet_backend/Cargo.lock)。
+工作流固定第三方源码版本，Windows 显式安装 Inno Setup 6.7.3。
 
 Linux 包基于 Ubuntu 24.04 构建，需要 glibc 2.39+ 和 OpenGL/音频系统库；
 DEB、RPM 会声明依赖，AppImage、tarball 用户需自行安装相应系统库。
@@ -372,6 +372,8 @@ rustup target add wasm32-unknown-unknown
 python tools/build_test_artifacts.py
 python -m ruff check .
 ```
+
+插件进程测试优先使用这一步构建的 Debug 程序。验证 Release 时，先按上文构建两个插件工作进程，再执行 `cargo build --manifest-path native/pet_backend/Cargo.toml --locked --release -p pet-plugin-host --example plugin_test_host`，并设置环境变量 `BANDORI_PLUGIN_TEST_PROFILE=release`。
 
 Linux / macOS：
 
