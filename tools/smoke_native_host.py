@@ -1,5 +1,6 @@
 """Exercise a real Rust host in a disposable installation, without user data."""
 import argparse
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -13,11 +14,11 @@ import time
 
 import psutil
 
-from smoke_main_router import LIVE, PIXEL, ROOT, stage
+from smoke_native_environment import LIVE, PIXEL, ROOT, stage
 
 
-def prepare(folder, extensions):
-    env = stage(folder, ROOT)
+def prepare(folder, extensions, project=ROOT):
+    env = stage(folder, project)
     if extensions:
         for file in extensions.glob("_pet_*"):
             if file.suffix in (".pyd", ".so"):
@@ -149,16 +150,60 @@ def steady(host, seconds):
             dict(processes=[resources(p) for p in [host.owner, *pets]], stats=stats)), flush=True)
 
 
+def input_probe(host, state, extensions):
+    """Drive the existing high-frequency protocol from the test runner only."""
+    live = next(p for p in state["pets"] if p["character"] == "anon")
+    pid = int(live["instance"].rsplit("-", 1)[1])
+    args = host.children[pid].cmdline()
+    paths = [Path(args[args.index(key) + 1]) for key in ("--inbound", "--reliable-inbound")]
+    ext = next(p for p in extensions.glob("_pet_ipc.*") if p.suffix in (".so", ".pyd"))
+    spec = importlib.util.spec_from_file_location("_pet_ipc", ext)
+    lib = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(lib)
+    sender = lib.NativeSender(paths, "oneshot-smoke")
+    pos = live["position"]
+    host.call("pet.control", character="anon", command="position",
+              data={"x": pos["x"] + (80 if pos["x"] < 160 else -80), "y": pos["y"]})
+    host.wait("new position snapshot", lambda s: any(
+        pet["instance"] == live["instance"] and pet["position"]["x"] != pos["x"] for pet in s["pets"]))
+    host.call("runtime.subscribe", topics=["pet.event"])
+    host.events.clear()
+    assert sender.send(["ACTION\tanon\twink01", 'EMOTION\t{"character":"anon","expression_tags":["smile"]}',
+                        "PREVIEW_MOTION\tanon\tbye01\tsmile01", "LIP\tanon\t0.5\t0.25"])
+    statuses = {}
+    deadline = time.monotonic() + 3
+    while len(statuses) < 2 or statuses.get("anon", {}).get("mouth") != [0.5, 0.25]:
+        for character in ("anon", "arisa"):
+            host.call("pet.control", character=character, command="status")
+        time.sleep(0.04)
+        host.call("runtime.status")
+        for event in host.events:
+            msg = event["data"]
+            if event["event"] == "pet.event" and msg["event"] == "status":
+                statuses[msg["character"]] = msg["data"]
+        host.events.clear()
+        if time.monotonic() > deadline:
+            raise TimeoutError(("targeted lip", {k: v.get("mouth") for k, v in statuses.items()}))
+    assert statuses["arisa"]["mouth"] == [0, 0]
+    assert all(s["fps"] == 47 for s in statuses.values())
+    assert sender.send(["LIP\tanon\t0\t0"])
+    host.call("runtime.subscribe", topics=[])
+    print("OK targeted lip and settings", flush=True)
+    return sender
+
+
 def exercise(host, args):
-    host.wait("pixel_ready_ms", lambda s: ready(s, PIXEL), 0.01)
+    start = host.wait("pixel_ready_ms", lambda s: ready(s, PIXEL), 0.01)
     host.native()
     if args.startup_only:
         return
     host.call("config.patch", changes=dict(models=[PIXEL, LIVE], fps=47))
     state = host.wait("dual", lambda s: ready(s, PIXEL, LIVE) and len(s["children"]) == 2)
     host.native()
+    assert start["pets"][0]["instance"] not in {pet["instance"] for pet in state["pets"]}
     if args.steady_seconds:
         steady(host, args.steady_seconds)
+    sender = input_probe(host, state, args.extensions or args.project / "bandori_core")
     old = next(p for p in state["pets"] if p["character"] == "anon")
     host.children[int(old["instance"].rsplit("-", 1)[1])].kill()
     host.wait("crash recovery", lambda s: ready(s, PIXEL, LIVE) and old["instance"] not in [
@@ -169,8 +214,12 @@ def exercise(host, args):
     host.wait("radial", lambda s: "anon" in s["radial"])
     host.call("chat.open", character="anon")
     host.wait("chat", lambda s: active(s, "chat"))
-    host.call("config.patch", changes=dict(compact_ai_window_enabled=True, compact_ai_window_auto_hide=False))
-    host.wait("compact", lambda s: active(s, "compact"))
+    host.call("config.patch", changes=dict(compact_ai_window_enabled=True, compact_ai_window_auto_hide=True,
+                                          ai_event_overlay_enabled=True, compact_ai_window_show_on_hover=False))
+    assert sender.send(['AI_EVENT\t{"character":"anon","state":"thinking","text":"offline probe"}'])
+    host.wait("compact", lambda s: active(s, "compact") and s["compact"].get("anon", {}).get("visible")
+              and s["compact"]["anon"]["instance"] == s["pets"][0]["instance"])
+    del sender
     host.native()
     for _ in range(2):
         host.call("settings.open")
@@ -185,20 +234,37 @@ def exercise(host, args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--program", type=Path, required=True)
+    parser.add_argument("--program", type=Path)
+    parser.add_argument("--project", type=Path, default=ROOT)
     parser.add_argument("--extensions", type=Path)
     parser.add_argument("--steady-seconds", type=int, default=0)
     parser.add_argument("--startup-only", action="store_true")
     parser.add_argument("--safe-mode", action="store_true")
     args = parser.parse_args()
+    if args.steady_seconds < 0:
+        parser.error("steady time must be nonnegative")
+    args.project = args.project.resolve(strict=True)
+    if not args.program:
+        args.program = args.project / "native/pet_backend/target/release" / (
+            "BandoriPet.exe" if os.name == "nt" else "BandoriPet")
+    if not args.extensions and (args.project / ".runtime/extensions/bandori_core").is_dir():
+        args.extensions = args.project / ".runtime/extensions/bandori_core"
     with tempfile.TemporaryDirectory(prefix="Bandori 主机 test ") as tmp:
         folder = Path(tmp)
-        env = prepare(folder, args.extensions)
+        env = prepare(folder, args.extensions, args.project)
         host = Host(args.program.resolve(strict=True), folder, env, safe_mode=args.safe_mode)
         try:
             exercise(host, args)
         finally:
             host.close()
+        if not args.startup_only:
+            reboot = Host(args.program.resolve(strict=True), folder, env, safe_mode=args.safe_mode)
+            try:
+                reboot.wait("restart on persisted Live2D selection", lambda s: ready(s, LIVE))
+                assert reboot.call("config.get", key="fps")["value"] == 47
+                reboot.native()
+            finally:
+                reboot.close()
 
 
 if __name__ == "__main__":

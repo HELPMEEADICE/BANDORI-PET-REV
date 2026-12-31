@@ -3,7 +3,9 @@
 Build the native binary + music_benchmark example and the Python IPC extension.
 The old modules are loaded from the audited Git commit, never from production.
 Old: actual Qt 30 ms tick, Python Core Audio worker, springs, JSON and mapped IPC.
-New: actual NativeMusicService plus N independent headless native frame consumers.
+New: actual Rust level publisher plus N independent headless native frame consumers.
+The new probe drives the production binary using its inherited pipe protocol.
+Host lifecycle and IPC fan-out are measured separately in the desktop tests.
 GPU/model/window cost is excluded in BOTH cases. RSS reports are not a full-app
 memory comparison. --profile selects matching debug or release artifacts.
 """
@@ -17,6 +19,7 @@ import statistics
 import subprocess
 import sys
 import time
+import tempfile
 import types
 import uuid
 
@@ -128,79 +131,63 @@ def old_run(count, seconds, enabled):
 
 def new_run(count, seconds, enabled, binary, consumer):
     import psutil
-    from PySide6.QtCore import QCoreApplication
-    from bandori_ui.native_pet_services import NativePetServices
-    from bandori_core.shared_memory_ipc import SharedMemoryLineQueue, encode_ipc_envelope
-    class BenchServices(NativePetServices):
-        def _connect_plugins(self, app):
-            pass
-    queue = SharedMemoryLineQueue.create("music-benchmark-" + uuid.uuid4().hex)
-    changed = []
-    scale_messages = [0]
-    def broadcast(line):
-        if line.startswith("NATIVE_MUSIC_SOURCE\t"):
-            changed.append(line)
-        elif line.startswith("NATIVE_CONTROL\t") and json.loads(line.split("\t", 1)[1]).get("command") == "music_scale":
-            scale_messages[0] += 1
-        assert queue.publish(encode_ipc_envelope("benchmark", line))
-    service = BenchServices(QCoreApplication.instance(), {"music_bounce_enabled":enabled}, None, broadcast, lambda _: None)
-    manager = service._music
-    manager._diagnostics = True
     processes = []
-    try:
-        service.configure_models([{"character":str(i)} for i in range(count)])
-        deadline = time.monotonic() + 5
-        while enabled and manager.path is None and time.monotonic() < deadline:
-            QCoreApplication.processEvents()
-            time.sleep(0.005)
-        if enabled and manager.path is None:
-            raise RuntimeError("native service did not become ready")
-        for _ in range(count):
-            processes.append(subprocess.Popen([str(consumer), manager.path if enabled else "disabled", str(seconds + 1), "60"],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
-        wait_qt(0.1)
-        watched = [psutil.Process(p.pid) for p in processes]
-        if enabled:
-            watched.append(psutil.Process(manager._process.processId()))
-        before = [sum(p.cpu_times()[:2]) for p in watched]
-        rss = [p.memory_info().rss for p in watched]
-        native_cycles_before = [cpu_cycles(p.pid) for p in watched]
-        cycle_start = cpu_cycles()
-        cpu, start = time.process_time(), time.perf_counter()
-        initial_changes = len(changed)
-        initial_scales = scale_messages[0]
-        wait_qt(seconds)
-        wall, cpu = time.perf_counter() - start, time.process_time() - cpu
-        cycles = cpu_cycles() - cycle_start
-        native_cycles = [cpu_cycles(p.pid) - old for p, old in zip(watched, native_cycles_before)]
-        python_rss = psutil.Process().memory_info().rss
-        native_cpu = [sum(p.cpu_times()[:2]) - old for p, old in zip(watched, before)]
-        results = []
-        for process in processes:
-            stdout, stderr = process.communicate(timeout=5)
-            if process.returncode:
-                raise RuntimeError(stderr)
-            results.append(json.loads(stdout))
-        steady_changes = len(changed) - initial_changes
-        manager.close()
-        return {"roles":count,"enabled":enabled,"wall_s":wall,"python_cpu_s":cpu,
-            "python_cpu_percent_one_core":cpu / wall * 100,
-            "python_cpu_cycles":cycles,"python_cycles_per_s":cycles / wall,
-            "scale_ipc_per_s":(scale_messages[0] - initial_scales) / wall,
-            "python_rss_bytes":python_rss,
-            "steady_source_notifications":steady_changes,"native_cpu_s":native_cpu,
-            "native_cpu_cycles":native_cycles,
-            "consumer_rss_bytes":rss[:count],"service_rss_bytes":rss[count:] or [],
-            "consumer_timings":results,"service_metrics":manager.metrics}
-    finally:
-        service.close()
-        service.deleteLater()
-        QCoreApplication.processEvents()
-        queue.close()
-        for process in processes:
-            if process.poll() is None:
-                process.kill()
-                process.communicate(timeout=5)
+    producer = None
+    with tempfile.TemporaryDirectory(prefix="Bandori music probe ") as tmp:
+        path = Path(tmp) / "level.shm"
+        try:
+            if enabled:
+                producer = subprocess.Popen(
+                    [binary, "--music-service", path, "--music-metrics"],
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                import threading
+                from concurrent.futures import Future
+                ready = Future()
+
+                def read_start():
+                    ready.set_result(producer.stdout.readline())
+
+                threading.Thread(target=read_start, daemon=True).start()
+                if ready.result(timeout=8).strip() != "READY":
+                    raise RuntimeError("native music service did not become ready")
+            for _ in range(count):
+                processes.append(subprocess.Popen(
+                    [consumer, path if enabled else "disabled", str(seconds + 1), "60"],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
+            time.sleep(0.15)
+            watched = [psutil.Process(p.pid) for p in processes]
+            if producer:
+                watched.append(psutil.Process(producer.pid))
+            before = [sum(p.cpu_times()[:2]) for p in watched]
+            rss = [p.memory_info().rss for p in watched]
+            cycles = [cpu_cycles(p.pid) for p in watched]
+            start = time.perf_counter()
+            time.sleep(seconds)
+            wall = time.perf_counter() - start
+            spent = [cpu_cycles(p.pid) - old for p, old in zip(watched, cycles)]
+            cpu = [sum(p.cpu_times()[:2]) - old for p, old in zip(watched, before)]
+            metrics = None
+            if producer:
+                output, err = producer.communicate(timeout=5)
+                if producer.returncode:
+                    raise RuntimeError(err)
+                metrics = json.loads(next(line[8:] for line in output.splitlines() if line.startswith("METRICS ")))
+            results = []
+            for process in processes:
+                stdout, stderr = process.communicate(timeout=5)
+                if process.returncode:
+                    raise RuntimeError(stderr)
+                results.append(json.loads(stdout))
+            if path.exists():
+                raise RuntimeError("a music mapping survived the last consumer")
+            return {"roles": count, "enabled": enabled, "wall_s": wall, "native_cpu_s": cpu,
+                    "native_cpu_cycles": spent, "consumer_rss_bytes": rss[:count],
+                    "service_rss_bytes": rss[count:], "consumer_timings": results, "service_metrics": metrics}
+        finally:
+            for process in [*processes, producer]:
+                if process is not None and process.poll() is None:
+                    process.kill()
+                    process.communicate(timeout=5)
 
 
 def main():
