@@ -56,7 +56,10 @@ impl Position {
                 .or(self.screens.first())
                 .map_or([0; 2], |screen| {
                     let [x, y, w, h] = screen.available;
-                    [x + (w - 1) / 2, y + (h - 1) / 2]
+                    [
+                        x.saturating_add(w.saturating_sub(1) / 2),
+                        y.saturating_add(h.saturating_sub(1) / 2),
+                    ]
                 }),
             "native_physical" => {
                 let Some([x, y, w, h]) = self.screen_geometry.filter(|g| g[2] > 0 && g[3] > 0)
@@ -76,8 +79,12 @@ impl Position {
                 };
                 let [l, t, width, height] = screen.geometry;
                 [
-                    l + ((self.x - x as f64) * width as f64 / w as f64).round_ties_even() as i32,
-                    t + ((self.y - y as f64) * height as f64 / h as f64).round_ties_even() as i32,
+                    l.saturating_add(
+                        ((self.x - x as f64) * width as f64 / w as f64).round_ties_even() as i32,
+                    ),
+                    t.saturating_add(
+                        ((self.y - y as f64) * height as f64 / h as f64).round_ties_even() as i32,
+                    ),
                 ]
             }
             _ => [
@@ -105,9 +112,11 @@ impl Position {
             // Include the center button, but leave animation padding off-screen if necessary.
             let lo = offsets.iter().map(|o| o[i]).min().unwrap_or(0).min(0) - HALF;
             let hi = offsets.iter().map(|o| o[i]).max().unwrap_or(0).max(0) + HALF;
-            let min = screen.available[i] - lo;
-            let max = screen.available[i] + screen.available[i + 2] - hi;
-            p[i].clamp(min, max.max(min)) - CENTER
+            let min = screen.available[i].saturating_sub(lo);
+            let max = screen.available[i]
+                .saturating_add(screen.available[i + 2])
+                .saturating_sub(hi);
+            p[i].clamp(min, max.max(min)).saturating_sub(CENTER)
         };
         Placement {
             x: bound(0),
@@ -194,6 +203,28 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn out_of_range_native_coordinates_stay_on_screen() {
+        let mut position = Position {
+            x: f64::from(i32::MAX),
+            y: f64::from(i32::MIN),
+            coordinate_space: "native_physical".into(),
+            screen_geometry: Some([0, 0, 1, 1]),
+            screens: vec![screen("DP", [1280, -720, 1280, 720], 1.25)],
+            ..Default::default()
+        };
+        assert_eq!(position.point(), [i32::MAX, i32::MIN]);
+        let place = position.place(&offsets(4));
+        assert_eq!(
+            [place.x + CENTER + 110 + HALF, place.y + CENTER - 110 - HALF],
+            [2560, -720]
+        );
+        position.coordinate_space = "output_center".into();
+        position.screens[0].available = [i32::MAX, i32::MIN, 1280, 720];
+        assert_eq!(position.point(), [i32::MAX, i32::MIN + 359]);
+        assert_eq!(position.place(&[]).x, i32::MAX - CENTER);
+    }
+
     #[test]
     fn corners_and_output_center() {
         for n in [3, 4, 8] {

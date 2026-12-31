@@ -328,7 +328,6 @@ name = "bandori-radial"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
- "chat-host",
  "fontdb",
  "getrandom 0.4.3",
  "image",

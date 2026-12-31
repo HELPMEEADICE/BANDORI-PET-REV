@@ -300,7 +300,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 DispatchMessageW(&msg);
             }
         }
-        for line in commands.try_iter() {
+        ipc::check()?;
+        for line in commands.try_iter().take(ipc::COMMANDS) {
             if !host.command(&line) {
                 return Ok(());
             }

@@ -159,7 +159,8 @@ impl Application {
         let Some(desktop) = self.desktop.as_mut() else {
             return Ok(());
         };
-        for command in self.commands.try_iter() {
+        crate::ipc::check()?;
+        for command in self.commands.try_iter().take(crate::ipc::COMMANDS) {
             if !self.host.command(&command) {
                 event_loop.exit();
                 return Ok(());

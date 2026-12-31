@@ -1,7 +1,6 @@
 //! Request-scoped application state. A new SHOW replaces only its own character.
 use crate::{
     animation::{Frame, HIDE, LOCK, SHOW},
-    chat,
     geometry::{hit, offsets, Hit, Placement, Point, Position, Screen},
     ipc,
     render::{Item, Renderer},
@@ -23,7 +22,6 @@ struct Message {
     #[serde(default)]
     items: Vec<Item>,
     locked: Option<bool>,
-    chat: Option<chat::Context>,
     #[serde(flatten)]
     position: Position,
 }
@@ -56,7 +54,6 @@ pub struct View {
     offsets: Vec<Point>,
     frame: Frame,
     items: Vec<Item>,
-    chat: Option<chat::Context>,
     hover: Hit,
     pointer: Option<[f64; 2]>,
     pressed: Option<usize>,
@@ -190,7 +187,6 @@ impl Host {
                     frame: Frame::open(&offsets, 0.),
                     offsets,
                     items: msg.items,
-                    chat: msg.chat,
                     hover: Hit::Outside,
                     pointer: None,
                     pressed: None,
@@ -224,12 +220,15 @@ impl Host {
                     state(&id, request, "CLOSED");
                 }
             }
-            // A plugin can approve or redirect an action after the close
-            // animation, but never after a newer SHOW, explicit CLOSE or DROP.
+            // Standalone protocol v1 clients may still approve an action. Only
+            // the Rust application may spawn or redirect a chat process.
             "CHAT" if current == Some(request) && self.awaiting_hook.remove(&id) => {
-                if let Some(context) = msg.chat {
-                    chat::open(&id, context);
-                }
+                ipc::emit(format!(
+                    "CHAT_ERROR\t{}",
+                    json!({
+                        "message": "Missing Rust chat owner. Send ACT to BandoriPet."
+                    })
+                ));
             }
             "SCREENS" => self.relayout(msg.position.screens, msg.position.cursor),
             "SYNC" => {
@@ -288,12 +287,8 @@ impl Host {
             Input::Up => {
                 if let Some(i) = v.pressed.take() {
                     let action = &v.items[i].action;
-                    if let Some(context) = v.chat.take().filter(|c| action == "chat" && !c.hook) {
-                        chat::open(id, context);
-                    } else {
-                        self.awaiting_hook.insert(id.into());
-                        event("ACT", id, v.request_id, "action", json!(action));
-                    }
+                    self.awaiting_hook.insert(id.into());
+                    event("ACT", id, v.request_id, "action", json!(action));
                     v.close(now);
                 }
             }

@@ -13,16 +13,16 @@ fn send(host: &mut Host, cmd: &str, id: &str, request: u64, count: usize) {
 #[test]
 fn dynamic_sessions_keep_their_own_input_and_lifetime() {
     let mut host = Host::default();
-    for n in 1..=25 {
+    for n in 1..=50 {
         send(&mut host, "SHOW", "A", n, 3 + n as usize % 2);
         send(&mut host, "CLOSE", "A", n, 0);
     }
-    send(&mut host, "SHOW", "A", 26, 4);
-    send(&mut host, "SHOW", "B", 27, 3);
-    send(&mut host, "CLOSE", "A", 25, 0);
-    send(&mut host, "DROP", "B", 26, 0);
-    send(&mut host, "SHOW", "A", 24, 1);
-    assert_eq!(host.views["A"].request_id, 26);
+    send(&mut host, "SHOW", "A", 51, 4);
+    send(&mut host, "SHOW", "B", 52, 3);
+    send(&mut host, "CLOSE", "A", 50, 0);
+    send(&mut host, "DROP", "B", 51, 0);
+    send(&mut host, "SHOW", "A", 49, 1);
+    assert_eq!(host.views["A"].request_id, 51);
     thread::sleep(Duration::from_millis(200));
     assert!(host.tick().is_none());
     assert_eq!(host.views["A"].positions().len(), 4);
@@ -51,7 +51,7 @@ fn dynamic_sessions_keep_their_own_input_and_lifetime() {
     host.tick();
     assert!(!host.views.contains_key("A"));
     assert_eq!(host.views["B"].revision, idle);
-    send(&mut host, "DROP", "A", 26, 0);
+    send(&mut host, "DROP", "A", 51, 0);
     assert!(!host.retained("A"));
     assert!(host.command("SCREENS\t{\"version\":1,\"screens\":[{\"name\":\"retina\",\"geometry\":[0,0,1200,720],\"available\":[0,0,1200,700],\"scale\":2}]}"));
     host.tick();
@@ -60,11 +60,11 @@ fn dynamic_sessions_keep_their_own_input_and_lifetime() {
     host.input("B", Input::Down);
     host.input("B", Input::Down);
     assert!(host.tick().is_some());
-    send(&mut host, "SHOW", "B", 28, 5);
+    send(&mut host, "SHOW", "B", 53, 5);
     thread::sleep(Duration::from_millis(200));
     assert!(host.tick().is_none());
     assert_eq!(host.views["B"].positions().len(), 5);
-    send(&mut host, "DROP", "B", 28, 0);
+    send(&mut host, "DROP", "B", 53, 0);
     assert!(host.views.is_empty());
     assert!(!host.command("EXIT"));
 }
