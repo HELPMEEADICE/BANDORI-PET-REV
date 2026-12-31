@@ -1,3 +1,4 @@
+from settings_window.transactions import SavedValues, commit_settings, config_action
 from settings_window.constants import *
 from settings_window.setting_cards import SettingsComboBox, SettingsGroup, page_layout, setting_hint
 from settings_window.widgets import *
@@ -60,6 +61,7 @@ class BehaviorPageMixin:
         if label is not None:
             label.setText(self._wayland_status_summary())
 
+    @config_action
     def _manage_wayland_companion(self, install: bool):
         from wayland.environment import detect_compositor
 
@@ -85,12 +87,12 @@ class BehaviorPageMixin:
             if self._cfg:
                 self._cfg.set(HYPRLAND_POINTER_CONSENT_KEY, bool(install))
                 try:
-                    _require_config_saved(self._cfg)
+                    yield commit_settings(self)
                 except Exception as exc:
                     QMessageBox.warning(self, "Wayland 集成", str(exc))
                     return
                 self.settings_changed.emit(
-                    {HYPRLAND_POINTER_CONSENT_KEY: bool(install)}
+                    SavedValues({HYPRLAND_POINTER_CONSENT_KEY: bool(install)})
                 )
             self._refresh_wayland_status()
             return
@@ -226,6 +228,7 @@ class BehaviorPageMixin:
             switch.setAccessibleDescription(text)
             switch.indicator.setAccessibleDescription(text)
 
+    @config_action
     def _save_live2d_behavior_config(self):
         if not self._cfg:
             return True
@@ -237,7 +240,7 @@ class BehaviorPageMixin:
         self._cfg.set("move_all_roles_together", self._move_all_roles_together)
         self._cfg.set("birthday_tray_notifications_enabled", self._birthday_tray_notifications_enabled)
         try:
-            _require_config_saved(self._cfg)
+            yield commit_settings(self)
         except Exception as exc:
             InfoBar.error(
                 _tr("SettingsWindow.behavior_save_failed_title", default="保存失败"),
@@ -247,7 +250,7 @@ class BehaviorPageMixin:
                 parent=self,
             )
             return False
-        self.settings_changed.emit(self._live2d_behavior_settings_data())
+        self.settings_changed.emit(SavedValues(self._live2d_behavior_settings_data()))
         return True
 
     def _live2d_behavior_settings_data(self) -> dict:
@@ -297,13 +300,14 @@ class BehaviorPageMixin:
         self._move_all_roles_together = bool(checked)
         self._save_live2d_behavior_config()
 
+    @config_action
     def _save_poke_feedback_config(self, emit_update: bool = True):
         if not self._cfg:
             return True
         self._cfg.set("poke_motion", self._poke_motion)
         self._cfg.set("poke_expression", self._poke_expression)
         try:
-            _require_config_saved(self._cfg)
+            yield commit_settings(self)
         except Exception as exc:
             InfoBar.error(
                 _tr("SettingsWindow.behavior_save_failed_title", default="保存失败"),
@@ -314,10 +318,10 @@ class BehaviorPageMixin:
             )
             return False
         if emit_update:
-            self.settings_changed.emit({
+            self.settings_changed.emit(SavedValues({
                 "poke_motion": self._poke_motion,
                 "poke_expression": self._poke_expression,
-            })
+            }))
         return True
 
     def _poke_feedback_model_item(self) -> dict | None:
@@ -555,6 +559,7 @@ class BehaviorPageMixin:
             else:
                 self._click_motion_profile_name.clear()
 
+    @config_action
     def _on_click_motion_profile_selected(self, index: int):
         if index < 0:
             return
@@ -570,7 +575,7 @@ class BehaviorPageMixin:
             previous_name = self._cfg.get("click_motion_active_profile", "")
             self._cfg.set_click_motion_active_profile(name)
             try:
-                _require_config_saved(self._cfg)
+                yield commit_settings(self)
             except Exception as exc:
                 self._cfg.set_click_motion_active_profile(previous_name)
                 InfoBar.error(
@@ -585,7 +590,7 @@ class BehaviorPageMixin:
         if not name:
             item["click_motion_profile_name"] = ""
             self._click_motion_profile_name.clear()
-            self._save_configured_models()
+            yield self._save_configured_models()
             return
 
         motions, expressions = read_action_names(self._model_manager, item)
@@ -596,9 +601,10 @@ class BehaviorPageMixin:
         item["click_motion_actions"] = actions
         item["click_motion_profile_name"] = name
         self._populate_click_motion_combos_with_names(item, motions, expressions)
-        self._save_configured_models()
+        yield self._save_configured_models()
         self._click_motion_profile_name.setText(name if name not in BUILTIN_PROFILE_NAMES else "")
 
+    @config_action
     def _save_click_motion_profile(self):
         if not self._cfg:
             return
@@ -643,7 +649,7 @@ class BehaviorPageMixin:
         self._cfg.set_click_motion_active_profile(name)
         item["click_motion_profile_name"] = name
         try:
-            if self._save_configured_models() is False:
+            if (yield self._save_configured_models()) is False:
                 return False
             self._click_motion_profile_name.setText(name)
             self._reload_click_motion_profiles(select_name=name)
@@ -665,6 +671,7 @@ class BehaviorPageMixin:
             )
             return False
 
+    @config_action
     def _delete_click_motion_profile(self):
         if not self._cfg:
             return
@@ -679,7 +686,7 @@ class BehaviorPageMixin:
             for item in self._configured_models:
                 if item.get("click_motion_profile_name") == name:
                     item["click_motion_profile_name"] = ""
-            if self._save_configured_models() is False:
+            if (yield self._save_configured_models()) is False:
                 return False
             self._click_motion_profile_name.clear()
             self._reload_click_motion_profiles()
@@ -701,6 +708,7 @@ class BehaviorPageMixin:
             )
             return False
 
+    @config_action
     def _apply_click_motion_profile(self):
         scope = self._current_click_motion_scope()
         item = self._selected_model_item()
@@ -756,7 +764,7 @@ class BehaviorPageMixin:
             item["click_motion_actions"] = dict(actions)
             item["click_motion_profile_name"] = profile_name
 
-        if not self._save_configured_models():
+        if not (yield self._save_configured_models()):
             return False
         InfoBar.success(
             _tr("SettingsWindow.click_motion_applied_title", default="已应用"),

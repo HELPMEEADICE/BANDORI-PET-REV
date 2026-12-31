@@ -1,3 +1,4 @@
+from settings_window.transactions import SavedValues, commit_settings, config_action
 import secrets
 
 from PySide6.QtWidgets import QButtonGroup
@@ -356,6 +357,7 @@ class CompactPageMixin:
             data["compact_ai_window_reset_position"] = True
         return data
 
+    @config_action
     def _save_compact_window_config(self, show_info: bool = True, emit_update: bool = False) -> bool:
         if not self._cfg or not self._compact_config_widgets_ready():
             return True
@@ -380,9 +382,9 @@ class CompactPageMixin:
         self._cfg.set("ai_status_token", ai_status_token)
         try:
             if not self._config_save_deferred():
-                _require_config_saved(self._cfg)
+                yield commit_settings(self)
             if emit_update:
-                self.settings_changed.emit(self._compact_window_settings_data())
+                self.settings_changed.emit(SavedValues(self._compact_window_settings_data()))
                 self._compact_window_reset_position_pending = False
             if show_info:
                 InfoBar.success(

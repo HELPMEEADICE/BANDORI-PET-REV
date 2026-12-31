@@ -1,10 +1,11 @@
+from settings_window.transactions import commit_settings, config_action
 import json
 import os
 
 from settings_window.constants import (
     BodyLabel, FluentIcon, InfoBar, InfoBarPosition, PrimaryPushButton, PushButton, QApplication,
     QDesktopServices, QIntValidator, QSizePolicy, QUrl, QVBoxLayout, QWidget, Qt, StrongBodyLabel,
-    SwitchButton, _fluent_scrollbar_qss, _require_config_saved, _tr, _wrap_label, app_base_dir, isDarkTheme,
+    SwitchButton, _fluent_scrollbar_qss, _tr, _wrap_label, app_base_dir, isDarkTheme,
 )
 from settings_window.setting_cards import AdaptiveRow, SettingsGroup, _label_control, page_layout, setting_hint
 from settings_window.widgets import FluentContextLineEdit, JsonCodeEdit
@@ -368,6 +369,7 @@ class MCPPageMixin:
         path = os.path.join(app_base_dir(), "MCP_COMPUTER_USE_GUIDE.md")
         QDesktopServices.openUrl(QUrl.fromLocalFile(path))
 
+    @config_action
     def _save_mcp_computer_config(self, show_info: bool = True):
         if not self._cfg or not self._mcp_computer_widgets_ready():
             return True
@@ -394,7 +396,7 @@ class MCPPageMixin:
         self._cfg.set("computer_use_allow_wait", self._computer_use_allow_wait.isChecked())
         try:
             if not self._config_save_deferred():
-                _require_config_saved(self._cfg)
+                yield commit_settings(self)
             if not show_info:
                 return True
             InfoBar.success(
@@ -415,7 +417,8 @@ class MCPPageMixin:
             )
             return False
 
+    @config_action
     def _save_screen_tools_config(self):
-        if not self._save_mcp_computer_config(show_info=False):
+        if not (yield self._save_mcp_computer_config(show_info=False)):
             return
         self._save_screen_awareness_config()

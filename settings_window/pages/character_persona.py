@@ -1,3 +1,4 @@
+from settings_window.transactions import commit_settings, config_action
 from pathlib import Path
 
 from PySide6.QtCore import QSignalBlocker, QThread
@@ -17,7 +18,7 @@ from bandori_models.collections_data import is_revue
 from settings_window.constants import (
     BodyLabel, QFileDialog, FluentContextTextEdit, FluentIcon, InfoBar, InfoBarPosition,
     PrimaryPushButton, PushButton, QGridLayout, QHBoxLayout, QMessageBox, Qt,
-    QWidget, _fluent_scrollbar_qss, _require_config_saved, _tr, isDarkTheme,
+    QWidget, _fluent_scrollbar_qss, _tr, isDarkTheme,
 )
 from settings_window.setting_cards import SettingsGroup, SettingsNameComboBox, page_layout, setting_hint
 from settings_window.widgets import FluentContextLineEdit
@@ -196,6 +197,7 @@ class CharacterPersonaPageMixin:
             self._cfg.get(CHARACTER_PERSONA_ACTIVE_KEY, {}) if self._cfg else {}
         )
 
+    @config_action
     def _save_character_persona_data(self, presets: dict[str, list[dict]], active: dict[str, str]):
         if not self._cfg:
             return False
@@ -204,7 +206,7 @@ class CharacterPersonaPageMixin:
         self._cfg.set(CHARACTER_PERSONA_PRESETS_KEY, presets)
         self._cfg.set(CHARACTER_PERSONA_ACTIVE_KEY, active)
         try:
-            _require_config_saved(self._cfg)
+            yield commit_settings(self)
         except Exception as exc:
             self._cfg.set(CHARACTER_PERSONA_PRESETS_KEY, previous_presets)
             self._cfg.set(CHARACTER_PERSONA_ACTIVE_KEY, previous_active)
@@ -330,6 +332,7 @@ class CharacterPersonaPageMixin:
             return
         self._reload_character_persona_for_current_character()
 
+    @config_action
     def _on_character_persona_preset_selected(self, _index: int):
         character = self._character_persona_character_key()
         preset_id = self._character_persona_preset_id()
@@ -338,9 +341,9 @@ class CharacterPersonaPageMixin:
             active[character] = preset_id
         else:
             active.pop(character, None)
-        if not self._confirm_persona_discard() or not self._save_character_persona_data(
+        if not self._confirm_persona_discard() or not (yield self._save_character_persona_data(
             self._character_persona_presets(), active
-        ):
+        )):
             combo = self._character_persona_preset
             with QSignalBlocker(combo):
                 combo.setCurrentIndex(combo.findData(self._persona_loaded_preset))
@@ -362,6 +365,7 @@ class CharacterPersonaPageMixin:
             parent=self,
         )
 
+    @config_action
     def _save_character_persona_as_new(self):
         character, title, prompt = self._current_character_persona_payload()
         if not character or not prompt:
@@ -379,11 +383,12 @@ class CharacterPersonaPageMixin:
         }
         presets.setdefault(character, []).append(preset)
         active[character] = preset["id"]
-        if not self._save_character_persona_data(presets, active):
+        if not (yield self._save_character_persona_data(presets, active)):
             return
         self._reload_character_persona_for_current_character()
         self._show_character_persona_saved()
 
+    @config_action
     def _save_character_persona_current(self):
         character, title, prompt = self._current_character_persona_payload()
         if not character or not prompt:
@@ -407,11 +412,12 @@ class CharacterPersonaPageMixin:
             self._save_character_persona_as_new()
             return
         active[character] = preset_id
-        if not self._save_character_persona_data(presets, active):
+        if not (yield self._save_character_persona_data(presets, active)):
             return
         self._reload_character_persona_for_current_character()
         self._show_character_persona_saved()
 
+    @config_action
     def _delete_character_persona_current(self):
         character = self._character_persona_character_key()
         preset_id = self._character_persona_preset_id()
@@ -429,7 +435,7 @@ class CharacterPersonaPageMixin:
             presets.pop(character, None)
         if active.get(character) == preset_id:
             active.pop(character, None)
-        if not self._save_character_persona_data(presets, active):
+        if not (yield self._save_character_persona_data(presets, active)):
             return
         self._reload_character_persona_for_current_character()
         InfoBar.success(

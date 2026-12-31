@@ -319,3 +319,59 @@ impl Runtime {
         result
     }
 }
+
+// Methods below are reachable only through the private pipe of the current
+// settings process. Neither plugin RPC nor the diagnostics observer may read
+// these fields. Never include credential values in a response.
+impl Runtime {
+    pub fn settings_values(&mut self, keys: &Value) -> Result<Value> {
+        let keys = keys.as_array().context("expected settings keys")?;
+        ensure!(keys.len() <= 32, "too many settings keys");
+        if self.config.changed() {
+            let delta = self.config.reload()?;
+            if delta != json!({}) {
+                self.committed(delta, false, "")?;
+            }
+        }
+        let mut values = serde_json::Map::new();
+        for name in keys {
+            let key = name.as_str().context("invalid settings key")?;
+            ensure!(
+                matches!(
+                    key,
+                    "screen_awareness_enabled"
+                        | "screen_awareness_interval_minutes"
+                        | "screen_awareness_character_mode"
+                        | "screen_awareness_character"
+                        | "screen_awareness_max_screenshot_width"
+                        | "screen_awareness_model_mode"
+                        | "screen_awareness_display_mode"
+                        | "screen_awareness_include_process_name"
+                        | "screen_awareness_include_window_title"
+                        | "proactive_care_policy"
+                        | "alarms"
+                        | "pomodoros"
+                        | "proactive_companion"
+                        | "reminder_display_mode"
+                        | "llm_api_url"
+                        | "llm_model_id"
+                        | "llm_aux_api_url"
+                        | "llm_aux_model_id"
+                ),
+                "disallowed settings key"
+            );
+            values.insert(key.to_owned(), self.config.value[key].clone());
+        }
+        Ok(json!({"revision": self.config.revision, "values": values}))
+    }
+
+    pub fn commit_page(&mut self, patch: Value, expected: Option<&Value>) -> Result<Value> {
+        let changes = patch.as_object().context("expected settings changes")?;
+        self.check_selection(changes)?;
+        let (delta, accepted) = self.commit_client(patch, expected, false)?;
+        // A notification failure after durable replacement must not turn
+        // this transaction into a rejection or an unsafe second write.
+        self.committed_settings(delta, accepted, false, &self.settings_peer.clone());
+        Ok(json!({"revision": self.config.revision}))
+    }
+}

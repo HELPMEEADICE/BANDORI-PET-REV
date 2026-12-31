@@ -154,6 +154,9 @@ def main():
         threading.Thread(target=read_settings_replies, args=(0, pipe.line.emit), daemon=True).start()
         send_ipc_line("SCREEN_SETTINGS_QUERY\tstatus")
 
+    from settings_window.transactions import ConfigWriter
+    writer = ConfigWriter(window, cfg, client)
+    window._config_writer = writer
     window.connect_ipc_output(send_ipc_line)
     from plugin_system.bridge import PluginComponentBridge
     from plugin_system.native import NativePluginLoader
@@ -256,6 +259,7 @@ def main():
     try:
         return app.exec()
     finally:
+        writer.close()
         if client is not None:
             client.close()
             output.close()

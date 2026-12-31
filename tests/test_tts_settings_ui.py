@@ -147,3 +147,30 @@ def test_closing_settings_cancels_active_preview_and_drops_late_playback(window,
         tts.InfoBar.error.assert_not_called()
     finally:
         runtime.close()
+
+def test_deferred_save_admits_one_preview_and_never_starts_it_after_close(window, monkeypatch):
+    from settings_window.transactions import ConfigWriter
+
+    output = io.BytesIO()
+    runtime = RuntimeClient(output, lambda _: None)
+    monkeypatch.setattr(window, "_runtime_client", runtime, raising=False)
+    writer = window._config_writer = ConfigWriter(window, window._cfg, runtime)
+    preview = Mock(side_effect=AssertionError("late preview"))
+    monkeypatch.setattr("bandori_audio.preview.SpeechPreview", preview)
+    try:
+        window._tts_reference_character.setCurrentIndex(1)
+        window._tts_test_button.click()
+        assert not window._tts_test_button.isEnabled()
+        window._test_tts()
+        spin(lambda: output.getvalue().endswith(b"\n"))
+        frame = json.loads(output.getvalue().split(b"\t", 1)[1])
+        assert frame["method"] == "config.patch" and len(writer._pending) == 1
+        window.close()
+        assert writer._closed and not writer._pending
+        runtime.receive("RUNTIME\t" + json.dumps({"version": 1, "id": frame["id"], "result": {"revision": 1}}))
+        QCoreApplication.processEvents()
+        preview.assert_not_called()
+        assert len(output.getvalue().splitlines()) == 1
+    finally:
+        writer.close()
+        runtime.close()

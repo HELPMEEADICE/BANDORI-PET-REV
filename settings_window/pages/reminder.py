@@ -1,3 +1,4 @@
+from settings_window.transactions import SavedValues, commit_settings, config_action
 import re
 
 from settings_window.constants import (
@@ -5,7 +6,7 @@ from settings_window.constants import (
     DISPLAY_MODE_SYSTEM, FluentIcon, InfoBar, InfoBarPosition, LineEdit, POMODORO_CONFIG_KEY,
     PROACTIVE_CARE_POLICY_CONFIG_KEY, PROACTIVE_COMPANION_CONFIG_KEY, PrimaryPushButton, PushButton,
     QGridLayout, QHBoxLayout, QLabel, QSizePolicy, QTime, QTimer, QVBoxLayout, QWidget, Qt,
-    REMINDER_DISPLAY_MODE_KEY, SpinBox, StrongBodyLabel, SwitchButton, TimeEdit, _require_config_saved, _tr,
+    REMINDER_DISPLAY_MODE_KEY, SpinBox, StrongBodyLabel, SwitchButton, TimeEdit, _tr,
     _wrap_label, create_alarm, create_pomodoro, default_reminder_character, isDarkTheme, normalize_alarms,
     normalize_display_mode, normalize_pomodoros, normalize_proactive_care_policy,
     normalize_proactive_companion, parse_iso_datetime, pomodoro_phase_label, repeat_days_label,
@@ -421,6 +422,7 @@ class ReminderPageMixin:
             REMINDER_DISPLAY_MODE_KEY: normalize_display_mode(self._cfg.get(REMINDER_DISPLAY_MODE_KEY, DISPLAY_MODE_FLOATING)),
         }
 
+    @config_action
     def _save_reminder_config(self, show_info: bool = True, emit_update: bool = True) -> bool:
         if not self._cfg or not hasattr(self, "_reminder_display_mode"):
             return True
@@ -435,9 +437,9 @@ class ReminderPageMixin:
         self._cfg.set(PROACTIVE_COMPANION_CONFIG_KEY, normalize_proactive_companion(self._cfg.get(PROACTIVE_COMPANION_CONFIG_KEY, {})))
         try:
             if not self._config_save_deferred():
-                _require_config_saved(self._cfg)
+                yield commit_settings(self)
             if emit_update:
-                self.settings_changed.emit(self._reminder_settings_data())
+                self.settings_changed.emit(SavedValues(self._reminder_settings_data()))
             if show_info:
                 InfoBar.success(
                     _tr("SettingsWindow.reminder_saved_title", default="提醒设置已保存"),
@@ -457,6 +459,7 @@ class ReminderPageMixin:
             )
             return False
 
+    @config_action
     def _add_alarm_from_form(self):
         if not self._cfg:
             return
@@ -479,7 +482,7 @@ class ReminderPageMixin:
         alarms = normalize_alarms(self._cfg.get(ALARM_CONFIG_KEY, []))
         alarms.append(alarm)
         self._cfg.set(ALARM_CONFIG_KEY, alarms)
-        if not self._save_reminder_config(show_info=False, emit_update=True):
+        if not (yield self._save_reminder_config(show_info=False, emit_update=True)):
             return False
         self._alarm_description.clear()
         self._refresh_reminder_lists()
@@ -492,6 +495,7 @@ class ReminderPageMixin:
         )
         return True
 
+    @config_action
     def _add_pomodoro_from_form(self):
         if not self._cfg:
             return
@@ -503,7 +507,7 @@ class ReminderPageMixin:
         pomodoros = normalize_pomodoros(self._cfg.get(POMODORO_CONFIG_KEY, []))
         pomodoros.append(pomodoro)
         self._cfg.set(POMODORO_CONFIG_KEY, pomodoros)
-        if not self._save_reminder_config(show_info=False, emit_update=True):
+        if not (yield self._save_reminder_config(show_info=False, emit_update=True)):
             return False
         self._pomodoro_description.clear()
         self._refresh_reminder_lists()
@@ -751,6 +755,7 @@ class ReminderPageMixin:
             return
         timer.start(350)
 
+    @config_action
     def _save_proactive_controls_now(self):
         if getattr(self, "_loading_proactive_controls", False):
             return
@@ -758,7 +763,7 @@ class ReminderPageMixin:
             return
         self._sync_proactive_config_from_ui()
         try:
-            _require_config_saved(self._cfg)
+            yield commit_settings(self)
         except Exception as exc:
             InfoBar.error(
                 _tr("SettingsWindow.reminder_failed_title", default="提醒设置保存失败"),
@@ -768,7 +773,7 @@ class ReminderPageMixin:
                 parent=self,
             )
             return
-        self.settings_changed.emit(self._reminder_settings_data())
+        self.settings_changed.emit(SavedValues(self._reminder_settings_data()))
 
     def _update_proactive_row_preview(self, item_id: str):
         widgets = getattr(self, "_proactive_item_widgets", {}).get(str(item_id or ""))

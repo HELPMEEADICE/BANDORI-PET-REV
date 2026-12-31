@@ -48,6 +48,8 @@ struct Request {
 enum Method {
     #[serde(rename = "runtime.cancel")]
     Cancel,
+    #[serde(rename = "settings.values")]
+    SettingsValues,
     #[serde(rename = "settings.command")]
     Submit,
     #[serde(rename = "llm.test_connection")]
@@ -295,7 +297,9 @@ impl Runtime {
                     } else {
                         Ok(json!(false))
                     }
-                } else if matches!(req.method, Method::Submit) && owner.is_none() {
+                } else if matches!(req.method, Method::Submit | Method::SettingsValues)
+                    && owner.is_none()
+                {
                     Err("forbidden")
                 } else if matches!(req.method, Method::Shutdown | Method::Restart)
                     || (matches!(req.method, Method::Submit) && req.params["command"] == "EXIT")
@@ -452,6 +456,7 @@ impl Runtime {
         let p = &req.params;
         let character = p["character"].as_str();
         match req.method {
+            Method::SettingsValues => return self.settings_values(&p["keys"]),
             Method::Submit => {
                 let cmd = p["command"].as_str().context("missing command")?;
                 ensure!(
@@ -541,6 +546,9 @@ impl Runtime {
                         *rev == self.config.revision && !self.config.changed(),
                         "configuration conflict"
                     )
+                }
+                if owner.is_some() {
+                    return self.commit_page(p["changes"].clone(), p.get("expected"));
                 }
                 self.apply(p["changes"].clone(), p.get("expected"), false, "")?;
                 return Ok(json!({"revision":self.config.revision}));

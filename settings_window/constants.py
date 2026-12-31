@@ -198,11 +198,6 @@ def _raise_config_save_failed() -> None:
     ))
 
 
-def _require_config_saved(cfg) -> None:
-    if cfg.save() is False:
-        _raise_config_save_failed()
-
-
 def _fluent_scrollbar_qss(selector: str = "QScrollBar", dark: bool | None = None) -> str:
     if dark is None:
         dark = isDarkTheme()

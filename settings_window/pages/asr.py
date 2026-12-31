@@ -1,12 +1,13 @@
 """Offline voice input settings and a private, non-sending microphone test."""
 
+from settings_window.transactions import SavedValues, commit_settings, config_action
 from bandori_audio import asr_manager
 from bandori_core.process_utils import clamp_int
 from settings_window.constants import (
     BodyLabel, FluentContextTextEdit, FluentIcon, InfoBar, InfoBarPosition,
     PrimaryPushButton, ProgressBar, PushButton, QHBoxLayout, QSizePolicy,
     Qt, QTextCursor, QUrl, QVBoxLayout, QWidget, Signal, SpinBox,
-    SwitchButton, TitleLabel, _fluent_scrollbar_qss, _require_config_saved, _tr,
+    SwitchButton, TitleLabel, _fluent_scrollbar_qss, _tr,
     isDarkTheme,
 )
 from settings_window.setting_cards import SettingsComboBox, SettingsGroup, setting_hint
@@ -381,6 +382,7 @@ class ASRPageMixin:
             "asr_max_record_seconds": self._asr_max_record_seconds.value(),
         }
 
+    @config_action
     def _save_asr_config(self, show_info=True):
         if self._cfg is None or not self._asr_config_widgets_ready():
             return True
@@ -390,7 +392,7 @@ class ASRPageMixin:
                 self._cfg.set(key, value)
             if self._config_save_deferred():
                 return True
-            _require_config_saved(self._cfg)
+            yield commit_settings(self)
         except Exception as exc:
             InfoBar.error(
                 _tr("SettingsWindow.asr_save_failed_title"), str(exc),
@@ -398,7 +400,7 @@ class ASRPageMixin:
             )
             return False
         if show_info:
-            self.settings_changed.emit(config)
+            self.settings_changed.emit(SavedValues(config))
             InfoBar.success(
                 _tr("SettingsWindow.asr_saved_title"), _tr("SettingsWindow.asr_saved_content"),
                 duration=2000, position=InfoBarPosition.TOP, parent=self,

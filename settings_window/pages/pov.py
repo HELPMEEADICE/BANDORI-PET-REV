@@ -1,3 +1,4 @@
+from settings_window.transactions import commit_settings, config_action
 from qfluentwidgets import ToolButton
 
 from settings_window.constants import *
@@ -263,6 +264,7 @@ class POVPageMixin:
             title = title[:24] + "..."
         return title or "Persona"
 
+    @config_action
     def _save_current_pov_persona(self):
         if not self._cfg:
             return
@@ -278,7 +280,7 @@ class POVPageMixin:
             return
         personas = [p for p in self._normalized_pov_personas() if p.get("prompt") != prompt]
         personas.append({"title": self._pov_persona_title(prompt), "prompt": prompt})
-        if not self._persist_pov_personas(pov_custom_personas=personas, pov_custom_prompt=prompt):
+        if not (yield self._persist_pov_personas(pov_custom_personas=personas, pov_custom_prompt=prompt)):
             return
         InfoBar.success(
             _tr("SettingsWindow.pov_persona_saved_title"),
@@ -288,6 +290,7 @@ class POVPageMixin:
             parent=self,
         )
 
+    @config_action
     def _delete_current_pov_persona(self):
         if not self._cfg:
             return
@@ -297,7 +300,7 @@ class POVPageMixin:
         if not self._confirm_pov_delete("SettingsWindow.pov_persona_confirm", self._pov_persona_combo):
             return
         personas = [p for p in self._normalized_pov_personas() if p.get("prompt") != prompt]
-        if not self._persist_pov_personas(pov_custom_personas=personas):
+        if not (yield self._persist_pov_personas(pov_custom_personas=personas)):
             return
         InfoBar.success(
             _tr("SettingsWindow.pov_persona_deleted_title"),
@@ -307,11 +310,12 @@ class POVPageMixin:
             parent=self,
         )
 
+    @config_action
     def _persist_pov_personas(self, **changes):
         previous = {key: self._cfg.get(key) for key in changes}
         self._cfg.update(changes)
         try:
-            _require_config_saved(self._cfg)
+            yield commit_settings(self)
         except Exception as exc:
             self._cfg.update(previous)
             InfoBar.error(

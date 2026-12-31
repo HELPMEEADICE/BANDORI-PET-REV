@@ -1,3 +1,5 @@
+from settings_window.transactions import SavedValues, commit_settings, config_action, saved_fields, storage_task
+from copy import deepcopy
 import html
 import sqlite3
 import uuid
@@ -21,6 +23,17 @@ class _DataImport:
     relationship: dict | None
     operation: str = ""
     notice: QWidget | None = None
+
+
+def _read_package(path):
+    with open(path, "r", encoding="utf-8") as source:
+        return json.load(source)
+
+
+def _write_package(path, payload):
+    parent = os.path.dirname(os.path.abspath(path))
+    os.makedirs(parent, exist_ok=True)
+    save_data_package(path, payload)
 
 
 class _CleanupModeCombo(SettingsComboBox):
@@ -272,6 +285,7 @@ class DataManagementPageMixin:
         self._attachment_retention_days.setEnabled(mode == "auto")
 
 
+    @config_action
     def _on_attachment_retention_changed(self, *_args):
         if not self._cfg or not hasattr(self, "_attachment_cleanup_mode"):
             return
@@ -288,7 +302,7 @@ class DataManagementPageMixin:
         self._cfg.set("chat_attachment_auto_cleanup_enabled", enabled)
         self._cfg.set("chat_attachment_retention_days", days)
         try:
-            _require_config_saved(self._cfg)
+            yield commit_settings(self)
         except Exception as exc:
             # A later Apply must not silently enable a cleanup that failed to save.
             self._cfg.set("chat_attachment_auto_cleanup_enabled", previous_mode)
@@ -303,10 +317,10 @@ class DataManagementPageMixin:
                 parent=self,
             )
             return False
-        self.settings_changed.emit({
+        self.settings_changed.emit(SavedValues({
             "chat_attachment_auto_cleanup_enabled": enabled,
             "chat_attachment_retention_days": days,
-        })
+        }))
         if enabled:
             self._clean_attachment_files(days)
         return True
@@ -497,28 +511,35 @@ class DataManagementPageMixin:
         return str(app_base_dir() / filename)
 
 
+    @config_action
     def _sync_loaded_config_pages_for_data_export(self):
         if not self._cfg:
             return
         protected = SCREEN_COMMIT_KEYS | {"llm_api_key", "llm_aux_api_key", "llm_active_api_profile"}
-        self._cfg.adopt_committed(self._cfg.saved_values(protected, first_run_defaults=True))
-        if self._configured_models and not self._save_configured_models(emit_update=False, show_error=False):
+        self._cfg.adopt_committed((yield saved_fields(self, protected, first_run_defaults=True)))
+        if self._configured_models and not (yield self._save_configured_models(emit_update=False, show_error=False)):
             _raise_config_save_failed()
         if self._llm_config_widgets_ready():
-            if not self._save_llm_config(show_info=False, include_receiver=False):
+            if not (yield self._save_llm_config(show_info=False, include_receiver=False)):
                 _raise_config_save_failed()
         if self._tts_config_widgets_ready():
-            self._save_tts_config(show_info=False)
+            if (yield self._save_tts_config(show_info=False)) is False:
+                _raise_config_save_failed()
         if self._asr_config_widgets_ready():
-            self._save_asr_config(show_info=False)
+            if (yield self._save_asr_config(show_info=False)) is False:
+                _raise_config_save_failed()
         if self._compact_config_widgets_ready():
-            self._save_compact_window_config(show_info=False, emit_update=False)
+            if (yield self._save_compact_window_config(show_info=False, emit_update=False)) is False:
+                _raise_config_save_failed()
         if self._chat_integration_widgets_ready():
-            self._save_chat_integration_config(show_info=False, emit_update=False)
+            if (yield self._save_chat_integration_config(show_info=False, emit_update=False)) is False:
+                _raise_config_save_failed()
         if self._mcp_computer_widgets_ready():
-            self._save_mcp_computer_config(show_info=False)
+            if (yield self._save_mcp_computer_config(show_info=False)) is False:
+                _raise_config_save_failed()
         if hasattr(self, "_reminder_display_mode"):
-            self._save_reminder_config(show_info=False, emit_update=False)
+            if (yield self._save_reminder_config(show_info=False, emit_update=False)) is False:
+                _raise_config_save_failed()
         if hasattr(self, "_opacity_slider"):
             self._cfg.set("fps", self._current_fps_setting())
             self._cfg.set("show_fps", self._current_show_fps_setting())
@@ -540,7 +561,7 @@ class DataManagementPageMixin:
             self._cfg.set("moc_legacy_framing_enabled", self._moc_legacy_framing_enabled)
             self._cfg.set("moc3_leg_crop_enabled", self._moc3_leg_crop_enabled)
             self._cfg.set("moc3_visible_height", self._moc3_visible_height)
-            _require_config_saved(self._cfg)
+            yield commit_settings(self)
 
 
     def _package_result(self, show, title, content, duration):
@@ -549,13 +570,14 @@ class DataManagementPageMixin:
         bar = show(title, content, duration=-1, position=InfoBarPosition.TOP, parent=self)
         QTimer.singleShot(duration, bar, bar.close)
 
+    @config_action
     def _export_data_package(self):
         if not self._cfg:
             return
         category = self._selected_data_category()
         try:
-            self._sync_loaded_config_pages_for_data_export()
-            payload = self._build_data_package(category)
+            yield self._sync_loaded_config_pages_for_data_export()
+            payload = yield self._build_data_package(category)
         except Exception as exc:
             self._package_result(InfoBar.error, _tr("SettingsWindow.data_export_failed_title"), str(exc), 4000)
             return
@@ -569,10 +591,7 @@ class DataManagementPageMixin:
         if not os.path.splitext(path)[1]:
             path += ".json"
         try:
-            parent_dir = os.path.dirname(os.path.abspath(path))
-            if parent_dir:
-                os.makedirs(parent_dir, exist_ok=True)
-            save_data_package(path, payload)
+            yield storage_task(self, _write_package, path, payload)
         except (OSError, TypeError, ValueError) as exc:
             self._package_result(InfoBar.error, _tr("SettingsWindow.data_export_failed_title"), str(exc), 4000)
             return
@@ -580,6 +599,7 @@ class DataManagementPageMixin:
                              _tr("SettingsWindow.data_export_success_content", count=len(payload["sections"])), 2600)
 
 
+    @config_action
     def _import_data_package(self):
         if not self._cfg:
             return
@@ -592,8 +612,7 @@ class DataManagementPageMixin:
         if not path:
             return
         try:
-            with open(path, "r", encoding="utf-8") as f:
-                payload = json.load(f)
+            payload = yield storage_task(self, _read_package, path)
             sections = self._extract_data_package_sections(payload, category)
             job = self._prepare_data_import(sections)
         except (OSError, ValueError) as exc:
@@ -711,15 +730,7 @@ class DataManagementPageMixin:
 
         def accepted(keys):
             close_notice()
-            try:
-                saved = self._cfg.saved_values(keys)
-            except (OSError, ValueError) as exc:
-                self._import_notice(job, _tr("SettingsWindow.data_import_reload") + "\n" + str(exc),
-                                    lambda: accepted(keys))
-                return
-            self._cfg.adopt_committed(saved)
-            self._refresh_after_data_import(job)
-            self._import_relationship(job)
+            self._reload_import(job, tuple(keys))
 
         def query():
             send = getattr(self, "_ipc_output", None)
@@ -729,6 +740,22 @@ class DataManagementPageMixin:
         self._request_screen_save(job.patch, import_op=job.operation, after=accepted, failed=refused,
                                   unknown=lambda: self._import_notice(
                                       job, _tr("SettingsWindow.data_import_unknown"), query, query_only=True))
+
+    @config_action
+    def _reload_import(self, job, keys):
+        # The accepted document may contain locally retained secrets. Keep
+        # these inside Settings, out of the receipt and notification streams.
+        try:
+            saved = yield saved_fields(self, keys, private=True)
+        except (OSError, ValueError) as exc:
+            if self._data_import is job:
+                self._import_notice(job, _tr("SettingsWindow.data_import_reload") + "\n" + str(exc),
+                                    lambda: self._reload_import(job, keys))
+            return
+        if self._data_import is job:
+            self._cfg.adopt_committed(saved)
+            self._refresh_after_data_import(job)
+            yield self._import_relationship(job)
 
     def _import_notice(self, job, message, retry, *, query_only=False):
         bar = InfoBar.error(_tr("SettingsWindow.data_import_failed_title") if not query_only else
@@ -746,16 +773,21 @@ class DataManagementPageMixin:
         button.clicked.connect(clicked)
         bar.addWidget(button)
 
+    @config_action
     def _import_relationship(self, job):
         if job.relationship is not None:
             from bandori_core.database_manager import import_relationship_data
             try:
-                import_relationship_data(job.relationship)
+                yield storage_task(self, import_relationship_data, job.relationship)
             except (sqlite3.Error, OSError, ValueError, RuntimeError) as exc:
+                if self._data_import is not job:
+                    return
                 message = _tr("SettingsWindow.data_import_partial") + "\n" if job.patch else ""
                 self._import_notice(job, message + str(exc), lambda: self._import_relationship(job))
                 return
             self._reset_cached_database_managers()
+            if self._data_import is not job:
+                return
             if self._memory_page_ready():
                 self._refresh_memory_page()
         self._data_import = None
@@ -763,18 +795,19 @@ class DataManagementPageMixin:
                              _tr("SettingsWindow.data_import_success_content", count=len(job.sections)), 3000)
 
 
-    def _build_data_package(self, category: str) -> dict:
+    @config_action
+    def _build_data_package(self, category: str):
         sections = {}
         for section in self._data_sections_for_category(category):
             if section == DATA_CATEGORY_RELATIONSHIP:
-                from bandori_core.database_manager import export_relationship_data
-                sections[section] = {
-                    "relationship": export_relationship_data(),
-                }
+                sections[section] = {}
                 continue
             keys = DATA_CONFIG_KEYS.get(section, ())
             data = self._config_values_for_data_section(section, keys)
-            sections[section] = {"config": data}
+            sections[section] = {"config": deepcopy(data)}
+        if DATA_CATEGORY_RELATIONSHIP in sections:
+            from bandori_core.database_manager import export_relationship_data
+            sections[DATA_CATEGORY_RELATIONSHIP]["relationship"] = yield storage_task(self, export_relationship_data)
         return {
             "format": DATA_PACKAGE_FORMAT,
             "version": DATA_PACKAGE_VERSION,

@@ -1,3 +1,4 @@
+from settings_window.transactions import SavedValues, commit_settings, config_action
 from settings_window.constants import *
 from settings_window.motion import stagger_in
 from settings_window.setting_cards import SettingsComboBox, SettingsGroup, page_layout, setting_hint
@@ -688,6 +689,7 @@ class LLMPageMixin:
                 self._update_current_llm_api_profile_label()
                 return
 
+    @config_action
     def _save_llm_api_profile(self):
         if not self._cfg or not self._llm_config_widgets_ready():
             return False
@@ -716,11 +718,11 @@ class LLMPageMixin:
             self._cfg.set(key, profile[key])
         self._cfg.set("llm_active_api_profile", name)
         try:
-            _require_config_saved(self._cfg)
+            yield commit_settings(self)
             self._reload_llm_api_profiles(name)
             self._update_current_llm_api_profile_label()
             if hasattr(self, "settings_changed") and hasattr(self, "_user_profile_settings_data"):
-                self.settings_changed.emit(self._user_profile_settings_data())
+                self.settings_changed.emit(SavedValues(self._user_profile_settings_data()))
             InfoBar.success(
                 _tr("SettingsWindow.llm_api_profile_saved_title", default="档案已保存"),
                 _tr("SettingsWindow.llm_api_profile_saved_content", default="API 档案已保存并应用为当前配置。"),
@@ -760,6 +762,7 @@ class LLMPageMixin:
             self._delete_llm_api_profile()
         dialog.deleteLater()
 
+    @config_action
     def _delete_llm_api_profile(self):
         if not self._cfg or not self._llm_config_widgets_ready():
             return False
@@ -775,7 +778,7 @@ class LLMPageMixin:
         if self._cfg.get("llm_active_api_profile", "") == name:
             self._cfg.set("llm_active_api_profile", "")
         try:
-            _require_config_saved(self._cfg)
+            yield commit_settings(self)
             self._llm_api_profile_name.clear()
             self._reload_llm_api_profiles()
             self._update_current_llm_api_profile_label()
@@ -833,6 +836,7 @@ class LLMPageMixin:
             return "responses"
         return "chat_completions"
 
+    @config_action
     def _save_llm_config(self, source: str = "llm", show_info: bool = True, *, include_receiver=True) -> bool:
         if not self._cfg or not self._llm_config_widgets_ready():
             return True
@@ -865,13 +869,13 @@ class LLMPageMixin:
                 active_profile = self._matching_llm_api_profile_name(profile)
                 self._cfg.set("llm_active_api_profile", active_profile)
             if not self._config_save_deferred():
-                _require_config_saved(self._cfg)
+                yield commit_settings(self)
                 self._reload_user_profile_combo(self._cfg.get("active_user_profile", ""))
                 self._refresh_memory_page()
                 self._reload_llm_api_profiles(active_profile)
                 self._update_current_llm_api_profile_label()
             if show_info and hasattr(self, "_user_profile_settings_data"):
-                self.settings_changed.emit(self._user_profile_settings_data())
+                self.settings_changed.emit(SavedValues(self._user_profile_settings_data()))
             if show_info:
                 title_key = "SettingsWindow.pov_saved_title" if source == "pov" else "SettingsWindow.llm_saved_title"
                 content_key = "SettingsWindow.pov_saved_content" if source == "pov" else "SettingsWindow.llm_saved_content"

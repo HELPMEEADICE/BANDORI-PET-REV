@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from settings_window.transactions import SavedValues, commit_settings, config_action
 import io
 import socket
 import ssl
@@ -15,7 +16,7 @@ from bandori_core.process_utils import clamp_int
 from settings_window.constants import (
     QApplication, BodyLabel, FluentIcon, InfoBar, InfoBarPosition, QLabel, LineEdit, QMessageBox,
     PrimaryPushButton, PushButton, QHBoxLayout, QIntValidator, QPixmap, QSizePolicy, Qt,
-    QVBoxLayout, QWidget, Signal, SwitchButton, _require_config_saved, _tr,
+    QVBoxLayout, QWidget, Signal, SwitchButton, _tr,
 )
 from settings_window.setting_cards import SettingsComboBox, SettingsGroup, page_layout, setting_hint
 from settings_window.widgets import PageRefreshTimer
@@ -259,6 +260,7 @@ class CompanionPageMixin:
         if self._companion_expires and expires != self._companion_expires:
             self._clear_companion_pairing()
 
+    @config_action
     def _save_companion_config(self, show_info=True) -> bool:
         if not self._cfg:
             return False
@@ -275,7 +277,7 @@ class CompanionPageMixin:
             previous = {key: self._cfg.get(key) for key in values}
             for key, value in values.items():
                 self._cfg.set(key, value)
-            _require_config_saved(self._cfg)
+            yield commit_settings(self)
         except Exception as exc:
             for key, value in previous.items():
                 self._cfg.set(key, value)
@@ -287,7 +289,7 @@ class CompanionPageMixin:
             self._companion_service.setSummary(_tr("SettingsWindow.companion_starting"))
         signal = getattr(self, "settings_changed", None)
         if signal is not None:
-            signal.emit(values)
+            signal.emit(SavedValues(values))
         self._refresh_companion_service_status()
         if show_info:
             InfoBar.success(
@@ -309,10 +311,11 @@ class CompanionPageMixin:
         QApplication.clipboard().setText(self._companion_pairing_uri.toPlainText())
         InfoBar.success(_tr("SettingsWindow.companion_copied"), "", duration=2000, position=InfoBarPosition.TOP, parent=self)
 
+    @config_action
     def _generate_companion_pairing(self):
         was_enabled = self._companion_enabled.isChecked()
         self._companion_enabled.setChecked(True)
-        if not self._save_companion_config(show_info=False):
+        if not (yield self._save_companion_config(show_info=False)):
             self._companion_enabled.setChecked(was_enabled)
             return
         self._clear_companion_pairing()

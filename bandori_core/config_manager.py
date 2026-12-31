@@ -534,7 +534,7 @@ class ConfigManager:
     def _load(self, *, recover, allow_missing=False):
         loaded = None
         has_action_settings = False
-        next_data = dict(DEFAULTS)
+        next_data = copy.deepcopy(DEFAULTS)
         loaded_from_file = False
         if not (recover or allow_missing) or self._path.exists():
             with _config_file_lock(self._path):
@@ -563,6 +563,9 @@ class ConfigManager:
                     self._backup_corrupt_config()
                     loaded = None
                     has_action_settings = False
+        # The runtime compares unedited disk values, not the normalized
+        # presentation used by the widgets (e.g. legacy model entries).
+        self._wire_values = copy.deepcopy({key: value for key, value in (loaded or {}).items() if key in DEFAULTS})
         self._data = next_data
         if loaded is None or not has_action_settings:
             self._data["model_action_settings"] = {}
@@ -814,6 +817,7 @@ class ConfigManager:
             )
             self._data = saved
             self._loaded_data = copy.deepcopy(saved)
+            self._wire_values = dict(self._loaded_data)
             self._loaded_from_file = True
             self._observed_saved_file = True
             return True
@@ -843,6 +847,10 @@ class ConfigManager:
             self._observed_saved_file = True
         return {key: saved.get(key) for key in keys}
 
+    def note_saved_file(self):
+        """A first-run editor must not use defaults after observing its first commit."""
+        self._observed_saved_file = True
+
     def pending_changes(self) -> dict:
         """Snapshot deferred UI edits, including pages not in the basic settings form."""
         return {key: copy.deepcopy(value) for key, value in self._data.items()
@@ -852,6 +860,21 @@ class ConfigManager:
         """Accept the main writer's receipt without marking those keys locally dirty."""
         self._data.update(patch)
         self._loaded_data.update(copy.deepcopy(patch))
+        self._wire_values.update(copy.deepcopy(patch))
+
+    def page_patch(self, queued: dict) -> tuple[dict, dict]:
+        """Compare with earlier pipe writes too, including a rapid A to B to A edit."""
+        patch = {key: copy.deepcopy(value) for key, value in self._data.items()
+                 if key in DEFAULTS and value != queued.get(key, self._loaded_data.get(key))}
+        expected = {key: queued.get(key, self._wire_values.get(key, DEFAULTS[key])) for key in patch}
+        return patch, expected
+
+    def acknowledge_page(self, patch: dict):
+        # A receipt must not clobber a newer local draft or mutate the widgets'
+        # own list objects. Only advance the last accepted comparison snapshot.
+        self._loaded_data.update(copy.deepcopy(patch))
+        self._wire_values.update(copy.deepcopy(patch))
+        self._loaded_from_file = self._observed_saved_file = True
 
     def get_user_profiles(self) -> list[dict]:
         self._normalize_user_profiles()

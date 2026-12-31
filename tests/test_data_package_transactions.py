@@ -658,3 +658,48 @@ def test_import_requires_explicit_receiver_consent(transfer, tmp_path, monkeypat
     assert "primary.example" in text and "aux.example" in text and "profile.example" in text
     assert "<img>" not in text and "private-key" not in text
     assert bool(t.commands) == allow and t.path.read_bytes() == before
+
+def test_managed_import_retires_stale_reload_before_database_write(transfer, monkeypatch):
+    import threading
+    import time
+    from settings_window.transactions import ConfigWriter
+
+    t = transfer
+    writer = t.page._config_writer = ConfigWriter(t.page, t.page._cfg, None)
+    started, release = threading.Event(), threading.Event()
+    reads, writes = [], []
+    saved_values = ConfigManager.saved_values
+    import_data = db.import_relationship_data
+
+    def blocked_read(*args, **kwargs):
+        reads.append(threading.current_thread())
+        started.set()
+        assert release.wait(5)
+        return saved_values(*args, **kwargs)
+
+    def observed_write(*args, **kwargs):
+        writes.append(threading.current_thread())
+        return import_data(*args, **kwargs)
+
+    monkeypatch.setattr(ConfigManager, "saved_values", blocked_read)
+    monkeypatch.setattr(db, "import_relationship_data", observed_write)
+    try:
+        for value in ("old", "new"):
+            t.submit({"relationship": relationship(value), "llm": {"config": {"llm_model_id": value}}})
+            deliver_screen_reply(t.page, t.apply())
+            assert started.wait(2)
+            assert not t.success.called and not writes
+        release.set()
+        deadline = time.monotonic() + 5
+        while not t.success.called:
+            assert time.monotonic() < deadline
+            QCoreApplication.processEvents()
+            time.sleep(0.005)
+        assert len(reads) == 2 and len(writes) == 1
+        assert all(thread is not threading.current_thread() for thread in reads + writes)
+        assert t.page._cfg.get("llm_model_id") == "new"
+        assert [row["content"] for row in t.rows()["character_memories"]] == ["new"]
+        t.success.assert_called_once()
+    finally:
+        release.set()
+        writer.close()

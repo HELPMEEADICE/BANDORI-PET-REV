@@ -1,3 +1,4 @@
+from settings_window.transactions import SavedValues, commit_settings, config_action, saved_fields
 import time
 from bandori_models.collections_data import (
     REVUE_PACKS, is_revue, revue_theme_enabled,
@@ -363,6 +364,7 @@ class SettingsWindow(
         character, costume = key.split(":", 1)
         return character, costume
 
+    @config_action
     def _save_model_picker_state(self):
         if not self._cfg:
             return False
@@ -375,7 +377,7 @@ class SettingsWindow(
         }
         self._cfg.set(MODEL_PICKER_STATE_KEY, state)
         try:
-            _require_config_saved(self._cfg)
+            yield commit_settings(self)
         except Exception as exc:
             self._cfg.set(MODEL_PICKER_STATE_KEY, previous_state)
             InfoBar.error(
@@ -388,6 +390,7 @@ class SettingsWindow(
             return False
         return True
 
+    @config_action
     def _remember_character(self, character: str, save: bool = True):
         if not character:
             return
@@ -395,11 +398,12 @@ class SettingsWindow(
         recent = [item for item in self._picker_state.get("recent_characters", []) if item != character]
         recent.insert(0, character)
         self._picker_state["recent_characters"] = recent[:MODEL_PICKER_RECENT_LIMIT]
-        if save and self._save_model_picker_state() is False:
+        if save and (yield self._save_model_picker_state()) is False:
             self._picker_state["recent_characters"] = previous
             return False
         return True
 
+    @config_action
     def _remember_costume(self, character: str, costume: str, save: bool = True):
         if not character or not costume:
             return
@@ -408,7 +412,7 @@ class SettingsWindow(
         recent = [item for item in self._picker_state.get("recent_costumes", []) if item != key]
         recent.insert(0, key)
         self._picker_state["recent_costumes"] = recent[:MODEL_PICKER_RECENT_LIMIT]
-        if save and self._save_model_picker_state() is False:
+        if save and (yield self._save_model_picker_state()) is False:
             self._picker_state["recent_costumes"] = previous
             return False
         return True
@@ -419,18 +423,20 @@ class SettingsWindow(
     def _is_favorite_costume(self, character: str, costume: str) -> bool:
         return self._costume_key(character, costume) in self._picker_state.get("favorite_costumes", [])
 
+    @config_action
     def _set_character_favorite(self, character: str, favorite: bool):
         previous = list(self._picker_state.get("favorite_characters", []))
         favorites = [item for item in self._picker_state.get("favorite_characters", []) if item != character]
         if favorite and character:
             favorites.insert(0, character)
         self._picker_state["favorite_characters"] = favorites
-        if self._save_model_picker_state() is False:
+        if (yield self._save_model_picker_state()) is False:
             self._picker_state["favorite_characters"] = previous
             return False
         self._refresh_visible_character_favorites(character, favorite)
         return True
 
+    @config_action
     def _set_costume_favorite(self, costume: str, favorite: bool):
         if not self._current_char or not costume:
             return
@@ -440,7 +446,7 @@ class SettingsWindow(
         if favorite:
             favorites.insert(0, key)
         self._picker_state["favorite_costumes"] = favorites
-        if self._save_model_picker_state() is False:
+        if (yield self._save_model_picker_state()) is False:
             self._picker_state["favorite_costumes"] = previous
             return False
         if self._costume_filter == MODEL_PICKER_FILTER_FAVORITES:
@@ -478,6 +484,7 @@ class SettingsWindow(
             entry,
         )
 
+    @config_action
     def _on_language_changed(self, index: int):
         lang = normalize_language(self._lang_combo.itemData(index))
         previous_lang = current_language()
@@ -486,7 +493,7 @@ class SettingsWindow(
             if self._cfg:
                 self._cfg.set("language", lang)
                 try:
-                    _require_config_saved(self._cfg)
+                    yield commit_settings(self)
                 except Exception as exc:
                     InfoBar.error(
                         _tr("SettingsWindow.language_save_failed_title", default="保存失败"),
@@ -516,6 +523,11 @@ class SettingsWindow(
         if self._close_waiting_for_workers:
             event.ignore()
             return
+        writer = getattr(self, "_config_writer", None)
+        if writer is not None:
+            # Cleanup may defer the actual close for running preview workers.
+            # A receipt during that interval must not launch another worker.
+            writer.close()
         self._cancel_model_detail_loads()
         self._cancel_llm_requests()
         # Drop queued persona refreshes before requesting worker interruption.
@@ -2951,10 +2963,18 @@ class SettingsWindow(
             return bool(self._gpu_acceleration_switch.isChecked())
         return bool(self._gpu_acceleration)
 
+    @config_action
     def _on_apply(self):
         if self._launched:
             return
         self._launched = True
+        writer = getattr(self, "_config_writer", None)
+        if writer is not None:
+            try:
+                yield writer.last_write()
+            except OSError:
+                self._launched = False
+                return
         selected = self._selected_model_item()
         if selected:
             self._current_char = selected["character"]
@@ -3125,7 +3145,7 @@ class SettingsWindow(
             self._cfg.set("moc3_leg_crop_enabled", settings["moc3_leg_crop_enabled"])
             self._cfg.set("moc3_visible_height", settings["moc3_visible_height"])
             try:
-                _require_config_saved(self._cfg)
+                yield commit_settings(self)
             except Exception:
                 self._launched = False
                 InfoBar.error(
@@ -3160,10 +3180,16 @@ class SettingsWindow(
     def connect_ipc_output(self, send_line):
         self._ipc_output = send_line
         self.model_selected.connect(lambda char, costume: send_line(f"MODEL\t{char}\t{costume}"))
-        self.settings_changed.connect(lambda data: send_line(f"SETTINGS\t{json.dumps(data, ensure_ascii=False)}"))
+        def publish(data):
+            if isinstance(data, SavedValues) and getattr(self, "_runtime_client", None) is not None:
+                return
+            send_line(f"SETTINGS\t{json.dumps(data, ensure_ascii=False)}")
+
+        self.settings_changed.connect(publish)
         self.launch_requested.connect(lambda: send_line("LAUNCH"))
         self.exit_requested.connect(lambda: send_line("EXIT"))
 
+    @config_action
     def apply_remote_settings(self, data):
         # A registration replay may arrive *after* a newer ACK through the pipe.
         # Use the message only as a list of invalidated fields, never as their values.
@@ -3175,7 +3201,7 @@ class SettingsWindow(
         if not keys:
             return
         try:
-            data = self._cfg.saved_values(keys)
+            data = (yield saved_fields(self, keys))
         except (OSError, ValueError) as exc:
             from bandori_core.process_utils import log_swallowed
             log_swallowed("settings.read_committed_update", exc)
@@ -3328,6 +3354,7 @@ class SettingsWindow(
             }
         """)
 
+    @config_action
     def _save_configured_models(self, emit_update: bool = True, *, show_error: bool = True) -> bool:
         if not self._cfg:
             return True
@@ -3346,7 +3373,7 @@ class SettingsWindow(
         self._cfg.set("models", [dict(item) for item in self._configured_models])
         if not self._config_save_deferred():
             try:
-                _require_config_saved(self._cfg)
+                yield commit_settings(self)
             except Exception as exc:
                 if show_error:
                     bar = InfoBar.error(
@@ -3356,10 +3383,10 @@ class SettingsWindow(
                     QTimer.singleShot(4000, bar, bar.close)
                 return False
         if emit_update:
-            self.settings_changed.emit({
+            self.settings_changed.emit(SavedValues({
                 "models": [dict(item) for item in self._configured_models],
                 "model_action_settings": self._cfg.get("model_action_settings", {}),
-            })
+            }))
         return True
 
     def _refresh_model_list(self):
@@ -3590,6 +3617,7 @@ class SettingsWindow(
         self._style_avatar_buttons()
         self._update_user_avatar_preview()
 
+    @config_action
     def _save_active_user_profile(self, show_info: bool = False, persist: bool = True):
         if not self._cfg:
             return
@@ -3603,7 +3631,7 @@ class SettingsWindow(
         self._reload_user_profile_combo(self._cfg.get("active_user_profile", ""))
         if persist:
             try:
-                _require_config_saved(self._cfg)
+                yield commit_settings(self)
             except Exception as exc:
                 InfoBar.error(
                     _tr("SettingsWindow.pov_user_profile_save_failed_title", default="保存失败"),
@@ -3613,7 +3641,7 @@ class SettingsWindow(
                     parent=self,
                 )
                 return False
-            self.settings_changed.emit(self._user_profile_settings_data())
+            self.settings_changed.emit(SavedValues(self._user_profile_settings_data()))
         self._refresh_memory_page()
         if show_info:
             InfoBar.success(
@@ -3625,6 +3653,7 @@ class SettingsWindow(
             )
         return True
 
+    @config_action
     def _on_user_profile_selected(self, index: int):
         if self._loading_user_profile or not self._cfg:
             return
@@ -3638,7 +3667,7 @@ class SettingsWindow(
         if profile:
             self._load_user_profile_fields(profile)
         try:
-            _require_config_saved(self._cfg)
+            yield commit_settings(self)
         except Exception as exc:
             InfoBar.error(
                 _tr("SettingsWindow.pov_user_profile_save_failed_title", default="保存失败"),
@@ -3648,10 +3677,11 @@ class SettingsWindow(
                 parent=self,
             )
         else:
-            self.settings_changed.emit(self._user_profile_settings_data())
+            self.settings_changed.emit(SavedValues(self._user_profile_settings_data()))
         self._reload_user_profile_combo(self._cfg.get("active_user_profile", ""))
         self._refresh_memory_page()
 
+    @config_action
     def _create_user_profile(self):
         if not self._cfg:
             return
@@ -3669,7 +3699,7 @@ class SettingsWindow(
         self._load_user_profile_fields(profile)
         self._reload_user_profile_combo(key)
         try:
-            _require_config_saved(self._cfg)
+            yield commit_settings(self)
         except Exception as exc:
             InfoBar.error(
                 _tr("SettingsWindow.pov_user_profile_save_failed_title", default="保存失败"),
@@ -3679,10 +3709,11 @@ class SettingsWindow(
                 parent=self,
             )
         else:
-            self.settings_changed.emit(self._user_profile_settings_data())
+            self.settings_changed.emit(SavedValues(self._user_profile_settings_data()))
         self._user_name.setFocus()
         self._user_name.selectAll()
 
+    @config_action
     def _delete_active_user_profile(self):
         if not self._cfg:
             return
@@ -3695,7 +3726,7 @@ class SettingsWindow(
             self._load_user_profile_fields(profile)
         self._reload_user_profile_combo(self._cfg.get("active_user_profile", ""))
         try:
-            _require_config_saved(self._cfg)
+            yield commit_settings(self)
         except Exception as exc:
             InfoBar.error(
                 _tr("SettingsWindow.pov_user_profile_save_failed_title", default="保存失败"),
@@ -3705,7 +3736,7 @@ class SettingsWindow(
                 parent=self,
             )
         else:
-            self.settings_changed.emit(self._user_profile_settings_data())
+            self.settings_changed.emit(SavedValues(self._user_profile_settings_data()))
         self._refresh_memory_page()
 
     def _style_avatar_buttons(self):

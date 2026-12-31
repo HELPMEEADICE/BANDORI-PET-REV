@@ -1,3 +1,4 @@
+from settings_window.transactions import commit_settings, config_action
 from PySide6.QtCore import QSignalBlocker
 
 from settings_window.constants import *
@@ -293,6 +294,7 @@ class TTSPageMixin:
                 config[key] = self._cfg.get(key, None)
         return config
 
+    @config_action
     def _save_tts_config(self, show_info: bool = True) -> bool:
         if not self._cfg or not self._tts_config_widgets_ready():
             return True
@@ -301,7 +303,7 @@ class TTSPageMixin:
             for key, value in config.items():
                 self._cfg.set(key, value)
             if not self._config_save_deferred():
-                _require_config_saved(self._cfg)
+                yield commit_settings(self)
             if show_info:
                 InfoBar.success(
                     _tr("SettingsWindow.tts_saved_title"),
@@ -321,6 +323,7 @@ class TTSPageMixin:
             )
             return False
 
+    @config_action
     def _test_tts(self):
         if getattr(self, "_tts_test_running", False):
             return
@@ -351,9 +354,13 @@ class TTSPageMixin:
             )
             return
 
-        self._save_tts_config(show_info=False)
-        self._stop_tts_test_playback()
+        # A second click must not queue another paid preview while the
+        # first click is still waiting for the owner's storage receipt.
         self._set_tts_test_running(True)
+        if (yield self._save_tts_config(show_info=False)) is False:
+            self._set_tts_test_running(False)
+            return
+        self._stop_tts_test_playback()
         self._tts_test_worker = SpeechPreview(test_text, test_character, config, self)
         self._tts_test_worker.playing.connect(self._on_tts_test_playing)
         self._tts_test_worker.error.connect(self._on_tts_test_error)

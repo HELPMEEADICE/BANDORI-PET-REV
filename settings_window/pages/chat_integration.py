@@ -1,3 +1,4 @@
+from settings_window.transactions import SavedValues, commit_settings, config_action
 import json
 import os
 import secrets
@@ -16,7 +17,7 @@ from qfluentwidgets import (
 
 from bandori_core.database_manager import DatabaseManager
 from bandori_core.process_utils import app_base_dir, clamp_int
-from settings_window.constants import _fluent_scrollbar_qss, _require_config_saved, _tr
+from settings_window.constants import _fluent_scrollbar_qss, _tr
 from settings_window.setting_cards import (
     SettingsComboBox, SettingsGroup, SettingsNameComboBox, page_layout, setting_hint,
 )
@@ -410,22 +411,26 @@ class ChatIntegrationPageMixin:
         path = os.path.join(app_base_dir(), "CHAT_INTEGRATION_GUIDE.md")
         QDesktopServices.openUrl(QUrl.fromLocalFile(path))
 
+    @config_action
     def _test_chat_integration(self):
         if not self._chat_integration_widgets_ready() or not self._chat_integration_test_btn.isEnabled():
             return
         was_enabled = self._chat_integration_enabled.isChecked()
         self._chat_integration_enabled.setChecked(True)
-        if not self._save_chat_integration_config(show_info=False, emit_update=True):
-            self._chat_integration_enabled.setChecked(was_enabled)
-            return
-        # Test the saved endpoint, even if the user edits the form while the
-        # desktop pet restarts the listener. Do not block the settings window.
         button = self._chat_integration_test_btn
         button.setEnabled(False)
-        button.setText(_tr("SettingsWindow.napcat_status_connecting"))
-        request = QNetworkRequest(QUrl(self._chat_integration_endpoint_url()))
-        request.setRawHeader(b"Content-Type", b"application/json")
+        # The save initializes a missing token. Snapshot its destination and
+        # token together, before yielding control to the next form edit.
+        saving = self._save_chat_integration_config(show_info=False, emit_update=True)
+        endpoint = self._chat_integration_endpoint_url()
         token = self._chat_integration_token_input.text().strip()
+        if not (yield saving):
+            button.setEnabled(True)
+            self._chat_integration_enabled.setChecked(was_enabled)
+            return
+        button.setText(_tr("SettingsWindow.napcat_status_connecting"))
+        request = QNetworkRequest(QUrl(endpoint))
+        request.setRawHeader(b"Content-Type", b"application/json")
         if token:
             request.setRawHeader(b"Authorization", f"Bearer {token}".encode("utf-8"))
         request.setTransferTimeout(2500)
@@ -492,6 +497,7 @@ class ChatIntegrationPageMixin:
         data.update(self._napcat_settings_data())
         return data
 
+    @config_action
     def _save_chat_integration_config(self, show_info: bool = True, emit_update: bool = False) -> bool:
         if not self._cfg or not self._chat_integration_widgets_ready():
             return True
@@ -513,7 +519,7 @@ class ChatIntegrationPageMixin:
         self._save_napcat_into_cfg()
         try:
             if not deferred:
-                _require_config_saved(self._cfg)
+                yield commit_settings(self)
         except Exception as exc:
             # Avoid enabling a rejected listener during a later, unrelated save.
             for key, value in previous.items():
@@ -528,7 +534,7 @@ class ChatIntegrationPageMixin:
             )
             return False
         if emit_update:
-            self.settings_changed.emit(self._chat_integration_settings_data())
+            self.settings_changed.emit(SavedValues(self._chat_integration_settings_data()))
         if show_info:
             InfoBar.success(
                 _tr("SettingsWindow.chat_integration_saved_title", default="已保存"),
