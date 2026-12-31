@@ -21,7 +21,7 @@
 
 **现在，你的梦想实现了！！！**
 
-BandoriPet 是一个使用 Neocari、wgpu、PySide6 和 Slint 的开源桌面宠物项目，支持 **51+ 位** BanG Dream! 角色、**305+ 套**服装，让你的桌面一秒变成 CiRCLE 排练室！
+BandoriPet 是一款由 Rust 主程序运行的开源桌面宠物应用，使用 Neocari 和 wgpu 渲染角色、Slint 显示聊天，用 PySide6 提供按需启动的设置窗口，支持 **51+ 位** BanG Dream! 角色、**305+ 套**服装，让你的桌面一秒变成 CiRCLE 排练室！
 
 QQ群：1033517952
 
@@ -55,7 +55,7 @@ QQ群：1033517952
 
 ### 1. 环境要求
 
-- 从源码构建需要 **Python 3.10+** 和 **Rust stable 1.92+**。正式安装包已包含原生程序，无需安装 Rust。宠物与预览共用 Neocari，Lua 插件继续使用 LuaJIT 2.1。
+- 从源码构建需要 **Python 3.10+** 和 **Rust stable 1.92+**。完整安装包已包含原生程序及设置和插件需要的 Python 环境，运行时无需另装 Rust 或 Python。宠物与预览共用 Neocari，Lua 插件继续使用 LuaJIT 2.1。
 - Windows、macOS、Linux（原生 Wayland 或 X11）
 - Windows 宠物窗口需要 DirectX 12（支持软件适配器）；Linux 使用 Vulkan，macOS 使用 Metal
 - 宠物进程已使用 Neocari + wgpu 原生渲染，通过共享内存与主程序通信。构建、协议和平台范围见 [Neocari 后端说明](docs/NEOCARI_BACKEND.md)。
@@ -66,14 +66,13 @@ QQ群：1033517952
 
 ### 2. 克隆仓库
 
-Linux 源码构建聊天程序需要 `pkg-config` 和 Fontconfig 开发文件；Ubuntu 可先运行 `sudo apt install pkg-config libfontconfig1-dev`。
+Windows 使用 GNU 工具链编译 LuaJIT 时需要 MSYS2 的 make。Linux 源码构建聊天程序需要 `pkg-config` 和 Fontconfig 开发文件；Ubuntu 可先运行 `sudo apt install pkg-config libfontconfig1-dev`。
 
 ```bash
 git clone --single-branch --branch main --recurse-submodules https://github.com/HELPMEEADICE/BANDORI-PET-REV.git
 cd BANDORI-PET-REV
-cargo build --release --manifest-path native/pet_backend/Cargo.toml -p bandori-pet-native -p pet-assets -p bandori-wasm-worker --locked
-cargo build --release --manifest-path native/chat/Cargo.toml -p bandori-chat --locked
-cargo build --release --manifest-path native/chat/Cargo.toml -p bandori-radial --locked
+cargo build --locked --release --manifest-path native/pet_backend/Cargo.toml -p bandori-host -p bandori-pet-native -p pet-assets -p bandori-wasm-worker -p bandori-lua-worker
+cargo build --locked --release --manifest-path native/chat/Cargo.toml -p bandori-chat -p bandori-radial -p pet-agent-cli
 ```
 
 ### 可选 DLC · 少女☆歌剧 Revue Starlight -Re LIVE-
@@ -138,39 +137,22 @@ python -m venv venv
 
 ---
 
-**Python 包（Windows / Linux）：**
+**Python 设置窗口、向导与插件开发环境（Windows / Linux）**
 
 ```bash
-pip install -r requirements.txt
-python tools/build_extensions.py
+python -m pip install -r requirements.txt
+python tools/build_extensions.py --runtime-only --side-by-side
 ```
 
-`tools/build_extensions.py` 默认一次构建全部 11 个原生扩展，并在安装后逐个校验。开发调试可运行 `python tools/build_extensions.py --debug`，也可指定子集，例如 `python tools/build_extensions.py --debug ipc db config`。单项构建命令继续可用。详见[运行时架构与所有权](docs/ARCHITECTURE.md)和[性能对照及验证方法](docs/PERFORMANCE_OPTIMIZATION.md)。
+首次启动没有可用角色时会打开向导。请先准备好设置环境。`--runtime-only` 构建设置和 Python 插件所需的 9 个 PyO3 扩展，`--side-by-side` 将它们安装至 `.runtime/python-extensions` 的独立解释器目录，保留已有扩展。仅做原生开发且已有配置和可用模型时，可直接启动下方的 Rust 程序。程序运行时不会调用 Cargo。
 
-`tools/build_llm.py` 构建对话及辅助模型所需的原生扩展。详见 [Rust LLM 后端](docs/rust-llm-migration.md)。
-`tools/build_mcp.py` 构建工具注册与调用所需的原生客户端。源码启动前需构建这两个模块。参见 [MCP 迁移与兼容范围](docs/rust-mcp-migration.md) 和 [Release 实测](docs/rust-mcp-benchmarks.md)。
-
-`tools/build_plugin.py` 构建 Python、Lua 和 WASM 插件共用的本机后端。升级源码后请同时重建扩展和 WASM Worker。已有插件及授权继续使用原目录。详见 [Rust 插件架构与迁移](docs/rust-plugin-migration.md)。
-
-`tools/build_ipc.py` 为当前 Python 和 CPU 架构显式构建 Rust IPC 扩展。更新 IPC 源码后需重新运行；模块导入不会触发编译，缺少扩展会明确报错。协议、生命周期、测试与基准见 [Rust IPC 说明](docs/rust-ipc.md)。
-
-`tools/build_db.py` 显式构建必需的 Rust SQLite 扩展，复用同一套 PyO3 abi3 和架构选择逻辑。源码修改后需重新构建；程序启动不会自动运行 Cargo。数据库结构、兼容接口、备份恢复及性能结果见 [Rust 数据库说明](docs/rust-database-migration.md)。
-
-`tools/build_audio.py` 为当前 Python 构建录音、TTS 设备输出、WAV／OGG 解码和口型同步扩展。聊天语音输入直接使用 Rust 音频库，更新音频代码后也需重新构建聊天程序。性能对比见 [旧版录音基准](docs/benchmarks/asr-recording.md)和 [TTS 播放基准](docs/benchmarks/tts-playback.md)。
-
-`tools/build_scheduler.py`、`tools/build_process.py`、`tools/build_update.py` 分别构建提醒调度、进程管理、更新和数据包处理扩展。源码启动和测试都需要这些扩展及最新版 `pet-assets`。更新 Rust 代码后，请用运行桌宠的 Python 重新构建对应扩展，模型库使用上方的 Cargo 命令重新构建。
-
-`tools/build_config.py` 为当前 Python 构建配置校验、动作设置、数据包导入和配置保存扩展。它使用现有的 `config.json` 和 `config.json.lock`，在锁内重新读取、合并并原子替换配置文件。
-
-`tools/build_screen.py` 为屏幕感知与 Computer Use 构建 `bandori_core._pet_screen`。更新共享的 [pet-screen](docs/rust-screen.md) 后，请重新构建 Python 扩展和原生聊天程序。构建时的导入检查不会截取桌面。
+设置使用 [IPC](docs/rust-ipc.md)、[SQLite](docs/rust-database-migration.md)、配置、调度、进程、更新、[插件](docs/rust-plugin-migration.md)、[LLM](docs/rust-llm-migration.md) 与 [MCP](docs/rust-mcp-migration.md) 的适配层。日常播放与口型、[屏幕感知](docs/rust-screen.md) 和工具调用直接使用 Rust。开发测试如需全部 11 个扩展，请去掉 `--runtime-only`。也可按模块重建，例如 `python tools/build_extensions.py --debug --side-by-side ipc db config`。
 
 > 在 Plasma 6 或 GNOME 的 Wayland 会话下，桌宠使用 winit 和 Vulkan，设置使用 Qt Wayland，聊天使用 Slint 的 winit 后端。在“设置 → 角色行为 → Wayland 原生集成”安装桌面伴侣即可使用窗口外鼠标追踪、窗口定位和透明区域点击穿透。详见 [Wayland 运行指南](docs/WAYLAND_NATIVE.md)。
 
 **第三方依赖（从源码编译时需要）：**
 
 ```bash
-mkdir third_party
-
 # PyQt-Fluent-Widgets（必须用 PySide6 分支！）
 git clone -b PySide6 --single-branch https://github.com/zhiyiYo/PyQt-Fluent-Widgets.git third_party/PyQt-Fluent-Widgets
 pip install -e third_party/PyQt-Fluent-Widgets
@@ -180,18 +162,28 @@ pip install -e third_party/PyQt-Fluent-Widgets
 
 **Python 包（macOS 源码运行）：**
 
-macOS 在激活虚拟环境后运行以下命令。安装脚本会安装依赖并构建原生程序和大部分扩展；数据库扩展需单独构建。
+macOS 在激活虚拟环境后执行下列命令，安装脚本会构建原生程序和 Python 扩展。
 
 ```bash
 bash installer/macos/install_source_dependencies.sh
-python tools/build_db.py
 ```
 
-### 5. 启动！
+### 5. 启动
+
+使用安装包时，直接打开 BandoriPet。使用源码时，在仓库根目录执行对应命令。
+
+```powershell
+.\native\pet_backend\target\release\BandoriPet.exe
+```
 
 ```bash
-python main.py
+./native/pet_backend/target/release/BandoriPet
 ```
+
+- 如设置过 `CARGO_TARGET_DIR`，请从该目录执行相应程序并指定 `--root` 为仓库根目录。`--data-dir` 可指定独立的数据目录。
+- `--settings` 和 `--chat` 可在启动时打开相应窗口。`--safe-mode` 禁用插件。主机先检查数据目录锁，再读取配置、创建 IPC、发现模型并管理桌宠和窗口。
+- 需要指定开发用解释器时可设置 `BANDORI_PYTHON`。`python main.py` 仅供旧命令兼容，会移交给 Rust 主程序。
+- [运行时架构与所有权](docs/ARCHITECTURE.md) · [运行接口](docs/rust-native-migration/RUNTIME_API.md) · [测量与限制](docs/rust-native-migration/PERFORMANCE.md)
 
 ---
 
@@ -305,7 +297,7 @@ BandoriPet 集成了 **MCP（Model Context Protocol）** 和 **Computer Use** �
 
 ## 🏗️ 从源码打包
 
-本项目使用 `cx_Freeze` 打包为独立可执行文件：
+构建脚本编译 Rust 主程序、渲染器、原生窗口、工具及插件进程，并用 `cx_Freeze` 独立冻结设置和 Python 插件组件。请在单独的构建目录按[构建与安装验证](docs/rust-native-migration/BUILD.md)准备依赖。
 
 ```bash
 python setup.py build
@@ -372,10 +364,12 @@ Linux 桌面伴侣需按 [Wayland 指南](docs/WAYLAND_NATIVE.md)
 Fluent Widgets 时，请同步调整相关工作流内的 `ref`。语法检查只检查本仓库跟踪的
 文件，不会扫描本机虚拟环境、模型或第三方目录。
 
-按照上文准备第三方源码后，可在虚拟环境中运行：
+按照上文准备第三方源码后，在虚拟环境中执行下列命令。构建脚本与 CI 共用，生成 Debug 主机、渲染器、插件工作进程、CLI、进程测试探针、WASM 示例和隔离扩展。图形交互测试还需要上文的聊天和轮盘程序，以及可用的桌面。
 
 ```bash
 python -m pip install -r requirements.txt -r requirements-dev.txt
+rustup target add wasm32-unknown-unknown
+python tools/build_test_artifacts.py
 python -m ruff check .
 ```
 
