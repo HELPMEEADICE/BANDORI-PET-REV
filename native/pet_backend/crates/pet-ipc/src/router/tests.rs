@@ -33,6 +33,32 @@ fn read(q: &mut Queue) -> Vec<(String, String)> {
 }
 
 #[test]
+fn first_position_follows_registration_without_waiting_for_transient_input() -> Test {
+    let (dir, r, [mut input, mut reliable, mut out, _]) = fixture(&["POSITION_READY"]);
+    r.own_pet("a".into(), "anon".into(), "casual".into())?;
+    let mut stalled = crate::MappedRegion::attach(&dir.path().join("in"))?;
+    let lock = stalled.lock()?;
+    let pos = |x: i32| {
+        format!(
+            "PEER_POS\t{}",
+            json!({"character":"anon","instance":"a","x":x,"w":220,"h":400})
+        )
+    };
+    reliable.publish(&encode("a", "REGISTER\tPET\tanon", "", "", true))?;
+    reliable.publish(&encode("a", &pos(1), "", "", true))?;
+    r.sync_settings()?;
+    assert_eq!(r.drain()?, [("a".into(), pos(1))]);
+    assert_eq!(read(&mut out), [("a".into(), pos(1))]);
+    stalled.unlock(&lock)?;
+    input.publish(&encode("a", &pos(2), "", "", false))?;
+    r.sync()?;
+    assert_eq!(r.position("a")?.as_deref(), Some(split(&pos(2)).1));
+    assert!(r.drain()?.is_empty());
+    assert_eq!(r.stats()?.rejected, 0);
+    Ok(())
+}
+
+#[test]
 fn two_instances_authority_and_last_offline() -> Test {
     let (_dir, r, [mut input, mut ctl, mut out, mut commands]) =
         fixture(&["PEER_OFFLINE", "POSITION_READY"]);

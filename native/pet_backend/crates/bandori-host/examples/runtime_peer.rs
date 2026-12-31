@@ -120,7 +120,9 @@ fn main() -> Result<()> {
                         emit(&mut pet, &id, &format!("NATIVE_EVENT\t{value}"))?;
                     }
                     let pos = json!({"character":name,"instance":id,"x":16,"y":28,"w":120,"h":180});
-                    emit(&mut normal, &id, &format!("PEER_POS\t{pos}"))?;
+                    // First position follows REGISTER in the same queue. Later
+                    // samples use the transient lane, as in the renderer.
+                    emit(&mut pet, &id, &format!("PEER_POS\t{pos}"))?;
                 }
             }
         }
@@ -179,6 +181,20 @@ fn main() -> Result<()> {
                 match cmd["op"].as_str() {
                     Some("exit") => return Ok(()),
                     Some("crash") => bail!("requested crash"),
+                    Some("split_utf8") => {
+                        let offset = msg
+                            .find(|c: char| !c.is_ascii())
+                            .context("missing UTF-8 split point")?
+                            + 1;
+                        let mut stdout = io::stdout().lock();
+                        let (head, tail) = msg.as_bytes().split_at(offset);
+                        stdout.write_all(head)?;
+                        stdout.flush()?;
+                        thread::sleep(Duration::from_millis(20));
+                        stdout.write_all(tail)?;
+                        stdout.write_all(b"\n")?;
+                        stdout.flush()?;
+                    }
                     Some("fragment") => {
                         let mut stdout = io::stdout().lock();
                         for chunk in msg.as_bytes().chunks(3) {
