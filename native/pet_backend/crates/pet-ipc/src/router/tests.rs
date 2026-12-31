@@ -512,3 +512,47 @@ fn rejection_accounting_does_not_confuse_retired_peers_and_active_protocol_error
     assert_eq!(stats.rejected, 4);
     Ok(())
 }
+
+/// A cancelled select branch must not consume readiness, even when another
+/// operation drains the queue before the async owner is polled again.
+#[test]
+fn async_drain_waits_for_edges_without_a_wait_thread() -> Test {
+    use std::future::Future;
+    use std::sync::mpsc::{channel, Sender};
+    use std::task::Context;
+    struct Signal(Sender<()>);
+    impl std::task::Wake for Signal {
+        fn wake(self: Arc<Self>) {
+            self.0.send(()).unwrap();
+        }
+    }
+    let (_dir, r, [_, mut reliable, _, _]) = fixture(&["REGISTER"]);
+    let (tx, rx) = channel();
+    let waker = Waker::from(Arc::new(Signal(tx)));
+    let mut cx = Context::from_waker(&waker);
+    let check = || std::pin::pin!(r.ready()).poll(&mut Context::from_waker(&waker));
+    // Register and cancel a wait. No subsequent polling until a real
+    // reliable registration arrives from another queue handle.
+    assert!(check().is_pending());
+    r.own_pet("a".into(), "anon".into(), "casual".into())?;
+    reliable.publish(&encode("a", "REGISTER\tPET\tanon", "", "", true))?;
+    rx.recv_timeout(Duration::from_secs(2))?;
+    assert!(matches!(check(), Poll::Ready(Ok(()))));
+    assert!(matches!(check(), Poll::Ready(Ok(()))));
+    assert_eq!(r.drain()?, [("a".into(), "REGISTER\tPET\tanon".into())]);
+    assert!(check().is_pending());
+    r.with(|s| s.enqueue("a", "event 1"))?;
+    r.with(|s| s.enqueue("a", "event 2"))?;
+    rx.recv_timeout(Duration::from_secs(2))?;
+    assert!(rx.try_recv().is_err());
+    assert_eq!(r.drain()?.len(), 2);
+    let mut waiter = std::pin::pin!(r.ready());
+    assert!(waiter.as_mut().poll(&mut cx).is_pending());
+    r.close();
+    rx.recv_timeout(Duration::from_secs(2))?;
+    assert!(matches!(
+        waiter.as_mut().poll(&mut cx),
+        Poll::Ready(Err(crate::Error::Detached))
+    ));
+    Ok(())
+}

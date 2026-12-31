@@ -6,6 +6,7 @@ mod routes;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::task::{Poll, Waker};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -80,6 +81,7 @@ struct Session {
     settings_exited: Option<String>,
     settings_drained: Option<String>,
     notified: bool,
+    async_owner: Option<Waker>,
     generation: u64,
     reliable_generation: u64,
     retry_ms: u32,
@@ -217,6 +219,17 @@ struct Shared {
 }
 
 impl Shared {
+    // Move the waker out while holding the same lock as poll. Never call
+    // into an executor with the session lock held.
+    fn ready_transition(&self, session: &mut Session, was_idle: bool) -> Option<Waker> {
+        if was_idle && !session.idle() {
+            self.changed.notify_one();
+            session.async_owner.take()
+        } else {
+            None
+        }
+    }
+
     fn lock(&self) -> MutexGuard<'_, Option<Session>> {
         self.session.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -301,6 +314,7 @@ impl Router {
             status: None,
             stopping: false,
             notified: false,
+            async_owner: None,
             generation: 0,
             reliable_generation: 0,
             retry_ms: 0,
@@ -312,17 +326,18 @@ impl Router {
             .name("pet-ipc-router".into())
             .spawn(move || {
                 loop {
-                    let delay = {
+                    let (delay, owner) = {
                         let mut guard = state.lock();
                         let Some(session) = guard.as_mut() else { break };
                         let before = session.idle();
                         let delay = session.pump();
-                        if before && !session.idle() {
-                            state.changed.notify_one();
-                        }
+                        let owner = state.ready_transition(session, before);
                         state.synced.notify_all();
-                        delay
+                        (delay, owner)
                     };
+                    if let Some(owner) = owner {
+                        owner.wake();
+                    }
                     // Compatibility sweep for pre-notifier binaries and killed writers.
                     Wake::wait(&waiter, delay);
                 }
@@ -338,8 +353,10 @@ impl Router {
         let session = state.as_mut().ok_or(Error::Detached)?;
         let empty = session.idle();
         let result = f(session);
-        if empty && !session.idle() {
-            self.shared.changed.notify_one();
+        let owner = self.shared.ready_transition(session, empty);
+        drop(state);
+        if let Some(owner) = owner {
+            owner.wake();
         }
         Ok(result)
     }
@@ -404,6 +421,28 @@ impl Router {
                 }
             }
         })
+    }
+
+    /// Readiness for the single async drain owner. A cancelled select branch
+    /// leaves the events queued. A new poll either installs its own waker or
+    /// sees the existing work immediately, even if no further traffic arrives.
+    pub async fn ready(&self) -> Result<()> {
+        std::future::poll_fn(|cx| {
+            let mut guard = self.shared.lock();
+            let Some(s) = guard.as_mut() else {
+                return Poll::Ready(Err(Error::Detached));
+            };
+            if !s.idle() {
+                return Poll::Ready(Ok(()));
+            }
+            if let Some(waker) = &mut s.async_owner {
+                waker.clone_from(cx.waker());
+            } else {
+                s.async_owner = Some(cx.waker().clone());
+            }
+            Poll::Pending
+        })
+        .await
     }
 
     /// One outstanding notification at a time, even when the UI is paused.
@@ -533,9 +572,10 @@ impl Router {
     }
 
     pub fn close(&self) {
-        let mut worker = self.worker.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(worker) = worker.take() else { return };
-        let session = self.shared.lock().take();
+        let mut guard = self.worker.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(worker) = guard.take() else { return };
+        let mut session = self.shared.lock().take();
+        let owner = session.as_mut().and_then(|s| s.async_owner.take());
         if let Some(s) = &session {
             s.wake[0].signal();
         }
@@ -545,6 +585,10 @@ impl Router {
             eprintln!("pet-ipc: worker panicked");
         }
         drop(session);
+        drop(guard);
+        if let Some(owner) = owner {
+            owner.wake();
+        }
     }
 }
 

@@ -25,7 +25,6 @@ pub enum Event {
     Contributions(Value, Value),
     PluginChat(Token, crate::plugin_chat::PluginReply),
     RadialAction(String, u64, String),
-    Router,
     #[cfg(windows)]
     RepairLogin,
     Line(Token, String),
@@ -164,16 +163,6 @@ pub async fn run(mut install: Install) -> Result<bool> {
     if rt.install.stdio {
         rt.jobs.listen(tx.clone())?;
     }
-    let notify = tx.clone();
-    let waiter = std::thread::Builder::new()
-        .name("IPC subscription".into())
-        .spawn(move || {
-            while router.wait_ready() {
-                if notify.blocking_send(Event::Router).is_err() {
-                    break;
-                }
-            }
-        })?;
     let startup = rt.start();
     if startup.is_err() {
         rt.stop()
@@ -193,6 +182,11 @@ pub async fn run(mut install: Install) -> Result<bool> {
             _ = tokio::time::sleep_until(rt.positions.next()), if rt.positions.waiting() => {
                 rt.retry_placements();
             }
+            Ok(()) = router.ready() => {
+                if let Err(e) = rt.drain() {
+                    tracing::error!(%e, "IPC drain failed")
+                }
+            }
             event=rx.recv()=>if let Some(event)=event{
                 if let Err(e)=rt.handle(event){tracing::error!(%e,"runtime event failed")}
             }else{rt.stop()},
@@ -207,9 +201,6 @@ pub async fn run(mut install: Install) -> Result<bool> {
         host.shutdown();
     }
     rt.router.close();
-    if waiter.join().is_err() {
-        tracing::error!("IPC listener failed")
-    }
     startup?;
     ensure!(
         !rt.positions.failed_at_exit,
@@ -672,7 +663,6 @@ impl Runtime {
                 self.approved_action(&name, request, &action)?
             }
             Event::PluginChat(..) | Event::Contributions(..) | Event::RadialAction(..) => {}
-            Event::Router => self.drain()?,
             #[cfg(windows)]
             Event::RepairLogin => {
                 if !self.stopping && self.config.value["auto_start"] == true {
