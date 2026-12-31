@@ -6,7 +6,8 @@ from unittest.mock import Mock
 
 import pytest
 
-from installer import native_chat
+from bandori_core.release_layout import EXECUTABLES, NATIVE_PROGRAMS, PRIVATE_ENTRIES
+from installer import native_chat, native_release
 
 
 def artifact(path, name="bandori-chat", kind="bin"):
@@ -20,7 +21,7 @@ def artifact(path, name="bandori-chat", kind="bin"):
 def cargo_output(monkeypatch, *events):
     stdout = "\n".join(json.dumps(event, ensure_ascii=False) for event in events)
     run = Mock(return_value=SimpleNamespace(stdout=stdout))
-    monkeypatch.setattr(native_chat.subprocess, "run", run)
+    monkeypatch.setattr(native_release.subprocess, "run", run)
     return run
 
 
@@ -101,3 +102,65 @@ def test_unix_release_uses_native_executable_and_matches_the_target(tmp_path, mo
         assert command[command.index("--target") + 1] == target
     else:
         assert "--target" not in command
+
+
+@pytest.mark.parametrize("target,suffix,assets", [
+    (None, ".exe", "pet_assets.dll"),
+    ("x86_64-unknown-linux-gnu", "", "libpet_assets.so"),
+    ("aarch64-apple-darwin", "", "libpet_assets.dylib"),
+])
+def test_release_collects_exact_artifacts_from_both_locked_builds(tmp_path, monkeypatch, target, suffix, assets):
+    folder = tmp_path / "release" / (target or "win")
+    folder.mkdir(parents=True)
+    outputs = []
+    for programs in (native_release.BACKEND_BINARIES, native_release.CHAT_BINARIES):
+        events = []
+        for name in programs:
+            binary = folder / f"{name}{suffix}"
+            binary.touch()
+            events.extend([artifact(binary, name, "example"), artifact(binary, name)])
+        if programs is native_release.BACKEND_BINARIES:
+            library = folder / assets
+            library.touch()
+            event = artifact(None, "pet_assets")
+            event.update(executable=None, filenames=[str(library), str(library.with_suffix(".rlib"))])
+            event["target"]["kind"] = ["rlib", "cdylib"]
+            events.append(event)
+        outputs.append(SimpleNamespace(stdout="\n".join(map(json.dumps, events))))
+    run = Mock(side_effect=outputs)
+    monkeypatch.setattr(native_release.subprocess, "run", run)
+    result = native_release.build_release(tmp_path, target=target)
+    assert set(result) == {name + suffix for name in NATIVE_PROGRAMS} | {assets}
+    assert result["BandoriPet" + suffix] == folder / ("BandoriPet" + suffix)
+    assert result["chat_process" + suffix] == folder / ("bandori-chat" + suffix)
+    assert set(EXECUTABLES) - set(NATIVE_PROGRAMS) == {"settings_process", "plugin_worker"}
+    backend, chat = [call.args[0] for call in run.call_args_list]
+    for command in (backend, chat):
+        assert {"--locked", "--release", "--message-format=json-render-diagnostics"} <= set(command)
+        if target:
+            assert command[command.index("--target") + 1] == target
+    assert {"bandori-host", "pet-assets", "bandori-lua-worker", "bandori-wasm-worker"} <= set(backend)
+    assert chat.count("pet-agent-cli") == 1
+
+
+@pytest.mark.parametrize("entry", [*PRIVATE_ENTRIES, "models/custom.model"])
+def test_build_never_clears_a_used_installation(tmp_path, entry):
+    build = tmp_path / "BUILD" / "BANDORI-PET-REV-RELEASE-WIN-AMD64"
+    build.mkdir(parents=True)
+    (build / ".bandoripet-managed-files").write_text("BandoriPet.exe\n", encoding="utf-8")
+    native_release.check_output(build, tmp_path)
+    private = build / entry
+    private.parent.mkdir(exist_ok=True)
+    private.write_bytes(b"personal")
+    with pytest.raises(RuntimeError, match="User"):
+        native_release.check_output(build, tmp_path)
+    assert private.read_bytes() == b"personal"
+
+
+def test_freeze_refuses_checkout_parent_and_unknown_nonempty_build_directories(tmp_path):
+    output = tmp_path / "other"
+    output.mkdir()
+    (output / "personal.txt").touch()
+    for folder in (tmp_path, tmp_path.parent, output):
+        with pytest.raises(RuntimeError, match="Unsafe|Refusing"):
+            native_release.check_output(folder, tmp_path)

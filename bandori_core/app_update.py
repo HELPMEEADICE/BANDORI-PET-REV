@@ -6,6 +6,7 @@ import shlex
 import shutil
 import socket
 import ssl
+import stat
 import subprocess
 import sys
 import tempfile
@@ -17,31 +18,13 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from bandori_core.app_info import APP_NAME, APP_REPOSITORY, APP_VERSION, MAIN_EXECUTABLE
+from bandori_core.release_layout import EXECUTABLES, PRIVATE_ENTRIES, RETIRED_PROGRAMS
 from bandori_core.process_utils import app_base_dir, hidden_subprocess_kwargs, log_swallowed
 
 
-_VERSION_RE = re.compile(r"\d+(?:\.\d+){0,3}")
-_PROCESS_NAMES = (
-    APP_NAME,
-    "pet_process",
-    "bandori-radial",
-    "radial_menu_process",  # A previous installation may still have its Qt menu running.
-    "settings_process",
-    "chat_process",
-    "plugin_worker",
-    "bandori-wasm-worker",
-    "bandori-ai-event",
-    "bandori-codex-runner",
-    "bandori-pet-native",
-)
-_PORTABLE_UPDATE_PROTECTED_FILES = (
-    "config.json",
-    "data.db",
-    "data.db-shm",
-    "data.db-wal",
-    "models",
-    "chat_attachments",
-)
+# A previous installation may still have its Python pet or Qt menu open.
+_PROCESS_NAMES = (*EXECUTABLES, *RETIRED_PROGRAMS)
+_PORTABLE_UPDATE_PROTECTED_FILES = (*PRIVATE_ENTRIES, "models")
 _MANAGED_FILES_MANIFEST = ".bandoripet-managed-files"
 _UPDATE_DISK_MARGIN_BYTES = 256 * 1024 * 1024
 
@@ -175,22 +158,6 @@ def apply_update(info: UpdateInfo) -> UpdateResult:
             exits_app=True,
         )
     raise RuntimeError("No update action is available for this release.")
-
-
-def _version_tuple(value: str) -> tuple[int, ...] | None:
-    match = _VERSION_RE.search(value or "")
-    if not match:
-        return None
-    parts = tuple(int(part) for part in match.group(0).split("."))
-    return parts + (0,) * (4 - len(parts))
-
-
-def _is_newer_version(latest: str, current: str) -> bool:
-    latest_tuple = _version_tuple(latest)
-    current_tuple = _version_tuple(current)
-    if latest_tuple is not None and current_tuple is not None:
-        return latest_tuple > current_tuple
-    return bool(latest and latest.strip().lstrip("v") != current.strip().lstrip("v"))
 
 
 def _git_env() -> dict:
@@ -336,6 +303,7 @@ def _apply_git_update(cwd: Path) -> UpdateResult:
             "Tracked files changed after the update check. Commit, stash, or discard them before updating."
         )
     _run_git(["pull", "--ff-only", remote, branch], cwd, timeout=180)
+    new_commit = None
     try:
         new_commit = _run_git(["rev-parse", "HEAD"], cwd, timeout=10)
 
@@ -371,7 +339,10 @@ def _apply_git_update(cwd: Path) -> UpdateResult:
             )
     except Exception as exc:
         try:
-            _run_git(["reset", "--hard", old_commit], cwd, timeout=60)
+            if not new_commit or _run_git(["rev-parse", "HEAD"], cwd, timeout=10) != new_commit:
+                raise RuntimeError("Checkout changed while dependencies were being installed")
+            # A failed dependency install must not discard edits made during it.
+            _run_git(["reset", "--keep", old_commit], cwd, timeout=60)
         except Exception as rollback_exc:
             raise RuntimeError(
                 "The source update failed and the previous commit could not be restored. "
@@ -385,76 +356,42 @@ def _apply_git_update(cwd: Path) -> UpdateResult:
 
     return UpdateResult(
         True,
-        "Source checkout updated. Restart BandoriPet to run the new version.",
+        "Source checkout updated. Rebuild native applications and bindings before restarting BandoriPet.",
         requires_restart=True,
     )
 
 
 def _check_release_update(channel: str) -> UpdateInfo:
-    release = _fetch_latest_release()
-    latest_version = str(release.get("tag_name") or release.get("name") or "").strip()
-    update_available = _is_newer_version(latest_version, APP_VERSION)
-    asset = _select_release_asset(release.get("assets", []), channel) if update_available else None
-    if update_available and asset is None:
+    """Offline settings transport. The Rust owner shares release policy with this binding."""
+    from bandori_core import _pet_update
+
+    inputs = dict(channel=channel, platform=_platform_token(), arch=_current_arch(),
+                  current=APP_VERSION, latest=_fetch_latest_release())
+
+    def evaluate():
+        return json.loads(_pet_update.release_plan(json.dumps(inputs, ensure_ascii=False)))
+
+    plan = evaluate()
+    if plan["fetch_recent"]:
         try:
-            recent_releases = _fetch_recent_releases()
-        except Exception as exc:
+            inputs["recent"] = _fetch_recent_releases()
+        except (RuntimeError, OSError, ValueError) as exc:
             log_swallowed("app_update.list_releases", exc)
-            recent_releases = []
-        compatible = [
-            candidate
-            for candidate in recent_releases
-            if not candidate.get("draft")
-            and not candidate.get("prerelease")
-            and _version_tuple(str(candidate.get("tag_name") or "")) is not None
-            and _select_release_asset(candidate.get("assets", []), channel) is not None
-        ]
-        if compatible:
-            release = max(
-                compatible,
-                key=lambda candidate: _version_tuple(str(candidate.get("tag_name") or "")) or (),
-            )
-            latest_version = str(release.get("tag_name") or release.get("name") or "").strip()
-            update_available = _is_newer_version(latest_version, APP_VERSION)
-            asset = _select_release_asset(release.get("assets", []), channel) if update_available else None
-
-    info = UpdateInfo(
-        channel=channel,
-        latest_version=latest_version,
-        update_available=update_available,
-        release_url=str(release.get("html_url") or ""),
-        summary=str(release.get("name") or latest_version or "Latest release"),
-        detail=str(release.get("body") or "").strip(),
-    )
-    if not update_available:
-        return info
-
-    if asset is None:
-        info.detail = (
-            "A newer release exists, but no matching installer asset was found. "
-            "Publish a Windows .zip/.7z/.exe/.msi or macOS .dmg/.zip asset "
-            "for the current platform and architecture."
-        )
-        return info
-
-    info.asset_name = str(asset.get("name") or "")
-    info.asset_size = int(asset.get("size") or 0)
-    info.download_url = str(asset.get("browser_download_url") or "")
-    info.action = _asset_action(info.asset_name, channel)
-    info.asset_sha256 = _release_asset_sha256(asset, release.get("assets", []))
-    info.can_update = bool(
-        info.download_url
-        and info.action
-        and info.asset_sha256
-    )
-    if info.download_url and info.action and not info.asset_sha256:
-        info.detail = (
-            (info.detail + "\n\n") if info.detail else ""
-        ) + (
-            "Automatic update is disabled because this release does not provide "
-            "a SHA-256 digest or checksum file for the selected asset."
-        )
-    return info
+        else:
+            plan = evaluate()
+    url = plan["checksum_url"]
+    if url:
+        req = urllib.request.Request(url, headers={"User-Agent": f"{APP_NAME}/{APP_VERSION}"})
+        try:
+            with _open_url(req, timeout=20, purpose="downloading the update checksum") as resp:
+                content = resp.read(1024 * 1024 + 1)
+        except (RuntimeError, OSError):
+            # The plan already disables installation until a matching digest exists.
+            return UpdateInfo(**plan["info"])
+        if len(content) <= 1024 * 1024:
+            inputs["checksum"] = content.decode("utf-8", errors="replace")
+            plan = evaluate()
+    return UpdateInfo(**plan["info"])
 
 
 def _fetch_latest_release() -> dict:
@@ -494,75 +431,16 @@ def _fetch_recent_releases() -> list[dict]:
 
 
 def _select_release_asset(assets: list[dict], channel: str) -> dict | None:
-    candidates: list[tuple[int, dict]] = []
-    for asset in assets:
-        name = str(asset.get("name") or "")
-        lower = name.lower()
-        if not str(asset.get("browser_download_url") or ""):
-            continue
-        if not _asset_matches_current_platform(lower):
-            continue
-        if channel == "msi":
-            if not lower.endswith(".msi"):
-                continue
-        elif channel == "inno":
-            if not lower.endswith(".exe"):
-                continue
-        elif channel == "macos_app":
-            if not lower.endswith((".dmg", ".zip")):
-                continue
-        elif channel == "linux_portable":
-            if not lower.endswith(".zip"):
-                continue
-        elif channel == "portable":
-            if not lower.endswith((".zip", ".7z")):
-                continue
-        else:
-            continue
-        if not _asset_matches_current_arch(lower):
-            continue
+    from bandori_core import _pet_update
 
-        score = 0
-        if "bandoripet" in lower or "bandori-pet" in lower:
-            score += 8
-        if _platform_token() in lower or "win" in lower:
-            score += 4
-        if _asset_arch(lower) == _current_arch():
-            score += 3
-        if lower.endswith((".zip", ".7z")) and channel == "portable":
-            score += 6
-        if lower.endswith(".msi"):
-            score += 5 if channel == "msi" else 1
-        if lower.endswith(".exe") and channel == "inno":
-            score += 5
-            if "setup" in lower or "installer" in lower:
-                score += 2
-        if lower.endswith(".dmg") and channel == "macos_app":
-            score += 7
-        if lower.endswith(".zip") and channel == "macos_app":
-            score += 3
-        if lower.endswith(".zip") and channel == "linux_portable":
-            score += 6
-        candidates.append((score, asset))
-
-    if not candidates:
-        return None
-    return sorted(candidates, key=lambda item: item[0], reverse=True)[0][1]
+    index = _pet_update.select_asset(json.dumps(assets), channel, _platform_token(), _current_arch())
+    return assets[index] if index is not None else None
 
 
 def _asset_action(asset_name: str, channel: str) -> str:
-    lower = asset_name.lower()
-    if lower.endswith(".msi") and channel == "msi":
-        return "install_msi"
-    if lower.endswith(".exe") and channel == "inno":
-        return "install_inno"
-    if lower.endswith((".zip", ".7z")) and channel == "portable":
-        return "portable_zip"
-    if lower.endswith((".dmg", ".zip")) and channel == "macos_app":
-        return "install_macos"
-    if lower.endswith(".zip") and channel == "linux_portable":
-        return "install_linux"
-    return ""
+    from bandori_core import _pet_update
+
+    return _pet_update.asset_action(asset_name, channel)
 
 
 def _platform_token() -> str:
@@ -584,46 +462,6 @@ def _current_arch() -> str:
     if machine in {"x86", "i386", "i686"}:
         return "x86"
     return machine
-
-
-def _asset_arch(name: str) -> str:
-    lower = name.lower()
-    normalized = re.sub(r"[^a-z0-9]+", "-", lower).strip("-")
-    tokens = set(normalized.split("-"))
-    if {"arm64", "aarch64", "winarm64"} & tokens:
-        return "arm64"
-    if (
-        {"amd64", "x64", "win64", "winamd64"} & tokens
-        or "x86_64" in lower
-        or "x86-64" in normalized
-    ):
-        return "amd64"
-    if {"x86", "i386", "i686", "win32"} & tokens:
-        return "x86"
-    return ""
-
-
-def _asset_matches_current_arch(name: str) -> bool:
-    asset_arch = _asset_arch(name)
-    return not asset_arch or asset_arch == _current_arch()
-
-
-def _asset_platforms(name: str) -> set[str]:
-    tokens = [token for token in re.split(r"[^a-z0-9]+", name.lower()) if token]
-    platforms: set[str] = set()
-    for token in tokens:
-        if token.startswith("win") or token == "windows":
-            platforms.add("win")
-        if token.startswith("mac") or token in {"osx", "darwin"}:
-            platforms.add("mac")
-        if token.startswith("linux"):
-            platforms.add("linux")
-    return platforms
-
-
-def _asset_matches_current_platform(name: str) -> bool:
-    platforms = _asset_platforms(name)
-    return not platforms or _platform_token() in platforms
 
 
 def _direct_url_opener():
@@ -679,75 +517,15 @@ def _open_url(req: urllib.request.Request, timeout: int, purpose: str):
 
 
 def _normalize_sha256(value: str) -> str:
-    text = str(value or "").strip().lower()
-    if text.startswith("sha256:"):
-        text = text.split(":", 1)[1].strip()
-    return text if re.fullmatch(r"[0-9a-f]{64}", text) else ""
+    from bandori_core import _pet_update
 
-
-def _release_asset_sha256(asset: dict, assets: list[dict]) -> str:
-    digest = _normalize_sha256(asset.get("digest", ""))
-    if digest:
-        return digest
-
-    asset_name = str(asset.get("name") or "")
-    checksum_asset = _select_checksum_asset(asset_name, assets)
-    if checksum_asset is None:
-        return ""
-    url = str(checksum_asset.get("browser_download_url") or "")
-    if not url:
-        return ""
-    req = urllib.request.Request(url, headers={"User-Agent": f"{APP_NAME}/{APP_VERSION}"})
-    try:
-        with _open_url(req, timeout=20, purpose="downloading the update checksum") as resp:
-            content = resp.read(1024 * 1024 + 1)
-    except (RuntimeError, urllib.error.URLError, urllib.error.HTTPError, OSError):
-        return ""
-    if len(content) > 1024 * 1024:
-        return ""
-    return _parse_checksum_file(content.decode("utf-8", errors="replace"), asset_name)
-
-
-def _select_checksum_asset(asset_name: str, assets: list[dict]) -> dict | None:
-    exact_names = {
-        f"{asset_name}.sha256".lower(),
-        f"{asset_name}.sha256sum".lower(),
-    }
-    manifest_names = {
-        "sha256sums",
-        "sha256sums.txt",
-        "checksums.txt",
-        "checksum.txt",
-    }
-    fallback = None
-    for candidate in assets:
-        name = str(candidate.get("name") or "").strip().lower()
-        if not candidate.get("browser_download_url"):
-            continue
-        if name in exact_names:
-            return candidate
-        if name in manifest_names:
-            fallback = candidate
-    return fallback
+    return _pet_update.normalize_sha256(str(value or ""))
 
 
 def _parse_checksum_file(content: str, asset_name: str) -> str:
-    target_name = Path(asset_name).name
-    single_digest = ""
-    for raw_line in str(content or "").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#"):
-            continue
-        match = re.match(r"^([0-9a-fA-F]{64})(?:\s+[*]?(.+?))?\s*$", line)
-        if not match:
-            continue
-        digest = match.group(1).lower()
-        listed_name = (match.group(2) or "").strip()
-        if listed_name and Path(listed_name).name == target_name:
-            return digest
-        if not listed_name:
-            single_digest = digest
-    return single_digest
+    from bandori_core import _pet_update
+
+    return _pet_update.parse_checksum_file(content, asset_name)
 
 
 def _download_asset(
@@ -823,14 +601,12 @@ def _portable_archive_layout(archive_path: Path) -> tuple[int, set[str]]:
             files = [
                 (item.filename, item.uncompressed, getattr(item, "is_symlink", False))
                 for item in archive.list()
-                if not item.is_directory
             ]
     else:
         with zipfile.ZipFile(archive_path, "r") as archive:
             files = [
-                (item.filename, item.file_size, False)
+                (item.filename, item.file_size, stat.S_ISLNK(item.external_attr >> 16))
                 for item in archive.infolist()
-                if not item.is_dir()
             ]
     parts = []
     for filename, _, is_symlink in files:
@@ -842,6 +618,9 @@ def _portable_archive_layout(archive_path: Path) -> tuple[int, set[str]]:
             or normalized.startswith("/")
             or re.match(r"^[A-Za-z]:", normalized)
             or ".." in path.parts
+            or not path.parts
+            or any(any(ord(c) < 32 for c in part) for part in path.parts)
+            or any(":" in part or part.endswith((" ", ".")) for part in path.parts)
         ):
             raise RuntimeError(f"Unsafe path in portable update archive: {filename!r}")
         parts.append(path.parts)
@@ -853,7 +632,7 @@ def _portable_archive_layout(archive_path: Path) -> tuple[int, set[str]]:
         for item in parts
         if item and (not wrapper or len(item) > 1)
     }
-    names.difference_update(_PORTABLE_UPDATE_PROTECTED_FILES)
+    names = {name for name in names if name.casefold() not in _PORTABLE_UPDATE_PROTECTED_FILES}
     return unpacked_size, names
 
 
@@ -870,7 +649,9 @@ def _installed_managed_names(target_dir: Path) -> set[str]:
         if (name := raw_name.strip())
         and name not in {".", ".."}
         and Path(name).name == name
-        and name not in protected
+        and ":" not in name
+        and not name.endswith(".")
+        and name.casefold() not in protected
     }
 
 
@@ -921,24 +702,49 @@ def _write_update_script(name: str, body: str) -> Path:
     script_dir = Path(tempfile.gettempdir()) / "BandoriPetUpdate"
     script_dir.mkdir(parents=True, exist_ok=True)
     script_path = script_dir / f"{name}-{uuid.uuid4().hex}.ps1"
-    script_path.write_text(body, encoding="utf-8")
+    # Windows PowerShell 5 treats UTF-8 without a BOM as the system code page.
+    script_path.write_text(body, encoding="utf-8-sig")
     return script_path
+
+
+def _updater_environment() -> dict[str, str]:
+    # A restarted app must not reuse the retired host's IPC name, PID,
+    # component authority or settings transport. Preserve custom user storage.
+    return {
+        key: value for key, value in os.environ.items()
+        if key.upper() == "BANDORI_PET_DATA_DIR"
+        or (not key.upper().startswith(("BANDORI_", "PYTHON", "PYO3_", "QT_", "QML_", "VIRTUAL_ENV"))
+            and not key.upper().endswith(("_TOKEN", "_SECRET", "_API_KEY", "_PASSWORD")))
+    }
 
 
 def _launch_powershell_script(script_path: Path) -> None:
     if sys.platform != "win32":
         raise RuntimeError("Automatic packaged updates are currently supported on Windows only.")
+    directory = Path(tempfile.gettempdir()) / "BandoriPetUpdate"
+    if (directory.is_symlink() or script_path.is_symlink() or script_path.resolve(strict=True).parent != directory.resolve()
+            or not re.fullmatch(r"apply-(?:portable|msi|inno)-[0-9a-f]{32}\.ps1", script_path.name)):
+        raise RuntimeError("Unexpected updater script")
+    options = hidden_subprocess_kwargs()
+    if os.environ.get("BANDORI_RUNTIME_API") == "1" and os.environ.get("BANDORI_PET_MAIN_PID"):
+        # Only an approved packaged update outlives the private settings job.
+        # Other children continue to inherit its kill-on-close behavior.
+        options["creationflags"] = options.get("creationflags", 0) | subprocess.CREATE_BREAKAWAY_FROM_JOB
+    powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
     subprocess.Popen(
         [
-            "powershell.exe",
+            str(powershell),
             "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
+            "-NonInteractive",
             "-File",
             str(script_path),
         ],
-        cwd=str(app_base_dir()),
-        **hidden_subprocess_kwargs(),
+        cwd=str(directory),
+        env=_updater_environment(),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        **options,
     )
 
 
@@ -959,8 +765,11 @@ def _launch_portable_zip_updater(archive_path: Path) -> None:
         if prepared_stage
         else "Join-Path ([IO.Path]::GetTempPath()) ('BandoriPetUpdate-' + [guid]::NewGuid().ToString())"
     )
-    extract_command = (
-        "" if prepared_stage else "Expand-Archive -LiteralPath $zip -DestinationPath $stage -Force"
+    # PowerShell 5 may inherit a PowerShell 7 Archive module that calls an
+    # unavailable .NET overload. The two-argument method works on both.
+    extract_command = "" if prepared_stage else (
+        "Add-Type -AssemblyName System.IO.Compression.FileSystem\n"
+        "    [IO.Compression.ZipFile]::ExtractToDirectory($zip, $stage)"
     )
     script = f"""
 $ErrorActionPreference = 'Stop'
@@ -1006,7 +815,7 @@ try {{
             Where-Object {{ $_ -and ([IO.Path]::GetFileName($_) -eq $_) }})
         $oldManaged = @(Get-Content -LiteralPath $oldManifest -Encoding utf8 |
             Where-Object {{
-                $_ -and ([IO.Path]::GetFileName($_) -eq $_) -and
+                $_ -and ($_ -notmatch '[:. ]$|:') -and ([IO.Path]::GetFileName($_) -eq $_) -and
                 (-not ($protectedFiles -contains $_))
             }})
         $obsoleteNames = @($oldManaged | Where-Object {{ $newManaged -notcontains $_ }})
@@ -1020,13 +829,13 @@ try {{
     }}
     Start-Sleep -Seconds 1
     $targetPrefix = $target.TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
-    # Stop the native renderer before the main app so it cannot restart the app.
+    # Stop the Rust supervisor first so it cannot restart a retired child.
     Get-Process -ErrorAction SilentlyContinue |
         Where-Object {{
             $processNames -contains $_.ProcessName -and $_.Path -and
             $_.Path.StartsWith($targetPrefix, [StringComparison]::OrdinalIgnoreCase)
         }} |
-        Sort-Object {{ $_.ProcessName -eq {_ps_quote(APP_NAME)} }} |
+        Sort-Object {{ $_.ProcessName -ne {_ps_quote(APP_NAME)} }} |
         Stop-Process -Force -ErrorAction SilentlyContinue
     $processesStopped = $true
     Start-Sleep -Seconds 2
@@ -1105,13 +914,8 @@ def _launch_linux_zip_updater(archive_path: Path) -> None:
     log_path = script_dir / f"apply-linux-{token}.log"
     app_exe = target_dir / Path(MAIN_EXECUTABLE).stem
     process_names = " ".join(shlex.quote(Path(name).stem) for name in _PROCESS_NAMES)
-    executable_names = " ".join(
-        shlex.quote(name)
-        for name in (
-            "BandoriPet", "pet_process", "bandori-radial", "settings_process",
-            "chat_process", "bandori-wasm-worker",
-        )
-    )
+    executable_names = " ".join(shlex.quote(name) for name in EXECUTABLES)
+    protected_names = "|".join(shlex.quote(name) for name in _PORTABLE_UPDATE_PROTECTED_FILES)
     script = f"""#!/usr/bin/env bash
 set -Eeuo pipefail
 archive={shlex.quote(str(archive_path))}
@@ -1198,7 +1002,7 @@ fi
 for item in "${{update_items[@]}}"; do
     name="$(basename "$item")"
     case "$name" in
-        "models"|"chat_attachments"|"config.json"|"data.db"|"data.db-shm"|"data.db-wal") continue ;;
+        {protected_names}) continue ;;
     esac
     update_names+=("$name")
     existing="$target/$name"
@@ -1214,7 +1018,7 @@ if [[ -f "$new_manifest" && -f "$old_manifest" ]]; then
     while IFS= read -r name || [[ -n "$name" ]]; do
         [[ -n "$name" && "$name" != "." && "$name" != ".." && "$name" != */* ]] || continue
         case "$name" in
-            "models"|"chat_attachments"|"config.json"|"data.db"|"data.db-shm"|"data.db-wal") continue ;;
+            {protected_names}) continue ;;
         esac
         found=0
         for new_name in "${{new_managed[@]}}"; do
@@ -1256,7 +1060,7 @@ done
 for item in "${{update_items[@]}}"; do
     name="$(basename "$item")"
     case "$name" in
-        "models"|"chat_attachments"|"config.json"|"data.db"|"data.db-shm"|"data.db-wal") continue ;;
+        {protected_names}) continue ;;
     esac
     rm -rf -- "$target/$name"
     cp -a -- "$item" "$target/"
@@ -1276,6 +1080,7 @@ success=1
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
+        env=_updater_environment(),
         start_new_session=True,
     )
 
@@ -1301,6 +1106,7 @@ try {{
             $processNames -contains $_.ProcessName -and $_.Path -and
             $_.Path.StartsWith($targetPrefix, [StringComparison]::OrdinalIgnoreCase)
         }} |
+        Sort-Object {{ $_.ProcessName -ne {_ps_quote(APP_NAME)} }} |
         Stop-Process -Force -ErrorAction SilentlyContinue
     $installerProcess = Start-Process -FilePath 'msiexec.exe' -ArgumentList {_ps_quote(args)} -Verb RunAs -Wait -PassThru
     if (@(0, 1641, 3010) -notcontains $installerProcess.ExitCode) {{
@@ -1343,6 +1149,7 @@ try {{
             $processNames -contains $_.ProcessName -and $_.Path -and
             $_.Path.StartsWith($targetPrefix, [StringComparison]::OrdinalIgnoreCase)
         }} |
+        Sort-Object {{ $_.ProcessName -ne {_ps_quote(APP_NAME)} }} |
         Stop-Process -Force -ErrorAction SilentlyContinue
     $startArgs = @{{
         FilePath = $installer
@@ -1540,6 +1347,7 @@ fi
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
+        env=_updater_environment(),
         start_new_session=True,
     )
 

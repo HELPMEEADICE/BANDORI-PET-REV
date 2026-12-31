@@ -42,10 +42,11 @@ Name: "quicklaunchicon"; Description: "{cm:CreateQuickLaunchIcon}"; GroupDescrip
 Name: "autostart"; Description: "Start with Windows"; GroupDescription: "Other:"; Flags: unchecked
 
 [InstallDelete]
+Type: files; Name: "{app}\pet_process.exe"
 Type: files; Name: "{app}\radial_menu_process.exe"
 
 [Files]
-Source: "{BUILD_DIR}\*"; DestDir: "{app}"; Excludes: "config.json,data.db,data.db-shm,data.db-wal"; Flags: recursesubdirs ignoreversion
+Source: "{BUILD_DIR}\*"; DestDir: "{app}"; Excludes: "config.json,data.db,data.db-shm,data.db-wal,data.db-journal"; Flags: recursesubdirs ignoreversion
 
 [Icons]
 Name: "{group}\BandoriPet"; Filename: "{app}\BandoriPet.exe"

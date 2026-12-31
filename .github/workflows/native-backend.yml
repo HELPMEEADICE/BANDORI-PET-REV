@@ -12,7 +12,7 @@ jobs:
   native-chat-check:
     name: Rust chat / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 70
     strategy:
       fail-fast: false
       matrix:
@@ -38,9 +38,12 @@ jobs:
             libxkbcommon-x11-0 libx11-dev libxrandr-dev xauth xvfb fonts-noto-color-emoji fonts-noto-cjk
       - name: Check platform-specific chat and radial targets
         run: cargo +stable check --manifest-path native/chat/Cargo.toml --workspace --all-targets --locked
-      - name: Build standalone radial host and IPC binding
+      - name: Build native runtime, radial, agent tools and IPC binding
         run: |
-          cargo build --manifest-path native/chat/Cargo.toml -p bandori-radial --locked
+          cargo build --manifest-path native/chat/Cargo.toml -p bandori-radial -p pet-agent-cli --locked
+          cargo build --manifest-path native/pet_backend/Cargo.toml --locked -p bandori-host -p bandori-lua-worker -p bandori-wasm-worker
+          cargo build --manifest-path native/pet_backend/Cargo.toml --locked -p bandori-host --example runtime_peer
+          cargo build --manifest-path native/pet_backend/Cargo.toml --locked -p pet-plugin-host --example plugin_test_host
           python -m pip install pytest PySide6 packaging platformdirs psutil
           python tools/build_extensions.py --debug ipc process scheduler config update plugin llm mcp
       - name: Test standalone radial host and multi-character desktop lifecycle
@@ -53,8 +56,8 @@ jobs:
           if [[ "$RUNNER_OS" == Linux ]]; then
             display=(xvfb-run -a)
           fi
-          "${display[@]}" cargo test --manifest-path native/chat/Cargo.toml -p bandori-radial -p chat-host --locked
-          "${display[@]}" python -m pytest tests/test_native_radial.py -q
+          "${display[@]}" cargo test --manifest-path native/chat/Cargo.toml -p bandori-radial -p chat-host -p pet-agent -p pet-speech -p pet-agent-cli --locked
+          "${display[@]}" python -m pytest tests/test_native_radial.py tests/test_native_agent_cli.py -q
       - name: Show and dismiss a native Wayland popup without XWayland
         if: runner.os == 'Linux'
         timeout-minutes: 2
@@ -77,7 +80,7 @@ jobs:
   native-chat:
     name: Rust chat / Windows
     runs-on: windows-2022
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
       PYTHONUTF8: "1"
       QT_QPA_PLATFORM: offscreen
@@ -101,8 +104,11 @@ jobs:
         run: cargo test --manifest-path native/chat/Cargo.toml --workspace --all-targets --locked
       - name: Build both modes of the chat executable
         run: cargo build --manifest-path native/chat/Cargo.toml -p bandori-chat --locked
-      - name: Build the standalone radial executable
-        run: cargo build --manifest-path native/chat/Cargo.toml -p bandori-radial --locked
+      - name: Build native runtime, radial and agent tools
+        run: |
+          cargo build --manifest-path native/chat/Cargo.toml -p bandori-radial -p pet-agent-cli --locked
+          cargo build --manifest-path native/pet_backend/Cargo.toml --locked -p bandori-host -p bandori-lua-worker -p bandori-wasm-worker
+          cargo build --manifest-path native/pet_backend/Cargo.toml --locked -p bandori-host --example runtime_peer
       - name: Build the desktop controller IPC binding
         run: |
           python -m pip install pytest PySide6 packaging platformdirs psutil
@@ -110,7 +116,7 @@ jobs:
       - name: Exercise chat discovery, packaging and the isolated two-process protocol
         env:
           BANDORI_CHAT_TEST_EXE: native/chat/target/debug/bandori-chat.exe
-        run: python -m pytest tests/test_native_chat.py tests/test_native_chat_package.py tests/test_native_chat_processes.py -q
+        run: python -m pytest tests/test_native_chat.py tests/test_native_chat_package.py tests/test_native_chat_processes.py tests/test_native_chat_plugins.py tests/test_native_agent_cli.py -q
       - name: Exercise the shared radial host and desktop service lifecycle
         env:
           BANDORI_CHAT_TEST_EXE: ${{ github.workspace }}/native/chat/target/debug/bandori-chat.exe
@@ -156,7 +162,7 @@ jobs:
           - { os: macos-26-intel, python-arch: x64 }
     runs-on: ${{ matrix.os }}
     # Cold Rust builds on Intel macOS can exhaust the shared timeout before IPC tests run.
-    timeout-minutes: ${{ matrix.os == 'macos-26-intel' && 50 || 30 }}
+    timeout-minutes: ${{ matrix.os == 'macos-26-intel' && 90 || 65 }}
     env:
       PYTHONUTF8: "1"
     steps:
@@ -180,13 +186,16 @@ jobs:
           # PySide6.QtGui also needs EGL/OpenGL for the Python archive bridge tests.
           sudo apt-get install -y \
             libegl1 libgl1 libopengl0 \
-            libxkbcommon-dev libxkbcommon-x11-0 libx11-dev libxrandr-dev xvfb
+            libxkbcommon-dev libxkbcommon-x11-0 libx11-dev libxrandr-dev xvfb xauth
       - name: Check formatting
         run: cargo fmt --manifest-path native/pet_backend/Cargo.toml --all -- --check
       - name: Check and lint all targets
         run: cargo clippy --manifest-path native/pet_backend/Cargo.toml --workspace --all-targets --locked -- -D warnings
-      - name: Build standalone pet and WASM plugin worker
-        run: cargo build --manifest-path native/pet_backend/Cargo.toml -p bandori-pet-native -p pet-assets -p bandori-wasm-worker --locked
+      - name: Build Rust host, pet, native workers and plugin test harness
+        run: |
+          cargo build --manifest-path native/pet_backend/Cargo.toml -p bandori-host -p bandori-pet-native -p pet-assets -p bandori-wasm-worker -p bandori-lua-worker --locked
+          cargo build --manifest-path native/pet_backend/Cargo.toml --locked -p bandori-host --example runtime_peer
+          cargo build --manifest-path native/pet_backend/Cargo.toml --locked -p pet-plugin-host --example plugin_test_host
       - name: Test native components
         run: cargo test --manifest-path native/pet_backend/Cargo.toml --workspace --all-targets --locked
       - name: Test X11 window integration
@@ -196,7 +205,7 @@ jobs:
         if: runner.os == 'macOS'
         run: cargo run --manifest-path native/pet_backend/Cargo.toml --example window_smoke --locked
       - name: Install native bridge test dependencies
-        run: python -m pip install pytest zstandard psutil PySide6 Pillow
+        run: python -m pip install pytest zstandard psutil PySide6 Pillow platformdirs packaging
       - name: Build Python extensions and non-graphical Rust peers
         run: |
           python tools/build_extensions.py --debug
@@ -206,6 +215,10 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
         run: python -m pytest tests/test_screen_capture.py tests/test_release_packaging.py -q
+      - name: Test runtime API and host lifecycle without a Python controller
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m pytest tests/test_runtime_client.py tests/test_native_host.py -q
       - name: Test pixel menu and placement persistence
         env:
           QT_QPA_PLATFORM: offscreen

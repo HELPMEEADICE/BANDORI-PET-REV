@@ -27,6 +27,7 @@ def frozen_windows_tree(tmp_path, machine=0x8664, arch="AMD64"):
     struct.pack_into("<4sH", header, 64, b"PE\0\0", machine)
     struct.pack_into("<H", header, 64 + 24 + 68, 2)  # IMAGE_SUBSYSTEM_WINDOWS_GUI
     for name in release.EXECUTABLES:
+        struct.pack_into("<H", header, 64 + 24 + 68, 3 if name in ("settings_process", "plugin_worker") else 2)
         (build / f"{name}.exe").write_bytes(header)
     (build / "lib" / "bandori_core").mkdir()
     (build / "lib" / "bandori_core" / "_pet_ipc.pyd").write_bytes(header)
@@ -150,8 +151,8 @@ def test_packaging_rejects_wrong_architecture_and_bundled_models(tmp_path):
 
 def test_packaging_rejects_retired_renderer_but_keeps_plugin_runtime(tmp_path):
     build = frozen_windows_tree(tmp_path)
-    (build / "lib" / "lupa").mkdir()
-    (build / "lib" / "lupa" / "luajit21.pyd").write_bytes(b"plugin runtime")
+    assert (build / "bandori-lua-worker.exe").is_file()
+    assert (build / "bandori-wasm-worker.exe").is_file()
     release.validate_build(build, "windows", "x86_64")
     (build / "custom_hit_area_state.ljbc").write_bytes(b"obsolete renderer")
     with pytest.raises(ValueError, match="Retired renderer"):
@@ -280,6 +281,14 @@ def test_unix_packaging_requires_matching_native_binaries(tmp_path, target, arch
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes((release.ROOT / name).read_bytes())
     release.validate_build(build, target, arch)
+    if target == "linux":
+        portable = tmp_path / "portable.zip"
+        release.portable_zip(build, portable, wrapper="Bandori 测试")
+        with zipfile.ZipFile(portable) as archive:
+            assert "Bandori 测试/models/" in archive.namelist()
+            assert "Bandori 测试/.bandoripet-managed-files" in archive.namelist()
+            for name in release.EXECUTABLES:
+                assert archive.read("Bandori 测试/" + name) == header
     other = "aarch64" if arch == "x86_64" else "x86_64"
     screen = build / "lib" / "bandori_core" / "_pet_screen.abi3.so"
     screen.write_bytes(binary_header(target, other))
@@ -296,3 +305,32 @@ def test_unix_packaging_requires_matching_native_binaries(tmp_path, target, arch
         with pytest.raises(ValueError, match=f"architecture.*{name}"):
             release.validate_build(build, target, arch)
         (build / name).write_bytes(header)
+
+
+@pytest.mark.parametrize("target,wrong,expected", [
+    ("BandoriPet", 3, "Windows GUI"), ("settings_process", 2, "inherited IPC"), ("plugin_worker", 2, "inherited IPC"),
+])
+def test_windows_subsystem_preserves_gui_host_and_console_pipes(tmp_path, target, wrong, expected):
+    build = frozen_windows_tree(tmp_path)
+    path = build / f"{target}.exe"
+    header = bytearray(path.read_bytes())
+    struct.pack_into("<H", header, 64 + 24 + 68, wrong)
+    path.write_bytes(header)
+    with pytest.raises(ValueError, match=expected):
+        release.validate_build(build, "windows", "x86_64")
+
+
+@pytest.mark.parametrize("name", ["pet_process.exe", "lib/lupa"])
+def test_no_retired_python_desktop_runtime(tmp_path, name):
+    build = frozen_windows_tree(tmp_path)
+    (build / name).touch()
+    with pytest.raises(ValueError, match="Retired Python runtime"):
+        release.validate_build(build, "windows", "x86_64")
+
+
+@pytest.mark.parametrize("name", ["BandoriPet", "bandori-lua-worker", "bandori-mcp-server", "filesystem-mcp-server"])
+def test_native_host_and_workers_are_required(tmp_path, name):
+    build = frozen_windows_tree(tmp_path)
+    (build / f"{name}.exe").unlink()
+    with pytest.raises(FileNotFoundError, match=name):
+        release.validate_build(build, "windows", "x86_64")

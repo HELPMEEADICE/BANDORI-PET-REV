@@ -29,6 +29,13 @@ trap 'rm -rf "$STAGE"' EXIT
 
 # Portable tarball preserves executable permissions and symlinks.
 tar -czf "$OUTPUT/$NAME.tar.gz" -C "$(dirname "$BUILD")" "$(basename "$BUILD")"
+# Installed portable clients consume ZIP; the tarball remains available.
+"$PYTHON" - "$BUILD" "$OUTPUT/$NAME.zip" <<'PY'
+from pathlib import Path
+import sys
+from installer.package_release import portable_zip
+portable_zip(Path(sys.argv[1]), Path(sys.argv[2]))
+PY
 
 # Reuse the same install tree for DEB, RPM and AppImage.
 TREE="$STAGE/tree"

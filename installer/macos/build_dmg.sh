@@ -72,7 +72,7 @@ PYVER="$("${ARCHRUN[@]}" "$PYTHON" -c 'import sys;print("%d.%d"%sys.version_info
 echo "▶ 架构=$ARCH  Python=$PYTHON (3.x=$PYVER)  版本=$VERSION"
 
 # ---------------------------------------------------------------------------
-# 2. 为该架构建独立 venv，安装依赖（含 LuaJIT 插件运行时）
+# 2. 为该架构建独立 venv，安装依赖
 # ---------------------------------------------------------------------------
 VENV="$ROOT/BUILD/venv-$ARCH"
 echo "▶ 重建虚拟环境 $VENV"
@@ -80,56 +80,13 @@ rm -rf "$VENV"
 "${ARCHRUN[@]}" "$PYTHON" -m venv "$VENV"
 VPY="$VENV/bin/python"
 
-"${ARCHRUN[@]}" "$VPY" -m pip install --upgrade pip wheel setuptools Cython >/dev/null
+"${ARCHRUN[@]}" "$VPY" -m pip install --upgrade pip wheel setuptools >/dev/null
 echo "▶ 安装依赖（requirements.txt + cx_Freeze）"
 "${ARCHRUN[@]}" "$VPY" -m pip install -r requirements.txt cx_Freeze
 
-# lupa：本项目需要 `lupa.luajit21`（LuaJIT 引擎，带 FFI），但：
-#   - PyPI 的预编 wheel 只含 lua5.1~5.5，没有 luajit21；
-#   - lupa 源码在 macOS 上**硬编码跳过**内置 LuaJIT
-#     （setup.py 里 `platform == 'darwin' and 'luajit' in ...`），
-#     所以 `--no-binary lupa` 直接装也得不到 luajit21。
-# 因此这里下 lupa 源码、去掉那一行 darwin 跳过，再从源码编译，
-# 让它把内置的 LuaJIT 2.1 一起按 $ARCH 编进来（自带 FFI、静态自包含、无外部 lua 依赖）。
-echo "▶ 从源码编译 lupa（打补丁启用内置 LuaJIT 2.1，按 $ARCH 编译）"
-LUPA_SRC="$ROOT/BUILD/lupa-src-$ARCH"
-rm -rf "$LUPA_SRC"; mkdir -p "$LUPA_SRC"
-"${ARCHRUN[@]}" "$VPY" -m pip download lupa --no-binary lupa --no-deps -d "$LUPA_SRC" >/dev/null
-LUPA_TGZ="$(ls "$LUPA_SRC"/lupa-*.tar.gz | head -1)"
-tar xzf "$LUPA_TGZ" -C "$LUPA_SRC"
-LUPA_DIR="$(ls -d "$LUPA_SRC"/lupa-*/ | head -1)"
-"${ARCHRUN[@]}" "$VPY" - "$LUPA_DIR/setup.py" <<'PY'
-import sys
-p = sys.argv[1]
-s = open(p).read()
-replacements = [
-    (
-        "or (platform == 'darwin' and 'luajit' in os.path.basename(lua_bundle_path.rstrip(os.sep)))",
-        "or False  # patched by build_dmg.sh: allow bundled LuaJIT on macOS",
-        "darwin-luajit 跳过行",
-    ),
-    (
-        "or (get_machine().lower() in (\"aarch64\", \"arm64\") and 'luajit20' in os.path.basename(lua_bundle_path.rstrip(os.sep)))",
-        "or ('luajit20' in os.path.basename(lua_bundle_path.rstrip(os.sep)))  # patched by build_dmg.sh: use LuaJIT 2.1 only",
-        "luajit20 跳过行",
-    ),
-]
-for needle, replacement, description in replacements:
-    if needle not in s:
-        sys.exit(f"lupa setup.py 的 {description} 未找到，lupa 版本可能已变，请检查补丁。")
-    s = s.replace(needle, replacement)
-open(p, "w").write(s)
-print("  已为 lupa 启用 macOS 内置 LuaJIT 2.1，并跳过 LuaJIT 2.0")
-PY
-MACOSX_DEPLOYMENT_TARGET=10.13 \
-ARCHFLAGS="-arch $ARCH" \
-CFLAGS="-arch $ARCH ${CFLAGS:-}" \
-LDFLAGS="-arch $ARCH ${LDFLAGS:-}" \
-"${ARCHRUN[@]}" "$VPY" -m pip install \
-  --force-reinstall --no-build-isolation "$LUPA_DIR"
-
-echo "▶ 复核 lupa.luajit21 可用"
-"${ARCHRUN[@]}" "$VPY" -c "import lupa.luajit21 as lj; print('  luajit21 OK:', lj.LuaRuntime().eval('jit.version'))"
+if [[ -d third_party/PyQt-Fluent-Widgets/qfluentwidgets ]]; then
+  "${ARCHRUN[@]}" "$VPY" -m pip install --no-deps -e third_party/PyQt-Fluent-Widgets
+fi
 
 # ---------------------------------------------------------------------------
 # 3. 构建 .app
@@ -179,10 +136,11 @@ if [ "$bad" -ne 0 ]; then
   echo "有 $bad 个二进制不是纯 $ARCH 架构，停止打包。" >&2
   exit 1
 fi
-test -x "$APP/Contents/MacOS/bandori-pet-native"
-test -x "$APP/Contents/MacOS/bandori-wasm-worker"
-test -x "$APP/Contents/MacOS/chat_process"
-test -x "$APP/Contents/MacOS/bandori-radial"
+programs="$("${ARCHRUN[@]}" "$VPY" -c 'from bandori_core.release_layout import EXECUTABLES; print(*EXECUTABLES)')"
+for program in $programs; do
+  test -x "$APP/Contents/MacOS/$program"
+done
+test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Contents/Info.plist")" = BandoriPet
 test -s "$APP/Contents/MacOS/libpet_assets.dylib"
 find "$APP" -name '*_pet_ipc*.so' -type f | grep -q .
 find "$APP" -name '*_pet_plugin*.so' -type f | grep -q .

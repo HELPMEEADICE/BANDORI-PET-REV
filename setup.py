@@ -36,12 +36,6 @@ INNO_RESOURCE_DIRS = (
     "lang",
     "band_logo",
 )
-USER_DATA_FILENAMES = (
-    "config.json",
-    "data.db",
-    "data.db-shm",
-    "data.db-wal",
-)
 MANAGED_FILES_MANIFEST = ".bandoripet-managed-files"
 PYOPENGL_PLATFORM_MODULES = (
     "OpenGL.platform.win32",
@@ -59,92 +53,40 @@ for module_name in (
     importlib.import_module(module_name)
 
 from bandori_core.app_info import APP_NAME, APP_REPO_URL, APP_VERSION  # noqa: E402
+from bandori_core.release_layout import FROZEN_PROGRAMS, NATIVE_PROGRAMS, PRIVATE_ENTRIES  # noqa: E402
 
 
 class BuildExeWithEmptyModels(build_exe):
     def run(self):
-        # Never ship a stale cx_Freeze menu launcher in an incremental build.
-        output = Path(self.build_exe).resolve()
-        (output / f"radial_menu_process{_exec_suffix}").unlink(missing_ok=True)
-        for relative in ("third_party/Live2D-v2-Lua", "custom_hit_area_state.ljbc", "live2d_platform_manager_override.ljbc"):
-            obsolete = (output / relative).resolve()
-            if not obsolete.is_relative_to(output):
-                raise RuntimeError("Retired renderer cleanup escaped the build directory")
-            if obsolete.is_dir():
-                shutil.rmtree(obsolete)
-            elif obsolete.exists():
-                obsolete.unlink()
+        from installer.native_release import build_release, check_output
+        from tools.build_extensions import NAMES
+        from tools.build_ipc import Extension, build_many
+
+        # cx_Freeze empties this directory recursively. Reject a checkout or
+        # an installation that may already contain personal data before that.
+        check_output(Path(self.build_exe), BASE_DIR)
         manifest = BASE_DIR / "native" / "pet_backend" / "Cargo.toml"
-        rust_args = [
-            "cargo", "build", "--release", "--locked", "--manifest-path", str(manifest),
-            "-p", "bandori-pet-native", "-p", "pet-assets", "-p", "bandori-wasm-worker",
-        ]
-        native_output = BASE_DIR / (os.environ.get("CARGO_TARGET_DIR") or manifest.parent / "target")
         rust_target = None
         if sys.platform == "darwin":
             rust_arch = "aarch64" if release_arch_name() == "ARM64" else "x86_64"
             rust_target = rust_arch + "-apple-darwin"
             if shutil.which("rustup"):
                 subprocess.run(["rustup", "target", "add", rust_target], check=True)
-            rust_args.extend(["--target", rust_target])
-            native_output /= rust_target
-        subprocess.run(rust_args, cwd=BASE_DIR, check=True)
-        from installer.native_chat import build_chat, build_radial
-        chat_binary = build_chat(BASE_DIR, target=rust_target)
-        radial_binary = build_radial(BASE_DIR, target=rust_target)
-        # Explicit build step: match this interpreter's architecture, then make
-        # cx_Freeze discover the extension as an actual imported native module.
-        from tools.build_ipc import build as build_ipc
-        build_ipc(target=rust_target)
-        from tools.build_db import build as build_db
-        build_db(target=rust_target)
-        from tools.build_audio import build as build_audio
-        build_audio(target=rust_target)
-        from tools.build_config import build as build_config
-        build_config(target=rust_target)
-        from tools.build_scheduler import build as build_scheduler
-        from tools.build_process import build as build_process
-        from tools.build_update import build as build_update
-        from tools.build_screen import build as build_screen
-        from tools.build_plugin import build as build_plugin
-        from tools.build_llm import build as build_llm
-        from tools.build_mcp import build as build_mcp
-        for builder in (build_llm, build_mcp, build_plugin, build_scheduler, build_process, build_update, build_screen):
-            builder(target=rust_target)
+        artifacts = build_release(BASE_DIR, target=rust_target)
+        extensions = [Extension(f"pet-{name}-python", f"_pet_{name}", f"rust-pet-{name}") for name in NAMES]
+        build_many(extensions, target=rust_target)
+        check_output(Path(self.build_exe), BASE_DIR)
         super().run()
         build_dir = Path(self.build_exe)
-        from installer.package_release import (
-            validate_audio_extension, validate_config_extension, validate_db_extension, validate_ipc_extension,
-            validate_no_asr_payload, validate_service_extensions, WAYLAND_RESOURCES,
-        )
-        validate_no_asr_payload(build_dir)
-        validate_ipc_extension(
-            build_dir, {"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux"),
-            "aarch64" if release_arch_name() == "ARM64" else "x86_64",
-        )
-        validate_db_extension(
-            build_dir, {"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux"),
-            "aarch64" if release_arch_name() == "ARM64" else "x86_64",
-        )
-        validate_audio_extension(
-            build_dir, {"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux"),
-            "aarch64" if release_arch_name() == "ARM64" else "x86_64",
-        )
+        from installer.package_release import validate_build, WAYLAND_RESOURCES
         if sys.platform == "win32":
             from bandori_audio.chat_libraries import validate_bundled_audio
             validate_bundled_audio(build_dir, "win-arm64" if release_arch_name() == "ARM64" else "win-amd64")
-        validate_config_extension(
-            build_dir, {"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux"),
-            "aarch64" if release_arch_name() == "ARM64" else "x86_64",
-        )
-        validate_service_extensions(
-            build_dir, {"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux"),
-            "aarch64" if release_arch_name() == "ARM64" else "x86_64",
-        )
         # Load the frozen copy without source/site paths or any desktop access.
         subprocess.run([sys.executable, "-IS", "-c", (
             "import json, sys; sys.path.insert(0, 'lib'); "
-            "from bandori_core import _pet_screen, _pet_plugin, _pet_llm, _pet_mcp; "
+            "from bandori_core import _pet_screen, _pet_plugin, _pet_llm, _pet_mcp, _pet_update; "
+            "assert _pet_update.asset_action('BandoriPet.msi', 'msi') == 'install_msi'; "
             "assert _pet_llm.BACKEND == 'rust-pet-llm'; "
             "assert _pet_mcp.BACKEND == 'rust-pet-mcp'; "
             "reply = {'jsonrpc': '2.0', 'id': 7, 'result': {}}; "
@@ -156,13 +98,9 @@ class BuildExeWithEmptyModels(build_exe):
             "assert _pet_screen.BACKEND == 'rust-pet-screen'; "
             "assert _pet_screen.output_size(3840, 2160, 1280) == (1280, 720)"
         )], cwd=build_dir, check=True)
-        # Both workers live beside the launcher. The pet executable also
-        # supplies --music-service on every platform.
-        for program in ("bandori-pet-native", "bandori-wasm-worker"):
-            native_name = program + _exec_suffix
-            shutil.copy2(native_output / "release" / native_name, build_dir / native_name)
-        shutil.copy2(chat_binary, build_dir / f"chat_process{_exec_suffix}")
-        shutil.copy2(radial_binary, build_dir / f"bandori-radial{_exec_suffix}")
+        # The entry point and every always-on process come from Cargo.
+        for installed_name, source in artifacts.items():
+            shutil.copy2(source, build_dir / installed_name)
         if sys.platform.startswith("linux"):
             # Required for radial positioning when the user installs the
             # GNOME or KWin companion from Settings in a frozen build.
@@ -170,8 +108,6 @@ class BuildExeWithEmptyModels(build_exe):
                 destination = build_dir / resource
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(BASE_DIR / resource, destination)
-        assets_name = "pet_assets.dll" if sys.platform == "win32" else "libpet_assets.dylib" if sys.platform == "darwin" else "libpet_assets.so"
-        shutil.copy2(native_output / "release" / assets_name, build_dir / assets_name)
         subprocess.run([sys.executable, str(BASE_DIR / "tools" / "smoke_frozen_ipc.py"),
                         str(build_dir.resolve())], cwd=BASE_DIR, check=True)
         subprocess.run([sys.executable, str(BASE_DIR / "tools" / "smoke_frozen_db.py"),
@@ -202,22 +138,22 @@ class BuildExeWithEmptyModels(build_exe):
                     # cx_Freeze can resolve ICU from unrelated packages on PATH
                     # (such as Poppler), which is incompatible with Qt6Core.
                     path.unlink()
-        for filename in USER_DATA_FILENAMES:
-            path = build_dir / filename
-            if path.exists():
-                path.unlink()
         models_dir = Path(self.build_exe) / "models"
         models_dir.mkdir(parents=True, exist_ok=True)
         managed_names = sorted(
             entry.name
             for entry in build_dir.iterdir()
-            if entry.name not in USER_DATA_FILENAMES
+            if entry.name not in PRIVATE_ENTRIES
             and entry.name not in {"models", "chat_attachments", MANAGED_FILES_MANIFEST}
         )
         managed_names.append(MANAGED_FILES_MANIFEST)
         (build_dir / MANAGED_FILES_MANIFEST).write_text(
             "\n".join(managed_names) + "\n",
             encoding="utf-8",
+        )
+        validate_build(
+            build_dir, {"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux"),
+            "aarch64" if release_arch_name() == "ARM64" else "x86_64",
         )
 
 
@@ -354,6 +290,8 @@ class BuildMsiAlias(bdist_msi):
             super().run()
         finally:
             bdist_msi_module.init_database = original_init_database
+        from installer.native_release import validate_msi
+        validate_msi(Path(self.dist_dir) / self.output_name, _windows_msi_module())
 
 
 class BuildMacWithResourceLinks(bdist_mac):
@@ -361,7 +299,7 @@ class BuildMacWithResourceLinks(bdist_mac):
 
     def run(self):
         super().run()
-        for name in ("bandori-pet-native", "bandori-wasm-worker", "chat_process", "bandori-radial"):
+        for name in NATIVE_PROGRAMS:
             source = Path(self.resources_dir) / name
             if source.is_file():
                 self.execute(shutil.move, (str(source), str(Path(self.bin_dir) / name)), msg=f"placing {name} in Contents/MacOS")
@@ -606,7 +544,7 @@ build_exe_options = {
     "build_exe": str(BASE_DIR / "BUILD" / f"BANDORI-PET-REV-RELEASE-{release_platform_name()}-{release_arch_name()}"),
     "include_files": include_files,
     "includes": [
-        "bandori_audio.tts_manager", "bandori_audio.asr_manager", "lupa.luajit21", "bandori_core._pet_ipc",
+        "bandori_audio.tts_manager", "bandori_audio.asr_manager", "bandori_core._pet_ipc",
         "bandori_core._pet_db", "bandori_core._pet_audio", "bandori_core._pet_config",
         "bandori_core._pet_scheduler", "bandori_core._pet_process", "bandori_core._pet_update",
         "bandori_core._pet_screen", "bandori_core._pet_plugin", "bandori_core._pet_llm", "bandori_core._pet_mcp",
@@ -615,7 +553,6 @@ build_exe_options = {
         "OpenGL",
         "PIL",
         "aiohttp",
-        "lupa",
         "PySide6.QtCore",
         "PySide6.QtGui",
         "PySide6.QtNetwork",
@@ -645,19 +582,14 @@ build_exe_options = {
         "PyQt6",
         "PySide2",
         "tkinter",
-        "lupa.lua51",
-        "lupa.lua52",
-        "lupa.lua53",
-        "lupa.lua54",
-        "lupa.lua55",
+        "lupa",
     ],
     "include_msvcr": sys.platform == "win32",
     
     "zip_include_packages": ["*"], 
-    "zip_exclude_packages": ["_sounddevice_data", "_soundfile_data", "qfluentwidgets", "PIL", "lupa", "bandori_core"],
+    "zip_exclude_packages": ["_sounddevice_data", "_soundfile_data", "qfluentwidgets", "PIL", "bandori_core"],
 }
 
-base = "gui" if sys.platform == "win32" else None
 icon = str(BASE_DIR / "logo.ico") if (BASE_DIR / "logo.ico").exists() else None
 
 build_msi_options = {
@@ -666,6 +598,14 @@ build_msi_options = {
     "product_version": APP_VERSION,
     "upgrade_code": "{A8D4D0D2-3D5F-4F1E-9B26-1BDCBFC6D4A1}",
     "install_icon": icon,
+    # cx_Freeze would otherwise point its launch action at the settings
+    # component, which is the first frozen executable.
+    "launch_on_finish": False,
+    "directories": [("ProgramMenuFolder", "TARGETDIR", ".")],
+    "data": {"Shortcut": [
+        ("BandoriPetStart", "ProgramMenuFolder", APP_NAME, "TARGETDIR",
+         "[TARGETDIR]BandoriPet.exe", None, None, None, None, None, None, "TARGETDIR"),
+    ]},
     "initial_target_dir": r"[ProgramFiles64Folder]\BandoriPet",
     "summary_data": {
         "author": "BandoriPet",
@@ -678,6 +618,7 @@ build_mac_options = {
     "bundle_name": APP_NAME,
     "iconfile": _mac_iconfile(),
     "plist_items": [
+        ("CFBundleExecutable", APP_NAME),
         ("CFBundleDisplayName", APP_NAME),
         ("CFBundleName", APP_NAME),
         ("CFBundleIdentifier", "com.bandori.pet.rev"),
@@ -689,13 +630,11 @@ build_mac_options = {
 
 _exec_suffix = ".exe" if sys.platform == "win32" else ""
 
+# Both optional Python subprocesses speak over inherited stdin/stdout.
+# The Rust parent uses CREATE_NO_WINDOW on Windows.
 executables = [
-    Executable("main.py", base=base, target_name=f"BandoriPet{_exec_suffix}", icon=icon),
-    Executable("pet_process.py", base=base, target_name=f"pet_process{_exec_suffix}", icon=icon),
-    Executable("settings_process.py", base=base, target_name=f"settings_process{_exec_suffix}"),
-    Executable("plugin_worker.py", base=None, target_name=f"plugin_worker{_exec_suffix}"),
-    Executable("bandori_ai_event.py", base=None, target_name=f"bandori-ai-event{_exec_suffix}"),
-    Executable("bandori_codex_runner.py", base=None, target_name=f"bandori-codex-runner{_exec_suffix}"),
+    Executable(f"{name}.py", base=None, target_name=f"{name}{_exec_suffix}")
+    for name in FROZEN_PROGRAMS
 ]
 
 setup(

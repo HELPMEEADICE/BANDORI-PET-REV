@@ -1,0 +1,107 @@
+"""Collect only the artifacts of the locked release build just invoked."""
+import json
+from pathlib import Path
+import subprocess
+
+from bandori_core.release_layout import BACKEND_BINARIES, CHAT_BINARIES, EXECUTABLES, PRIVATE_ENTRIES, RETIRED_PROGRAMS
+
+
+def validate_msi(path: Path, msi) -> None:
+    """Read the compiled installer database, without registering or installing it."""
+    db = msi.OpenDatabase(str(path.resolve(strict=True)), msi.MSIDBOPEN_READONLY)
+
+    def column(query):
+        view = db.OpenView(query)
+        try:
+            view.Execute(None)
+            while row := view.Fetch():
+                yield row.GetString(1)
+        finally:
+            view.Close()
+
+    try:
+        shortcuts = list(column("SELECT Target FROM Shortcut WHERE Shortcut = 'BandoriPetStart'"))
+        if shortcuts != ["[TARGETDIR]BandoriPet.exe"]:
+            raise RuntimeError("The MSI shortcut must start the Rust host")
+        programs = {name.split("|")[-1] for name in column("SELECT FileName FROM File")}
+        if {name + ".exe" for name in EXECUTABLES} - programs:
+            raise RuntimeError("The MSI is missing a required application component")
+        if {name + ".exe" for name in RETIRED_PROGRAMS} & programs:
+            raise RuntimeError("The MSI still includes a retired Python runtime")
+    finally:
+        db.Close()
+
+
+def check_output(output: Path, checkout: Path) -> None:
+    """Reject unsafe destinations before cx_Freeze recursively empties them."""
+    destination = output.resolve()
+    root = checkout.resolve()
+    if root.is_relative_to(destination) or output.is_symlink() or getattr(output, "is_junction", lambda: False)():
+        raise RuntimeError(f"Unsafe freeze destination: {output}")
+    if not destination.exists():
+        return
+    if not destination.is_dir():
+        raise RuntimeError(f"Expected a build directory: {output}")
+    for name in PRIVATE_ENTRIES:
+        path = destination / name
+        if path.exists() or path.is_symlink():
+            raise RuntimeError(f"User data in build destination: {name}. Select a clean build directory.")
+    models = destination / "models"
+    if models.is_symlink() or (models.exists() and (not models.is_dir() or any(models.iterdir()))):
+        raise RuntimeError("User models in build destination. Select a clean build directory.")
+    if any(destination.iterdir()) and not (
+        (destination / ".bandoripet-managed-files").is_file()
+        or (destination.parent == root / "BUILD" and destination.name.startswith("BANDORI-PET-REV-RELEASE-"))
+    ):
+        raise RuntimeError(f"Refusing to clear unrelated files from {output}")
+
+
+def _compile(root, workspace, programs, target, *, assets=False, only_bin=None):
+    manifest = root / "native" / workspace / "Cargo.toml"
+    command = ["cargo", "build", "--release", "--locked", "--manifest-path", str(manifest),
+               "--message-format=json-render-diagnostics"]
+    for package in dict.fromkeys(pkg for pkg, _ in programs.values()):
+        command.extend(["-p", package])
+    expected = {name: [] for name in programs}
+    if assets:
+        command.extend(["-p", "pet-assets"])
+        expected["pet_assets"] = []
+    if only_bin:
+        command.extend(["--bin", only_bin])
+    if target:
+        command.extend(["--target", target])
+    result = subprocess.run(command, cwd=root, check=True, stdout=subprocess.PIPE, encoding="utf-8")
+    for line in result.stdout.splitlines():
+        event = json.loads(line)
+        if event.get("reason") != "compiler-artifact":
+            continue
+        artifact = event["target"]
+        name = artifact["name"]
+        if name in programs and "bin" in artifact["kind"] and event.get("executable"):
+            expected[name].append(root / event["executable"])
+        elif assets and name == "pet_assets" and "cdylib" in artifact["kind"]:
+            expected[name].extend(
+                root / file for file in event["filenames"] if Path(file).suffix in {".dll", ".so", ".dylib"}
+            )
+    artifacts = {}
+    for name, paths in expected.items():
+        if len(paths) != 1 or not paths[0].is_file():
+            raise RuntimeError(f"Expected one {name} release binary from {manifest}, got {paths}")
+        source = paths[0]
+        installed = source.name if name == "pet_assets" else programs[name][1] + source.suffix
+        artifacts[installed] = source
+    return artifacts
+
+
+def build_release(root: Path, *, target: str | None = None) -> dict[str, Path]:
+    backend = _compile(root, "pet_backend", BACKEND_BINARIES, target, assets=True)
+    chat = _compile(root, "chat", CHAT_BINARIES, target)
+    if backend.keys() & chat.keys():
+        raise RuntimeError("Conflicting native release filenames")
+    return {**backend, **chat}
+
+
+def build_host(root: Path, name: str, target: str | None) -> Path:
+    """Compatibility API for tools building individual Chat or radial binaries."""
+    programs = {name: CHAT_BINARIES[name]}
+    return next(iter(_compile(root, "chat", programs, target, only_bin=name).values()))

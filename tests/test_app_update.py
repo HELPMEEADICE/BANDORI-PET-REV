@@ -1,6 +1,7 @@
 import hashlib
 import importlib.util
 import io
+import os
 import shutil
 import subprocess
 import tempfile
@@ -22,6 +23,88 @@ def _asset(name: str) -> dict:
 
 
 class AppUpdateTests(unittest.TestCase):
+    def test_installer_launch_is_separate_from_managed_pipes_and_component_secrets(self):
+        for managed in (False, True):
+            with (
+                self.subTest(managed=managed),
+                tempfile.TemporaryDirectory() as tmp,
+                patch.object(app_update.tempfile, "gettempdir", return_value=tmp),
+                patch.object(app_update.sys, "platform", "win32"),
+                patch.object(app_update.subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0x01000000, create=True),
+                patch.object(app_update.subprocess, "Popen") as popen,
+                patch.dict(os.environ, {
+                    "SystemRoot": str(Path(tmp) / "windows"),
+                    "BANDORI_RUNTIME_API": "1" if managed else "",
+                    "BANDORI_PET_MAIN_PID": "123",
+                    "BANDORI_PET_IPC_SERVER_NAME": "private-session",
+                    "BANDORI_PET_DATA_DIR": str(tmp),
+                    "BANDORI_PLUGIN_RPC_TOKEN": "fixture",
+                    "BANDORI_PLUGIN_COMPONENT_TOKEN": "fixture",
+                    "TEST_API_KEY": "fixture",
+                }),
+            ):
+                script = app_update._write_update_script("apply-portable", "Write-Output 'fixture'")
+                app_update._launch_powershell_script(script)
+                popen.assert_called_once()
+                options = popen.call_args.kwargs
+                self.assertEqual(bool(options.get("creationflags", 0) & 0x01000000), managed)
+                self.assertEqual(options["env"]["BANDORI_PET_DATA_DIR"], tmp)
+                for key in ("BANDORI_PLUGIN_RPC_TOKEN", "BANDORI_PLUGIN_COMPONENT_TOKEN", "BANDORI_RUNTIME_API",
+                            "BANDORI_PET_MAIN_PID", "BANDORI_PET_IPC_SERVER_NAME", "TEST_API_KEY"):
+                    self.assertNotIn(key, options["env"])
+                for stream in ("stdin", "stdout", "stderr"):
+                    self.assertEqual(options[stream], subprocess.DEVNULL)
+                outside = Path(tmp) / script.name
+                outside.write_text("Write-Output 'outside'", encoding="utf-8")
+                with self.assertRaisesRegex(RuntimeError, "Unexpected updater"):
+                    app_update._launch_powershell_script(outside)
+                popen.assert_called_once()
+
+    def test_linux_published_portable_package_can_be_selected_and_verified_offline(self):
+        from installer.package_release import installer_names
+        for arch in ("x86_64", "aarch64"):
+            assets = [_asset(name) for name in installer_names("linux", arch, "4.0.0")]
+            assets.append(_asset(f"SHA256SUMS-linux-{arch}.txt"))
+            release = {"tag_name": "v4.0.0", "assets": assets}
+            expected = f"BandoriPet-4.0.0-linux-{arch}.zip"
+            checksum = ("f" * 64 + f"  {expected}\n").encode()
+            with (
+                self.subTest(arch=arch),
+                patch.object(app_update, "APP_VERSION", "3.3.0"),
+                patch.object(app_update.sys, "platform", "linux"),
+                patch.object(app_update.platform, "machine", return_value=arch),
+                patch.object(app_update, "_fetch_latest_release", return_value=release),
+                patch.object(app_update, "_open_url", return_value=io.BytesIO(checksum)) as fetch,
+            ):
+                info = app_update._check_release_update("linux_portable")
+                self.assertTrue(info.can_update)
+                self.assertEqual(info.action, "install_linux")
+                self.assertEqual(info.asset_sha256, "f" * 64)
+                self.assertEqual(info.asset_name, expected)
+                self.assertEqual(fetch.call_args.args[0].full_url, assets[-1]["browser_download_url"])
+
+    def test_update_layout_rejects_links_and_nonportable_paths_before_extraction(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            package = Path(temp_dir) / "update.zip"
+            link = zipfile.ZipInfo("release/link")
+            link.external_attr = 0o120777 << 16
+            for name in ("../outside/", "release/dir/../other", "data.db.", "folder:extra", link):
+                with self.subTest(name=name):
+                    with zipfile.ZipFile(package, "w") as archive:
+                        archive.writestr(name, "synthetic")
+                    with self.assertRaisesRegex(RuntimeError, "Unsafe path"):
+                        app_update._portable_archive_layout(package)
+
+    def test_unicode_update_script_is_readable_by_windows_powershell(self):
+        with (
+            tempfile.TemporaryDirectory() as temp_dir,
+            patch.object(app_update.tempfile, "gettempdir", return_value=temp_dir),
+        ):
+            text = "Write-Output '测试 安装'"
+            script = app_update._write_update_script("test", text)
+            self.assertTrue(script.read_bytes().startswith(b"\xef\xbb\xbf"))
+            self.assertEqual(script.read_text(encoding="utf-8-sig"), text)
+
     def test_windows_release_packages_select_the_native_architecture(self):
         for channel, suffix64, suffixarm in (
             ("portable", "win-x86_64.zip", "win-arm64.zip"),
@@ -49,6 +132,9 @@ class AppUpdateTests(unittest.TestCase):
         self.assertIn("chat_process", app_update._PROCESS_NAMES)
         self.assertIn("bandori-pet-native", app_update._PROCESS_NAMES)
         self.assertIn("bandori-wasm-worker", app_update._PROCESS_NAMES)
+        for name in ("bandori-lua-worker", "plugin_worker", "bandori-mcp-server", "filesystem-mcp-server"):
+            self.assertIn(name, app_update._PROCESS_NAMES)
+        self.assertIn("pet_process", app_update._PROCESS_NAMES)
 
     def test_windows_portable_update_does_not_fall_back_to_msi(self):
         assets = [
@@ -404,7 +490,7 @@ class AppUpdateTests(unittest.TestCase):
                 ("status", "--porcelain", "--untracked-files=no"): "",
                 ("pull", "--ff-only", "origin", "main"): "",
                 ("diff", "--name-only", "old-commit", "new-commit", "--", "requirements.txt"): "requirements.txt",
-                ("reset", "--hard", "old-commit"): "",
+                ("reset", "--keep", "old-commit"): "",
             }
             if tuple(args) == ("rev-parse", "HEAD") and run_git.after_pull:
                 return "new-commit"
@@ -426,7 +512,7 @@ class AppUpdateTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "restored"):
                 app_update._apply_git_update(Path(temp_dir))
 
-        self.assertIn(call(["reset", "--hard", "old-commit"], Path(temp_dir), timeout=60), git.call_args_list)
+        self.assertIn(call(["reset", "--keep", "old-commit"], Path(temp_dir), timeout=60), git.call_args_list)
 
     def test_git_apply_refuses_new_tracked_changes_before_pull(self):
         run_git = MagicMock(side_effect=["origin/main", "old", " M app.py"])
@@ -504,7 +590,12 @@ class AppUpdateTests(unittest.TestCase):
 
         self.assertIn("command -v unzip", script)
         self.assertIn("command -v bsdtar", script)
-        self.assertIn('"models"|"chat_attachments"', script)
+        # All three loops (backup, obsolete members and install) must spare private entries.
+        exclusions = [line.strip().split(")")[0].split("|") for line in script.splitlines() if ") continue ;;" in line]
+        self.assertEqual(len(exclusions), 3)
+        for pattern in exclusions:
+            self.assertEqual(set(pattern), set(app_update._PORTABLE_UPDATE_PROTECTED_FILES))
+            self.assertTrue({"models", "chat_attachments", "plugins", "plugin_data", "data.db-journal"} <= set(pattern))
         self.assertIn("replacement_started=0", script)
         self.assertIn("rollback_failed=0", script)
         self.assertIn('cp -a -- "$existing" "$backup/"', script)
@@ -516,6 +607,10 @@ class AppUpdateTests(unittest.TestCase):
         self.assertRegex(script, r"for executable in .*\bbandori-radial\b")
         self.assertRegex(script, r"for process_name in .*\bbandori-wasm-worker\b")
         self.assertRegex(script, r"for executable in .*\bbandori-wasm-worker\b")
+        for name in ("bandori-lua-worker", "plugin_worker", "bandori-mcp-server", "filesystem-mcp-server"):
+            self.assertRegex(script, rf"for process_name in .*\b{name}\b")
+            self.assertRegex(script, rf"for executable in .*\b{name}\b")
+        self.assertNotRegex(script, r"for executable in .*\bpet_process\b")
         self.assertIn('pgrep -x "${process_name:0:15}"', script)
         self.assertIn('[[ "${executable##*/}" == "$process_name" ]]', script)
         self.assertIn('"$target"/*) kill "$pid"', script)

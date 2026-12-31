@@ -14,14 +14,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from bandori_core.app_info import APP_VERSION  # noqa: E402
+from bandori_core.release_layout import EXECUTABLES, NATIVE_PROGRAMS, PRIVATE_ENTRIES  # noqa: E402
 
 TARGETS = ("windows", "linux", "macos")
 ARCHES = ("x86_64", "aarch64")
-EXECUTABLES = (
-    "BandoriPet", "pet_process", "bandori-radial", "settings_process",
-    "chat_process", "plugin_worker", "bandori-wasm-worker", "bandori-ai-event",
-    "bandori-codex-runner", "bandori-pet-native",
-)
 RESOURCES = (
     ".bandoripet-managed-files", "audio_reference", "band.json", "band_logo",
     "revue_starlight_characters", "revue_starlight_audio_reference",
@@ -36,7 +32,7 @@ WAYLAND_RESOURCES = (
     "installer/linux/wayland/gnome/bandoripet-wayland@bandoripet/metadata.json",
     "installer/linux/wayland/gnome/bandoripet-wayland@bandoripet/extension.js",
 )
-USER_DATA = ("config.json", "data.db", "data.db-shm", "data.db-wal", "chat_attachments")
+USER_DATA = PRIVATE_ENTRIES
 ASSET_LIBRARIES = {"windows": "pet_assets.dll", "linux": "libpet_assets.so", "macos": "libpet_assets.dylib"}
 
 
@@ -58,7 +54,7 @@ def installer_names(target, arch, version=APP_VERSION):
         suffix = "win-x86_64" if arch == "x86_64" else "win-arm64"
         return [prefix + suffix + ext for ext in (".zip", ".msi", "-setup.exe")]
     if target == "linux":
-        return [prefix + f"linux-{arch}" + ext for ext in (".AppImage", ".deb", ".rpm", ".tar.gz")]
+        return [prefix + f"linux-{arch}" + ext for ext in (".AppImage", ".deb", ".rpm", ".tar.gz", ".zip")]
     mac_arch = "x86_64" if arch == "x86_64" else "arm64"
     return [prefix + f"macos-{mac_arch}" + ext for ext in (".dmg", ".zip")]
 
@@ -127,6 +123,9 @@ def validate_build(directory, target, arch):
     for name in ("radial_menu_process", "radial_menu_process.exe"):
         if (directory / name).exists():
             raise ValueError(f"Retired Qt menu must not be packaged: {name}")
+    for retired in ("pet_process", "pet_process.exe", "lib/lupa"):
+        if (directory / retired).exists():
+            raise ValueError(f"Retired Python runtime must not be packaged: {retired}")
     for relative in ("third_party/Live2D-v2-Lua", "custom_hit_area_state.ljbc", "live2d_platform_manager_override.ljbc"):
         if (directory / relative).exists():
             raise ValueError(f"Retired renderer payload must not be packaged: {relative}")
@@ -167,11 +166,15 @@ def validate_build(directory, target, arch):
                 expected = 0x8664 if arch == "x86_64" else 0xAA64
                 if signature != b"PE\0\0" or machine != expected:
                     raise ValueError(f"Wrong executable architecture: {path}")
-                if name == "bandori-radial":
+                if name in ("BandoriPet", "bandori-radial", "settings_process", "plugin_worker"):
                     # Subsystem is at offset 68 of the optional header, after
                     # the PE signature and the 20-byte COFF file header.
                     binary.seek(struct.unpack_from("<I", header, 60)[0] + 24 + 68)
-                    if binary.read(2) != b"\x02\x00":
+                    subsystem = binary.read(2)
+                    if name in ("settings_process", "plugin_worker"):
+                        if subsystem != b"\x03\x00":
+                            raise ValueError(f"Expected a Windows console component for inherited IPC: {path}")
+                    elif subsystem != b"\x02\x00":
                         raise ValueError(f"Expected a Windows GUI executable: {path}")
             elif target == "linux":
                 expected = 62 if arch == "x86_64" else 183
@@ -179,7 +182,7 @@ def validate_build(directory, target, arch):
                     raise ValueError(f"Wrong ELF architecture: {path}")
                 if not os.access(path, os.X_OK):
                     raise ValueError(f"Missing executable permission: {path}")
-            elif target == "macos" and name in ("bandori-radial", "bandori-wasm-worker"):
+            elif target == "macos" and name in NATIVE_PROGRAMS:
                 # cx_Freeze launchers may still be universal at this stage.
                 # Cargo builds these programs for a single explicit target.
                 expected = 0x01000007 if arch == "x86_64" else 0x0100000C
@@ -203,6 +206,18 @@ def write_checksums(directory, names, filename):
     (directory / filename).write_text("".join(lines), encoding="ascii")
 
 
+def portable_zip(build, destination, *, wrapper=""):
+    """Keep empty resource directories, native executable modes and the update manifest."""
+    source = build.resolve(strict=True)
+    if destination.resolve().is_relative_to(source):
+        raise ValueError("A release ZIP cannot be written inside its source")
+    with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
+        for path in sorted(build.rglob("*")):
+            if not path.resolve(strict=True).is_relative_to(source):
+                raise ValueError(f"Resource outside the build directory: {path.name}")
+            archive.write(path, (Path(wrapper) / path.relative_to(build)).as_posix())
+
+
 def package_windows(arch, output):
     machine = platform.machine().lower()
     if machine not in ({"amd64", "x86_64"} if arch == "x86_64" else {"arm64", "aarch64"}):
@@ -211,9 +226,7 @@ def package_windows(arch, output):
     validate_build(build, "windows", arch)
     names = installer_names("windows", arch)
     output.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(output / names[0], "w", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
-        for path in sorted(build.rglob("*")):
-            archive.write(path, path.relative_to(build).as_posix())
+    portable_zip(build, output / names[0])
     # Build tools produce their own filenames; publish a consistent architecture suffix.
     msi_arch = "win64" if arch == "x86_64" else "win-arm64"
     inno_arch = "amd64" if arch == "x86_64" else "arm64"
