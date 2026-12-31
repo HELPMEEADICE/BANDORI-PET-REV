@@ -55,6 +55,7 @@ impl Session {
         for raw in batch {
             let Some(frame) = envelope(&raw) else {
                 self.stats.rejected += 1;
+                self.stats.rejected_malformed += 1;
                 continue;
             };
             let (topic, data) = split(&frame.line);
@@ -95,7 +96,10 @@ impl Session {
     fn decode(&mut self, raw: &str, now: Instant) {
         match envelope(raw) {
             Some(frame) => self.dispatch(frame, now, None),
-            None => self.stats.rejected += 1,
+            None => {
+                self.stats.rejected += 1;
+                self.stats.rejected_malformed += 1;
+            }
         }
     }
 
@@ -107,12 +111,17 @@ impl Session {
         if sender.is_empty()
             || sender.len() > MAX_FIELD
             || sender == self.id
-            || self.retired.contains_key(sender)
             || frame.line.is_empty()
-            || !self.route(sender, &frame.line, now, update)
         {
-            self.stats.rejected += 1;
+            self.stats.rejected_malformed += 1;
+        } else if self.retired.contains_key(sender) {
+            self.stats.rejected_retired += 1;
+        } else if !self.route(sender, &frame.line, now, update) {
+            self.stats.rejected_route += 1;
+        } else {
+            return;
         }
+        self.stats.rejected += 1;
     }
 
     fn route(&mut self, sender: &str, line: &str, now: Instant, update: Option<PetUpdate>) -> bool {

@@ -46,6 +46,11 @@ pub struct Stats {
     pub dropped_reliable: u64,
     pub dropped_transient: u64,
     pub rejected: u64,
+    /// Never log rejected payloads. These disjoint counters account for every
+    /// rejection and distinguish late traffic from active protocol errors.
+    pub rejected_retired: u64,
+    pub rejected_malformed: u64,
+    pub rejected_route: u64,
     pub events: u64,
     pub event_overflow: u64,
     pub publish_errors: u64,

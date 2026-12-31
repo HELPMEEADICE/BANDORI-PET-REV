@@ -468,3 +468,21 @@ fn shared_senders_cannot_authorize_captures_or_shutdown() -> Test {
     );
     Ok(())
 }
+
+#[test]
+fn rejection_accounting_does_not_confuse_retired_peers_and_active_protocol_errors() -> Test {
+    let (_dir, r, [mut input, mut ctl, _, _]) = fixture(&[]);
+    r.own_pet("old".into(), "anon".into(), "default".into())?;
+    r.retire_pet("old", false)?;
+    ctl.publish(&encode("old", "REGISTER\tPET\tanon", "", "", true))?;
+    ctl.publish(&encode("other", "SHUTDOWN", "", "", true))?;
+    input.publish(&encode("old", "PEER_POS\t{}", "", "", false))?;
+    input.publish("broken frame")?;
+    r.sync()?;
+    let stats = r.stats()?;
+    assert_eq!(stats.rejected_retired, 2);
+    assert_eq!(stats.rejected_malformed, 1);
+    assert_eq!(stats.rejected_route, 1);
+    assert_eq!(stats.rejected, 4);
+    Ok(())
+}
