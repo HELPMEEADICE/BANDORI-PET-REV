@@ -304,11 +304,20 @@ impl Session {
             };
             // Permissions may have changed while another session was capturing.
             let cfg = self.verify(svc, "computer_screenshot", cancel)?;
-            let limit = cfg["computer_use_max_screenshot_width"]
-                .as_u64()
-                .unwrap_or(1280)
-                .min(u64::from(u32::MAX)) as u32;
-            Frame::capture(&BACKEND, limit).map_err(screen_error)?
+            let width = &cfg["computer_use_max_screenshot_width"];
+            let limit = pet_screen::capture_limit(
+                width
+                    .as_f64()
+                    .or_else(|| width.as_str()?.trim().parse().ok())
+                    .unwrap_or(1280.),
+                1280,
+            );
+            Frame::capture_guarded(
+                &BACKEND,
+                limit,
+                || self.verify(svc, "computer_screenshot", cancel).map(drop),
+                screen_error,
+            )?
         };
         self.verify(svc, "computer_screenshot", cancel)?;
         let encoded = frame.encode().map_err(screen_error)?;
@@ -505,6 +514,7 @@ mod platform {
         pub static FAIL: Cell<bool> = const { Cell::new(false) };
         pub static SAFE: Cell<bool> = const { Cell::new(true) };
         pub static DURING_CHECK: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+        pub static DURING_LAYOUT: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
         pub static DURING_GRAB: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
     }
 
@@ -519,6 +529,9 @@ mod platform {
     pub const BACKEND: Mock = Mock;
     impl Backend for Mock {
         fn layout(&self) -> pet_screen::Result<Option<Layout>> {
+            if let Some(callback) = DURING_LAYOUT.take() {
+                callback();
+            }
             Ok(Some(Layout {
                 bounds: Bounds {
                     left: LEFT.get(),
@@ -723,6 +736,19 @@ mod tests {
             assert!(result.is_err());
             assert!(session.observation.is_none());
             drop(held);
+
+            let revoked = path.clone();
+            platform::DURING_LAYOUT.set(Some(Box::new(move || {
+                std::fs::write(revoked, "{}").unwrap()
+            })));
+            let result = session
+                .run(&svc, &client, "computer_screenshot", &args, &token)
+                .await;
+            assert!(result.is_err());
+            assert!(platform::DURING_LAYOUT.take().is_none());
+            assert!(platform::DURING_GRAB.take().is_some());
+            assert!(session.observation.is_none());
+            std::fs::write(&path, cfg.to_string()).unwrap();
 
             platform::DURING_GRAB.set(Some(Box::new(move || std::fs::write(path, "{}").unwrap())));
             let result = session

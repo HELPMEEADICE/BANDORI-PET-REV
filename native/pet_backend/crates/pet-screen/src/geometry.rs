@@ -93,6 +93,32 @@ impl Layout {
     }
 }
 
+fn nearest_integer(value: f64, fallback: i64) -> i64 {
+    if value.is_finite() {
+        value.round_ties_even() as i64
+    } else {
+        fallback
+    }
+}
+
+/// Preserve Python's round-to-even conversion for legacy fractional limits.
+pub fn capture_limit(value: f64, fallback: u32) -> u32 {
+    nearest_integer(value, fallback.into()).clamp(640, 1920) as u32
+}
+
+#[test]
+fn fractional_and_nonfinite_legacy_limits_keep_round_to_even_and_clamping() {
+    assert_eq!(nearest_integer(12.6, 100), 13);
+    assert_eq!([2.5, 3.5, -2.5].map(|v| nearest_integer(v, 0)), [2, 4, -2]);
+    for n in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+        assert_eq!(capture_limit(n, 1280), 1280);
+    }
+    assert_eq!(capture_limit(-1., 1280), 640);
+    assert_eq!(capture_limit(10000., 1280), 1920);
+    assert_eq!(capture_limit(1264.5, 1280), 1264);
+    assert_eq!(capture_limit(1265.5, 1280), 1266);
+}
+
 /// Keep the longest side within the configured limit. Floor the other side,
 /// without losing the final pixel to floating point roundoff.
 pub fn output_size(w: u32, h: u32, limit: u32) -> Result<(u32, u32)> {

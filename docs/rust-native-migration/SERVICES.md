@@ -7,7 +7,7 @@
 | bandori_services/local_integrations、local_http_server、local_port_security、ai_status_server，bandori_chat/chat_integration_server | main → HTTP、DB、overlay | 主进程持有 loopback listener，授权后惰性开库 | 按配置，HTTP 无 Qt，Python | http、external | [x] 主机接入，鉴权、批次和超时通过，已清理旧服务 |
 | bandori_services/onebot_message、napcat_adapter、napcat_replies | main → WebSocket、外部历史、LLM | 每连接拥有回复任务，断线全部撤销 | 按配置，Qt + Python | onebot、napcat | [x] 规范化差分及本地 WebSocket + LLM 验证通过，已清理旧服务，未连接外部 QQ |
 | bandori_core/alarm_manager、reminder_core、proactive_care_policy | main → pet-scheduler、提示词、通知、TTS | 服务持有定时器和后台任务，配置由主机合并 | 调度常驻，Qt + Python | schedule、care、voice | [x] 过期、并发、保存冲突、语音取消通过，已移除旧调度器，保留设置编辑 |
-| bandori_core/screen_round，bandori_platform/screen_awareness、screen_transport、desktop_state、capture_safety | 提醒 → 现场检查、pet-screen、视觉模型、compact、DB | 每轮独占，退役需取消，展示确认后记历史 | 按配置，Qt + Python | screen、desktop | [x] 合成场景和 TLS 回环测试通过，已移除旧服务。capture_safety 由电脑工具保留。实机权限未验 |
+| bandori_core/screen_round，bandori_platform/screen_awareness、screen_transport、desktop_state、capture_safety、screen_capture | 提醒和电脑工具 → 授权检查、pet-screen、视觉模型、compact、DB | 每轮独占，退役需取消，展示确认后记历史 | 按配置，Qt + Python | pet-services/screen、desktop、pet-screen、chat-services/computer | [x] 合成场景、Windows 会话结构与 TLS 回环通过，旧 Python 服务和包装均移除。开发构建保留 PyO3 合成图像测试，实际屏幕权限未验证 |
 | bandori_core/event_db_manager、special_event_manager | main → 资源 JSON、系统通知 | 首次及本地午夜检查，每日一次 | 常驻，Qt + Python | events | [x] 生日开关、跨年、失败重试、挂起恢复调度通过，已清理 Qt 定时器。提示词所用 event_db_manager 随 LLM 迁移 |
 | bandori_companion/companion_server、companion_controller、companion_security，bandori_core/native_chat_gateway | Chat gateway → TLS、WebSocket、chat-host 私管道 | 仅启用后绑定局域网端口，设备认证与 profile 隔离 | 按配置，Qt + Python | companion | [x] 配对、撤销、权限、音频分片和回执回环测试通过，已清理 Python 网络服务、网关和身份认证逻辑，保留 Qt 配对与撤销控件 |
 | bandori_audio/tts_manager、tts_realtime、tts_common | 提醒、屏幕、设置试听 → TTS 和 pet-audio | 最新一次语音独占，取消清口型。试听请求由设置进程持有 | 按需，Qt + Python | voice → pet-speech，Qt → audio.test_speech | [x] 语音、双宠口型、原生和离线试听及断线关闭已验证。移植测试，删除旧 Python 请求、翻译、流式消费和播放实现 |
@@ -33,6 +33,8 @@
 - `facts.characters` 为可选系统通知角色 ID 列表。气泡目标必须可见，定位消息的 instance 必须匹配，宽高必须为正。只有启用屏幕感知且有可用目标时，单个可取消工作线程才会检查前台策略、身份和会话尾部、Windows 活动会话及默认输入桌面。截图之前与模型每次实际写入之前复核。权限撤销再立即恢复也会改变路由代次。沿用已有 pet-screen 的 Scope::Python 选择显示器，该枚举表示抓屏范围，不会调用 Python。原有 Linux 和 macOS 路径只依靠系统抓屏权限，尚无与 Windows 锁屏检查等价的证据。
 
 ## 基准与验证
+
+2026-12-31 17:54 UTC，移除仅旧测试导入的 `bandori_platform/capture_safety.py` 和 `screen_capture.py`。`pet-screen/src/safety.rs` 覆盖 WTS 结构偏移、缺失或截断数据、锁屏、非默认桌面、句柄释放、Win7 标记和 Linux / macOS 旧证据级别。`tests/capture.rs`、`src/geometry.rs` 及 `chat-services::computer` 覆盖原来的采集锁等待、布局查询期间撤权、取整、尺寸、边界、隐藏底层错误和回退元数据。真实 `_pet_screen` 合成图像、Qt 和主机共 30 测及 3 子测。`pet-screen` Debug 17 项通过，另 1 项原手动基准在 Release 连同常规测试共 18 项通过。服务包 99 + 6 + 2 项通过。聊天电脑工具 8 测通过，完整 chat-services 74 通过，2 个既有 SenseVoice 模型样本测试未运行。相关严格 Clippy、Ruff、Linux x86_64 与 macOS arm64 的 pet-screen 全目标交叉检查通过。未采集真实桌面。
 
 2026-12-31 17:42 UTC，新增两项真实 SQLite 争用测试。临时库先由另一连接执行 `BEGIN IMMEDIATE`，修复前退出等待至少 3.0169 秒并触发失败。`pet_db::Database::open_with_busy_timeout` 在第一条 PRAGMA 和迁移前设置等待。使用会话按 800 毫秒分段，仅在 SQLite 的 busy / locked 错误时重试，期间响应关闭。其他用户继续默认 10 秒。相同测试在写锁未释放时 3 秒内退出且无迟到写入，在写锁稍后释放时只产生一条已结束的记录。8 项 pet-db、99 项服务单元、6 项 HTTP、2 项服务数据库测试和两包严格 Clippy 均通过。
 

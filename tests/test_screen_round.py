@@ -1,71 +1,15 @@
-"""Settings, platform safety and transactional history contracts.
+"""Settings and transactional history contracts.
 
-The scheduler and guarded model transport are exercised by pet-services.
+The scheduler and guarded transport run in pet-services. Session probes and
+Windows handle ownership are covered in pet-screen/src/safety.rs.
 """
 
 import json
-import os
 from datetime import datetime, timedelta
-from types import SimpleNamespace
-from unittest.mock import Mock
-
-import pytest
 
 from bandori_core.config_manager import ConfigManager
 from bandori_core.proactive_care_policy import mark_proactive_care_result, screen_eligible_at
 from tests.native_settings import active_settings, settings_runtime as settings_runtime
-from bandori_platform import capture_safety as safety
-
-
-@pytest.mark.parametrize("platform", ["darwin", "linux"])
-def test_legacy_platform_is_not_misclassified_as_verified(monkeypatch, platform):
-    monkeypatch.setattr(safety.sys, "platform", platform)
-    result = safety.check_capture_safety()
-    assert result.allowed and result.state == "legacy_unverified"
-
-
-@pytest.mark.skipif(os.name != "nt", reason="Win32 WTS ABI")
-@pytest.mark.parametrize(
-    "session,flags,desktop,expected",
-    [
-        (0, 1, "Default", "safe"),
-        (0, 0, "Default", "unsafe"),
-        (4, 1, "Default", "unsafe"),
-        (0, -1, "Default", "unknown"),
-        (0, 1, "Winlogon", "unsafe"),
-        (0, 1, None, "unknown"),
-    ],
-)
-def test_windows_requires_active_unlocked_default_desktop(monkeypatch, session, flags, desktop, expected):
-    import ctypes as C
-    from ctypes import wintypes as W
-
-    # WTSINFOEXW: Level=1, 8-byte aligned union, then session ID, state and flags.
-    payload = C.create_string_buffer(512)
-    for offset, value in [(0, 1), (8, 7), (12, session), (16, flags)]:
-        C.c_int32.from_buffer(payload, offset).value = value
-
-    def query(server, current, kind, output, size):
-        assert server is None and current == 0xFFFFFFFF and kind == 25
-        C.cast(output, C.POINTER(C.c_void_p))[0] = C.addressof(payload)
-        C.cast(size, C.POINTER(W.DWORD))[0] = len(payload)
-        return True
-
-    def getname(handle, kind, buf, size, used):
-        assert kind == 2
-        buf.value = desktop
-        return True
-
-    wts = SimpleNamespace(WTSQuerySessionInformationW=Mock(side_effect=query), WTSFreeMemory=Mock())
-    ui = SimpleNamespace(
-        OpenInputDesktop=Mock(return_value=3 if desktop else None),
-        GetUserObjectInformationW=Mock(side_effect=getname),
-        CloseDesktop=Mock(),
-    )
-    monkeypatch.setattr(C, "windll", SimpleNamespace(wtsapi32=wts, user32=ui))
-    assert safety.check_capture_safety().state == expected
-    wts.WTSFreeMemory.assert_called_once()
-    assert ui.CloseDesktop.call_count == int(session == 0 and flags == 1 and bool(desktop))
 
 
 def test_exact_midnight_quiet_and_interval_bounds():
@@ -81,12 +25,6 @@ def test_exact_midnight_quiet_and_interval_bounds():
     assert screen_eligible_at(
         dict(policy, enabled=False, global_cooldown_minutes=999), now, {}, now
     ) == now + timedelta(minutes=120)
-
-
-def test_failed_windows_probe(monkeypatch):
-    monkeypatch.setattr(safety.sys, "platform", "win32")
-    monkeypatch.setattr(safety, "_windows", Mock(side_effect=OSError()))
-    assert not safety.check_capture_safety().allowed
 
 
 def test_coding_skip_and_first_interval():

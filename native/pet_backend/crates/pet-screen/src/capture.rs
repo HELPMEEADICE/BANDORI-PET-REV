@@ -1,4 +1,4 @@
-use crate::{platform, Error, Layout, Result, Snapshot};
+use crate::{platform, Bounds, Error, Layout, Result, Snapshot};
 use image::RgbImage;
 
 /// Preserve the two clients' historical capture scopes. This does not grant
@@ -15,6 +15,16 @@ pub trait Backend {
 
     fn current(&self) -> Result<Layout> {
         self.layout()?.ok_or(Error::UnsupportedPlatform)?.checked()
+    }
+
+    /// Metadata fallback for the developer binding. Input actions must use
+    /// current() and a verified layout, never these untrusted dimensions.
+    fn display_bounds(&self, fallback: Option<(i32, i32)>) -> Result<Bounds> {
+        match (self.current(), fallback) {
+            (Ok(layout), _) => Ok(layout.bounds),
+            (Err(_), Some((w, h))) => Bounds::pixels(w.max(1) as u32, h.max(1) as u32),
+            (Err(error), None) => Err(error),
+        }
     }
 }
 
@@ -36,12 +46,27 @@ pub struct Frame {
 
 impl Frame {
     pub fn capture(backend: &impl Backend, limit: u32) -> Result<Self> {
-        let before = backend.layout()?.map(Layout::checked).transpose()?;
-        let pixels = backend.grab(before.as_ref())?;
-        if backend.layout()?.map(Layout::checked).transpose()? != before {
-            return Err(Error::DesktopChanged);
+        Self::capture_guarded(backend, limit, || Ok(()), std::convert::identity)
+    }
+
+    /// The owner first obtains its capture slot and checks permission. A
+    /// layout probe can block. Revalidate just before reading any pixels and
+    /// again before retaining them. Preserve the caller's cancellation error.
+    pub fn capture_guarded<E>(
+        backend: &impl Backend,
+        limit: u32,
+        mut check: impl FnMut() -> std::result::Result<(), E>,
+        map_error: impl Fn(Error) -> E,
+    ) -> std::result::Result<Self, E> {
+        let layout = || backend.layout()?.map(Layout::checked).transpose();
+        let before = layout().map_err(&map_error)?;
+        check()?;
+        let pixels = backend.grab(before.as_ref()).map_err(&map_error)?;
+        check()?;
+        if layout().map_err(&map_error)? != before {
+            return Err(map_error(Error::DesktopChanged));
         }
-        Self::from_rgb(before, pixels, limit)
+        Self::from_rgb(before, pixels, limit).map_err(map_error)
     }
 
     pub fn from_rgb(layout: Option<Layout>, pixels: RgbImage, limit: u32) -> Result<Self> {

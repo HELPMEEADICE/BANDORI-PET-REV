@@ -7,7 +7,7 @@ use crate::{
     Event,
 };
 use pet_db::Database;
-use pet_screen::{Backend, Frame, Scope};
+use pet_screen::{Frame, Scope};
 use serde_json::{json, Value};
 use std::sync::{Arc, OnceLock};
 use tokio::{
@@ -33,27 +33,9 @@ pub(super) const SYSTEM: Probe = Probe {
 /// The layout probe can block, so authorization is checked *again* immediately
 /// before taking any pixels, and before doing any encoding work.
 fn capture(width: u32, guard: &dyn Fn() -> Result<()>) -> Result<String> {
-    let backend = Scope::Python;
-    let before = backend
-        .layout()
-        .and_then(|layout| layout.map(pet_screen::Layout::checked).transpose())
-        .map_err(|_| "capture_failed")?;
+    let frame = Frame::capture_guarded(&Scope::Python, width, guard, |_| "capture_failed")?;
     guard()?;
-    let pixels = backend
-        .grab(before.as_ref())
-        .map_err(|_| "capture_failed")?;
-    guard()?;
-    if backend
-        .layout()
-        .and_then(|layout| layout.map(pet_screen::Layout::checked).transpose())
-        .map_err(|_| "capture_failed")?
-        != before
-    {
-        return Err("capture_failed");
-    }
-    let encoded = Frame::from_rgb(before, pixels, width)
-        .and_then(Frame::encode)
-        .map_err(|_| "capture_failed")?;
+    let encoded = frame.encode().map_err(|_| "capture_failed")?;
     Ok(encoded.data_url())
 }
 

@@ -1,41 +1,57 @@
 # 共享屏幕截图与坐标映射
 
-基线为 `dea70d9`。Python 屏幕感知、Python Computer Use 通过 `bandori_core._pet_screen` 使用 `native/pet_backend/crates/pet-screen`。聊天服务从自己的工作区直接依赖同一个 crate。没有新增服务、IPC、后台任务或配置键。
+屏幕感知由 `pet-services` 管理，聊天电脑工具由 `chat-services` 管理。两个工作区直接使用 `native/pet_backend/crates/pet-screen`。Qt 设置只发送配置和测试请求，展示主机返回的状态。默认抓屏与输入路径不加载 Python。
 
 ## 构建与验证
 
-准备好仓库子模块、Rust 与普通 GIL 版 CPython 3.10+ 后，在仓库根目录运行以下命令。
+在仓库根目录完成以下检查。使用临时数据目录和开发测试环境，Qt 用例所依赖的 `BandoriPet` 和 `runtime_peer` 必须来自同一构建。
 
 ```sh
-python tools/build_screen.py
-cargo build --release --locked --manifest-path native/chat/Cargo.toml -p bandori-chat
-cargo test --locked --manifest-path native/pet_backend/Cargo.toml -p pet-screen
+cargo build --locked --manifest-path native/pet_backend/Cargo.toml -p bandori-host --bins --examples
+cargo test --locked --manifest-path native/pet_backend/Cargo.toml -p pet-screen -p pet-services
 cargo test --locked --manifest-path native/chat/Cargo.toml -p chat-services computer::
-python -m pytest -q tests/test_screen_capture.py tests/test_screen_computer.py tests/test_screen_stream_permissions.py tests/test_screen_awareness.py tests/test_screen_round.py tests/test_screen_round_independent.py
+python tools/build_extensions.py --debug
+python -m pytest -q tests/test_screen_capture.py tests/test_screen_awareness.py tests/test_screen_round.py tests/test_screen_awareness_settings_numeric.py tests/test_settings_screen_awareness_layout.py
 ```
 
-扩展沿用 PyO3 0.29、abi3-py310 和 `tools/build_ipc.py` 的构建流程。源码环境可以使用 `--debug`。加载时不编译，缺失时截图明确失败。打包使用目标解释器构建和验证导入，冻结后再从包内加载并测试尺寸计算。Pillow 仍用于构建图标、视觉测试和基准，PyAutoGUI 也使用它。屏幕模块不再导入 Pillow。
+开发扩展 `bandori_core._pet_screen` 用于合成像素、编码基准和坐标测试。沿用 PyO3 0.29、abi3-py310 与 `tools/build_ipc.py`。发行构建的 `--runtime-only` 集合排除该模块，安装包校验会拒绝误带的扩展。Pillow 用于构建图标、视觉测试和历史基准。
 
 ## 快照和授权
 
-1. 屏幕感知仍由 Qt 工作线程和控制器管理请求、超时、活动会话、桌面安全、发送和展示检查。`before_grab` 在 Python 采集锁内执行一次，异常原样传回，失败不会调用原生采集。原生聊天的异步采集锁支持排队取消，取得锁后重新读取授权。
-2. `Frame::capture` 读布局、采集、复核布局，任何变化都丢弃本帧。平台返回 RGB 缓冲区。采集、缩放和编码释放 GIL，锁只覆盖审批与采集。操作系统调用已经开始后可能无法即时中断，取消或授权变化时上层丢弃结果。
-3. `Snapshot` 只保存布局、原始像素尺寸和输出尺寸。最长边限制为 640 到 1920，保持原有默认配置。小图原样编码，缩放时短边向下取整且至少为 1。源图限制为 6400 万像素且单边不超过 65535，避免极窄长图消耗过多滤波内存。缩放采用 Catmull-Rom 双三次卷积。旧 Python 使用 Pillow 默认双三次，聊天原为三角滤波，输出像素不保证逐个相同。Rust 可直接取 `Encoded.png`，按需调用 `base64()` 或 `data_url()`。Python 原接口返回值顺序仍为 Data URL、输出宽高、桌面宽高。
-4. 两种聊天协议的请求分别持有会话。工具结果在下一次请求前复查授权，历史观察与坐标有效期分开处理。同批工具不能把模型尚未看到的新图用于鼠标输入。Python 流式 worker 对照调用方传入的原始选项字典和本轮副本复核授权。直接调用工具时每个请求应独享一份临时工具选项，含私有会话字段，不能当作持久配置保存。Python 调用方替换整个配置对象时还需取消在途 worker。Rust 聊天在每轮重新读取配置文件。
+1. 屏幕感知每轮独占一个采集任务。操作绑定初始授权、目标实例、角色、用户和会话，停用再启用会让旧轮次失效。屏幕感知请求的每次模型写入与展示都需复核。手动测试以请求标识关联回执。聊天工具在异步采集锁内复核授权，排队时可以取消。
+2. 两条路径都使用 `Frame::capture_guarded`。读取布局后、采集像素后再次检查会话与授权。采集前后布局不同就丢弃本帧。已发起的操作系统调用可能无法即时中止，撤销后不得把迟到结果送入模型。Windows 校验 WTS 会话和当前输入桌面，结果未知或处于安全桌面时拒绝操作。macOS 和 Linux 沿用平台权限，证据标为 `LegacyUnverified`。
+3. `Snapshot` 只保存布局、原始像素尺寸和输出尺寸。最长边限制为 640 到 1920，保持原有默认配置。小图原样编码，缩放时短边向下取整且至少为 1。源图限制为 6400 万像素且单边不超过 65535，避免极窄长图消耗过多滤波内存。缩放采用 Catmull-Rom 双三次卷积。旧 Python 使用 Pillow 默认双三次，聊天原为三角滤波，输出像素不保证逐个相同。Rust 可直接取 `Encoded.png`，按需调用 `base64()` 或 `data_url()`。
+4. 聊天每轮重新读取授权。历史观察与坐标有效期分开处理。同批工具不能把模型尚未看到的新图用于鼠标输入。取消或撤销授权后，历史图像也不能发送给后续请求。
 5. 第一次截图前，允许在已有鼠标权限内使用通过校验的桌面点。之后只接受最近一张有效截图内的整数像素。每轴计算 `origin + round_even(pixel × (desktop - 1) / (output - 1))`，单像素轴映射到原点。按商余数取最近偶数，与 Python 半值规则一致。两端均保留负原点，不再将越界输入解释为其他坐标或夹到边缘。布局变化或重新截图失败需要重新获取截图。布局校验不能识别两次检查之间已完全恢复的瞬时变化，也不能判断窗口内容是否移动。
 
 ## 平台边界
 
 | 平台 | 采集和坐标 | 失败处理 |
 | --- | --- | --- |
-| Windows | GDI 虚拟桌面。Python 保留 SRCCOPY，聊天保留 CAPTUREBLT。线程临时切换到物理像素，退出时恢复。检查设备、主屏、位置、缩放和方向。 | 失败时释放已创建的 DC 和位图。沿用屏幕感知的 Windows 安全检查。 |
+| Windows | GDI 虚拟桌面。屏幕感知保留 SRCCOPY，聊天保留 CAPTUREBLT。线程临时切换到物理像素，退出时恢复。检查设备、主屏、位置、缩放和方向。 | 失败时释放已创建的 DC 和位图。沿用屏幕感知的 Windows 安全检查。 |
 | macOS | 只采集主显示器。记录活动显示器布局，Quartz 逻辑点和 Retina 图像像素分别计算，绘制到 sRGB。 | 前后检查录屏授权，拒绝时不提示、不尝试其他截图路径。 |
 | Linux X11 | 本地 Unix 显示连接，读取根窗口。RandR 可用时记录输出、主屏、旋转和布局时间戳。 | 不支持的像素格式、非本地显示和不完整图像均拒绝。 |
-| Linux Wayland | 原生聊天继续拒绝直接桌面操作。Python 预先按 gnome-screenshot、grim、spectacle 的顺序选择首个可执行工具，服从桌面权限。 | 仅用私有 XDG_RUNTIME_DIR 子目录，打开后移除临时文件，30 秒超时。失败不切换工具，不走 XWayland。没有可信输入几何时拒绝鼠标映射。 |
+| Linux Wayland | 原生聊天继续拒绝直接桌面操作。屏幕感知按 gnome-screenshot、grim、spectacle 的顺序选择首个可执行工具，服从桌面权限。 | 仅用私有 XDG_RUNTIME_DIR 子目录，打开后移除临时文件，30 秒超时。失败不切换工具，不走 XWayland。没有可信输入几何时拒绝鼠标映射。 |
 
-`desktop_bounds` 的兼容回退只返回调用方尺寸，不能授权采集或鼠标输入。测试以合成 RGB、模拟设备和内存位图为主，不存储真实桌面。
+开发绑定的 `desktop_bounds` 只有在显式传入后备宽高时才会回退，不能授权采集或鼠标输入。测试以合成 RGB、模拟设备和内存位图为主，不存储真实桌面。
 
-## 性能复测
+## 迁移后核验
+
+2026-12-31 Windows GNU 的 Release 全目标测试以 `-- --include-ignored --nocapture` 运行，18 项通过。私有 GDI 位图每种预热 3 次、测量 30 次，数据为本轮中位数与 P95。运行时有其他编译进程，不能与下方历史机器数据直接对照。
+
+| 位图 | 中位数 ms | P95 ms |
+| --- | ---: | ---: |
+| 1920×1080 | 8.729 | 14.953 |
+| 2560×1440 | 13.8585 | 16.388 |
+| 3840×2160 | 32.5355 | 45.886 |
+| 1080×1920 | 7.734 | 8.876 |
+| 4480×1440 | 24.4655 | 31.999 |
+
+模拟撤权、Windows 会话数据和采集失败时检查句柄释放。Linux x86_64 与 macOS arm64 已通过 `pet-screen --all-targets` 交叉检查，尚未实测当地桌面权限。开发绑定另用 5 种合成 RGB 图像验证尺寸、颜色和 PNG 解码。完整记录见 [后台服务迁移记录](rust-native-migration/SERVICES.md)。
+
+## 历史性能基准
+
+以下沿用 `dea70d9` 阶段的测量记录，供复现原图像处理实验。
 
 在 Windows 10 x86_64、Core i9-14900HX、32 GiB 内存上，使用 CPython 3.14.6、Pillow 12.2.0、psutil 7.2.2 和 Rust 1.100.0 GNU。使用工作区 Release 配置，各组合预热 3 次，再测 30 次，P95 取排序后第 29 个样本。
 

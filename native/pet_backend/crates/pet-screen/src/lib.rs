@@ -1,4 +1,4 @@
-//! Desktop snapshots for the native chat and Python screen consumers.
+//! Desktop snapshots for the native chat, screen awareness and developer probes.
 //! The caller owns authorization, cancellation and the lifetime of each session.
 mod capture;
 mod encoding;
@@ -7,7 +7,7 @@ mod geometry;
 mod platform;
 mod safety;
 pub use capture::{Backend, Frame, Scope};
-pub use geometry::{output_size, Bounds, Layout, Monitor, Snapshot};
+pub use geometry::{capture_limit, output_size, Bounds, Layout, Monitor, Snapshot};
 #[cfg(target_os = "linux")]
 pub use platform::local_x11;
 #[cfg(windows)]

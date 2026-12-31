@@ -132,9 +132,9 @@ fn _from_rgb(
     .map_err(exception)
 }
 
-#[pyfunction]
-fn desktop_bounds(py: Python<'_>) -> PyResult<Rect> {
-    py.detach(|| Scope::Python.current().map(|l| rect(l.bounds)))
+#[pyfunction(signature = (fallback=None))]
+fn desktop_bounds(py: Python<'_>, fallback: Option<(i32, i32)>) -> PyResult<Rect> {
+    py.detach(|| Scope::Python.display_bounds(fallback).map(rect))
         .map_err(exception)
 }
 
