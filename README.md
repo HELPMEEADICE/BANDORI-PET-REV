@@ -426,16 +426,16 @@ Release 标签必须高于旧版 `APP_VERSION`；不要只替换同一版本 Rel
 
 | 技术 | 用途 |
 |------|------|
-| **PySide6** | Qt for Python 主框架 |
+| **Rust / Tokio** | 应用主程序、进程监管、IPC、配置、AI、数据库和后台服务 |
+| **PySide6** | 按需启动的设置窗口、模型预览和首次启动向导 |
 | **Slint** | Rust 聊天窗口、迷你气泡和右键环形菜单的 UI 框架 |
 | **Neocari / wgpu / winit** | Live2D 模型运行时与原生宠物窗口渲染 |
-| **lupa** | LuaJIT 插件运行时 |
+| **mlua / LuaJIT** | 原生 Lua 插件工作进程 |
 | **wasmi** | Rust 工作进程中的 WebAssembly 解释器 |
 | **PyQt-Fluent-Widgets** | Win11 风格 Fluent Design 组件库 |
-| **PyOpenGL** | Python OpenGL 绑定 |
 | **cx_Freeze** | 打包独立应用 |
 | **OpenAI 兼容 API / MCP** | LLM 接入与工具协议扩展 |
-| **Rust 音频模块 / sounddevice / soundfile** | TTS 播放、ASR 录音及音频解码 |
+| **Rust 音频模块** | TTS 播放、口型同步、音乐检测及录音，设置页可独立测试音频设备 |
 
 ---
 
