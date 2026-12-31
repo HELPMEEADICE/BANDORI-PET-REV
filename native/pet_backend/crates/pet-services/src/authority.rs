@@ -107,6 +107,7 @@ impl Routes {
                 "companion_enabled",
                 "companion_port",
                 "companion_instance_id",
+                "companion_device_name",
             ]
             .iter()
             .any(|&k| old[k] != cfg[k]);

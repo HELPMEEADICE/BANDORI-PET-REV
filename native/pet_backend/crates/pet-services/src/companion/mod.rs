@@ -30,6 +30,7 @@ const MAX_CLIENTS: usize = 24;
 
 #[derive(Clone)]
 struct Endpoint {
+    permit: crate::Permit,
     port: u16,
     name: String,
     id: String,
@@ -49,7 +50,8 @@ impl Endpoint {
         }
     }
     fn matches(&self, cfg: &Value) -> bool {
-        cfg["companion_enabled"] == true
+        self.permit.valid()
+            && cfg["companion_enabled"] == true
             && self.port == Self::port(cfg)
             && self.id == cfg["companion_instance_id"]
     }
@@ -69,14 +71,25 @@ impl Endpoint {
         {
             return Err("could not persist companion instance id");
         }
-        let name = match text(&cfg["companion_device_name"]) {
+        // Initial ID persistence can replace the endpoint generation. Snapshot
+        // the name and its lease together after that write, before TLS work.
+        let (current, permit) = {
+            let config = ctx.settings.borrow();
+            (config.clone(), ctx.routes.companion.issue())
+        };
+        let name = match text(&current["companion_device_name"]) {
             "" => std::env::var("COMPUTERNAME")
                 .or_else(|_| std::env::var("HOSTNAME"))
                 .unwrap_or_else(|_| "BandoriPet".into()),
             s => s.to_owned(),
         };
         let name = name[..name.floor_char_boundary(name.len().min(240))].to_owned();
-        Ok(Self { port, name, id })
+        Ok(Self {
+            permit,
+            port,
+            name,
+            id,
+        })
     }
 }
 
@@ -135,15 +148,25 @@ async fn bind(addr: std::net::Ipv4Addr, port: u16) -> Result<TcpListener> {
         .map_err(|_| "companion port unavailable")
 }
 
-/// Keep registration and teardown off the WSS executor. A pending
-/// registration is joined on shutdown, even if the socket stops first.
+/// Keep registration and teardown off the WSS executor. Join work that has
+/// started, but withdraw queued registrations as soon as the socket stops.
 async fn advertised<T: Send + 'static>(
     register: impl FnOnce() -> Result<T> + Send + 'static,
     serve: impl std::future::Future<Output = Result<()>>,
 ) -> Result<()> {
-    let registration =
-        spawn_blocking(move || register().map_err(|reason| tracing::warn!("{reason}")).ok());
+    let (start, mut started) = oneshot::channel();
+    let registration = spawn_blocking(move || {
+        start.send(()).ok()?;
+        register().map_err(|reason| tracing::warn!("{reason}")).ok()
+    });
     let result = serve.await;
+    // Closing the receiver also handles cancellation of advertised itself.
+    // A worker which loses this race never attempts to publish on the LAN.
+    started.close();
+    if started.try_recv().is_err() {
+        registration.abort();
+        return result;
+    }
     match registration.await {
         Ok(Some(value)) => {
             if spawn_blocking(move || drop(value)).await.is_err() {
@@ -163,6 +186,9 @@ async fn activate(
     stop: watch::Receiver<bool>,
 ) -> Result<()> {
     let endpoint = Endpoint::load(ctx, cfg).await?;
+    if ctx.stopped() || !endpoint.matches(&ctx.cfg()) {
+        return Ok(());
+    }
     let dir = ctx.data.clone();
     let identity = endpoint.clone();
     let tls = spawn_blocking(move || identity::load(&dir, &identity))
@@ -182,7 +208,17 @@ async fn activate(
         pet_speech::decode_audio,
         stop,
     );
-    advertised(move || identity::Advertisement::start(&service), serving).await
+    let owner = ctx.clone();
+    advertised(
+        move || {
+            if owner.stopped() || !service.matches(&owner.cfg()) {
+                return Ok(None);
+            }
+            identity::Advertisement::start(&service).map(Some)
+        },
+        serving,
+    )
+    .await
 }
 
 pub(super) async fn supervise(

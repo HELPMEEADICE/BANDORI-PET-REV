@@ -20,7 +20,6 @@ use uuid::Uuid;
 /// bounded, in-memory operations. Never hold a guard across a device send.
 pub(super) struct Hub {
     pub ctx: Context,
-    permit: crate::Permit,
     pub endpoint: Endpoint,
     attempts: Mutex<Attempts>,
     clients: Mutex<HashMap<String, Peer>>,
@@ -62,7 +61,6 @@ pub(super) struct Session {
 impl Hub {
     pub fn new(ctx: Context, endpoint: Endpoint) -> Arc<Self> {
         Arc::new(Self {
-            permit: ctx.routes.companion.issue(),
             ctx,
             endpoint,
             attempts: Mutex::default(),
@@ -76,7 +74,7 @@ impl Hub {
     }
 
     pub fn active(&self) -> bool {
-        self.permit.valid() && !self.ctx.stopped() && self.endpoint.matches(&self.ctx.cfg())
+        !self.ctx.stopped() && self.endpoint.matches(&self.ctx.cfg())
     }
 
     pub fn allow_pair(&self, ip: IpAddr) -> bool {

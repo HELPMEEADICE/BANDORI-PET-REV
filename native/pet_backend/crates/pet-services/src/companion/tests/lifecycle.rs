@@ -5,6 +5,7 @@ use crate::companion::hub::{Push, Session};
 fn concurrent_initialization_keeps_one_valid_certificate_and_no_staging_files() {
     let dir = tempfile::tempdir().unwrap();
     let endpoint = Endpoint {
+        permit: crate::Authority::default().issue(),
         id: Uuid::new_v4().to_string(),
         port: 38474,
         name: "test".into(),
@@ -64,6 +65,98 @@ async fn advertisement_exposes_only_public_instance_name_and_version() {
 }
 
 #[tokio::test]
+async fn initial_identity_save_binds_the_endpoint_to_the_new_generation() {
+    let mut host = Host::new(
+        json!({
+            "companion_enabled": true, "companion_instance_id": "",
+            "companion_device_name": "new device",
+        }),
+        Value::Null,
+    );
+    let ctx = host.ctx.clone();
+    let initial = ctx.cfg();
+    let (loaded, ()) = tokio::join!(Endpoint::load(&ctx, &initial), async {
+        let Event::Patch {
+            expected,
+            changes,
+            permit,
+            reply,
+        } = host.event().await
+        else {
+            panic!("initial activation did not request an identity");
+        };
+        assert_eq!(expected, json!({"companion_instance_id": ""}));
+        assert!(permit.valid());
+        assert!(host.patch(&expected, &changes));
+        assert!(
+            !permit.valid(),
+            "the ID write itself retires the old generation"
+        );
+        reply.send(true).unwrap();
+    });
+    let endpoint = loaded.unwrap();
+    assert!(Uuid::parse_str(&endpoint.id).is_ok());
+    assert!(endpoint.matches(&ctx.cfg()));
+    let reloaded = Endpoint::load(&ctx, &ctx.cfg()).await.unwrap();
+    assert_eq!(reloaded.id, endpoint.id);
+    assert!(reloaded.matches(&ctx.cfg()));
+}
+
+#[tokio::test]
+async fn a_renamed_companion_cannot_finish_advertising_an_old_endpoint() {
+    let (host, client) = session().await;
+    let endpoint = &client.hub.endpoint;
+    assert!(endpoint.matches(&host.ctx.cfg()));
+    assert!(host.patch(&json!({}), &json!({"companion_device_name":"new device"})));
+    assert!(!endpoint.matches(&host.ctx.cfg()));
+    assert!(!client.hub.active());
+    let replacement = Endpoint::load(&host.ctx, &host.ctx.cfg()).await.unwrap();
+    assert_eq!(replacement.name, "new device");
+    assert!(replacement.matches(&host.ctx.cfg()));
+    assert!(host.patch(&json!({}), &json!({"companion_device_name": endpoint.name})));
+    assert!(
+        !client.hub.active(),
+        "a rapid rename must not restore the old lease"
+    );
+}
+
+#[test]
+fn queued_mdns_registration_cannot_publish_after_the_listener_is_closed() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let (release, wait) = std::sync::mpsc::sync_channel(1);
+        let (ready, occupied) = oneshot::channel();
+        let busy = spawn_blocking(move || {
+            ready.send(()).unwrap();
+            wait.recv_timeout(TIMEOUT).unwrap();
+        });
+        occupied.await.unwrap();
+        let (published, record) = oneshot::channel();
+        let result = timeout(
+            Duration::from_millis(300),
+            advertised(
+                move || {
+                    let _ = published.send(());
+                    Ok(())
+                },
+                std::future::ready(Ok(())),
+            ),
+        )
+        .await;
+        release.send(()).unwrap();
+        busy.await.unwrap();
+        // Waiting for the sender to drop also drains any late registration.
+        let published = timeout(TIMEOUT, record).await.unwrap();
+        assert!(published.is_err(), "published after listener cancellation");
+        result.unwrap().unwrap();
+    });
+}
+
+#[tokio::test]
 async fn shutdown_waits_for_pending_mdns_and_releases_it_off_the_event_loop() {
     use std::{sync::mpsc as channel, thread};
     struct Published(oneshot::Sender<thread::ThreadId>);
@@ -77,6 +170,7 @@ async fn shutdown_waits_for_pending_mdns_and_releases_it_off_the_event_loop() {
     }
     let runtime = thread::current().id();
     let (begin, entered) = oneshot::channel();
+    let (closing, close) = oneshot::channel();
     let (unregister, unregistered) = oneshot::channel();
     let (release, permit) = channel::sync_channel(1);
     let (early, closed) = oneshot::channel();
@@ -87,11 +181,13 @@ async fn shutdown_waits_for_pending_mdns_and_releases_it_off_the_event_loop() {
             Ok(Guard(Some(Published(unregister))))
         },
         async move {
+            close.await.unwrap();
             early.send(()).unwrap();
             Ok(())
         },
     ));
     assert_ne!(timeout(TIMEOUT, entered).await.unwrap().unwrap(), runtime);
+    closing.send(()).unwrap();
     timeout(TIMEOUT, closed).await.unwrap().unwrap();
     assert!(timeout(Duration::from_millis(60), &mut server)
         .await

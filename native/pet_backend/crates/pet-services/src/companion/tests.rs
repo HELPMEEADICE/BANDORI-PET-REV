@@ -451,6 +451,7 @@ fn incomplete_identity_does_not_replace_existing_certificate() {
     let path = root.join("identity-cert.pem");
     fs::write(&path, b"orphaned").unwrap();
     let endpoint = Endpoint {
+        permit: crate::Authority::default().issue(),
         port: 38474,
         name: "sample".into(),
         id: Uuid::new_v4().to_string(),
