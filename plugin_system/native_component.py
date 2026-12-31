@@ -16,6 +16,7 @@ from bandori_core.process_utils import install_parent_death_watch
 
 from .bridge import PluginComponentBridge
 from .native import NativePluginLoader
+from .protocol import ProtocolError, RpcRemoteError
 
 
 class Controller:
@@ -30,9 +31,13 @@ class Controller:
 
     def __init__(self, bridge: PluginComponentBridge):
         self.bridge = bridge
+        self._local = {}
+
+    def bind(self, **operations):
+        self._local.update({key: fn for key, fn in operations.items() if callable(fn)})
 
     def operations(self) -> tuple[str, ...]:
-        return tuple(self._services)
+        return tuple(sorted(self._services.keys() | self._local.keys()))
 
     def request(self, name: str, payload: dict | None = None):
         return self.bridge.call(
@@ -42,6 +47,8 @@ class Controller:
         )
 
     def call(self, operation: str, *args, **kwargs):
+        if operation in self._local:
+            return self._local[operation](*args, **kwargs)
         name = self._services[operation]
         if operation == "broadcast_ipc":
             kwargs["line"] = str(args[0] if args else kwargs.get("line", ""))
@@ -60,24 +67,49 @@ class Configuration:
     def __init__(self, controller: Controller):
         self.controller = controller
         self.changes: dict[str, Any] = {}
+        self.seen: dict[str, Any] = {}
 
     def load(self):
         self.changes.clear()
+        self.seen.clear()
 
     def get(self, key, default=None):
         if key in self.changes:
             return self.changes[key]
-        return self.controller.request("config.get", {"key": key, "default": default})
+        value = self.controller.request("config.get", {"key": key})
+        # Missing keys compare as JSON null, not as a caller's fallback.
+        self.seen[key] = value
+        return default if value is None else value
 
     def set(self, key, value):
         self.changes[str(key)] = value
 
-    def save(self):
-        for key, value in tuple(self.changes.items()):
-            result = self.controller.request("config.set", {"key": key, "value": value})
-            if not isinstance(result, dict) or not result.get("ok"):
-                return False
+    def update(self, changes):
+        self.changes.update(changes)
+
+    def saved_values(self, keys, *, first_run_defaults=False):
+        return {key: self.controller.request("config.get", {"key": key}) for key in keys}
+
+    def adopt_committed(self, patch):
+        self.seen.update(patch)
+        for key in patch:
             self.changes.pop(key, None)
+
+    def flush_save(self):
+        """A successful save already includes the host's write receipt."""
+
+    def save(self, *, patch=None):
+        changes = dict(self.changes if patch is None else patch)
+        if not changes:
+            return True
+        expected = {key: self.seen[key] for key in changes if key in self.seen}
+        try:
+            result = self.controller.request("native.config.patch", {"changes": changes, "expected": expected})
+        except (ProtocolError, RpcRemoteError):
+            return False
+        if not isinstance(result, dict) or not result.get("ok"):
+            return False
+        self.adopt_committed(changes)
         return True
 
 
@@ -108,9 +140,14 @@ class ComponentApp(QApplication):
 
     def quit(self):
         # Legacy main plugins used host.application.quit() to request an app exit.
-        if self.main_component and not self.retiring and self.bridge.available:
-            self.bridge.notify("component.native.operation", {"operation": "app.quit", "payload": {}})
-        self.stop()
+        try:
+            if self.main_component and not self.retiring and self.bridge.available:
+                self.controller.call("quit")
+        except (ProtocolError, RpcRemoteError):
+            if not self.retiring and self.bridge.available:
+                raise
+        finally:
+            self.stop()
 
     def stop(self, _params=None):
         self.retiring = True
@@ -126,19 +163,21 @@ def run_component(component: str) -> int:
     bridge.peer.register_handler("plugin.shutdown", app.stop)
     bridge.connected_changed.connect(lambda connected: None if connected else app.stop())
     window = PetWindow(controller) if component == "pet" else None
-    objects = {
-        "config": Configuration(controller),
-        "configured_models": lambda: controller.call("configured_models"),
-        "ipc": bridge,
-        "show_payload": controller.show_payload,
-        "close_menu": controller.close_menu,
-    }
+    main_objects = None
+    objects = {}
+    if component == "main":
+        from .native_main import MainObjects
+        main_objects = MainObjects(controller)
+        objects["config"] = Configuration(controller)
+    elif component == "radial":
+        objects.update(show_payload=controller.show_payload, close_menu=controller.close_menu)
     loader = NativePluginLoader(
         component,
         application=app,
         controller=controller.show_payload if component == "radial" else controller,
         window=window,
         objects=objects,
+        object_factory=main_objects.create if main_objects else None,
         transport_factory=bridge.native_transport,
     )
 
@@ -155,4 +194,8 @@ def run_component(component: str) -> int:
         try:
             loader.close()
         finally:
-            bridge.close()
+            try:
+                if main_objects:
+                    main_objects.close()
+            finally:
+                bridge.close()

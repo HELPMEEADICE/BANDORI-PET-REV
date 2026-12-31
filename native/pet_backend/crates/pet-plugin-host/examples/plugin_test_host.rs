@@ -55,6 +55,13 @@ fn main() -> Result<(), Box<dyn Error>> {
                 .unwrap_or(&params["default"])
                 .clone(),
             "config.set" => json!({"ok":config["_save_failed"]!=true}),
+            "native.ipc" => {
+                json!({"session":"test-only","peers":{"fixture":{"character":"愛音","kind":"pet","shutdown_announced":false}}})
+            }
+            "native.models" => json!({"fixture":[{"id":"default","path":"example.model3.json"}]}),
+            "models.list" => {
+                json!([{"character":"fixture","costume":"default","path":"example.model3.json"}])
+            }
             "reminders.reload" => Value::Bool(false),
             _ => json!({"ok":true}),
         })

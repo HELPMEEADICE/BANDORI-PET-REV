@@ -87,3 +87,23 @@ pub(crate) fn denied() -> Error {
 pub(crate) fn failed_job(_: tokio::task::JoinError) -> Error {
     Error::Internal("Plugin background operation did not finish")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preserve_storage_errno_without_file_contents_or_paths() {
+        for (code, errno) in [("storage_read_error", 13), ("storage_write_error", 5)] {
+            let error = Error::Core(pet_plugin_core::CoreError {
+                code,
+                errno: Some(errno),
+                message: "Storage failed".into(),
+            });
+            assert_eq!(
+                error.wire(),
+                json!({"code":code,"message":"Storage failed","data":{"errno":errno}})
+            );
+        }
+    }
+}

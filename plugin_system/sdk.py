@@ -20,7 +20,7 @@ def _coerce_json_value(value: Any) -> Any:
         return {str(key): _coerce_json_value(child) for key, child in value.items()}
     if isinstance(value, (list, tuple)):
         return [_coerce_json_value(child) for child in value]
-    # Lupa tables expose ``items`` but are intentionally not Python dicts.
+    # External SDK integrations may supply mapping types and one-based arrays.
     items = getattr(value, "items", None)
     if callable(items):
         pairs = list(items())

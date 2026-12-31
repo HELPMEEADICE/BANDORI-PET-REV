@@ -76,6 +76,7 @@ class NativePluginLoader:
         controller: Any = None,
         window: Any = None,
         objects: dict[str, Any] | None = None,
+        object_factory: Callable[[PluginContext], dict[str, Any]] | None = None,
         safe_mode: bool | None = None,
     ) -> None:
         self.component = str(component)
@@ -86,6 +87,7 @@ class NativePluginLoader:
         self.controller = controller
         self.window = window
         self.objects = dict(objects or {})
+        self.object_factory = object_factory
         self.safe_mode = (
             os.environ.get("BANDORI_PLUGIN_SAFE_MODE", "") == "1"
             if safe_mode is None else bool(safe_mode)
@@ -247,7 +249,7 @@ class NativePluginLoader:
             application=self.application,
             controller=self.controller,
             window=self.window,
-            objects=dict(self.objects),
+            objects={**self.objects, **(self.object_factory(api) if self.object_factory else {})},
         )
         module_name = (
             f"bandoripet_native_{plugin_id.replace('.', '_').replace('-', '_')}_"

@@ -22,6 +22,39 @@ use tokio::{
     time::timeout,
 };
 
+/// Private controller operations belong to a particular native entrypoint.
+/// They are never registered as SDK services or exposed to managed workers.
+fn native_capability(identity: &str, operation: &str) -> bool {
+    match identity {
+        "native:main" => matches!(
+            operation,
+            "app.quit"
+                | "config.get"
+                | "config.set"
+                | "native.config.patch"
+                | "windows.open_chat"
+                | "windows.open_settings"
+                | "pet.reload"
+                | "models.list"
+                | "ipc.broadcast"
+                | "native.ipc"
+                | "native.models"
+                | "native.tray.notify"
+        ),
+        "native:pet" => matches!(operation, "pet.info" | "pet.visibility.set"),
+        "native:radial" => matches!(operation, "radial.show_payload" | "radial.close_menu"),
+        "native:chat" => matches!(
+            operation,
+            "windows.open_chat"
+                | "chat.info"
+                | "chat.send"
+                | "chat.message.local"
+                | "chat.interrupt"
+        ),
+        _ => false,
+    }
+}
+
 /// All mutable registry access lives on this single-threaded LocalSet. No
 /// registry borrow is held while invoking another component or plugin.
 pub struct Supervisor {
@@ -39,6 +72,8 @@ pub struct Supervisor {
     service: Service,
     services: Arc<Semaphore>,
     pub requests: Arc<Semaphore>,
+    pub network: Arc<Semaphore>,
+    pub contributions_pending: Cell<bool>,
 }
 
 impl Supervisor {
@@ -62,6 +97,8 @@ impl Supervisor {
             admin: Administration::default(),
             services: Arc::new(Semaphore::new(32)),
             requests: Arc::new(Semaphore::new(128)),
+            network: Arc::new(Semaphore::new(8)),
+            contributions_pending: Cell::new(false),
         })
     }
 
@@ -123,7 +160,14 @@ impl Supervisor {
                             else if let Some(method)=command.method.strip_prefix("chat.") {
                                 tokio::time::timeout_at(command.deadline.into(),host.chat(method,command.params)).await
                                     .unwrap_or(Err(Error::Timeout))
-                            } else {host.component(None,&command.method,command.params).await};
+                            } else if command.method.starts_with("component.plugins.") {
+                                // Let a started atomic installation finish. The token is
+                                // consumed exactly once even if the caller goes away.
+                                host.component(None,&command.method,command.params).await
+                            } else {
+                                tokio::time::timeout_at(command.deadline.into(),
+                                    host.component(None,&command.method,command.params)).await.unwrap_or(Err(Error::Timeout))
+                            };
                         if let Some(tx) = command.reply { tx.send(result); }
                     });
                 }
@@ -192,12 +236,15 @@ impl Supervisor {
     }
     pub fn disconnected(self: &Rc<Self>, peer: &Peer) {
         self.peers.borrow_mut().remove(&peer.key);
+        self.admin.discard_previews(peer.key);
         self.sessions.borrow_mut().disconnect(peer.key);
-        self.routes.borrow_mut().remove_peer(peer.key);
+        let changed = self.routes.borrow_mut().remove_peer(peer.key);
         if !peer.component || peer.identity.starts_with("native:") {
             self.disconnect_worker(&peer.identity, peer.key);
         }
-        self.contributions_changed();
+        if changed {
+            self.contributions_changed();
+        }
     }
 
     pub async fn core(&self, method: &str, params: Value) -> Result<Value> {
@@ -313,26 +360,13 @@ impl Supervisor {
             "component.native.operation" => {
                 let peer = peer.ok_or_else(denied)?;
                 let operation = required(&params, "operation")?;
-                if !peer.identity.starts_with("native:")
-                    || !matches!(
-                        operation,
-                        "app.quit"
-                            | "config.get"
-                            | "config.set"
-                            | "windows.open_chat"
-                            | "windows.open_settings"
-                            | "pet.reload"
-                            | "models.list"
-                            | "ipc.broadcast"
-                            | "pet.info"
-                            | "pet.visibility.set"
-                            | "radial.show_payload"
-                            | "radial.close_menu"
-                    )
-                {
+                if !native_capability(&peer.identity, operation) {
                     return Err(denied());
                 }
                 let payload = params.get("payload").cloned().unwrap_or_else(|| json!({}));
+                if !payload.is_object() {
+                    return Err(Error::invalid("Expected a native operation payload"));
+                }
                 self.core(operation, payload).await
             }
             "component.services.register" => self
@@ -340,6 +374,13 @@ impl Supervisor {
                 .borrow_mut()
                 .register_component(peer.as_deref().ok_or_else(denied)?, &params),
             "component.contributions.list" => Ok(self.routes.borrow().list(&params)),
+            "component.windows.snapshot" if peer.is_none() => {
+                let routes = self.routes.borrow();
+                Ok(json!({
+                    "tray":routes.list(&json!({"kind":"ui","location":"tray"})),
+                    "radial_menu":routes.list(&json!({"kind":"ui","location":"radial_menu"}))
+                }))
+            }
             "component.contribution.invoke" => self.invoke_contribution(&params).await,
             "component.event.dispatch" => {
                 self.dispatch(required(&params, "event")?, params["payload"].clone())
@@ -369,10 +410,44 @@ impl Supervisor {
                 if peer.as_ref().is_some_and(|p| p.identity != "settings") {
                     return Err(denied());
                 }
-                self.manage(&method["component.plugins.".len()..], params)
-                    .await
+                self.manage(
+                    &method["component.plugins.".len()..],
+                    params,
+                    peer.as_ref().map(|p| p.key),
+                )
+                .await
             }
             _ => Err(method_unknown()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::native_capability;
+
+    #[test]
+    fn controller_methods_are_scoped_to_the_native_target() {
+        for method in [
+            "app.quit",
+            "native.ipc",
+            "native.config.patch",
+            "native.tray.notify",
+            "native.models",
+        ] {
+            assert!(native_capability("native:main", method));
+            for target in [
+                "main",
+                "settings",
+                "managed",
+                "native:pet",
+                "native:chat",
+                "native:radial",
+            ] {
+                assert!(!native_capability(target, method));
+            }
+        }
+        assert!(native_capability("native:radial", "radial.show_payload"));
+        assert!(!native_capability("native:main", "radial.show_payload"));
     }
 }

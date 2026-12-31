@@ -417,10 +417,12 @@ impl Supervisor {
             if let Some(peer) = self.peers.borrow().get(&key) {
                 peer.close();
             }
-            self.routes.borrow_mut().remove_peer(key);
+            let changed = self.routes.borrow_mut().remove_peer(key);
+            if changed {
+                self.contributions_changed();
+            }
         }
         self.temporary.borrow_mut().remove_plugin(id);
-        self.contributions_changed();
         expected
     }
 

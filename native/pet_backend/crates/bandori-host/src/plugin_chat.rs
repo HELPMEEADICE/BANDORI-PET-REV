@@ -20,6 +20,7 @@ const HOOK_WAIT: Duration = Duration::from_millis(2700);
 const TOOL_WAIT: Duration = Duration::from_millis(9500);
 
 pub struct PluginChatState {
+    pub(crate) windows: crate::plugins::WindowWork,
     refresh: AtomicU64,
     refreshing: AtomicBool,
     advertised: Option<(Token, u64)>,
@@ -28,6 +29,7 @@ pub struct PluginChatState {
 impl Default for PluginChatState {
     fn default() -> Self {
         Self {
+            windows: crate::plugins::WindowWork::default(),
             refresh: AtomicU64::new(0),
             refreshing: AtomicBool::new(false),
             advertised: None,
@@ -328,5 +330,25 @@ mod tests {
             wire(json!({"result":"x".repeat(FRAME)}), rejected.clone()),
             rejected.to_string()
         );
+    }
+    #[test]
+    fn handles_oversized_reply_without_truncating_json_or_losing_the_request() {
+        let fallback = json!({"kind":"tool_result","request":5,"error":"TOOL_UNAVAILABLE"});
+        let oversized = json!({"kind":"tool_result","request":5,"result":"爱".repeat(FRAME / 3)});
+        assert_eq!(wire(oversized, fallback.clone()), fallback.to_string());
+    }
+
+    #[test]
+    fn chat_notifications_cannot_forge_control_events() {
+        for event in [
+            "app.started",
+            "app.shutdown",
+            "config.written",
+            "radial.action",
+            "plugin.shutdown",
+        ] {
+            assert!(!accepts_event(event));
+        }
+        assert!(accepts_event("chat.message.received"));
     }
 }

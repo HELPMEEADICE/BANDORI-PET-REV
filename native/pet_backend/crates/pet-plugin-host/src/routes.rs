@@ -125,13 +125,17 @@ impl Routes {
         };
         self.unregister(old);
     }
-    pub fn remove_peer(&mut self, key: u64) {
+    /// Return true only when the disconnected peer could affect published
+    /// snapshots. Closing an idle settings panel must not revoke chat tools.
+    pub fn remove_peer(&mut self, key: u64) -> bool {
+        let old_count = self.owners.len();
         let callbacks = self
             .callbacks
             .values()
             .filter(|cb| cb.peer == key)
             .cloned()
             .collect::<Vec<_>>();
+        let lost_events = callbacks.iter().any(|cb| cb.service.is_none());
         for cb in callbacks {
             self.remove_callback(&cb);
         }
@@ -141,6 +145,7 @@ impl Routes {
             }
             *peer != key
         });
+        lost_events || old_count != self.owners.len()
     }
     pub fn register_component(&mut self, peer: &Peer, params: &Value) -> Result<Value> {
         let items = params["services"]
@@ -400,6 +405,21 @@ impl Supervisor {
         let mut routes = self.routes.borrow_mut();
         routes.chat_generation = routes.chat_generation.wrapping_add(1);
         drop(routes);
+        if self.contributions_pending.replace(true) {
+            return;
+        }
+        let host = self.clone();
+        tokio::task::spawn_local(async move {
+            // An activation can register many controls and callbacks. Components
+            // always fetch the current snapshot, so one invalidation is enough.
+            tokio::time::sleep(Duration::from_millis(16)).await;
+            host.contributions_pending.set(false);
+            if !host.closing.get() {
+                host.invalidate_windows();
+            }
+        });
+    }
+    fn invalidate_windows(self: &Rc<Self>) {
         for peer in self.peers.borrow().values().filter(|p| p.component) {
             if peer
                 .notify("component.contributions.changed", json!({}))
@@ -433,7 +453,7 @@ impl Supervisor {
             let data = event_for_peer(payload, peer.component);
             let params =
                 json!({"plugin_id":callback.plugin,"callback_id":callback.id,"payload":data});
-            if peer.notify("callback.notify", params).is_err() {
+            if peer.notify_callback(params).is_err() {
                 peer.close();
             }
         }

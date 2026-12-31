@@ -22,7 +22,6 @@ from plugin_system.bridge import PluginComponentBridge
 from plugin_system.native import NativePluginLoader
 from plugin_system.sdk import PluginContext
 from tests.native_plugin_host import NativeHost, wait_until
-from bandori_tools.local_tools import chat_completion_tools, run_local_tool_call
 
 
 def manifest(version="1.0.0", **overrides):
@@ -759,23 +758,35 @@ def activate(ctx):
                     installer.cancel(preview)
 
     def test_plugin_llm_tool_schema_and_invocation(self):
-        calls = []
-        config = {
-            "_plugin_tools": [{
-                "id": "tool-registration",
-                "spec": {
-                    "name": "plugin_echo",
-                    "description": "Echo arguments",
-                    "parameters": {"type": "object", "properties": {"text": {"type": "string"}}},
-                },
-            }],
-            "_plugin_tool_runner": lambda item_id, arguments: calls.append((item_id, arguments)) or {"echo": arguments["text"]},
+        schema = {
+            "name": "plugin_echo",
+            "description": "Echo arguments",
+            "parameters": {"type": "object", "properties": {"text": {"type": "string"}}},
         }
-        tools = chat_completion_tools(False, config)
-        self.assertTrue(any(item.get("function", {}).get("name") == "plugin_echo" for item in tools))
-        result = run_local_tool_call("plugin_echo", '{"text":"hello"}', config)
-        self.assertIn("hello", result["content"])
-        self.assertEqual("tool-registration", calls[0][0])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "plugin"
+            write_plugin(root, manifest(permissions={"llm": {"tools": True}}), f"""
+def activate(ctx):
+    def echo(args):
+        ctx.storage.set("arguments", args)
+        return {{"echo": args["text"]}}
+    registration = ctx.tools.register({schema!r}, echo)
+    ctx.storage.set("registration", registration)
+""")
+            with NativeHost(plugin_paths(Path(directory) / "home")) as host:
+                plugin_id = host.install(root)
+                host.wait_ready(plugin_id)
+                snapshot = host.request("chat.snapshot")
+                tool, = snapshot["tools"]
+                self.assertEqual(schema, tool["spec"])
+                self.assertEqual(host.read_storage(plugin_id)["registration"], tool["id"])
+                arguments = {"text": "hello"}
+                result = host.request("chat.tool_call", {
+                    "plugin_id": plugin_id, "id": tool["id"], "arguments": arguments,
+                    "revision": snapshot["revision"],
+                })
+                self.assertEqual({"echo": "hello"}, result)
+                self.assertEqual(arguments, host.read_storage(plugin_id)["arguments"])
 
 
 if __name__ == "__main__":

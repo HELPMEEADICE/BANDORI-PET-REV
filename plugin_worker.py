@@ -10,6 +10,7 @@ from bandori_core.process_utils import configure_debug_logging, install_parent_d
 
 configure_debug_logging()
 
+import psutil
 from PySide6.QtCore import QCoreApplication, QTimer
 
 from plugin_system.models import PluginManifest
@@ -44,7 +45,7 @@ def main() -> int:
         return run_component(args.native_component)
     root = Path(args.plugin_root).resolve()
     manifest = PluginManifest.from_bytes((root / "plugin.json").read_bytes())
-    if manifest.id != args.plugin_id or manifest.execution != "managed":
+    if manifest.id != args.plugin_id or manifest.execution != "managed" or manifest.language != "python":
         raise RuntimeError("Plugin worker identity or execution mode does not match its manifest")
     server_name = os.environ.get("BANDORI_PLUGIN_RPC_NAME", "").strip()
     token = os.environ.get("BANDORI_PLUGIN_RPC_TOKEN", "").strip()
@@ -86,27 +87,40 @@ def main() -> int:
     peer.register_handler("plugin.ping", lambda _params: {"ok": True})
     peer.disconnected.connect(app.quit)
 
-    process = None
+    # Acquire monitoring resources before the guest installs its file audit
+    # hook. On Linux psutil would otherwise reopen /proc on every tick.
+    process = psutil.Process()
+    statm = open("/proc/self/statm", "rb", buffering=0) if sys.platform.startswith("linux") else None
+    page_size = os.sysconf("SC_PAGE_SIZE") if statm else 0
     rss_failures = 0
+    monitor_failures = 0
     monitor = QTimer(app)
     monitor.setInterval(2000)
 
     def monitor_resources():
-        nonlocal process, rss_failures
+        nonlocal rss_failures, monitor_failures
         try:
-            if process is None:
-                import psutil
-                process = psutil.Process()
-            rss = process.memory_info().rss
-        except Exception:
-            return
-        rss_failures = rss_failures + 1 if rss > MAX_WORKER_RSS else 0
-        if rss_failures >= 3:
-            peer.notify("plugin.fault", {
-                "kind": "resource_limit",
-                "message": f"Worker RSS exceeded {MAX_WORKER_RSS} bytes",
-            })
+            if statm:
+                statm.seek(0)
+                rss = int(statm.read(256).split()[1]) * page_size
+            else:
+                rss = process.memory_info().rss
+        except (psutil.Error, OSError, IndexError, ValueError):
+            monitor_failures += 1
+            if monitor_failures < 3:
+                return
+            message = "Worker memory accounting is unavailable"
+        else:
+            monitor_failures = 0
+            rss_failures = rss_failures + 1 if rss > MAX_WORKER_RSS else 0
+            if rss_failures < 3:
+                return
+            message = f"Worker RSS exceeded {MAX_WORKER_RSS} bytes"
+        monitor.stop()
+        try:
+            peer.notify("plugin.fault", {"kind": "resource_limit", "message": message})
             runtime.deactivate("resource_limit")
+        finally:
             app.exit(77)
 
     monitor.timeout.connect(monitor_resources)
@@ -136,7 +150,11 @@ def main() -> int:
             app.exit(70)
 
     QTimer.singleShot(0, start_plugin)
-    return app.exec()
+    try:
+        return app.exec()
+    finally:
+        if statm:
+            statm.close()
 
 
 if __name__ == "__main__":

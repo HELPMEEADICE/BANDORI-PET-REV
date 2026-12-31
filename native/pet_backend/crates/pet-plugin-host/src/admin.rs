@@ -35,6 +35,7 @@ pub struct Administration {
 }
 
 struct Preview {
+    owner: Option<u64>,
     dir: TempDir,
     response: Value,
     seal: String,
@@ -181,6 +182,7 @@ async fn inspect(
         "permission_changes":inspection.changes});
     let seal = required(&inspection.staged, "payload_sha256")?.to_owned();
     Ok(Preview {
+        owner: None,
         dir: inspection.dir,
         response,
         seal,
@@ -277,6 +279,43 @@ async fn check_update(id: &str, item: &Value) -> Result<Value> {
     Ok(package::update_descriptor(&payload, id, version)?)
 }
 
+async fn scan_updates(
+    items: serde_json::Map<String, Value>,
+    closing: impl Fn() -> bool,
+    mut check: impl AsyncFnMut(&str, &Value) -> Result<Value>,
+    mut publish: impl FnMut(&str, &Value),
+) {
+    for (id, item) in items {
+        if closing() {
+            break;
+        }
+        let result = check(&id, &item).await;
+        if closing() {
+            break;
+        }
+        if let Ok(update) = result {
+            if update["update_available"] == true {
+                publish(&id, &update["latest_version"]);
+            }
+        }
+    }
+}
+
+impl Administration {
+    pub fn discard_previews(&self, key: u64) {
+        self.previews
+            .borrow_mut()
+            .retain(|_, p| p.owner != Some(key));
+    }
+    fn take_preview(&self, token: &str, owner: Option<u64>) -> Result<Option<Preview>> {
+        let mut items = self.previews.borrow_mut();
+        if items.get(token).is_some_and(|p| p.owner != owner) {
+            return Err(denied());
+        }
+        Ok(items.remove(token))
+    }
+}
+
 impl Supervisor {
     async fn installed(&self) -> Result<Value> {
         let path = self.options.home.join("plugins.json");
@@ -291,26 +330,30 @@ impl Supervisor {
             sleep(Duration::from_secs(30)).await;
             while !host.closing.get() {
                 if let Ok(Value::Object(items)) = host.installed().await {
-                    for (id, item) in items {
-                        if host.closing.get() {
-                            return;
-                        }
-                        if let Ok(update) = check_update(&id, &item).await {
-                            if update["update_available"] == true {
-                                host.inform(
-                                    "plugin.update_available",
-                                    json!({"plugin_id":id,"version":update["latest_version"]}),
-                                );
-                            }
-                        }
-                    }
+                    scan_updates(
+                        items,
+                        || host.closing.get(),
+                        check_update,
+                        |id, version| {
+                            host.inform(
+                                "plugin.update_available",
+                                json!({"plugin_id":id, "version":version}),
+                            );
+                        },
+                    )
+                    .await;
                 }
                 sleep(Duration::from_secs(6 * 3600)).await;
             }
         });
     }
 
-    pub async fn manage(self: &Rc<Self>, method: &str, data: Value) -> Result<Value> {
+    pub async fn manage(
+        self: &Rc<Self>,
+        method: &str,
+        data: Value,
+        owner: Option<u64>,
+    ) -> Result<Value> {
         while !self.admin.loaded.get() {
             self.admin.initialized.notified().await;
         }
@@ -349,12 +392,18 @@ impl Supervisor {
             if self.admin.previews.borrow().len() >= 8 {
                 return Err(Error::Busy);
             }
-            let staged = timeout(
+            let mut staged = timeout(
                 Duration::from_secs(110),
                 preview(self.options.clone(), method == "stage_url", &data),
             )
             .await
             .map_err(|_| Error::Timeout)??;
+            if self.closing.get()
+                || owner.is_some_and(|key| !self.peers.borrow().contains_key(&key))
+            {
+                return Err(Error::Disconnected);
+            }
+            staged.owner = owner;
             let result = staged.response.clone();
             self.admin
                 .previews
@@ -363,10 +412,7 @@ impl Supervisor {
             return Ok(result);
         }
         if method == "cancel" {
-            self.admin
-                .previews
-                .borrow_mut()
-                .remove(required(&data, "token")?);
+            self.admin.take_preview(required(&data, "token")?, owner)?;
             return Ok(json!({"ok":true}));
         }
         if !matches!(
@@ -384,9 +430,7 @@ impl Supervisor {
         let staged = if method == "commit" {
             Some(
                 self.admin
-                    .previews
-                    .borrow_mut()
-                    .remove(required(&data, "token")?)
+                    .take_preview(required(&data, "token")?, owner)?
                     .ok_or_else(|| Error::invalid("Install preview expired"))?,
             )
         } else {
@@ -408,11 +452,11 @@ impl Supervisor {
             return Err(Error::invalid("Plugin is not installed"));
         }
         if method == "set_permissions" {
-            let version = required(&previous, "active_version")?;
-            if !grant_subset(
-                &data["permissions"],
-                &previous["versions"][version]["manifest"]["permissions"],
-            ) {
+            let grants = &data["permissions"];
+            if !grants.is_object()
+                || (previous["execution"] != "native"
+                    && !grant_subset(grants, &previous["permissions"]))
+            {
                 return Err(denied());
             }
         }
@@ -452,5 +496,32 @@ impl Supervisor {
             }
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn shutdown_during_update_suppresses_notifications_and_further_checks() {
+        let closing = Cell::new(false);
+        let mut checked = Vec::new();
+        let mut published = Vec::new();
+        let items = json!({"first":{}, "second":{}});
+        scan_updates(
+            items.as_object().unwrap().clone(),
+            || closing.get(),
+            async |id, _| {
+                checked.push(id.to_owned());
+                tokio::task::yield_now().await;
+                closing.set(true);
+                Ok(json!({"update_available":true, "latest_version":"2.0"}))
+            },
+            |id, _| published.push(id.to_owned()),
+        )
+        .await;
+        assert_eq!(checked, vec!["first"]);
+        assert!(published.is_empty());
     }
 }

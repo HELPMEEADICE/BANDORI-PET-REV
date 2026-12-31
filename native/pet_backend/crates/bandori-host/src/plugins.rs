@@ -8,9 +8,41 @@ use pet_platform::tray::Action;
 use pet_plugin_host::{default_home, PluginHost, PluginOptions};
 use serde_json::{json, Value};
 use std::{
-    sync::mpsc::{self, SyncSender},
+    sync::{
+        atomic::{AtomicU8, Ordering},
+        mpsc::{self, SyncSender},
+        Arc,
+    },
     time::{Duration, Instant},
 };
+use tokio::sync::Semaphore;
+
+/// The runtime actor owns the request and receipt transitions. A burst of
+/// registrations produces at most one outstanding read and one follow-up.
+pub(crate) struct WindowWork {
+    refresh: AtomicU8,
+    actions: Arc<Semaphore>,
+}
+impl Default for WindowWork {
+    fn default() -> Self {
+        Self {
+            refresh: AtomicU8::new(0),
+            actions: Arc::new(Semaphore::new(16)),
+        }
+    }
+}
+impl WindowWork {
+    fn begin(&self) -> bool {
+        self.refresh
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |active| {
+                Some(if active == 0 { 1 } else { 2 })
+            })
+            .is_ok_and(|previous| previous == 0)
+    }
+    fn changed_while_reading(&self) -> bool {
+        self.refresh.swap(0, Ordering::Relaxed) == 2
+    }
+}
 
 pub struct Call {
     method: String,
@@ -98,6 +130,35 @@ impl Runtime {
             self.chat_request("plugin".into(), method, params, Reply::Plugin(reply));
             return;
         }
+        if method == "native.tray.notify" {
+            let Some(tray) = &self.bridge.tray else {
+                let _ = reply.try_send(Err("UNAVAILABLE".into()));
+                return;
+            };
+            let title = params["title"]
+                .as_str()
+                .unwrap_or("BandoriPet")
+                .chars()
+                .take(128)
+                .collect();
+            let text = params["text"]
+                .as_str()
+                .unwrap_or_default()
+                .chars()
+                .take(2048)
+                .collect();
+            let (result, receipt) = tokio::sync::oneshot::channel();
+            tray.notify(title, text, result);
+            tokio::spawn(async move {
+                let outcome = match tokio::time::timeout_at(deadline.into(), receipt).await {
+                    Ok(Ok(delivered)) => Ok(json!({"ok":delivered})),
+                    Ok(Err(_)) => Err("UNAVAILABLE".into()),
+                    Err(_) => Err("TIMEOUT".into()),
+                };
+                let _ = reply.try_send(outcome);
+            });
+            return;
+        }
         let result = self
             .operation(&method, &params)
             .map_err(|_| "OPERATION_FAILED".into());
@@ -123,7 +184,45 @@ impl Runtime {
                 let key = p["key"].as_str().context("missing key")?;
                 self.apply(json!({(key):p["value"]}), None, false, "")?;
             }
-            "windows.open_chat" => self.chat(None, false)?,
+            "native.config.patch" => {
+                let changes = p
+                    .get("changes")
+                    .filter(|value| value.is_object())
+                    .context("missing changes")?;
+                self.apply(
+                    changes.clone(),
+                    p.get("expected").filter(|v| v.is_object()),
+                    false,
+                    "",
+                )?;
+            }
+            "native.ipc" => {
+                let mut peers = serde_json::Map::new();
+                for (id, kind, character, shutdown) in self.router.peers()? {
+                    peers.insert(
+                        id,
+                        json!({"kind":kind,"character":character,"shutdown_announced":shutdown}),
+                    );
+                }
+                return Ok(json!({"session":self.install.session,"peers":peers}));
+            }
+            "native.models" => {
+                let mut result = self.models.list();
+                if let Some(catalog) = result.as_object_mut() {
+                    for (character, costumes) in catalog {
+                        for costume in costumes.as_array_mut().into_iter().flatten() {
+                            let Some(id) = costume.as_str() else {
+                                continue;
+                            };
+                            if let Some(model) = self.models.resolve(character, id) {
+                                *costume = json!({"id":model.costume,"path":model.path});
+                            }
+                        }
+                    }
+                }
+                return Ok(result);
+            }
+            "windows.open_chat" => self.chat(p["character"].as_str(), p["show"] == false)?,
             "windows.open_settings" => self.open_settings(false, None)?,
             "pet.reload" => self.reload_pets()?,
             "models.list" => {
@@ -172,12 +271,19 @@ impl Runtime {
                 method.split('.').nth(1).context("missing command")?,
                 p.clone(),
             )?,
-            "radial.show_payload" => {
-                self.menu(p["character_id"].as_str().unwrap_or(&character), p.clone())?
-            }
-            "radial.close_menu" => {
-                self.dismiss_radial(p["character_id"].as_str().unwrap_or(&character))?
-            }
+            "radial.show_payload" => self.menu(
+                p["character_id"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .unwrap_or(&character),
+                p.clone(),
+            )?,
+            "radial.close_menu" => self.dismiss_radial(
+                p["character_id"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .unwrap_or(&character),
+            )?,
             "component.contributions.changed" => self.refresh_contributions(),
             "plugin.update_available" | "plugin.fault" => {
                 if let Some(tray) = &self.bridge.tray {
@@ -205,22 +311,42 @@ impl Runtime {
 
     fn refresh_contributions(&self) {
         let Some(host) = &self.plugins else { return };
+        if self.stopping || !self.plugin_chat_state.windows.begin() {
+            return;
+        }
         let client = host.client();
         let tx = self.tx.clone();
-        tokio::task::spawn_blocking(move || {
-            let load = |location: &str| {
-                client.request(
-                    "component.contributions.list",
-                    json!({"kind":"ui","location":location}),
-                    Duration::from_secs(1),
+        tokio::spawn(async move {
+            let mut data = match client
+                .request_async(
+                    "component.windows.snapshot",
+                    json!({}),
+                    Duration::from_secs(2),
                 )
+                .await
+            {
+                Ok(value) => value,
+                Err(error) => {
+                    tracing::warn!(
+                        code = error.code(),
+                        "Plugin window registrations unavailable"
+                    );
+                    json!({"tray":[],"radial_menu":[]})
+                }
             };
-            if let (Ok(tray), Ok(radial)) = (load("tray"), load("radial_menu")) {
-                let _ = tx.blocking_send(Event::Contributions(tray, radial));
-            }
+            let _ = tx
+                .send(Event::Contributions(
+                    data["tray"].take(),
+                    data["radial_menu"].take(),
+                ))
+                .await;
         });
     }
     pub fn contributions(&mut self, tray: Value, radial: Value) -> Result<()> {
+        if self.plugin_chat_state.windows.changed_while_reading() {
+            self.refresh_contributions();
+            return Ok(());
+        }
         let item = |v: &Value| {
             let plugin = v["plugin_id"].as_str()?.to_owned();
             let id = v["id"].as_str()?.to_owned();
@@ -249,17 +375,37 @@ impl Runtime {
     }
     pub fn tray_plugin(&self, plugin: String, id: String) {
         let Some(host) = &self.plugins else { return };
+        let Ok(permit) = self
+            .plugin_chat_state
+            .windows
+            .actions
+            .clone()
+            .try_acquire_owned()
+        else {
+            tracing::warn!("Too many outstanding plugin window actions");
+            return;
+        };
         let client = host.client();
-        tokio::task::spawn_blocking(move || {
+        tokio::spawn(async move {
+            let _permit = permit;
             let data = json!({"plugin_id":plugin,"component_id":id});
-            if let Ok(reply) = client.request(
-                "component.event.dispatch",
-                json!({"event":"tray.action.before","payload":data}),
-                Duration::from_secs(2),
-            ) {
+            if let Ok(reply) = client
+                .request_async(
+                    "component.event.dispatch",
+                    json!({"event":"tray.action.before","payload":data}),
+                    Duration::from_secs(2),
+                )
+                .await
+            {
                 if reply["cancelled"] != true {
-                    let _ =
-                        client.notify("tray.action", reply.get("payload").cloned().unwrap_or(data));
+                    if let Err(error) =
+                        client.notify("tray.action", reply.get("payload").cloned().unwrap_or(data))
+                    {
+                        tracing::warn!(
+                            code = error.code(),
+                            "Plugin tray action could not be delivered"
+                        );
+                    }
                 }
             }
         });
@@ -268,25 +414,64 @@ impl Runtime {
         let Some(host) = &self.plugins else {
             return self.approved_action(character, request, action);
         };
+        let permit = self
+            .plugin_chat_state
+            .windows
+            .actions
+            .clone()
+            .try_acquire_owned()
+            .context("Too many outstanding plugin window actions")?;
         let client = host.client();
         let tx = self.tx.clone();
         let (name, action) = (character.to_owned(), action.to_owned());
-        tokio::task::spawn_blocking(move || {
+        tokio::spawn(async move {
+            let _permit = permit;
             let data = json!({"character":name,"action":action});
-            if let Ok(reply) = client.request(
-                "component.event.dispatch",
-                json!({"event":"radial.action.before","payload":data}),
-                Duration::from_secs(2),
-            ) {
+            if let Ok(reply) = client
+                .request_async(
+                    "component.event.dispatch",
+                    json!({"event":"radial.action.before","payload":data}),
+                    Duration::from_secs(2),
+                )
+                .await
+            {
                 if reply["cancelled"] != true {
                     let approved = reply["payload"]["action"]
                         .as_str()
                         .unwrap_or(&action)
                         .to_owned();
-                    let _ = tx.blocking_send(Event::RadialAction(name, request, approved));
+                    let _ = tx.send(Event::RadialAction(name, request, approved)).await;
                 }
             }
         });
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::WindowWork;
+
+    #[test]
+    fn coalesces_window_invalidations_while_a_read_is_in_flight() {
+        let jobs = WindowWork::default();
+        assert!(jobs.begin());
+        for _ in 0..2048 {
+            assert!(!jobs.begin());
+        }
+        assert!(jobs.changed_while_reading());
+        assert!(jobs.begin());
+        assert!(!jobs.changed_while_reading());
+    }
+
+    #[test]
+    fn action_slots_return_to_the_pool_on_cancellation() {
+        let jobs = WindowWork::default();
+        let permits: Vec<_> = (0..16)
+            .map(|_| jobs.actions.clone().try_acquire_owned().unwrap())
+            .collect();
+        assert!(jobs.actions.clone().try_acquire_owned().is_err());
+        drop(permits);
+        assert_eq!(jobs.actions.available_permits(), 16);
     }
 }

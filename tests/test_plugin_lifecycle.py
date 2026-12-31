@@ -209,5 +209,55 @@ def test_component_identity_cannot_manage_another_plugin(components):
             bridge.native_transport("org.test.missing").call("storage.get", {"key": "unknown"})
         assert denied.value.code == "unauthorized"
         assert not host.storage_path("org.test.missing").exists()
+        with pytest.raises(RpcRemoteError) as denied:
+            bridge.call("component.native.operation", {"operation": "native.ipc"})
+        assert denied.value.code == "unauthorized"
+        assert not host.history("native.ipc")
     finally:
         bridge.close()
+
+
+def test_preview_is_owned_by_the_settings_connection_and_removed_on_close(components, tmp_path):
+    _, host, owner = components
+    root = package(tmp_path / "stage", "org.test.preview", "def activate(ctx): pass")
+    preview = owner.plugin_admin("stage_local", {"path": str(root)})
+    other = PluginComponentBridge("settings")
+    try:
+        assert other.connect()
+        for operation in ("commit", "cancel"):
+            with pytest.raises(RpcRemoteError) as denied:
+                other.plugin_admin(operation, {"token": preview["token"], "enable": True})
+            assert denied.value.code == "unauthorized"
+        assert host.admin("diagnostics")["previews"] == 1
+        assert not host.admin("list")
+        owner.close()
+        wait_until(lambda: host.admin("diagnostics")["previews"] == 0)
+        assert not any(host.paths.staging.iterdir())
+    finally:
+        other.close()
+
+
+def test_idle_settings_does_not_revoke_chat_revision(components):
+    _, host, bridge = components
+    before = host.request("chat.snapshot")["revision"]
+    assert bridge.connect()
+    bridge.close()
+    wait_until(lambda: not host.admin("diagnostics")["peers"])
+    assert host.request("chat.snapshot")["revision"] == before
+
+
+def test_stalled_fire_and_forget_notification_is_reaped(components, tmp_path):
+    _, host, _ = components
+    root = package(tmp_path / "notify", "org.test.notify", """
+def activate(ctx):
+    def slow(_):
+        ctx.storage.set("started", True)
+        while True: pass
+    ctx.events.on("test.before", slow)
+""")
+    plugin_id = host.install(root)
+    host.wait_ready(plugin_id)
+    host.notify_event("test.before", {})
+    wait_until(lambda: host.read_storage(plugin_id).get("started"))
+    host.wait_fault(plugin_id, timeout=15)
+    assert not host.children()

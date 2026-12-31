@@ -97,6 +97,8 @@ pub struct Peer {
     pending: RefCell<PendingRequests>,
     waiters: RefCell<HashMap<String, oneshot::Sender<Result<Value>>>>,
     closed: Notify,
+    notification_pending: Cell<bool>,
+    checking: Cell<bool>,
 }
 
 impl Peer {
@@ -121,6 +123,38 @@ impl Peer {
 
     pub fn notify(&self, method: &str, params: Value) -> Result<()> {
         self.send(event_message(method, params))
+    }
+
+    /// A fire-and-forget callback can pin a guest forever even when no further
+    /// hooks arrive. Flush one ping behind a batch, without a permanent timer
+    /// or a new task per event. The component protocol does not require ping.
+    pub fn notify_callback(self: &Rc<Self>, params: Value) -> Result<()> {
+        self.notify("callback.notify", params)?;
+        if self.component {
+            return Ok(());
+        }
+        self.notification_pending.set(true);
+        if !self.checking.replace(true) {
+            let peer = self.clone();
+            tokio::task::spawn_local(async move {
+                while peer.notification_pending.get() {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    peer.notification_pending.set(false);
+                    match peer
+                        .call("plugin.ping", json!({}), Duration::from_secs(10))
+                        .await
+                    {
+                        Ok(reply) if reply["ok"] == true => {}
+                        _ => {
+                            peer.close();
+                            break;
+                        }
+                    }
+                }
+                peer.checking.set(false);
+            });
+        }
+        Ok(())
     }
 
     pub async fn call(&self, method: &str, params: Value, wait: Duration) -> Result<Value> {
@@ -218,6 +252,8 @@ pub async fn connection(host: Rc<Supervisor>, key: u64, mut stream: Stream) -> R
         waiters: RefCell::default(),
         budget: Arc::new(Semaphore::new(8 << 20)),
         closed: Notify::new(),
+        notification_pending: Cell::new(false),
+        checking: Cell::new(false),
     });
     peer.respond(
         id,

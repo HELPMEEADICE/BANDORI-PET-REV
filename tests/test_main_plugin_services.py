@@ -148,3 +148,83 @@ def deactivate_native(_reason):
         assert not host.state.load()["native_startup_journal"]
     else:
         assert paths.state_file.is_dir() and old.is_file()
+
+
+def test_native_main_controller_models_tray_ipc_and_atomic_config(tmp_path):
+    paths = plugin_paths(tmp_path / "home")
+    plugin = package(tmp_path / "main", """
+def activate_native(host):
+    settings = host.objects["config"]
+    language = settings.get("language")
+    assert settings.get("theme", "automatic") == "automatic"
+    settings.update({"language": "zh", "theme": "dark"})
+    assert settings.save()
+    models = host.objects["model_manager"]
+    models.rescan()
+    details = {
+        "operation": host.controller.call("configured_models")[0]["character"],
+        "operations": list(host.controller.operations()),
+        "path": models.get_model_json_path("fixture", "default"),
+        "peer": host.objects["ipc"]["peers"]["fixture"]["character"],
+        "language": language,
+    }
+    tray = host.objects["tray"]
+    action = tray["menu"].addAction("Extension action")
+    action.triggered.connect(lambda: host.api.storage.set("triggered", True))
+    assert tray.showMessage("Extension", "Message")
+    host.api.storage.set("details", details)
+""", native=True)
+    with NativeHost(paths) as installer:
+        installer.install(plugin)
+    with NativeHost(paths, config={"language": "en"}) as host:
+        host.wait_ready("native:main")
+        details = host.read_storage(ID)["details"]
+        assert details == {
+            "operation": "fixture", "path": "example.model3.json", "peer": "愛音", "language": "en",
+            "operations": ["broadcast_ipc", "configured_models", "open_chat", "open_settings", "quit", "reload_pets"],
+        }
+        assert host.history("native.config.patch") == [{
+            "changes": {"language": "zh", "theme": "dark"}, "expected": {"language": "en", "theme": None},
+        }]
+        assert host.history("native.tray.notify") == [{"title": "Extension", "text": "Message"}]
+        entry, = wait_until(lambda: host.request("component.contributions.list", {"kind": "ui", "location": "tray"}))
+        assert entry["spec"]["label"] == "Extension action"
+        host.notify_event("tray.action", {"plugin_id": ID, "component_id": entry["id"]})
+        wait_until(lambda: host.read_storage(ID).get("triggered"))
+    assert not host.state.load()["native_startup_journal"]
+
+
+def test_native_main_application_quit_has_a_host_receipt(tmp_path):
+    paths = plugin_paths(tmp_path / "home")
+    plugin = package(tmp_path / "main", """
+from PySide6.QtCore import QTimer
+
+def activate_native(host):
+    QTimer.singleShot(250, host.application.quit)
+""", native=True)
+    with NativeHost(paths) as installer:
+        installer.install(plugin)
+    with NativeHost(paths) as host:
+        wait_until(lambda: host.history("app.quit"))
+        wait_until(lambda: not host.admin("status"))
+        assert host.history("app.quit") == [{}]
+    assert not host.state.load()["native_startup_journal"]
+
+
+def test_native_main_and_radial_share_state_without_overwriting_each_other(tmp_path):
+    paths = plugin_paths(tmp_path / "home")
+    plugin = package(tmp_path / "native", """
+def activate_native(host):
+    host.api.storage.set(host.component, True)
+""", native=True)
+    manifest = json.loads((plugin / "plugin.json").read_bytes())
+    manifest["entrypoints"]["radial"] = "main.py"
+    (plugin / "plugin.json").write_text(json.dumps(manifest), encoding="utf-8")
+    with NativeHost(paths) as installer:
+        installer.install(plugin)
+    with NativeHost(paths) as host:
+        host.wait_ready("native:main")
+        host.wait_ready("native:radial")
+        assert host.read_storage(ID) == {"main": True, "radial": True}
+        assert len(host.state.load()["native_startup_journal"]) == 2
+    assert not host.state.load()["native_startup_journal"]

@@ -214,6 +214,7 @@ impl Supervisor {
                 )
             }
             "network.request" => {
+                let _permit = self.network.try_acquire().map_err(|_| Error::Busy)?;
                 let (mut result, body) = network::plugin_request(&data, &grants).await?;
                 self.sessions.borrow().authorize(
                     peer.key,
