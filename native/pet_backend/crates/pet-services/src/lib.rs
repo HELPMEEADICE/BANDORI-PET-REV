@@ -82,7 +82,6 @@ pub struct Services {
     facts: watch::Sender<Arc<Value>>,
     audio: mpsc::Sender<Value>,
     manual: mpsc::Sender<screen::Request>,
-    resumed: watch::Sender<u64>,
     routes: Arc<authority::Routes>,
     outfits: mpsc::Sender<outfit::Input>,
     lip_queue: Arc<OnceLock<PathBuf>>,
@@ -108,12 +107,12 @@ impl Services {
         let (audio, frames) = mpsc::channel(72);
         let (outfits, captures) = mpsc::channel(32);
         let (manual, tests) = mpsc::channel(1);
-        let (resumed, resume) = watch::channel(0);
         let (quit, exit) = oneshot::channel();
         let stopping = Arc::new(AtomicBool::new(false));
         let context = Context::new(data_dir, assets, cfg, desktop, send, stopping.clone());
         let lip_queue = context.lip_queue.clone();
         let routes = context.routes.clone();
+        let resume = routes.resume_signal();
         let task = thread::Builder::new()
             .name("bandori-services".into())
             .spawn(move || {
@@ -127,7 +126,6 @@ impl Services {
             facts,
             audio,
             manual,
-            resumed,
             routes,
             outfits,
             stopping,
@@ -159,9 +157,7 @@ impl Services {
     }
 
     pub fn screen_resumed(&self) {
-        self.routes.screen.revoke();
-        self.resumed
-            .send_modify(|generation| *generation = generation.wrapping_add(1));
+        self.routes.resume();
     }
 
     pub fn chat_audio(&self, msg: Value) -> bool {

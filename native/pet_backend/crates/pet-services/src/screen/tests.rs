@@ -6,6 +6,7 @@ mod receipts;
 mod transport;
 
 const FIXTURE: Probe = Probe {
+    clock: wake::Sample::current,
     state: crate::desktop::State::synthetic,
     safety: || Ok(()),
     capture: |width, check| {
@@ -105,6 +106,105 @@ fn paid_interval_can_shorten_but_wall_jumps_do_not_erase_it() {
 
 fn calendar_clock() -> Clock {
     crate::schedule::calendar::parse(&json!("2027-03-25T12:00:00")).unwrap()
+}
+
+#[test]
+fn resume_hold_survives_another_wall_change_and_receiver_edits() {
+    let clock = calendar_clock();
+    let cfg = json!({"screen_awareness_enabled":true,"screen_awareness_interval_minutes":5});
+    let mut timing = Schedule {
+        paid: Some(Instant::now() - Duration::from_secs(600)),
+        ..Schedule::default()
+    };
+    assert!(timing.next(&cfg, clock, FIXTURE).unwrap() <= clock);
+    timing.recover();
+    assert!(timing.next(&Value::Null, clock, FIXTURE).is_none());
+    timing.retry = None;
+    for wall in [
+        clock,
+        clock + TimeDelta::hours(3),
+        clock - TimeDelta::hours(1),
+    ] {
+        let next = timing.next(&cfg, wall, FIXTURE).unwrap();
+        assert!((59..=60).contains(&(next - wall).num_seconds()));
+        assert_eq!(timing.wait(next, wall, 5), Duration::from_secs(30));
+    }
+    timing.recovery = Some(Instant::now() - Duration::from_secs(1));
+    assert!(timing.next(&cfg, clock, FIXTURE).unwrap() <= clock);
+}
+
+#[tokio::test]
+async fn timer_detects_a_missed_resume_without_tray_before_automatic_capture() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static JUMP: AtomicU64 = AtomicU64::new(0);
+    let mut host = Host::new(
+        json!({"screen_awareness_enabled":true,"screen_awareness_interval_minutes":5,
+           "models":[{"character":"one"}]}),
+        json!({}),
+    );
+    let probe = Probe {
+        clock: || wake::Sample::after_sleep(JUMP.load(Ordering::Acquire)),
+        capture: |_, _| panic!("acquired immediately after resume"),
+        ..FIXTURE
+    };
+    let (manual, requests) = mpsc::channel(1);
+    let mut signal = host.ctx.routes.resume_signal();
+    let old = host.ctx.routes.screen.issue();
+    let mut supervisor = create(
+        host.ctx.clone(),
+        requests,
+        host.ctx.routes.resume_signal(),
+        probe,
+    );
+    supervisor.schedule.paid = Some(Instant::now() - Duration::from_secs(600));
+    let task = tokio::spawn(async move { supervisor.run().await });
+    let initial = await_status(&mut host, "waiting").await;
+    assert!(crate::schedule::calendar::parse(&initial["next_at"]).unwrap() <= now());
+    JUMP.store(3600, Ordering::Release);
+    tokio::time::timeout(Duration::from_secs(4), signal.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!old.valid());
+    let status = await_status(&mut host, "waiting").await;
+    assert_eq!(status["request"], 0);
+    assert!(
+        crate::schedule::calendar::parse(&status["next_at"]).unwrap()
+            >= now() + TimeDelta::seconds(57)
+    );
+    assert!(!host.ctx.data.join("data.db").exists());
+    drop(manual);
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn missed_resume_during_layout_rejects_pixels_and_invalidates_manual_work() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static JUMP: AtomicU64 = AtomicU64::new(0);
+    let model = Model::bind().await;
+    let probe = Probe {
+        clock: || wake::Sample::after_sleep(JUMP.load(Ordering::Acquire)),
+        capture: |_, guard| {
+            JUMP.store(120, Ordering::Release);
+            guard()?;
+            panic!("access to pixels after suspension");
+        },
+        ..FIXTURE
+    };
+    let (mut host, manual, _resume, task) = setup(&model, probe);
+    let old = host.ctx.routes.screen.issue();
+    manual.send("stale".into()).await.unwrap();
+    let cancelled = await_status(&mut host, "cancelled").await;
+    assert_eq!(cancelled["operation"], "stale");
+    assert!(!old.valid());
+    assert!(host.ctx.cfg()["proactive_care_policy"].is_null());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(70), model.0.accept())
+            .await
+            .is_err()
+    );
+    drop(manual);
+    task.await.unwrap();
 }
 
 #[test]

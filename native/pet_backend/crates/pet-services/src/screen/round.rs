@@ -19,11 +19,13 @@ use tokio::{
 /// screenshot, reading foreground metadata, or contacting a hosted model.
 #[derive(Clone, Copy)]
 pub(super) struct Probe {
+    pub clock: fn() -> super::wake::Sample,
     pub safety: fn() -> Result<()>,
     pub state: fn() -> desktop::State,
     pub capture: fn(u32, &dyn Fn() -> Result<()>) -> Result<String>,
 }
 pub(super) const SYSTEM: Probe = Probe {
+    clock: super::wake::Sample::current,
     safety: || desktop::safety().map(drop),
     state: desktop::state,
     capture,
@@ -40,6 +42,7 @@ fn capture(width: u32, guard: &dyn Fn() -> Result<()>) -> Result<String> {
 }
 
 pub(super) struct Round {
+    pub started: super::wake::Sample,
     pub ctx: Context,
     pub cfg: Arc<Value>,
     pub user: String,
@@ -58,6 +61,7 @@ impl Round {
         let cfg = ctx.cfg();
         let target = target::Target::select(&cfg, &ctx.facts.borrow());
         Self {
+            started: (probe.clock)(),
             ctx: ctx.clone(),
             permit,
             target,
@@ -71,8 +75,12 @@ impl Round {
         }
     }
 
+    pub fn interrupted(&self) -> bool {
+        self.started.interrupted((self.probe.clock)(), None)
+    }
+
     fn live(&self) -> Result<Arc<Value>> {
-        if self.ctx.stopped() {
+        if self.ctx.stopped() || self.interrupted() {
             return Err("cancelled");
         }
         if Instant::now() >= self.deadline {

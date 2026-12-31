@@ -45,6 +45,7 @@ impl Authority {
 #[derive(Default)]
 pub(crate) struct Routes {
     pub screen: Authority,
+    resumed: watch::Sender<u64>,
     pub outfit: Authority,
     pub speech: Authority,
     pub napcat: Authority,
@@ -60,6 +61,16 @@ pub(crate) struct Routes {
 }
 
 impl Routes {
+    pub fn resume_signal(&self) -> watch::Receiver<u64> {
+        self.resumed.subscribe()
+    }
+
+    pub fn resume(&self) {
+        self.screen.revoke();
+        self.resumed
+            .send_modify(|generation| *generation = generation.wrapping_add(1));
+    }
+
     pub fn reload(&self, settings: &watch::Sender<Arc<Value>>, cfg: Value) {
         settings.send_if_modified(|old| {
             if old.as_ref() == &cfg {

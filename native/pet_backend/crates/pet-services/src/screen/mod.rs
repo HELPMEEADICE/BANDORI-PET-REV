@@ -6,6 +6,7 @@ mod round;
 mod target;
 #[cfg(test)]
 mod tests;
+mod wake;
 
 use crate::{
     care,
@@ -75,9 +76,16 @@ struct Schedule {
     enabled: Option<Clock>,
     paid: Option<Instant>,
     retry: Option<Clock>,
+    recovery: Option<Instant>,
 }
 
 impl Schedule {
+    fn recover(&mut self) {
+        // A model switch or another wall-clock jump must not erase the
+        // post-resume delay. Manual tests still require a fresh user click.
+        self.recovery = Some(Instant::now() + Duration::from_secs(60));
+    }
+
     fn next(&mut self, cfg: &Value, wall: Clock, probe: Probe) -> Option<Clock> {
         if cfg["screen_awareness_enabled"] != true {
             self.enabled = None;
@@ -90,7 +98,16 @@ impl Schedule {
         let anchor = self.paid.map_or(start, |t| {
             wall - TimeDelta::seconds(t.elapsed().as_secs() as i64)
         });
-        let ready = care::screen_ready(cfg, (probe.state)().category, wall, anchor);
+        let mut ready = care::screen_ready(cfg, (probe.state)().category, wall, anchor);
+        if let Some(until) = self.recovery {
+            let wait = until.saturating_duration_since(Instant::now());
+            if wait.is_zero() {
+                self.recovery = None;
+            } else {
+                let seconds = wait.as_nanos().div_ceil(1_000_000_000) as i64;
+                ready = ready.max(wall + TimeDelta::seconds(seconds));
+            }
+        }
         Some(self.retry.map_or(ready, |r| r.max(ready)))
     }
 
@@ -103,7 +120,10 @@ impl Schedule {
             },
             |paid| paid.elapsed() >= minimum,
         );
-        let cap = if eligible && self.retry.is_none_or(|retry| retry <= wall) {
+        let cap = if eligible
+            && self.recovery.is_none()
+            && self.retry.is_none_or(|retry| retry <= wall)
+        {
             2
         } else {
             30
@@ -125,12 +145,18 @@ struct Supervisor {
 
 impl Supervisor {
     async fn run(&mut self) {
+        enum Activity {
+            Config,
+            Deadline,
+            Test(Request),
+        }
         let mut settings = self.ctx.settings.clone();
         loop {
             let (cfg, scheduled) = {
                 let cfg = settings.borrow_and_update();
                 (cfg.clone(), Request::new(String::new(), &self.ctx.routes))
             };
+            let observed = (cfg["screen_awareness_enabled"] == true).then(self.probe.clock);
             let wall = now();
             let first = self.schedule.enabled.is_none();
             let next = self.schedule.next(&cfg, wall, self.probe);
@@ -144,23 +170,34 @@ impl Supervisor {
             };
             self.status.publish(&self.ctx, status);
             let delay = next.map(|due| self.schedule.wait(due, wall, care::base(&cfg)));
-            let operation = tokio::select! {
+            let activity = tokio::select! {
                 biased;
                 result=self.resume.changed()=>{
                     if result.is_err(){return;}
-                    self.schedule.retry=Some(now()+TimeDelta::seconds(60));
+                    self.schedule.recover();
                     continue
                 }
                 result=settings.changed()=>{
                     if result.is_err(){return;}
                     if !same_route(&cfg,&settings.borrow()) {self.schedule.retry=None;}
-                    continue
+                    Activity::Config
                 }
-                item=self.tests.recv()=>match item {Some(op)=>Some(op),None=>return},
-                _=sleep(delay.unwrap_or_default()),if delay.is_some()=>{
-                    if next.is_none_or(|n|n>now()){continue;}
+                item=self.tests.recv()=>match item {Some(op)=>Activity::Test(op),None=>return},
+                _=sleep(delay.unwrap_or_default()),if delay.is_some()=>Activity::Deadline,
+            };
+            if observed.is_some_and(|sample| sample.interrupted((self.probe.clock)(), delay)) {
+                self.ctx.routes.resume();
+                self.schedule.recover();
+            }
+            let operation = match activity {
+                Activity::Config => continue,
+                Activity::Deadline => {
+                    if next.is_none_or(|n| n > now()) {
+                        continue;
+                    }
                     None
                 }
+                Activity::Test(op) => Some(op),
             };
             let manual = operation.is_some();
             if !manual {
@@ -198,8 +235,15 @@ impl Supervisor {
             // The authorization belongs to the click (or automatic deadline),
             // not the possibly newer configuration visible to this worker.
             round.permit = permit;
+            if let Some(observed) = observed {
+                round.started = observed;
+            }
             let round = Arc::new(round);
-            let outcome = self.execute(round.clone()).await;
+            let mut outcome = self.execute(round.clone()).await;
+            if round.interrupted() {
+                self.ctx.routes.resume();
+                outcome = Err("cancelled");
+            }
             if let Some(&time) = round.attempt.get() {
                 self.schedule.paid = Some(time);
             }
@@ -221,7 +265,10 @@ impl Supervisor {
             };
             let wall = now();
             self.schedule.retry = match code {
-                "cancelled" => Some(wall + TimeDelta::seconds(60)),
+                "cancelled" => {
+                    self.schedule.recover();
+                    None
+                }
                 "cooldown" | "quiet_hours" | "disabled" => None,
                 _ if skip.is_empty() => None,
                 _ => Some(wall + TimeDelta::minutes(2)),
