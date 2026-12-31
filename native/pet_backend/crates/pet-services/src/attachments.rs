@@ -1,7 +1,7 @@
 //! Explicitly opted-in retention of managed attachment copies. Never recurse
 //! or use a path from a message to decide what to delete.
 use crate::{
-    context::{number, Context},
+    context::{number, regular, Context},
     schedule::calendar::Clock,
 };
 use chrono::{DateTime, Local, NaiveDateTime, TimeDelta};
@@ -52,17 +52,6 @@ fn uploaded(path: &Path, metadata: &fs::Metadata) -> io::Result<Clock> {
     #[cfg(not(unix))]
     let changed = DateTime::<Local>::from(metadata.created()?).naive_local();
     Ok(modified.max(changed))
-}
-
-fn regular(meta: &fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if meta.file_attributes() & 0x400 != 0 {
-            return false;
-        }
-    }
-    !meta.is_symlink()
 }
 
 fn safe_root(root: &Path) -> io::Result<bool> {

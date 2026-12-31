@@ -1,6 +1,36 @@
 use super::*;
 use crate::companion::hub::{Push, Session};
 
+#[test]
+fn concurrent_initialization_keeps_one_valid_certificate_and_no_staging_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let endpoint = Endpoint {
+        id: Uuid::new_v4().to_string(),
+        port: 38474,
+        name: "test".into(),
+    };
+    let gate = std::sync::Barrier::new(8);
+    let cert = dir.path().join("companion/identity-cert.pem");
+    std::thread::scope(|scope| {
+        let jobs: Vec<_> = (0..8)
+            .map(|_| {
+                scope.spawn(|| {
+                    gate.wait();
+                    identity::load(dir.path(), &endpoint).unwrap();
+                    fs::read(&cert).unwrap()
+                })
+            })
+            .collect();
+        let mut signatures = jobs.into_iter().map(|j| j.join().unwrap());
+        let first = signatures.next().unwrap();
+        assert!(signatures.all(|pem| pem == first));
+    });
+    assert_eq!(
+        fs::read_dir(dir.path().join("companion")).unwrap().count(),
+        2
+    );
+}
+
 #[tokio::test]
 async fn occupied_port_is_an_error_and_reusable_after_close() {
     const LOCALHOST: std::net::Ipv4Addr = std::net::Ipv4Addr::LOCALHOST;

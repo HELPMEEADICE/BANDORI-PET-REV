@@ -1,9 +1,15 @@
 //! The Qt pairing page and the listener share a single SPKI-pinned identity.
 //! Never replace an existing private key on read, format, or permission errors.
 use super::{Endpoint, Result};
+use crate::context::regular;
 use mdns_sd::{ServiceDaemon, ServiceInfo};
 use rcgen::{CertificateParams, DistinguishedName, DnType, IsCa, KeyPair, PKCS_ECDSA_P256_SHA256};
-use std::{fs, io::Write, path::Path, sync::Arc};
+use std::{
+    fs,
+    io::{self, Write},
+    path::Path,
+    sync::Arc,
+};
 use time::{Duration, OffsetDateTime};
 use tokio_rustls::{
     rustls::{
@@ -15,7 +21,7 @@ use tokio_rustls::{
 
 const INVALID: &str = "invalid companion TLS identity";
 
-fn create(path: &Path, bytes: &[u8]) -> Result<()> {
+fn open_private(path: &Path) -> io::Result<fs::File> {
     let mut opts = fs::OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
@@ -23,10 +29,32 @@ fn create(path: &Path, bytes: &[u8]) -> Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    let mut out = opts.open(path).map_err(|_| INVALID)?;
-    out.write_all(bytes)
-        .and_then(|_| out.sync_all())
-        .map_err(|_| INVALID)
+    opts.open(path)
+}
+
+/// The pairing dialog can be generating the same identity concurrently.
+/// Install a fully written inode without replacing a peer's winning file.
+fn publish(path: &Path, bytes: &[u8]) -> Result<Vec<u8>> {
+    let staged = path.with_extension(uuid::Uuid::new_v4().simple().to_string());
+    let mut file = open_private(&staged).map_err(|_| INVALID)?;
+    let prepared = file.write_all(bytes).and_then(|_| file.sync_all());
+    drop(file);
+    let installed = prepared.and_then(|()| match fs::hard_link(&staged, path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Err(_) => {
+            // Some removable filesystems have no hard links. Preserve
+            // no-clobber semantics there, and fail closed on incomplete data.
+            match open_private(path) {
+                Ok(mut out) => out.write_all(bytes).and_then(|_| out.sync_all()),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+                Err(e) => Err(e),
+            }
+        }
+    });
+    fs::remove_file(staged).map_err(|_| INVALID)?;
+    installed.map_err(|_| INVALID)?;
+    read(path)?.ok_or(INVALID)
 }
 
 fn read(path: &Path) -> Result<Option<Vec<u8>>> {
@@ -35,7 +63,7 @@ fn read(path: &Path) -> Result<Option<Vec<u8>>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(INVALID),
     };
-    if !info.is_file() || info.len() > 64 * 1024 {
+    if !info.is_file() || !regular(&info) || info.len() > 64 * 1024 {
         return Err(INVALID);
     }
     fs::read(path).map(Some).map_err(|_| INVALID)
@@ -44,7 +72,10 @@ fn read(path: &Path) -> Result<Option<Vec<u8>>> {
 pub(super) fn load(root: &Path, endpoint: &Endpoint) -> Result<TlsAcceptor> {
     let dir = root.join("companion");
     fs::create_dir_all(&dir).map_err(|_| INVALID)?;
-    if !dir.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+    if !dir
+        .symlink_metadata()
+        .is_ok_and(|meta| meta.is_dir() && regular(&meta))
+    {
         return Err(INVALID);
     }
     let key_path = dir.join("identity-key.pem");
@@ -56,8 +87,7 @@ pub(super) fn load(root: &Path, endpoint: &Endpoint) -> Result<TlsAcceptor> {
         None => {
             let pair = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).map_err(|_| INVALID)?;
             let pem = pair.serialize_pem().into_bytes();
-            create(&key_path, &pem)?;
-            pem
+            publish(&key_path, &pem)?
         }
     };
     let cert = match cert {
@@ -82,8 +112,7 @@ pub(super) fn load(root: &Path, endpoint: &Endpoint) -> Result<TlsAcceptor> {
                 .map_err(|_| INVALID)?
                 .pem()
                 .into_bytes();
-            create(&cert_path, &cert)?;
-            cert
+            publish(&cert_path, &cert)?
         }
     };
     let key = PrivateKeyDer::from_pem_slice(&key).map_err(|_| INVALID)?;

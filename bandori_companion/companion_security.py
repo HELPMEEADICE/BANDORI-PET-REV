@@ -3,8 +3,11 @@ from __future__ import annotations
 import base64
 import hashlib
 import ipaddress
+import os
 import secrets
 import socket
+import stat
+import tempfile
 import time
 import uuid
 from dataclasses import dataclass
@@ -38,6 +41,55 @@ def _save_config(config) -> None:
         raise RuntimeError("Failed to save companion configuration")
 
 
+def _linked(info) -> bool:
+    return stat.S_ISLNK(info.st_mode) or bool(
+        getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    )
+
+
+def _read_identity(path: Path) -> bytes | None:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if _linked(info) or not stat.S_ISREG(info.st_mode) or info.st_size > 64 * 1024:
+        raise ValueError("Invalid companion identity file")
+    return path.read_bytes()
+
+
+def _publish_identity(path: Path, data: bytes) -> bytes:
+    """Publish a complete file without overwriting a key created by the host."""
+    fd, staged = tempfile.mkstemp(dir=path.parent, prefix=".identity-")
+    try:
+        with os.fdopen(fd, "wb") as file:
+            file.write(data)
+            file.flush()
+            os.fsync(file.fileno())
+        try:
+            os.link(staged, path)
+        except FileExistsError:
+            pass
+        except OSError:
+            # Removable filesystems may lack hard links. Refuse to truncate
+            # an existing key even if it is incomplete or unreadable.
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+            try:
+                target = os.open(path, flags, 0o600)
+            except FileExistsError:
+                pass
+            else:
+                with os.fdopen(target, "wb") as file:
+                    file.write(data)
+                    file.flush()
+                    os.fsync(file.fileno())
+    finally:
+        os.unlink(staged)
+    result = _read_identity(path)
+    if not result:
+        raise ValueError("Missing companion identity data")
+    return result
+
+
 @dataclass(frozen=True, slots=True)
 class AuthenticatedDevice:
     device_id: str
@@ -57,10 +109,7 @@ class CompanionSecurityStore:
         self.config = config
 
     def reload(self) -> None:
-        try:
-            self.config.load()
-        except Exception:
-            pass
+        self.config.load()
 
     def instance_id(self) -> str:
         self.reload()
@@ -75,14 +124,29 @@ class CompanionSecurityStore:
 
     def identity_paths(self) -> tuple[Path, Path]:
         directory = Path(app_data_dir()) / "companion"
-        directory.mkdir(parents=True, exist_ok=True)
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if _linked(directory.lstat()) or not directory.is_dir():
+            raise ValueError("Invalid companion identity directory")
         return directory / "identity-cert.pem", directory / "identity-key.pem"
 
     def ensure_tls_identity(self) -> tuple[Path, Path, str]:
         cert_path, key_path = self.identity_paths()
-        if not (cert_path.is_file() and key_path.is_file()):
+        certificate = _read_identity(cert_path)
+        private = _read_identity(key_path)
+        if private is None:
+            if certificate is not None:
+                raise ValueError("Missing companion private key")
+            pair = ec.generate_private_key(ec.SECP256R1())
+            private = _publish_identity(key_path, pair.private_bytes(
+                serialization.Encoding.PEM,
+                serialization.PrivateFormat.PKCS8,
+                serialization.NoEncryption(),
+            ))
+        key = serialization.load_pem_private_key(private, password=None)
+        if not isinstance(key, ec.EllipticCurvePrivateKey) or not isinstance(key.curve, ec.SECP256R1):
+            raise ValueError("Invalid companion private key")
+        if certificate is None:
             instance_id = self.instance_id()
-            key = ec.generate_private_key(ec.SECP256R1())
             subject = issuer = x509.Name([
                 x509.NameAttribute(NameOID.COMMON_NAME, f"BandoriPet-{instance_id[:8]}")
             ])
@@ -96,33 +160,36 @@ class CompanionSecurityStore:
                 .not_valid_before(now - timedelta(minutes=5))
                 .not_valid_after(now + timedelta(days=3650))
                 .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+                .add_extension(x509.SubjectAlternativeName([
+                    x509.DNSName(f"bandoripet-{instance_id[:8]}.local"),
+                ]), critical=False)
                 .sign(key, hashes.SHA256())
             )
-            key_path.write_bytes(key.private_bytes(
-                serialization.Encoding.PEM,
-                serialization.PrivateFormat.PKCS8,
-                serialization.NoEncryption(),
-            ))
-            cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
-        cert = x509.load_pem_x509_certificate(cert_path.read_bytes())
+            certificate = _publish_identity(cert_path, cert.public_bytes(serialization.Encoding.PEM))
+        cert = x509.load_pem_x509_certificate(certificate)
         public_key = cert.public_key().public_bytes(
             serialization.Encoding.DER,
             serialization.PublicFormat.SubjectPublicKeyInfo,
         )
+        if key.public_key().public_bytes(
+            serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+        ) != public_key:
+            raise ValueError("Mismatched companion certificate and private key")
         pin = base64.b64encode(hashlib.sha256(public_key).digest()).decode("ascii")
         return cert_path, key_path, pin
 
     def issue_pairing(self, *, profile_key: str, host_candidates: list[str], port: int) -> dict:
+        _cert, _key, pin = self.ensure_tls_identity()
+        instance = self.instance_id()
         token = secrets.token_urlsafe(32)
         expires_at = _utc_millis() + PAIRING_TTL_SECONDS * 1000
         self.config.set("companion_pairing_token_hash", _token_hash(token))
         self.config.set("companion_pairing_expires_at", expires_at)
         self.config.set("companion_pairing_profile_key", str(profile_key or "default"))
         _save_config(self.config)
-        _cert, _key, pin = self.ensure_tls_identity()
         payload = {
             "v": 1,
-            "instanceId": self.instance_id(),
+            "instanceId": instance,
             "name": str(self.config.get("companion_device_name", socket.gethostname()) or socket.gethostname()),
             "hosts": [str(value) for value in host_candidates if str(value).strip()],
             "port": int(port),

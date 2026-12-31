@@ -31,6 +31,8 @@
 
 ## 基准与验证
 
+2026-12-31 16:06 UTC，服务端与设置页分别用 8 个并发线程验证 TLS 身份初始化。两个进程都先写临时文件，再以不覆盖方式发布，已有私钥可用于补建缺失证书。缺少匹配私钥或证书不匹配时拒绝配对。共享文件检查拒绝符号链接与 Windows 重解析点。Qt 配对与安全测试 9 项及 Ruff 通过。中断后首次 Debug 链接缺少多个 Rust 内部符号，在单独的 services-target 中仅清理 pet-services 的 dev 编译产物后重建，82 个单元、4 个集成、Rustfmt 及严格 Clippy 通过。
+
 2026-12-31 15:52 UTC，pet-services 81 单元、4 HTTP 集成、严格 Clippy 通过。旧 test_special_event_manager_errors 的重复失败及恢复断言移入 events::tests，同时检验损坏日历恢复时不会重复提交另一份已完成日历。日历延用原启动后 1150 毫秒执行，系统恢复时复查日期。模拟日期和文件验证通过，未对实机执行休眠。
 
 2026-12-31 15:51 UTC，pet-services 79 单元、4 HTTP 集成、Clippy 通过。旧 test_outfit_description 和 test_background_worker_lifecycle 中的提示词、图片、视觉优先级与取消行为迁入 outfit/tests，配置兼容和 Qt 设置 Worker 的 5 项 Python 测试及 Ruff 通过。真实测试执行以下命令，各一次。

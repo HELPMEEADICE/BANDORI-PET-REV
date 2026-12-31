@@ -1,5 +1,5 @@
 use super::{Context, Target};
-use crate::context::{read_json, text};
+use crate::context::{read_json, regular, text};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use image::{ImageFormat, ImageReader, Limits};
 use sha2::{Digest, Sha256};
@@ -42,17 +42,6 @@ pub(super) fn metadata(ctx: &Context, target: &Target) -> (String, String, Strin
     (fingerprint(&target.path), prompt, name)
 }
 
-fn plain(meta: &fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if meta.file_attributes() & 0x400 != 0 {
-            return false;
-        }
-    }
-    !meta.is_symlink()
-}
-
 pub(super) struct Slot(PathBuf);
 pub(super) struct File {
     slot: Slot,
@@ -85,7 +74,7 @@ impl Slot {
                 Err(e) => return Err(e),
             }
             let meta = dir.symlink_metadata()?;
-            if !meta.is_dir() || !plain(&meta) {
+            if !meta.is_dir() || !regular(&meta) {
                 return Err(io::ErrorKind::PermissionDenied.into());
             }
         }
@@ -106,7 +95,7 @@ impl File {
     fn owned(&self) -> bool {
         self.slot.0.ancestors().take(3).all(|dir| {
             dir.symlink_metadata()
-                .is_ok_and(|m| m.is_dir() && plain(&m))
+                .is_ok_and(|m| m.is_dir() && regular(&m))
         })
     }
     pub fn data_url(self) -> io::Result<String> {
@@ -117,7 +106,7 @@ impl File {
             return Err(bad.into());
         }
         let meta = path.symlink_metadata()?;
-        if !meta.is_file() || !plain(&meta) || meta.len() > SIZE {
+        if !meta.is_file() || !regular(&meta) || meta.len() > SIZE {
             return Err(bad.into());
         }
         let mut data = Vec::with_capacity(meta.len() as usize);

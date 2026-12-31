@@ -15,6 +15,18 @@ use tokio::{
     time::timeout,
 };
 
+/// Call with symlink_metadata; Windows directory junctions also count as links.
+pub(crate) fn regular(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return false;
+        }
+    }
+    !meta.is_symlink()
+}
+
 /// At most one transaction queued on the blocking pool for this connection.
 /// A cancelled caller cannot transfer its permit until the SQL itself returns.
 pub(crate) struct Store {
