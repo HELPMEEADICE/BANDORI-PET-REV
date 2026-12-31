@@ -21,10 +21,11 @@ import subprocess
 import tempfile
 import threading
 import time
-from unittest.mock import Mock
 import wave
 
 import pytest
+
+from tests.test_native_chat_plugins import chat_host as chat_host
 
 
 EXE = os.getenv("BANDORI_CHAT_TEST_EXE")
@@ -112,6 +113,13 @@ def model_fixture(*, speech=None):
                 self.send_header("Content-Type", "audio/wav")
                 self.end_headers()
                 self.wfile.write(silence() if speech is None else speech)
+                return
+            if request.get("stream") is False:
+                fn = {"name": "emotion_text", "arguments": json.dumps({"emotion_text": "優しく"})}
+                call = {"id": "mood", "function": fn}
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({"choices": [{"message": {"tool_calls": [call]}}]}).encode())
                 return
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
@@ -220,6 +228,8 @@ class Native:
         if before is not None:
             hook = self.wait(kind="before")
             assert hook["payload"]["text"] == params["text"]
+            if callable(before):
+                before = before(hook["payload"])
             self.send(kind="before_result", id=hook["id"], **before)
         return self.wait(kind="response", id=self.seq)
 
@@ -580,8 +590,14 @@ def test_desktop_playback_reaches_native_pets_while_python_holds_the_gil(tmp_pat
 
         assert poses() == [0, 0]
         assert chat.request("chat.send", source="plugin", text="offline")["result"]["queued"]
-        assert requests.get(timeout=TIMEOUT)[0] != "/v1/voice/"
-        assert requests.get(timeout=TIMEOUT)[0] == "/v1/voice/"
+        chat_path, chat_request = requests.get(timeout=TIMEOUT)
+        assert chat_path == "/v1/chat/completions" and chat_request["stream"]
+        direction_path, direction = requests.get(timeout=TIMEOUT)
+        assert direction_path == chat_path and direction["stream"] is False
+        assert direction["tool_choice"]["function"]["name"] == "emotion_text"
+        voice_path, spoken = requests.get(timeout=TIMEOUT)
+        assert voice_path == "/v1/voice/" and spoken["text"] == "收到啦"
+        assert spoken["emotion_text"] == "優しく"
         eventually(lambda: poses()[0] > 0)
         before = router.stats()
         # Hold the GIL beyond the pet's 750 ms stale-pose timeout. An active
@@ -617,113 +633,77 @@ def test_desktop_playback_reaches_native_pets_while_python_holds_the_gil(tmp_pat
     assert not any(path.exists() for path in paths)
 
 
-def test_real_controller_pipes_and_compact_future(tmp_path, monkeypatch):
-    from PySide6.QtCore import QCoreApplication, QObject, Signal
-    from PySide6.QtWidgets import QApplication
-
-    from bandori_chat import chat_runtime
-    from bandori_core import mapped_memory, native_chat
+def test_real_controller_pipes_and_compact_future(tmp_path, chat_host):
+    """Pass requests between two desktop processes and the actual managed plugin host."""
     from bandori_core._pet_ipc import NativeQueue
-    from bandori_core.owned_processes import OwnedProcesses
+    from tests.test_native_chat_plugins import before, PLUGIN
 
-    class Services(QObject):
-        screen_conditions_changed = Signal()
-
-        def __init__(self, cfg):
-            super().__init__()
-            self.cfg = cfg
-            self.roles = {"a": {"instance": "pet"}}
-            self._overlays = {}
-            self.history = []
-
-        def screen_instance(self, _char):
-            return "pet"
-
-        def broadcast(self, line):
-            self.history.append(line)
-
-    app = QCoreApplication.instance() or QApplication([])
-
-    def wait_for(predicate):
-        def polling():
-            app.processEvents()
-            return predicate()
-        eventually(polling)
-
-    binary = tmp_path / PACKAGED_NAME
-    shutil.copy2(Path(EXE).resolve(strict=True), binary)
-    monkeypatch.setenv("BANDORI_RUST_CHAT_EXE", str(binary))
-    monkeypatch.setenv("SLINT_BACKEND", "winit-femtovg-wgpu")
-    monkeypatch.setenv("NO_PROXY", "*")
-    monkeypatch.delenv("BANDORI_PLUGIN_RPC_NAME", raising=False)
-    monkeypatch.delenv("BANDORI_PLUGIN_COMPONENT_TOKEN", raising=False)
-    monkeypatch.setattr(chat_runtime, "chat_lock_path", lambda: tmp_path / "chat.lock")
-    monkeypatch.setattr(native_chat, "app_data_dir", lambda: tmp_path)
-    monkeypatch.setattr(native_chat, "app_base_dir", lambda: tmp_path)
-    monkeypatch.setattr(mapped_memory, "queue_file_path", lambda key: tmp_path / key)
-    cfg = {"user_name": "guest", "screen_awareness_enabled": True, "companion_enabled": False}
-    services = Services(cfg)
-    owner = OwnedProcesses(services)
-    runtime = native_chat.RustChatRuntime(services, owner)
+    shutil.copy2(Path(EXE).resolve(strict=True), tmp_path / PACKAGED_NAME)
     with ExitStack() as stack:
         url, requests, finish = stack.enter_context(model_fixture())
-        cfg.update(llm_api_url=url, llm_model_id="offline", llm_custom_system_prompt="test-only")
+        cfg = dict(character="a", user_name="guest", models=[dict(character="a")],
+                   screen_awareness_enabled=True, companion_enabled=False,
+                   llm_api_url=url, llm_model_id="offline", llm_custom_system_prompt="test-only")
         (tmp_path / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
-        _, args = native_chat.program_and_args([])
-        for key in ("--inbound", "--reliable-inbound", "--broadcast", "--control"):
-            queue = NativeQueue.create(Path(args[args.index(key) + 1]), 64, 4096)
-            stack.callback(queue.close)
-        try:
-            runtime.open_chat(["--character", "a", "--headless"])
-            wait_for(lambda: runtime.chat and runtime.chat.ready and runtime.chat.gateway)
-            gateway = runtime.chat.gateway
-            assert gateway.server is None and not gateway._timer.isActive()
-            assert gateway._plugin_call("chat.info", {})["character"] == "a"
-            bridge = gateway.plugins = Mock(available=True)
-            bridge.contributions.side_effect = [[], [{"id": "p.id", "spec": {"name": "local"}}], []]
-            bridge.dispatch_event.return_value = {"payload": {"text": "/local 你好"}}
-            bridge.invoke_contribution.return_value = {"message": "local-only"}
-            gateway._contributions()
-            assert gateway._plugin_call("chat.send", {"text": "rewritten"})["ok"]
-            bridge.invoke_contribution.assert_called_once_with("commands", "p.id", {
-                "text": "/local 你好", "arguments": "你好", "character": "a", "group": False,
-            })
-            assert not gateway._plugin_call("chat.info", {})["busy"]
-            proxy = services._overlays["a"] = runtime.overlay("a")
-            ctx = dict(character="a", user_key="guest", request=7, instance="pet",
-                       conv_id=None, deadline=time.monotonic() + TIMEOUT)
-            receipt = proxy.present_screen(ctx, "临时消息", lambda: proxy.position(300, 200, 100, 100))
-            wait_for(receipt.done)
-            assert receipt.result() == "presented"
-            assert len(services.history) == 1
-            payload = json.loads(services.history[0].split("\t", 1)[1])
-            assert payload["character"] == "a" and payload["user_key"] == "guest"
-            assert isinstance(payload["conv_id"], int)
-            proxy.invalidate_screen_history()
-            wait_for(lambda: runtime.compact is None)
-            assert services._overlays == {}
-            assert requests.empty()
-            finish.set()
-            bridge.contributions.side_effect = lambda kind, *args: [
-                {"id": "p.tool", "plugin_id": "p", "spec": {"name": "weather"}},
-            ] if kind == "tools" else []
-            bridge.plugin_admin.return_value = [{
-                "id": "p", "execution": "managed", "enabled": True, "granted_permissions": {"llm": {"tools": True}},
-            }]
-            bridge.dispatch_event.return_value = {"payload": {}}
-            bridge.invoke_contribution.reset_mock()
-            bridge.invoke_contribution.return_value = {"temperature": 20}
-            gateway._contributions()
-            assert gateway._plugin_call("chat.send", {"text": "天气"})["ok"]
-            wait_for(lambda: requests.qsize() == 2)
-            bridge.invoke_contribution.assert_called_once_with("tools", "p.tool", {"city": "上海"})
-            initial, replay = requests.get_nowait()[1], requests.get_nowait()[1]
-            assert "p.tool" not in str(initial)
-            assert any(t["function"]["name"] == "weather" for t in initial["tools"])
-            result = replay["messages"][-1]
-            assert result["role"] == "tool" and result["tool_call_id"] == "tool-test"
-            assert json.loads(result["content"]) == {"temperature": 20}
-            wait_for(lambda: not gateway._plugin_call("chat.info", {})["busy"])
-        finally:
-            runtime.close()
-            wait_for(lambda: runtime.chat is None and runtime.compact is None)
+        queues = {}
+        for key in NATIVE_CHANNELS:
+            queues[key] = NativeQueue.create(tmp_path / key, 64, 4096)
+            stack.callback(queues[key].close)
+        chat = Native(stack, tmp_path, queues, compact=False)
+        assert chat.request("chat.info", source="plugin")["result"]["character"] == "a"
+        assert chat.request("state.get", profile="another")["error"] == "PROFILE_UNAVAILABLE"
+        snapshot = chat_host.request("chat.snapshot")
+        assert snapshot["hooks"]
+        chat.send(kind="contributions", items=[], hooks=True)
+        chat.send(kind="tools", items=snapshot["tools"])
+
+        def rewrite(payload):
+            result = before(chat_host, dict(payload, trigger="/say", reply="message"))
+            assert result["payload"]["_command_reply"] == "OK"
+            return result
+
+        assert chat.request("chat.send", source="plugin", text="rewritten", before=rewrite)["result"]["ok"]
+        assert chat_host.read_storage(PLUGIN)["command"] == {
+            "text": "/say 你好", "arguments": "你好", "character": "a", "group": False,
+        }
+        assert not chat.request("chat.info", source="plugin")["result"]["busy"]
+        compact = Native(stack, tmp_path, queues, compact=True)
+        compact.compact("a", "open", instance="pet", x=300, y=200, w=100, h=100, visible=False)
+        compact.wait_state("a", visible=False, busy=False)
+        compact.compact("a", "present", request=7, user_key="guest", instance="pet",
+                        conv_id=None, expires_ms=int(time.time() * 1000) + 8000, text="临时消息")
+        receipt = compact.wait(kind="compact", character="a", command="receipt")["data"]
+        assert receipt["request"] == 7 and receipt["code"] == "presented"
+        assert isinstance(receipt["conv_id"], int)
+        assert compact.wait_state("a", visible=True)["visible"]
+        with sqlite3.connect(tmp_path / "data.db") as database:
+            recorded = database.execute(
+                "SELECT c.character,c.user_key,m.content FROM messages m JOIN conversations c "
+                "ON c.id=m.conversation_id WHERE m.conversation_id=?",
+                (receipt["conv_id"],),
+            ).fetchall()
+        assert recorded == [("a", "guest", "临时消息")]
+        compact.compact("a", "invalidate", request=7)
+        compact.send(kind="shutdown")
+        assert compact.process.wait(timeout=TIMEOUT) == 0
+        assert requests.empty()
+        finish.set()
+        assert chat.request("chat.send", source="plugin", text="天气",
+                            before=lambda payload: before(chat_host, payload))["result"]["ok"]
+        call = chat.wait(kind="tool_call")
+        assert call["user_key"] == "guest" and call["plugin_id"] == PLUGIN
+        assert call["id"] == snapshot["tools"][0]["id"] and call["arguments"] == {"city": "上海"}
+        result = chat_host.request("chat.tool_call", dict(revision=snapshot["revision"],
+                                   id=call["id"], plugin_id=PLUGIN, arguments=call["arguments"]))
+        chat.send(kind="tool_result", request=call["request"], result=result)
+        assert chat_host.read_storage(PLUGIN)["arguments"] == {"city": "上海"}
+        initial, replay = (requests.get(timeout=TIMEOUT)[1] for _ in range(2))
+        assert call["id"] not in str(initial)
+        assert any(t["function"]["name"] == "weather" for t in initial["tools"])
+        result = replay["messages"][-1]
+        assert result["role"] == "tool" and result["tool_call_id"] == "tool-test"
+        assert json.loads(result["content"]) == {"temperature": 20}
+        eventually(lambda: not chat.request("chat.info", source="plugin")["result"]["busy"])
+        assert requests.empty()
+        chat.send(kind="shutdown")
+        assert chat.process.wait(timeout=TIMEOUT) == 0
