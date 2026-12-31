@@ -35,7 +35,15 @@ def development_directory():
     return ROOT / ".runtime" / "python-extensions" / tag / "bandori_core"
 
 
-def build_many(extensions: list[Extension], *, release=True, target=None, side_by_side=False) -> list[Path]:
+def build_many(
+    extensions: list[Extension], *, release=True, target=None, side_by_side=False, staging: Path | None = None
+) -> list[Path]:
+    """Install to the checkout, the selected interpreter, or a fresh packaging directory."""
+    if staging is not None:
+        if side_by_side:
+            raise ValueError("Choose a packaging directory or side-by-side development extensions")
+        if staging.name != "bandori_core" or staging.exists() or staging.is_symlink():
+            raise ValueError("Packaging requires a new bandori_core directory")
     libraries = {ext.module: [] for ext in extensions}
     if not extensions or len(libraries) != len(extensions):
         raise ValueError("Expected a nonempty set of distinct extensions")
@@ -70,10 +78,13 @@ def build_many(extensions: list[Extension], *, release=True, target=None, side_b
     # Validate every target before replacing any previously installed extension.
     for ext in extensions:
         found = libraries[ext.module]
-        if len(found) != 1:
+        if len(found) != 1 or not found[0].is_file():
             raise RuntimeError(f"Expected one {ext.crate} extension artifact, got {found}")
     package = development_directory() if side_by_side else ROOT / "bandori_core"
-    if side_by_side:
+    if staging is not None:
+        staging.mkdir(mode=0o700)
+        package = staging
+    elif side_by_side:
         if package.resolve() != package:
             raise RuntimeError("Development extension directory must not be redirected")
         package.mkdir(parents=True, exist_ok=True)

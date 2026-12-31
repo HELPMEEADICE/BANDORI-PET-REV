@@ -84,7 +84,10 @@ def validate_config_extension(directory, target, arch):
 
 
 def validate_service_extensions(directory, target, arch):
-    for service in ("scheduler", "process", "update", "screen", "plugin", "llm", "mcp"):
+    suffix = ".pyd" if target == "windows" else ".so"
+    if any(directory.rglob("*_pet_screen*" + suffix)):
+        raise ValueError("Developer-only screen binding must not be packaged")
+    for service in ("scheduler", "process", "update", "plugin", "llm", "mcp"):
         validate_native_extension(directory, target, arch, f"_pet_{service}", service)
 
 

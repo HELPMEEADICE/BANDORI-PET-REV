@@ -147,7 +147,10 @@ find "$APP" -name '*_pet_ipc*.so' -type f | grep -q .
 find "$APP" -name '*_pet_plugin*.so' -type f | grep -q .
 find "$APP" -name '*_pet_llm*.so' -type f | grep -q .
 find "$APP" -name '*_pet_mcp*.so' -type f | grep -q .
-find "$APP" -name '*_pet_screen*.so' -type f | grep -q .
+if find "$APP" \( -name '*_pet_screen*.so' -o -name '*_pet_audio*.so' \) -print -quit | grep -q .; then
+    echo "Developer-only bindings in application bundle" >&2
+    exit 1
+fi
 codesign --verify --deep --strict --verbose=2 "$APP"
 
 # ---------------------------------------------------------------------------

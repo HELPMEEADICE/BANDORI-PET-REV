@@ -9,6 +9,7 @@ import pytest
 
 from bandori_core.release_layout import EXECUTABLES, NATIVE_PROGRAMS, PRIVATE_ENTRIES
 from installer import native_chat, native_release
+from tools import build_ipc
 
 
 def artifact(path, name="bandori-chat", kind="bin"):
@@ -24,6 +25,57 @@ def cargo_output(monkeypatch, *events):
     run = Mock(return_value=SimpleNamespace(stdout=stdout))
     monkeypatch.setattr(native_release.subprocess, "run", run)
     return run
+
+
+def test_release_and_side_by_side_builds_preserve_the_source_extensions(tmp_path, monkeypatch):
+    root = tmp_path.resolve()
+    source = root / "bandori_core"
+    source.mkdir()
+    (source / "__init__.py").write_text("# adapter", encoding="utf-8")
+    stale = source / "_pet_llm.pyd"
+    stale.write_bytes(b"previous development build")
+    (source / "_pet_audio.pyd").write_bytes(b"test-only")
+    (source / "personal.json").write_bytes(b"private")
+    library = root / "new.dll"
+    library.write_bytes(b"release artifact")
+    monkeypatch.setattr(build_ipc, "ROOT", root)
+    event = dict(artifact(library, "_pet_llm", "cdylib"), filenames=[str(library)])
+    cargo_output(monkeypatch, event)
+    extension = build_ipc.Extension("pet-llm-python", "_pet_llm", "rust-pet-llm")
+    development, = build_ipc.build_many([extension], side_by_side=True)
+    assert development.parent == build_ipc.development_directory()
+    development.write_bytes(b"side-by-side development build")
+    package = root / "冻结 副本" / "bandori_core"
+    package.parent.mkdir()
+    with pytest.raises(ValueError, match="side-by-side"):
+        build_ipc.build_many([extension], side_by_side=True, staging=package)
+    binding, = build_ipc.build_many([extension], staging=package)
+    assert binding.parent == package and binding.read_bytes() == b"release artifact"
+    with pytest.raises(ValueError, match="new bandori_core"):
+        build_ipc.build_many([extension], staging=package)
+    command = SimpleNamespace(path=[str(root)])
+    with native_release.frozen_core_path(command, package, root):
+        assert command.path == [str(package.parent), str(root)]
+        assert {f.name for f in package.iterdir()} == {"__init__.py", binding.name}
+    assert command.path == [str(root)]
+    assert stale.read_bytes() == b"previous development build"
+    assert development.read_bytes() == b"side-by-side development build"
+
+
+def test_frozen_extension_audit_rejects_extra_or_replaced_binaries(tmp_path):
+    expected = tmp_path / "_pet_llm.pyd"
+    expected.write_bytes(b"new")
+    dest = tmp_path / "frozen"
+    dest.mkdir()
+    actual = dest / expected.name
+    actual.write_bytes(expected.read_bytes())
+    native_release.check_frozen_extensions(dest, [expected])
+    actual.write_bytes(b"stale")
+    with pytest.raises(RuntimeError, match="Stale"):
+        native_release.check_frozen_extensions(dest, [expected])
+    (dest / "_pet_audio.pyd").write_bytes(b"test-only")
+    with pytest.raises(RuntimeError, match="Unexpected"):
+        native_release.check_frozen_extensions(dest, [expected])
 
 
 def test_chat_release_uses_current_cargo_artifact_in_custom_target(tmp_path, monkeypatch):

@@ -1,11 +1,46 @@
 """Collect only the artifacts of the locked release build just invoked."""
 from contextlib import contextmanager
+import filecmp
 import json
 from pathlib import Path
 import plistlib
+import shutil
 import subprocess
+import sys
 
 from bandori_core.release_layout import BACKEND_BINARIES, CHAT_BINARIES, EXECUTABLES, PRIVATE_ENTRIES, RETIRED_PROGRAMS
+
+
+@contextmanager
+def frozen_core_path(command, package: Path, checkout: Path):
+    """Expose only the fresh bindings and the Python adapters to cx_Freeze."""
+    source = checkout / "bandori_core"
+    for file in source.rglob("*.py"):
+        if file.is_symlink() or not file.resolve().is_relative_to(source.resolve()):
+            raise RuntimeError(f"Invalid source in the settings package: {file.name}")
+        target = package / file.relative_to(source)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(file, target)
+    if not (package / "__init__.py").is_file():
+        raise RuntimeError("The release is missing the settings package")
+    previous = command.path
+    command.path = [str(package.parent), *(previous or sys.path)]
+    try:
+        yield
+    finally:
+        command.path = previous
+
+
+def check_frozen_extensions(destination: Path, bindings: list[Path]) -> None:
+    expected = {path.name: path for path in bindings}
+    installed = {p.name: p for p in destination.iterdir() if p.suffix.lower() in {".pyd", ".so"}}
+    if installed.keys() != expected.keys():
+        raise RuntimeError(f"Unexpected frozen binding set: {sorted(installed.keys() ^ expected.keys())}")
+    # Unix packagers may rewrite loader paths. PE extension modules must match
+    # Cargo's staged binaries byte-for-byte regardless of a stale local ABI.
+    for name, path in installed.items():
+        if path.suffix == ".pyd" and not filecmp.cmp(path, expected[name], shallow=False):
+            raise RuntimeError(f"Stale frozen binding: {name}")
 
 
 @contextmanager

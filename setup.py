@@ -37,17 +37,10 @@ INNO_RESOURCE_DIRS = (
     "band_logo",
 )
 MANAGED_FILES_MANIFEST = ".bandoripet-managed-files"
-PYOPENGL_PLATFORM_MODULES = (
-    "OpenGL.platform.win32",
-    "OpenGL.platform.baseplatform",
-    "OpenGL.platform.ctypesloader",
-)
 
 for module_name in (
     "PySide6.QtCore",
     "PySide6.QtGui",
-    "PySide6.QtOpenGL",
-    "PySide6.QtOpenGLWidgets",
     "PySide6.QtWidgets",
 ):
     importlib.import_module(module_name)
@@ -58,7 +51,10 @@ from bandori_core.release_layout import FROZEN_PROGRAMS, NATIVE_PROGRAMS, PRIVAT
 
 class BuildExeWithEmptyModels(build_exe):
     def run(self):
-        from installer.native_release import build_release, check_output, qt_runtime_wheel
+        from tempfile import TemporaryDirectory
+        from installer.native_release import (
+            build_release, check_frozen_extensions, check_output, frozen_core_path, qt_runtime_wheel,
+        )
         from tools.build_extensions import RUNTIME_NAMES
         from tools.build_ipc import Extension, build_many
 
@@ -74,33 +70,36 @@ class BuildExeWithEmptyModels(build_exe):
                 subprocess.run(["rustup", "target", "add", rust_target], check=True)
         artifacts = build_release(BASE_DIR, target=rust_target)
         extensions = [Extension(f"pet-{name}-python", f"_pet_{name}", f"rust-pet-{name}") for name in RUNTIME_NAMES]
-        build_many(extensions, target=rust_target)
-        check_output(Path(self.build_exe), BASE_DIR)
-        if sys.platform == "win32":
-            from cx_Freeze import finder
-            with qt_runtime_wheel(finder):
-                super().run()
-        else:
-            super().run()
         build_dir = Path(self.build_exe)
+        with TemporaryDirectory(prefix="BandoriPet-bindings-") as work:
+            package = Path(work).resolve() / "bandori_core"
+            bindings = build_many(extensions, target=rust_target, staging=package)
+            check_output(build_dir, BASE_DIR)
+            with frozen_core_path(self, package, BASE_DIR):
+                if sys.platform == "win32":
+                    from cx_Freeze import finder
+                    with qt_runtime_wheel(finder):
+                        super().run()
+                else:
+                    super().run()
+            check_frozen_extensions(build_dir / "lib" / "bandori_core", bindings)
         from installer.package_release import validate_build, WAYLAND_RESOURCES
         # Load the frozen copy without source/site paths or any desktop access.
         subprocess.run([sys.executable, "-IS", "-c", (
             "import json, sys; sys.path.insert(0, 'lib'); "
-            "from bandori_core import _pet_screen, _pet_plugin, _pet_llm, _pet_mcp, _pet_update; "
+            "from bandori_core import _pet_plugin, _pet_llm, _pet_mcp, _pet_update; "
             "assert _pet_update.asset_action('BandoriPet.msi', 'msi') == 'install_msi'; "
             "assert _pet_llm.BACKEND == 'rust-pet-llm'; "
             "assert _pet_llm.PromptStore('.').default_persona('kasumi'); "
             "probe = _pet_llm.ProfileProbe({}, False); probe.close(); assert probe.wait() is None; "
             "assert _pet_mcp.BACKEND == 'rust-pet-mcp'; "
+            "assert _pet_mcp.bundled_server('python', 'bandori_mcp_server.py', '.', '.') == 'bandori-mcp-server'; "
             "reply = {'jsonrpc': '2.0', 'id': 7, 'result': {}}; "
             "wire = json.dumps(reply); "
             "assert _pet_mcp.extract_stdio(wire.encode() + b'\\n') == (reply, b''); "
             "assert _pet_mcp.parse_http(wire, 7) == reply; "
             "assert _pet_plugin.BACKEND == 'rust-pet-plugin'; "
-            "assert _pet_plugin.permission_allowed({'test': True}, 'test'); "
-            "assert _pet_screen.BACKEND == 'rust-pet-screen'; "
-            "assert _pet_screen.output_size(3840, 2160, 1280) == (1280, 720)"
+            "assert _pet_plugin.permission_allowed({'test': True}, 'test')"
         )], cwd=build_dir, check=True)
         # The entry point and every always-on process come from Cargo.
         for installed_name, source in artifacts.items():
@@ -556,16 +555,13 @@ build_exe_options = {
         "bandori_audio.preview", "bandori_audio.asr_manager", "bandori_core._pet_ipc",
         "bandori_core._pet_db", "bandori_core._pet_config",
         "bandori_core._pet_scheduler", "bandori_core._pet_process", "bandori_core._pet_update",
-        "bandori_core._pet_screen", "bandori_core._pet_plugin", "bandori_core._pet_llm", "bandori_core._pet_mcp",
+        "bandori_core._pet_plugin", "bandori_core._pet_llm", "bandori_core._pet_mcp",
     ],
     "packages": [
-        "OpenGL",
         "PIL",
         "PySide6.QtCore",
         "PySide6.QtGui",
         "PySide6.QtNetwork",
-        "PySide6.QtOpenGL",
-        "PySide6.QtOpenGLWidgets",
         "PySide6.QtWidgets",
         "certifi",
         "cryptography",
@@ -584,6 +580,8 @@ build_exe_options = {
     ],
     "excludes": [
         "bandori_core._pet_audio",
+        "bandori_core._pet_screen",
+        "OpenGL",
         "PyQt5",
         "PyQt6",
         "PySide2",
