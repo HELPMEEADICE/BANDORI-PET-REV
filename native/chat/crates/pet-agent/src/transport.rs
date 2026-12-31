@@ -7,12 +7,11 @@ use pet_llm::{Endpoint, Event, Request};
 use serde_json::{json, Value};
 use std::time::Duration;
 
-pub(crate) const USER_AGENT:&str="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
-
 pub(crate) fn configure(request: &mut Request, timeout: Duration) {
-    request
-        .headers
-        .insert("User-Agent".into(), USER_AGENT.into());
+    request.headers.insert(
+        "User-Agent".into(),
+        pet_llm::OPENAI_COMPAT_USER_AGENT.into(),
+    );
     request.first = timeout;
     request.total = timeout;
     request.idle = timeout;

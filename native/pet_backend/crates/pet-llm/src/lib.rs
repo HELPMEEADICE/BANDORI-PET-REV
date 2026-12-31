@@ -1,4 +1,9 @@
 //! OpenAI-compatible protocol shared by Qt and native Chat.
+mod thinking;
+pub use thinking::split_thinking;
+
+pub const OPENAI_COMPAT_USER_AGENT:&str="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+
 mod output;
 pub use output::{Call, Delta, Output};
 use serde_json::Value;

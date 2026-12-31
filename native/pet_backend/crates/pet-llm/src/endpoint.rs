@@ -107,6 +107,9 @@ impl Endpoint {
                 .headers
                 .insert("Authorization".into(), format!("Bearer {}", self.key));
         }
+        request
+            .headers
+            .insert("User-Agent".into(), crate::OPENAI_COMPAT_USER_AGENT.into());
         request.tags = true;
         Ok(request)
     }
@@ -128,11 +131,12 @@ impl Endpoint {
             Some(Event::Http(code, _)) => return Err(format!("HTTP {code}")),
             _ => return Err("辅助模型请求取消".into()),
         };
-        let text = string(&value["choices"][0]["message"]["content"]);
+        let (text, _) =
+            crate::split_thinking(string(&value["choices"][0]["message"]["content"]), "");
         if text.is_empty() {
             return Err("辅助模型未返回内容".into());
         }
-        Ok(text.to_string())
+        Ok(text)
     }
 
     pub fn body(&self, mut messages: Vec<Value>) -> Value {

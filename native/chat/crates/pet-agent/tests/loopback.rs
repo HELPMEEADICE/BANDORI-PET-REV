@@ -20,7 +20,41 @@ use tokio::{
 struct Request {
     path: String,
     auth: String,
+    agents: Vec<String>,
     body: Value,
+}
+
+#[tokio::test]
+async fn auxiliary_generation_does_not_speak_private_reasoning() {
+    let (cfg, requests) = server(vec![
+        (
+            200,
+            json!({"choices":[{"message":{"content":"<thinking>private</thinking>你好"}}]}),
+        ),
+        (
+            200,
+            json!({"choices":[{"message":{"content":"secret</analysis>翻译<think>hidden"}}]}),
+        ),
+        (
+            200,
+            json!({"choices":[{"message":{"content":"<think>private only"}}]}),
+        ),
+    ])
+    .await;
+    let ep = pet_llm::Endpoint::new(&cfg, true).unwrap();
+    for expected in ["你好", "翻译"] {
+        let answer = ep
+            .generate(json!([{"role":"user","content":"translate"}]))
+            .await
+            .unwrap();
+        assert_eq!(answer, expected);
+    }
+    let error = ep.generate(json!([])).await.unwrap_err();
+    assert!(!error.contains("private"));
+    for request in requests.await.unwrap() {
+        assert_eq!(request.agents, [pet_llm::OPENAI_COMPAT_USER_AGENT]);
+        assert_eq!(request.auth, "Bearer aux-test-key");
+    }
 }
 
 async fn server(replies: Vec<(u16, Value)>) -> (Value, JoinHandle<Vec<Request>>) {
@@ -54,6 +88,7 @@ async fn server_with_revocation(
             let path = line.trim().to_owned();
             let mut len = 0;
             let mut auth = String::new();
+            let mut agents = Vec::new();
             loop {
                 line.clear();
                 assert_ne!(stream.read_line(&mut line).await.unwrap(), 0);
@@ -64,6 +99,7 @@ async fn server_with_revocation(
                 match key.to_ascii_lowercase().as_str() {
                     "content-length" => len = value.trim().parse().unwrap(),
                     "authorization" => auth = value.trim().to_owned(),
+                    "user-agent" => agents.push(value.trim().to_owned()),
                     _ => {}
                 }
             }
@@ -79,6 +115,7 @@ async fn server_with_revocation(
                 path,
                 body: input,
                 auth,
+                agents,
             });
             let data = body.to_string();
             let redirect = if matches!(status, 301..=303 | 307 | 308) {
