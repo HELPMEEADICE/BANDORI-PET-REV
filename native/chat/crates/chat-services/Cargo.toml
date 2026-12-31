@@ -23,6 +23,7 @@ base64 = "0.22"
 mime_guess = "2"
 percent-encoding = "2"
 encoding_rs = "0.8"
+flate2 = "1"
 regex = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }

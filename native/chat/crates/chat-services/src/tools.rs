@@ -189,8 +189,8 @@ impl Server {
             .await
             .map_err(|e| match e {
                 pet_mcp::Error::Timeout(_) => "MCP 请求超时".into(),
-                pet_mcp::Error::Rpc(error) => format!("MCP: {}", string(&error["message"])),
-                e => e.to_string(),
+                pet_mcp::Error::Rpc(_) => "MCP 服务拒绝了请求".into(),
+                _ => "MCP 请求失败".into(),
             })
     }
 }
@@ -204,7 +204,7 @@ pub(crate) struct Tools {
     names: HashMap<String, (usize, String)>,
     plugin_ids: HashMap<String, String>,
     pub sources: Vec<Value>,
-    pub changes: Option<Value>,
+    pub changes: Option<crate::SavedSetting>,
     pub poke: Option<String>,
     computer: Option<crate::computer::Session>,
     remaining: u64,
@@ -501,16 +501,59 @@ impl Tools {
         let result = srv
             .request("tools/call", json!({"name":name,"arguments":args}))
             .await?;
-        let text = result["content"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|part| part["text"].as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
-        if text.is_empty() {
-            return Ok(result.to_string());
-        }
-        Ok(text)
+        mcp_result_text(&result)
     }
+}
+
+fn mcp_result_text(result: &Value) -> Result<String> {
+    let mut text = String::new();
+    let mut add = |value: &str| -> Result<()> {
+        if !value.is_empty() {
+            if text.len().saturating_add(value.len()) >= MAX_RESPONSE {
+                return Err("MCP 响应过长".into());
+            }
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(value);
+        }
+        Ok(())
+    };
+    for part in result["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|p| p.is_object())
+    {
+        match part["type"].as_str() {
+            Some("image") => add("[MCP image output omitted]")?,
+            Some("text") => add(part["text"].as_str().unwrap_or(""))?,
+            _ if part.get("text").is_some() => add(string(&part["text"]))?,
+            _ => add(&part.to_string())?,
+        }
+    }
+    if !result["structuredContent"].is_null() {
+        add(&result["structuredContent"].to_string())?;
+    }
+    if text.is_empty() {
+        text = result.to_string();
+        if text.len() > MAX_RESPONSE {
+            return Err("MCP 响应过长".into());
+        }
+    }
+    if result["isError"] == true {
+        text.insert_str(0, "MCP tool returned an error: ");
+    }
+    Ok(text)
+}
+
+#[test]
+fn mcp_images_omit_binary_payloads_but_keep_text_and_structured_errors() {
+    let response = json!({"content":[{"type":"image","data":"private image"},{"type":"text","text":"🌸"}],"structuredContent":{"猫":true}});
+    let text = mcp_result_text(&response).unwrap();
+    assert_eq!(text, "[MCP image output omitted]\n🌸\n{\"猫\":true}");
+    let err =
+        mcp_result_text(&json!({"isError":true,"content":[{"type":"text","text":"bad input"}]}))
+            .unwrap();
+    assert_eq!(err, "MCP tool returned an error: bad input");
 }

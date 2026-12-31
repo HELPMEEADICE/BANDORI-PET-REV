@@ -5,6 +5,7 @@ use regex::Regex;
 use reqwest::{dns, Client, Response, Url};
 use serde_json::{json, Value};
 use std::{
+    io::{ErrorKind, Read},
     net::{IpAddr, SocketAddr},
     sync::Arc,
     time::Duration,
@@ -125,6 +126,53 @@ pub(crate) async fn fixture_image(url: Url) -> Result<Response> {
     public_get(url, "image/*").await
 }
 
+const MAX_PAGE_BYTES: usize = 4 * 1024 * 1024;
+
+// Some servers return gzip even for Accept-Encoding: identity. Keep explicit
+// limits on both the network and the inflated body. A truncated footer can
+// still leave usable plain text, but never display damaged binary input.
+fn gunzip_limited(bytes: &[u8], limit: u64) -> Result<Vec<u8>> {
+    let mut output = Vec::new();
+    match flate2::read::GzDecoder::new(bytes)
+        .take(limit)
+        .read_to_end(&mut output)
+    {
+        Ok(_) => Ok(output),
+        Err(e) if e.kind() == ErrorKind::UnexpectedEof && !output.is_empty() => Ok(output),
+        Err(_) => Err("网页压缩数据无效".into()),
+    }
+}
+
+fn decode_page(content_type: &str, encoding: &str, bytes: Vec<u8>) -> Result<String> {
+    let mut params = content_type.split(';');
+    let mime = params
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    if !mime.is_empty()
+        && !mime.starts_with("text/")
+        && !matches!(mime.as_str(), "application/json" | "application/xml")
+        && !mime.ends_with("+xml")
+        && !mime.ends_with("+json")
+    {
+        return Err("网页内容不是文本".into());
+    }
+    let charset = params
+        .filter_map(|p| p.split_once('='))
+        .find(|(key, _)| key.trim().eq_ignore_ascii_case("charset"))
+        .and_then(|(_, value)| {
+            encoding_rs::Encoding::for_label(value.trim().trim_matches(['"', '\'']).as_bytes())
+        })
+        .unwrap_or(encoding_rs::UTF_8);
+    let bytes = match encoding.trim().to_ascii_lowercase().as_str() {
+        "" | "identity" => bytes,
+        "gzip" | "x-gzip" => gunzip_limited(&bytes, MAX_PAGE_BYTES as u64)?,
+        _ => return Err("网页压缩方式不受支持".into()),
+    };
+    Ok(charset.decode(&bytes).0.into_owned())
+}
+
 async fn read(url: Url) -> Result<String> {
     let mut response = public_get(url, "*/*").await?;
     if response.status().is_redirection() {
@@ -132,12 +180,23 @@ async fn read(url: Url) -> Result<String> {
     }
     let mut bytes = Vec::new();
     while let Some(part) = response.chunk().await.map_err(network_error)? {
-        if bytes.len() + part.len() > 4 * 1024 * 1024 {
+        if part.len() > MAX_PAGE_BYTES - bytes.len() {
             return Err("目标网页过大".into());
         }
         bytes.extend_from_slice(&part)
     }
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    let header = |name| {
+        response
+            .headers()
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+    };
+    decode_page(
+        header(reqwest::header::CONTENT_TYPE),
+        header(reqwest::header::CONTENT_ENCODING),
+        bytes,
+    )
 }
 
 fn plain(html: &str) -> String {
@@ -157,16 +216,19 @@ fn plain(html: &str) -> String {
         .replace("&amp;", "&")
 }
 
+fn fetch_limit(args: &Value) -> usize {
+    args["max_chars"].as_u64().unwrap_or(6000).clamp(500, 12000) as usize
+}
+
 pub(crate) async fn fetch(args: &Value) -> Result<String> {
     let url = Url::parse(string(&args["url"])).map_err(|_| "网址无效")?;
-    let limit = args["max_chars"].as_u64().unwrap_or(6000).clamp(500, 12000);
     Ok(plain(&read(url).await?)
         .chars()
-        .take(limit as usize)
+        .take(fetch_limit(args))
         .collect())
 }
 
-pub(crate) async fn search(cfg: &Value, args: &Value) -> Result<Vec<Value>> {
+fn search_query(cfg: &Value, args: &Value) -> Result<(Url, usize)> {
     let query = string(&args["query"]);
     if query.is_empty() || query.len() > 4096 {
         return Err("搜索关键词为空或过长".into());
@@ -179,8 +241,13 @@ pub(crate) async fn search(cfg: &Value, args: &Value) -> Result<Vec<Value>> {
         _ => ("https://cn.bing.com/search", "q"),
     };
     let url = Url::parse_with_params(base, [(param, query)]).map_err(|e| e.to_string())?;
-    let html = read(url.clone()).await?;
     let max = args["max_results"].as_u64().unwrap_or(5).clamp(1, 8) as usize;
+    Ok((url, max))
+}
+
+pub(crate) async fn search(cfg: &Value, args: &Value) -> Result<Vec<Value>> {
+    let (url, max) = search_query(cfg, args)?;
+    let html = read(url.clone()).await?;
     parse_results(&html, &url, max)
 }
 
@@ -292,6 +359,57 @@ pub(crate) fn sources(
 mod tests {
     use super::*;
     #[test]
+    fn explicit_web_queries_use_safe_defaults_and_limits() {
+        let args: Value = serde_json::from_str(r#"{"query":"Bandori","max_results":2}"#).unwrap();
+        let cfg = json!({});
+        let (url, max) = search_query(&cfg, &args).unwrap();
+        assert_eq!(url.as_str(), "https://cn.bing.com/search?q=Bandori");
+        assert_eq!(max, 2);
+        for value in [json!(f64::INFINITY), json!(1e200), json!("Infinity")] {
+            let params = json!({"query":"q","max_results":value,"max_chars":value});
+            assert_eq!(search_query(&cfg, &params).unwrap().1, 5);
+            assert_eq!(fetch_limit(&params), 6000);
+        }
+        assert_eq!(fetch_limit(&json!({"max_chars":99999})), 12000);
+        assert!(search_query(&cfg, &json!({"query":"x".repeat(4097)})).is_err());
+    }
+    #[test]
+    fn gzip_limit_applies_to_decompressed_output() {
+        use flate2::{write::GzEncoder, Compression};
+        use std::io::Write;
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::best());
+        for _ in 0..1000 {
+            encoder.write_all(&[0; 64_000]).unwrap();
+        }
+        let bomb = encoder.finish().unwrap();
+        assert!(bomb.len() < 250_000);
+        assert_eq!(gunzip_limited(&bomb, 1_000_000).unwrap().len(), 1_000_000);
+    }
+
+    #[test]
+    fn web_pages_respect_declared_charset_and_tolerate_missing_gzip_footer() {
+        use flate2::{write::GzEncoder, Compression};
+        use std::io::Write;
+        let page = "<html>你好，香澄！</html>";
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(page.as_bytes()).unwrap();
+        let mut bytes = encoder.finish().unwrap();
+        assert_eq!(
+            decode_page("text/html", "GZIP", bytes.clone()).unwrap(),
+            page
+        );
+        bytes.truncate(bytes.len() - 7);
+        assert_eq!(gunzip_limited(&bytes, 1_000_000).unwrap(), page.as_bytes());
+        assert!(gunzip_limited(b"not gzip", 1_000_000).is_err());
+        let gb = encoding_rs::GBK.encode(page).0.into_owned();
+        assert_eq!(
+            decode_page("text/html; CHARSET=\"gb2312\"", "identity", gb).unwrap(),
+            page
+        );
+        assert!(decode_page("image/png", "", Vec::new()).is_err());
+        assert!(decode_page("text/plain", "br", Vec::new()).is_err());
+    }
+    #[test]
     fn inline_sources_preserve_provider_order_and_invalid_json() {
         let mut txt =
             r#"reply {"sources":[{"url":"one"},{"url":"two"}]}{"sources":[oops]}"#.to_owned();
@@ -310,6 +428,7 @@ mod tests {
     }
     #[test]
     fn disallows_ambiguous_hosts_and_mixed_public_private_answers() {
+        assert!(Url::parse("http://example.com:bad/path").is_err());
         for raw in [
             "ftp://example.org/image",
             "http://a:b@example.org/",
@@ -322,6 +441,7 @@ mod tests {
         assert!(check_addresses(&[public]).is_ok());
         for blocked in [
             "127.0.0.1:443",
+            "192.168.1.5:443",
             "224.0.0.1:443",
             "[::ffff:127.0.0.1]:443",
             "[::1]:443",

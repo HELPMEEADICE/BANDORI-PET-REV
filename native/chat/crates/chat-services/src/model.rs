@@ -427,7 +427,7 @@ impl ChatService {
                 tx,
                 ReplyEvent::Local {
                     text: format!("已开启自动聊天模式。{topic}"),
-                    settings: Value::Null,
+                    settings: None,
                 },
             )
             .await?;
@@ -481,7 +481,7 @@ impl ChatService {
                 tx,
                 ReplyEvent::Local {
                     text,
-                    settings: Value::Null,
+                    settings: None,
                 },
             )
             .await?;
@@ -665,7 +665,7 @@ impl ChatService {
                                 tx,
                                 ReplyEvent::Local {
                                     text: String::new(),
-                                    settings,
+                                    settings: Some(settings),
                                 },
                             )
                             .await?;
@@ -783,7 +783,7 @@ impl ChatService {
                 tx,
                 ReplyEvent::Local {
                     text: "自动聊天已达到最大轮次 (30)，已自动停止。".into(),
-                    settings: Value::Null,
+                    settings: None,
                 },
             )
             .await?;

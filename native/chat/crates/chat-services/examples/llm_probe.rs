@@ -107,6 +107,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     let service = ChatService::open(&config, &root.join("data.db"), root)?;
     let conversation = service.new_conversation(&["a".into()])?;
+    if fixture["config_failure"] == true {
+        // A directory cannot be opened as a read/write lock marker, even
+        // when running as the owner or an elevated CI user.
+        fs::create_dir(root.join("config.json.lock"))?;
+    }
     let text = fixture["text"].as_str().unwrap_or("hello").to_owned();
     let (token, rx) = if fixture["remote"] == true {
         service.send_remote(&conversation, text)
@@ -132,7 +137,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 events.push(json!({"delta":[text,reasoning]}));
             }
             Ok(ReplyEvent::AssistantSaved(message)) => events.push(json!({"assistant":message})),
-            Ok(ReplyEvent::Local { text, .. }) => events.push(json!({"local":text})),
+            Ok(ReplyEvent::Local { text, settings }) => {
+                events.push(json!({"local":text}));
+                if let Some(change) = settings {
+                    let result = change.publish(|message| {
+                        events.push(json!({"published":message}));
+                        if fixture["publish_failure"] == true {
+                            return Err("pipe closed".into());
+                        }
+                        Ok(())
+                    });
+                    if let Err(error) = result {
+                        events.push(json!({"warning":error}));
+                    }
+                }
+            }
             Ok(ReplyEvent::Poke { character, message }) => {
                 events.push(json!({"poke":[character,message]}))
             }
@@ -151,6 +170,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("Reply sender outlived the terminal event".into());
     }
     let history = service.history(&conversation, None, 100)?;
+    let saved: Value = serde_json::from_slice(&fs::read(config)?)?;
     let mcp_calls = if cancellation.is_some() {
         fs::read(root.join("started"))?.len()
     } else {
@@ -159,7 +179,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!(
         "{}",
         json!({
-        "events":events,"terminal":terminal,"cancel_ms":cancel_ms,"history":history,"mcp_calls":mcp_calls
+        "events":events,"terminal":terminal,"cancel_ms":cancel_ms,"history":history,"mcp_calls":mcp_calls,
+        "alarms":saved["alarms"], "pomodoros":saved["pomodoros"]
         })
     );
     Ok(())

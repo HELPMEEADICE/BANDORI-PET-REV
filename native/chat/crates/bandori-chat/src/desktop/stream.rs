@@ -293,10 +293,15 @@ impl Desktop {
                 self.poke_effect();
                 self.host.send(&format!("POKE_USER\t{}",json!({"character":character,"message":message,"direction":"to_user","source":"llm_tool"})))?;
             }
-            ReplyEvent::Local { text, settings } => {
+            ReplyEvent::Local { mut text, settings } => {
                 self.acknowledged();
-                if settings.is_object() {
-                    self.host.send(&format!("SETTINGS\t{settings}"))?;
+                if let Some(changed) = settings {
+                    if let Err(warning) = changed.publish(|line| self.host.send(line)) {
+                        if !text.is_empty() {
+                            text.push('\n');
+                        }
+                        text.push_str(&warning);
+                    }
                     self.view.load_settings()?;
                 }
                 if !text.is_empty() {

@@ -11,6 +11,8 @@ use std::{
     time::Duration,
 };
 use tempfile::{tempdir, TempDir};
+mod screen;
+mod tools;
 
 fn setup(settings: Value) -> (TempDir, ChatService) {
     let tmp = tempdir().unwrap();

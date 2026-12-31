@@ -661,6 +661,7 @@ dependencies = [
  "chrono",
  "core-graphics",
  "encoding_rs",
+ "flate2",
  "image",
  "mime_guess",
  "percent-encoding",

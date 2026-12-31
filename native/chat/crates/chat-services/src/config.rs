@@ -131,9 +131,12 @@ impl ChatService {
     }
 
     pub(crate) fn modify_config<T>(&self, edit: impl FnOnce(&mut Value) -> Result<T>) -> Result<T> {
-        let transaction =
-            AppConfigTransaction::begin(&self.inner.config).map_err(|e| e.to_string())?;
-        let mut cfg = match transaction.read_current(false).map_err(|e| e.to_string())? {
+        let transaction = AppConfigTransaction::begin(&self.inner.config)
+            .map_err(|_| "无法锁定配置，保存失败")?;
+        let mut cfg = match transaction
+            .read_current(false)
+            .map_err(|_| "无法读取配置，保存失败")?
+        {
             Some(data) => decode(&data)?,
             None => json!({}),
         };
@@ -142,8 +145,8 @@ impl ChatService {
         }
         let result = edit(&mut cfg)?;
         transaction
-            .commit(&serde_json::to_vec_pretty(&cfg).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
+            .commit(&serde_json::to_vec_pretty(&cfg).map_err(|_| "配置序列化失败")?)
+            .map_err(|_| "保存配置失败，请检查磁盘空间和写入权限")?;
         Ok(result)
     }
 }

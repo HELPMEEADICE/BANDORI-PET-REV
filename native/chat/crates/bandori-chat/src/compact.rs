@@ -904,12 +904,17 @@ impl Bubble {
                         let _ = host.send(&format!("POKE_USER\t{event}"));
                     }
                 }
-                ReplyEvent::Local { text, settings } => {
+                ReplyEvent::Local { mut text, settings } => {
                     turn.submitted.clear();
-                    self.ui.set_answer(text.into());
-                    if settings.is_object() {
-                        let _ = host.send(&format!("SETTINGS\t{settings}"));
+                    if let Some(changed) = settings {
+                        if let Err(warning) = changed.publish(|line| host.send(line)) {
+                            if !text.is_empty() {
+                                text.push('\n');
+                            }
+                            text.push_str(&warning);
+                        }
                     }
+                    self.ui.set_answer(text.into());
                 }
                 ReplyEvent::UserSaved(_) => {
                     turn.submitted.clear();

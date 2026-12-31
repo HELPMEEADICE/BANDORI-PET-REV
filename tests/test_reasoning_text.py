@@ -1,5 +1,8 @@
-from bandori_llm.llm_thinking import split_thinking_text
 from tests.native_llm import agent
+
+
+def split_thinking_text(content, reasoning=""):
+    return agent("thinking", content, reasoning)
 
 
 def test_closed_reasoning_tags_are_removed_from_visible_text():

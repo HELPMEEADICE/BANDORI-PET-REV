@@ -6,8 +6,23 @@ use serde_json::{json, Value};
 
 pub(crate) enum Command {
     Message,
-    Notify { text: String, settings: Value },
+    Notify {
+        text: String,
+        settings: Option<SavedSetting>,
+    },
     Auto(String),
+}
+
+/// A completed transaction publishes the changed key only. The owner reloads
+/// its current value from disk. Never disclose reminder text on a shared ring.
+#[derive(Debug, Clone, Copy)]
+pub struct SavedSetting(&'static str);
+
+impl SavedSetting {
+    pub fn publish(self, send: impl FnOnce(&str) -> Result<()>) -> Result<()> {
+        send(&format!("SETTINGS\t{}", json!([self.0])))
+            .map_err(|_| "设置已保存，但未能通知宿主。若设置未生效，请重启应用。".to_owned())
+    }
 }
 
 fn bool_arg(arg: &str, old: bool) -> Result<bool> {
@@ -68,7 +83,7 @@ fn days(value: &Value) -> Result<Vec<u8>> {
 }
 
 impl ChatService {
-    pub(crate) fn reminder(&self, name: &str, args: &Value) -> Result<(String, Value)> {
+    pub(crate) fn reminder(&self, name: &str, args: &Value) -> Result<(String, SavedSetting)> {
         self.modify_config(|cfg|{
             let now=Local::now().naive_local();
             let character=[string(&args["character"]),string(&cfg["models"][0]["character"]),string(&cfg["character"])]
@@ -96,7 +111,7 @@ impl ChatService {
             };
             if cfg[key].is_null(){cfg[key]=json!([])}
             cfg[key].as_array_mut().ok_or("已有提醒配置格式无效")?.push(entry);
-            Ok((reply,json!({(key):cfg[key]})))
+            Ok((reply,SavedSetting(key)))
         })
     }
 
@@ -119,14 +134,14 @@ impl ChatService {
             )),
             _ => None,
         };
-        let mut settings = Value::Null;
+        let mut settings = None;
         let reply = if let Some((key, default, label)) = toggle {
             let enabled = self.modify_config(|cfg| {
                 let next = bool_arg(rest, cfg[key].as_bool().unwrap_or(default))?;
                 cfg[key] = json!(next);
                 Ok(next)
             })?;
-            settings = json!({(key):enabled});
+            settings = Some(SavedSetting(key));
             format!("已{}{label}。", if enabled { "开启" } else { "关闭" })
         } else {
             match verb {
@@ -145,7 +160,7 @@ impl ChatService {
                         )
                     };
                     let (message, changes) = self.reminder(name, &args)?;
-                    settings = changes;
+                    settings = Some(changes);
                     message
                 }
                 "tokens" | "token" | "令牌" | "令牌用量" | "token消耗" => {

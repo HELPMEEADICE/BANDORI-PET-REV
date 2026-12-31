@@ -21,6 +21,7 @@ use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 pub use asr::{asr_microphones, devices::asr_devices, test_microphone};
 pub use attachments::remote::PendingImage;
+pub use commands::SavedSetting;
 pub use model::{CancelToken, Reply, ReplyEvents};
 pub use pet_speech::SpeechInput;
 pub use voice::VoiceEvent;
@@ -76,11 +77,22 @@ impl Message {
 
 #[derive(Clone, Debug)]
 pub enum ReplyEvent {
-    Local { text: String, settings: Value },
-    Poke { character: String, message: String },
+    Local {
+        text: String,
+        settings: Option<SavedSetting>,
+    },
+    Poke {
+        character: String,
+        message: String,
+    },
     UserSaved(Message),
-    Started { character: String },
-    Delta { text: String, reasoning: String },
+    Started {
+        character: String,
+    },
+    Delta {
+        text: String,
+        reasoning: String,
+    },
     AssistantSaved(Message),
     Done,
     Cancelled,
