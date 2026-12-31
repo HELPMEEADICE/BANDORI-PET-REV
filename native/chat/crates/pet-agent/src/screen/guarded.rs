@@ -147,14 +147,19 @@ async fn tunnel(
     Ok(())
 }
 
+enum Response {
+    Complete(Value),
+    Redirect { status: u16, location: String },
+}
+
 async fn execute(
-    mut req: pet_llm::Request,
+    req: &pet_llm::Request,
+    follow: bool,
     check: &Guard<'_>,
     dispatch: &Guard<'_>,
     reason: &OnceLock<String>,
-) -> Result<Value> {
+) -> Result<Response> {
     check()?;
-    req.url.set_fragment(None);
     let target: Uri = req
         .url
         .as_str()
@@ -190,14 +195,16 @@ async fn execute(
     if connect.scheme_str() == Some("https") {
         stream = tls(stream, connect).await?;
     }
-    let mut builder = Request::post(
-        target
-            .path_and_query()
-            .ok_or("Invalid request path")?
-            .as_str(),
-    )
+    let path = target
+        .path_and_query()
+        .ok_or("Invalid request path")?
+        .as_str();
+    let mut builder = if follow {
+        Request::get(path)
+    } else {
+        Request::post(path).header("Content-Type", "application/json")
+    }
     .header("Host", target.authority().ok_or("Invalid host")?.as_str())
-    .header("Content-Type", "application/json")
     .header("Connection", "close");
     if let Some(proxy) = proxy {
         if target.scheme_str() == Some("https") {
@@ -211,14 +218,18 @@ async fn execute(
         }
     }
     check()?;
-    for (name, value) in req.headers {
+    for (name, value) in &req.headers {
         if !matches!(name.as_str(), "Authorization" | "User-Agent") {
             return Err("Unexpected screen header".into());
         }
         builder = builder.header(name, value);
     }
-    let data = serde_json::to_vec(req.body.as_ref().ok_or("Missing model input")?)
-        .map_err(|_| "Invalid model body")?;
+    let data = if follow {
+        Vec::new()
+    } else {
+        serde_json::to_vec(req.body.as_ref().ok_or("Missing model input")?)
+            .map_err(|_| "Invalid model body")?
+    };
     if data.len() > pet_llm::LIMIT {
         return Err("Screen input too large".into());
     }
@@ -231,7 +242,7 @@ async fn execute(
     let started = std::sync::atomic::AtomicBool::new(false);
     let before_send = || {
         check()?;
-        if !started.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        if !follow && !started.swap(true, std::sync::atomic::Ordering::Relaxed) {
             dispatch()?;
         }
         Ok(())
@@ -249,8 +260,21 @@ async fn execute(
             .send_request(request)
             .await
             .map_err(|_| "HTTP request failed")?;
+        let status = response.status().as_u16();
+        if matches!(status, 301..=303) || (follow && matches!(status, 307 | 308)) {
+            let location = response
+                .headers()
+                .get(hyper::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .filter(|v| !v.trim().is_empty() && !v.contains('\\'))
+                .ok_or_else(|| http_error(status))?;
+            return Ok(Response::Redirect {
+                status,
+                location: location.to_owned(),
+            });
+        }
         if !response.status().is_success() {
-            return Err(http_error(response.status().as_u16()));
+            return Err(http_error(status));
         }
         let mut body = response.into_body();
         let mut buf = vec![];
@@ -262,7 +286,9 @@ async fn execute(
                 buf.extend_from_slice(&bytes);
             }
         }
-        serde_json::from_slice(&buf).map_err(|_| "Invalid JSON response".into())
+        serde_json::from_slice(&buf)
+            .map(Response::Complete)
+            .map_err(|_| "Invalid JSON response".into())
     };
     tokio::pin!(response);
     tokio::select! {
@@ -275,15 +301,48 @@ async fn execute(
 }
 
 pub(super) async fn post(
-    req: pet_llm::Request,
+    mut req: pet_llm::Request,
     check: &Guard<'_>,
     dispatch: &Guard<'_>,
 ) -> Result<Value> {
-    let reason = OnceLock::new();
-    let result = execute(req, check, dispatch, &reason).await;
-    match reason.into_inner() {
-        Some(reason) => Err(reason),
-        None => result,
+    if !matches!(req.url.scheme(), "http" | "https")
+        || req.url.host().is_none()
+        || !req.url.username().is_empty()
+        || req.url.password().is_some()
+    {
+        return Err("Invalid screen origin".into());
+    }
+    let origin = req.url.origin();
+    let mut seen = Vec::new();
+    loop {
+        req.url.set_fragment(None);
+        let reason = OnceLock::new();
+        let result = execute(&req, !seen.is_empty(), check, dispatch, &reason).await;
+        if let Some(reason) = reason.into_inner() {
+            return Err(reason);
+        }
+        match result? {
+            Response::Complete(data) => return Ok(data),
+            Response::Redirect { status, location } => {
+                check()?;
+                let mut next = req.url.join(&location).map_err(|_| http_error(status))?;
+                next.set_fragment(None);
+                // Keep the original authority, budget and authorization guard.
+                // Redirects can only fetch a result, never replay a screenshot.
+                if next.scheme() != req.url.scheme()
+                    || next.origin() != origin
+                    || !next.username().is_empty()
+                    || next.password().is_some()
+                    || seen.len() >= 10
+                    || seen.iter().filter(|url| **url == next).count() >= 4
+                {
+                    return Err(http_error(status));
+                }
+                seen.push(next.clone());
+                req.url = next;
+                req.body = None;
+            }
+        }
     }
 }
 

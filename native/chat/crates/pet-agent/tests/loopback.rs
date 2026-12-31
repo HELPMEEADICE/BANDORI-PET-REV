@@ -3,7 +3,10 @@ use pet_agent::{list_models, test_connection, Agent, PromptStore};
 use serde_json::{json, Value};
 use std::{
     fs,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
     time::Duration,
 };
 use tokio::{
@@ -21,8 +24,16 @@ struct Request {
 }
 
 async fn server(replies: Vec<(u16, Value)>) -> (Value, JoinHandle<Vec<Request>>) {
+    server_with_revocation(replies, None).await
+}
+
+async fn server_with_revocation(
+    replies: Vec<(u16, Value)>,
+    revoked: Option<Arc<AtomicBool>>,
+) -> (Value, JoinHandle<Vec<Request>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let addr = listener.local_addr().unwrap();
+    let url = format!("http://{addr}/v1");
     let cfg = json!({
         "llm_api_url":url,"llm_api_key":"local-test-key","llm_model_id":"standard",
         "llm_aux_api_url":url,"llm_aux_api_key":"aux-test-key","llm_aux_model_id":"aux",
@@ -70,10 +81,17 @@ async fn server(replies: Vec<(u16, Value)>) -> (Value, JoinHandle<Vec<Request>>)
                 auth,
             });
             let data = body.to_string();
-            let redirect = if status == 302 {
-                "Location: /never-follow\r\n"
+            let redirect = if matches!(status, 301..=303 | 307 | 308) {
+                if let Some(flag) = &revoked {
+                    flag.store(true, Ordering::Release);
+                }
+                let location = body["location"]
+                    .as_str()
+                    .unwrap_or("http://localhost:$port/never-follow")
+                    .replace("$port", &addr.port().to_string());
+                format!("Location: {location}\r\n")
             } else {
-                ""
+                String::new()
             };
             let response=format!("HTTP/1.1 {status} Status\r\n{redirect}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{data}",data.len());
             stream
@@ -284,6 +302,78 @@ async fn no_vision_revoke_and_redirect_stop_the_round() {
     assert_eq!(err, "HTTP 302 (provider)");
     for request in server.await.unwrap() {
         assert_eq!(request.body["model"], "aux");
+    }
+}
+
+#[tokio::test]
+async fn screen_result_redirect_preserves_origin_and_authorization_without_reposting() {
+    let dir = tempfile::tempdir().unwrap();
+    let agent = Agent::new(dir.path().into());
+    for status in [301, 302, 303] {
+        let (cfg, task) = server(vec![
+            (status, json!({"location":"/done?id=5#discard"})),
+            answer("NO_SPEAK"),
+        ])
+        .await;
+        let count = AtomicUsize::new(0);
+        let reply = agent
+            .screen(&cfg, "anon", "", "", IMAGE, |stage| {
+                if stage == "dispatch" {
+                    count.fetch_add(1, Ordering::Relaxed);
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert_eq!(reply.text, "NO_SPEAK");
+        assert_eq!(count.load(Ordering::Relaxed), 1);
+        let requests = task.await.unwrap();
+        assert!(requests[0].path.starts_with("POST "));
+        assert!(requests[0].body.to_string().contains(IMAGE));
+        assert_eq!(requests[1].path, "GET /done?id=5 HTTP/1.1");
+        assert_eq!(requests[1].body, Value::Null);
+        assert_eq!(requests[1].auth, "Bearer local-test-key");
+    }
+}
+
+#[tokio::test]
+async fn screen_rejects_origin_changes_replays_and_redirects_after_revocation() {
+    let dir = tempfile::tempdir().unwrap();
+    let agent = Agent::new(dir.path().into());
+    for (status, location) in [
+        (302, "http://127.0.0.1:1/other"),
+        (302, "https://127.0.0.1:$port/other"),
+        (302, "//localhost:$port/other"),
+        (302, "http://user@127.0.0.1:$port/other"),
+        (302, "ftp://127.0.0.1:$port/file"),
+        (307, "/replay"),
+        (308, "/replay"),
+    ] {
+        let (cfg, task) = server(vec![(status, json!({"location":location}))]).await;
+        let err = agent
+            .screen(&cfg, "anon", "", "", IMAGE, |_| Ok(()))
+            .await
+            .unwrap_err();
+        assert_eq!(err, format!("HTTP {status} (provider)"));
+        assert_eq!(task.await.unwrap().len(), 1);
+    }
+    for reason in ["disabled", "cancelled", "timeout"] {
+        let flag = Arc::new(AtomicBool::new(false));
+        let (cfg, task) =
+            server_with_revocation(vec![(302, json!({"location":"/done"}))], Some(flag.clone()))
+                .await;
+        let err = agent
+            .screen(&cfg, "anon", "", "", IMAGE, |_| {
+                if flag.load(Ordering::Acquire) {
+                    Err(reason.into())
+                } else {
+                    Ok(())
+                }
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(err, reason);
+        assert_eq!(task.await.unwrap().len(), 1);
     }
 }
 

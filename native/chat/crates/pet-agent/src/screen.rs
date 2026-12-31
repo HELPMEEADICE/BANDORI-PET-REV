@@ -1,7 +1,7 @@
 //! A consent-bound screen request cannot share the ordinary HTTP pool.
 //! The guard is re-evaluated on every socket write, including after DNS,
-//! proxy handshakes, TLS and partial sends. No redirects, retries or detached
-//! connection tasks can outlive the authorized round.
+//! proxy handshakes, TLS and partial sends. Same-origin result lookups share
+//! the initial authorization deadline. No detached connection survives it.
 mod guarded;
 
 use crate::{

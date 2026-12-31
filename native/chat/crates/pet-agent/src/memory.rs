@@ -1,4 +1,4 @@
-use crate::{string, Result};
+use crate::{string, Agent, Result};
 use serde_json::{json, Value};
 use std::sync::LazyLock;
 
@@ -43,16 +43,51 @@ pub fn user_key(cfg: &Value) -> String {
 }
 
 pub fn memory_context(db: &pet_db::Database, cfg: &Value, character: &str) -> Result<String> {
-    if character.is_empty() {
-        return Ok(String::new());
-    }
-    let snapshot=db.call("get_relationship_context",&json!({"character":character,"user_key":user_key(cfg),"global_character":"__global__","limit":8}))
-        .map_err(|_|"无法读取关系与记忆")?;
     let user = if cfg["pov_mode"] == "role" {
         string(&cfg["pov_role_character"])
     } else {
         string(&cfg["user_name"])
     };
+    context_for_user(db, cfg, character, user)
+}
+
+impl Agent {
+    /// Use the role's translated display name in prose. Storage is always
+    /// scoped to the profile key, even when two roles have the same name.
+    pub fn memory_context(
+        &self,
+        db: &pet_db::Database,
+        cfg: &Value,
+        character: &str,
+    ) -> Result<String> {
+        if cfg["pov_mode"] != "role" {
+            return memory_context(db, cfg, character);
+        }
+        let role = self.display_name(string(&cfg["pov_role_character"]));
+        context_for_user(db, cfg, character, role.as_deref().unwrap_or_default())
+    }
+}
+
+fn context_for_user(
+    db: &pet_db::Database,
+    cfg: &Value,
+    character: &str,
+    user: &str,
+) -> Result<String> {
+    if character.is_empty() {
+        return Ok(String::new());
+    }
+    let snapshot = db
+        .call(
+            "get_relationship_context",
+            &json!({
+                "character": character,
+                "user_key": user_key(cfg),
+                "global_character": "__global__",
+                "limit": 8,
+            }),
+        )
+        .map_err(|_| "无法读取关系与记忆")?;
     Ok(relationship(&snapshot, string(&cfg["language"]), user))
 }
 
@@ -126,6 +161,31 @@ pub fn relationship(snapshot: &Value, language: &str, user: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn role_addressee_does_not_expose_the_database_key() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = pet_db::Database::open(&tmp.path().join("context.db")).unwrap();
+        std::fs::write(
+            tmp.path().join("outfit.json"),
+            r#"{"characters":{"moca":{"display":"Moca"}}}"#,
+        )
+        .unwrap();
+        let agent = Agent::new(tmp.path().into());
+        for (mode, name, role, expected) in [
+            ("off", " Yuki ", "moca", "Yuki"),
+            ("off", "Jane", "moca", "Jane"),
+            ("role", "Jane", "moca", "Moca"),
+            ("role", "Jane", "unknown", "当前用户"),
+            ("off", "", "moca", "当前用户"),
+        ] {
+            let cfg = json!({"language":"zh_CN","user_name":name,"active_user_profile":"profile-123",
+                "user_profiles":[{"key":"profile-123"}],"pov_mode":mode,"pov_role_character":role});
+            let text = agent.memory_context(&db, &cfg, "anon").unwrap();
+            assert!(text.contains(expected));
+            assert!(!text.contains("profile-123") && !text.contains("__role__"));
+        }
+    }
     #[test]
     fn sqlite_context_obeys_both_profile_and_character_scopes() {
         let tmp = tempfile::tempdir().unwrap();
