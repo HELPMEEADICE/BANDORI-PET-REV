@@ -14,6 +14,7 @@
 | bandori_models/outfit_description，bandori_ui/native_pet_services，bandori_core/main_events | 就绪模型 → NATIVE_CONTROL → 渲染器 → pet-agent → 配置 | 单独临时目录，按实例绑定，最多两路并发，关闭或换角色取消 | 按配置，Qt + Python | outfit、outfit/capture | [x] 真机 Live2D、Pixel、回环模型与缓存通过。清理旧提示词调用方和 Python Worker 后，独立设置规范化及生命周期共 5 项测试通过 |
 | bandori_services/usage_session | main → pet-db | 启动后 1.3 秒建立独立连接，300 秒心跳，关闭时结束一次 | 常驻，Qt + Python | usage | [x] 故障注入、提前退出和真实 SQLite 关账验证通过，已删除旧模块 |
 | main.apply_chat_attachment_retention | main → bandori_chat/chat_attachment_manager → pet-db | 显式启用才在启动后 2.5 秒及每 6 小时清理受管副本和数据库引用，修改设置时立即重新评估 | 定时，Qt + Python | attachments | [x] 临时目录、时间边界、禁止递归和引用清理通过，设置页保留手动清理入口 |
+| main.repair_windows_startup_command、startup_manager | main → 旧 Run 值、Qt 设置 | 已启用时启动后一次，离线仅用户主动编辑 | Windows、Qt + Python | pet-platform/startup、pet-window/placement/registry | [x] 策略、命令格式、错误和作用域以模拟值验证，移除无条件 Python 修复逻辑，未修改真实注册表 |
 
 ## 主机边界
 
@@ -31,6 +32,8 @@
 - `facts.characters` 为可选系统通知角色 ID 列表。气泡目标必须可见，定位消息的 instance 必须匹配，宽高必须为正。只有启用屏幕感知且有可用目标时，单个可取消工作线程才会检查前台策略、身份和会话尾部、Windows 活动会话及默认输入桌面。截图之前与模型每次实际写入之前复核。权限撤销再立即恢复也会改变路由代次。沿用已有 pet-screen 的 Scope::Python 选择显示器，该枚举表示抓屏范围，不会调用 Python。原有 Linux 和 macOS 路径只依靠系统抓屏权限，尚无与 Windows 锁屏检查等价的证据。
 
 ## 基准与验证
+
+2026-12-31 16:45 UTC，Release 主机也通过整文件流式、500 重试、415 回退和缓存、受控与离线试听、断线撤销。开机项迁移通过 `pet-platform` 5 项及 `pet-window` 19 项测试、严格 Clippy 和 Python 的 4 项离线控制测试。只接受 REG_SZ 格式中已失效的无参数 BandoriPet.exe，或本项目原先的 python[w].exe main.py 命令。读取时不创建键，写入前再次校验旧值，保留平行安装、自定义参数、网络路径和异常值。托管 Qt 只读主机快照。旧 Python 的“失效命令”和“缺失时不启用”测试分别迁至 startup 和 placement::registry，用模拟对象验证策略，未对当前用户注册表或登录过程做实机写入。
 
 2026-12-31 16:39 UTC，`pet-speech` 21 个单测、Rustfmt 及严格 Clippy 通过，旧 Python 语音模块清理后 34 个 Python 用例和 5 个子测试通过，Ruff 通过。Debug 实机 `smoke_native_services.py --audio` 还覆盖整段 WAV 代替分片响应、模拟 500 后仍尝试流式、415 后常规播放成功再缓存。协议拒绝缓存只保留最多 16 个端点摘要，5 分钟后失效，不留原始地址。开发工具 `smoke_reminder_lip.py` 在 Python GIL 被阻塞时实际收发 18 帧，零丢弃、零拒收、零读写错误。`tts_playback_benchmark.py` 以 Git 历史中的 Qt 播放类对比开发绑定，两种类的初始化与关闭已验证，未将该工具用作原生主机的性能证据。
 

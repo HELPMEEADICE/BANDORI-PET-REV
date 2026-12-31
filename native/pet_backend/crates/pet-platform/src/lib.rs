@@ -2,8 +2,12 @@
 use serde_json::{json, Value};
 
 mod clock;
+#[cfg(windows)]
+mod startup;
 pub use clock::monotonic_ns;
 pub use pet_window::{auto_start_enabled, set_auto_start};
+#[cfg(windows)]
+pub use startup::repair_auto_start;
 
 #[cfg(windows)]
 fn scale(rect: [i32; 4]) -> f64 {

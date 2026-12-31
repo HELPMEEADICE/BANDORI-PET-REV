@@ -510,101 +510,16 @@ mod win32_monitors {
 }
 
 #[cfg(windows)]
-mod registry {
-    //! `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` autostart entry.
+mod registry;
 
-    use std::path::Path;
-    use windows::core::{w, PCWSTR};
-    use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
-    use windows::Win32::System::Registry::{
-        RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegQueryValueExW, RegSetValueExW, HKEY,
-        HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_OPEN_CREATE_OPTIONS, REG_SAM_FLAGS,
-        REG_SZ,
-    };
-
-    const VALUE_NAME: PCWSTR = w!("BandoriPet");
-    const KEY_PATH: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
-
-    fn open_key(access: REG_SAM_FLAGS) -> Option<HKEY> {
-        let mut key = HKEY::default();
-        let result = unsafe {
-            RegCreateKeyExW(
-                HKEY_CURRENT_USER,
-                KEY_PATH,
-                None,
-                PCWSTR::null(),
-                REG_OPEN_CREATE_OPTIONS(0),
-                access,
-                None,
-                &mut key,
-                None,
-            )
-        };
-        (result == ERROR_SUCCESS).then_some(key)
-    }
-
-    pub fn read_run_value(exe: &Path) -> bool {
-        let Some(key) = open_key(KEY_QUERY_VALUE) else {
-            return false;
-        };
-        let mut buffer = [0u16; 1024];
-        let mut size = (buffer.len() * 2) as u32;
-        let status = unsafe {
-            RegQueryValueExW(
-                key,
-                VALUE_NAME,
-                None,
-                None,
-                Some(buffer.as_mut_ptr() as *mut u8),
-                Some(&mut size),
-            )
-        };
-        let _ = unsafe { RegCloseKey(key) };
-        if status != ERROR_SUCCESS {
-            return false;
-        }
-        let end = buffer
-            .iter()
-            .position(|unit| *unit == 0)
-            .unwrap_or(buffer.len());
-        let value = String::from_utf16_lossy(&buffer[..end]);
-        value
-            .trim()
-            .trim_matches('"')
-            .eq_ignore_ascii_case(&exe.to_string_lossy())
-    }
-
-    pub fn write_run_value(exe: &Path, enabled: bool) -> std::io::Result<()> {
-        let Some(key) = open_key(KEY_SET_VALUE) else {
-            return Err(std::io::Error::other("failed to open Run key"));
-        };
-        let status = if enabled {
-            let value = format!("\"{}\"", exe.display());
-            let wide: Vec<u16> = value.encode_utf16().chain(std::iter::once(0)).collect();
-            unsafe {
-                RegSetValueExW(
-                    key,
-                    VALUE_NAME,
-                    None,
-                    REG_SZ,
-                    Some(std::slice::from_raw_parts(
-                        wide.as_ptr() as *const u8,
-                        wide.len() * 2,
-                    )),
-                )
-            }
-        } else {
-            unsafe { RegDeleteValueW(key, VALUE_NAME) }
-        };
-        let _ = unsafe { RegCloseKey(key) };
-        if status == ERROR_SUCCESS || (!enabled && status == ERROR_FILE_NOT_FOUND) {
-            Ok(())
-        } else {
-            Err(std::io::Error::other(format!(
-                "registry update failed: {status:?}"
-            )))
-        }
-    }
+/// A repair may update an existing REG_SZ entry but may never create one.
+/// Platform policy decides which old installation paths are eligible.
+#[cfg(windows)]
+pub fn replace_existing_auto_start(
+    exe: &Path,
+    eligible: impl FnOnce(&str) -> bool,
+) -> std::io::Result<bool> {
+    registry::replace_existing(exe, eligible)
 }
 
 #[cfg(test)]
