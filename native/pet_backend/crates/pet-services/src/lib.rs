@@ -14,6 +14,7 @@ mod external;
 mod http;
 mod napcat;
 mod onebot;
+mod outfit;
 mod schedule;
 mod screen;
 #[cfg(test)]
@@ -76,6 +77,8 @@ pub struct Services {
     manual: mpsc::Sender<()>,
     resumed: watch::Sender<u64>,
     screen_generation: Arc<AtomicU64>,
+    outfit_generation: Arc<AtomicU64>,
+    outfits: mpsc::Sender<outfit::Input>,
     lip_queue: Arc<OnceLock<PathBuf>>,
     stopping: Arc<AtomicBool>,
     quit: Option<oneshot::Sender<()>>,
@@ -97,6 +100,7 @@ impl Services {
         let (settings, cfg) = watch::channel(Arc::new(cfg));
         let (facts, desktop) = watch::channel(Arc::new(json!({})));
         let (audio, frames) = mpsc::channel(72);
+        let (outfits, captures) = mpsc::channel(32);
         let (manual, tests) = mpsc::channel(1);
         let (resumed, resume) = watch::channel(0);
         let (quit, exit) = oneshot::channel();
@@ -104,10 +108,11 @@ impl Services {
         let context = Context::new(data_dir, assets, cfg, desktop, send, stopping.clone());
         let lip_queue = context.lip_queue.clone();
         let screen_generation = context.screen_generation.clone();
+        let outfit_generation = context.outfit_generation.clone();
         let task = thread::Builder::new()
             .name("bandori-services".into())
             .spawn(move || {
-                runtime.block_on(run(context, exit, frames, tests, resume));
+                runtime.block_on(run(context, exit, frames, tests, resume, captures));
                 // Drop cancelled DNS lookups that outlive shutdown. Any outstanding
                 // database work also sees the stop flag and cannot re-open a store.
                 runtime.shutdown_timeout(Duration::from_secs(1));
@@ -119,6 +124,8 @@ impl Services {
             manual,
             resumed,
             screen_generation,
+            outfit_generation,
+            outfits,
             stopping,
             lip_queue,
             quit: Some(quit),
@@ -135,6 +142,9 @@ impl Services {
             // by watch. An in-flight capture must still lose its authority.
             if !screen::same_route(old, &cfg) {
                 self.screen_generation.fetch_add(1, Ordering::AcqRel);
+            }
+            if !outfit::same_route(old, &cfg) {
+                self.outfit_generation.fetch_add(1, Ordering::AcqRel);
             }
             *old = Arc::new(cfg);
             true
@@ -168,6 +178,34 @@ impl Services {
             && self.audio.try_send(msg).is_ok()
     }
 
+    /// Accept completion only from the renderer bound to the current role.
+    /// Paths are compared to a generated pending path, never opened verbatim.
+    pub fn outfit_snapshot(&self, character: &str, instance: &str, path: &str) -> bool {
+        if path.is_empty() || path.len() > 131072 || instance.is_empty() || character.is_empty() {
+            return false;
+        }
+        self.outfits
+            .try_send(outfit::Input::Snapshot {
+                character: character.into(),
+                instance: instance.into(),
+                path: path.into(),
+            })
+            .is_ok()
+    }
+
+    /// Compatibility for authenticated pre-migration pet peers.
+    pub fn outfit_description(&self, instance: &str, entry: Value) -> bool {
+        !instance.is_empty()
+            && entry.is_object()
+            && self
+                .outfits
+                .try_send(outfit::Input::Description {
+                    instance: instance.into(),
+                    entry,
+                })
+                .is_ok()
+    }
+
     pub fn shutdown(&mut self) {
         self.stopping.store(true, Ordering::Release);
         if let Some(quit) = self.quit.take() {
@@ -193,6 +231,7 @@ async fn run(
     frames: mpsc::Receiver<Value>,
     tests: mpsc::Receiver<()>,
     resume: watch::Receiver<u64>,
+    captures: mpsc::Receiver<outfit::Input>,
 ) {
     let mut tasks = JoinSet::new();
     let (silence, silent) = oneshot::channel();
@@ -206,6 +245,7 @@ async fn run(
     tasks.spawn(http::supervise(ctx.clone(), http::Endpoint::Chat));
     tasks.spawn(events::run(ctx.clone()));
     tasks.spawn(attachments::supervise(ctx.clone()));
+    tasks.spawn(outfit::supervise(ctx.clone(), captures));
     tasks.spawn(schedule::supervise(ctx.clone()));
     tasks.spawn(screen::supervise(ctx.clone(), tests, resume));
     loop {

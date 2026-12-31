@@ -88,6 +88,7 @@ pub(crate) struct Context {
     pub store: Arc<Store>,
     pub lip_queue: Arc<OnceLock<PathBuf>>,
     pub screen_generation: Arc<AtomicU64>,
+    pub outfit_generation: Arc<AtomicU64>,
     stopping: Arc<AtomicBool>,
     send: Arc<dyn Fn(Event) -> bool + Send + Sync>,
     pub agent: pet_agent::Agent,
@@ -118,6 +119,7 @@ impl Context {
             facts,
             store,
             screen_generation: Arc::new(AtomicU64::new(0)),
+            outfit_generation: Arc::new(AtomicU64::new(0)),
             stopping,
             lip_queue: Arc::default(),
             send: Arc::new(send),
@@ -164,6 +166,12 @@ impl Context {
     /// Compare just the keys touched by this operation. Changes to unrelated
     /// settings such as window geometry must never roll back a reminder.
     pub async fn patch(&self, before: &Value, changes: Value) -> bool {
+        self.patch_if(before, changes, &[]).await
+    }
+
+    /// Also compare authorization or identity fields that must stay current
+    /// until the host acquires the interprocess configuration lock.
+    pub async fn patch_if(&self, before: &Value, changes: Value, guards: &[&str]) -> bool {
         let Some(fields) = changes.as_object() else {
             return false;
         };
@@ -172,6 +180,9 @@ impl Context {
         }
         let mut expected = json!({});
         for key in fields.keys() {
+            expected[key] = before[key].clone();
+        }
+        for &key in guards {
             expected[key] = before[key].clone();
         }
         let (reply, result) = oneshot::channel();

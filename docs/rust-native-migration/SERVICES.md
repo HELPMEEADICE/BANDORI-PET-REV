@@ -11,6 +11,7 @@
 | bandori_core/event_db_manager、special_event_manager | main → 资源 JSON、系统通知 | 首次及本地午夜检查，每日一次 | 常驻，Qt + Python | events | [~] 生日配置、跨年、失败重试测试后清理定时器 |
 | bandori_companion/companion_server、companion_security，bandori_core/native_chat_gateway | Chat gateway → TLS、WebSocket、chat-host 私管道 | 仅启用后绑定局域网端口，设备认证与 profile 隔离 | 按配置，Qt + Python | companion | [~] 配对、撤销、权限、音频分片和回执测试后清理网络服务，保留设置配对界面 |
 | bandori_audio/tts_manager、tts_common | 提醒、屏幕 → TTS 和 pet-audio | 最新一次语音独占，取消清口型 | 按需，Qt + Python | voice → pet-speech | [~] 语音、口型和关闭验证后移除运行时调用，测试控件独立核对 |
+| bandori_models/outfit_description，bandori_ui/native_pet_services，bandori_core/main_events | 就绪模型 → NATIVE_CONTROL → 渲染器 → pet-agent → 配置 | 单独临时目录，按实例绑定，最多两路并发，关闭或换角色取消 | 按配置，Qt + Python | outfit、outfit/capture | [~] 真机 Live2D、Pixel、回环模型与缓存通过。旧模型提示词及原生服务调用方清理后删除 Worker，保留设置规范化 |
 | bandori_services/usage_session | main → pet-db | 启动后 1.3 秒建立独立连接，300 秒心跳，关闭时结束一次 | 常驻，Qt + Python | usage | [x] 故障注入、提前退出和真实 SQLite 关账验证通过，已删除旧模块 |
 | main.apply_chat_attachment_retention | main → bandori_chat/chat_attachment_manager → pet-db | 显式启用才在启动后 2.5 秒及每 6 小时清理受管副本和数据库引用，修改设置时立即重新评估 | 定时，Qt + Python | attachments | [x] 临时目录、时间边界、禁止递归和引用清理通过，设置页保留手动清理入口 |
 
@@ -25,9 +26,19 @@
 - `android:state` 是仅限内部状态轮询的来源。120 毫秒内最多发出一个未完成请求，最后一个授权设备退出后暂停。私有 `_ifRevision` 含进程内连接标识、SQLite 本地和外部写入计数、活动会话及生成状态。修订相同时只返回流式文本，跳过完整历史读取。设备传入的内部字段先剥离，变更标识只留在本机。
 - `PresentScreen { context, text, reply }` 请求 compact 展示并等待真实回执，context 含 character、instance、user_key、conv_id、request、expires_ms。compact 在展示后核对消息尾部并保存历史，主机仅在 presented 时用回执中的 conv_id 发送 SCREEN_HISTORY。服务依据回执触发语音和冷却。状态通过 `ScreenStatus(Value)` 发布。
 - `set_lip_queue(paths[0])` 在启动后绑定一次当前 main-in 映射。语音工作线程通过 pet-ipc 原生 LipFrame 发送口型和结束归零，UI 线程不转发逐帧数据。
+- 私有 `facts.outfit_targets` 仅含当前已就绪实例。服装识别默认关闭，显式授权后由渲染器生成模型图像。按实例和精确临时路径验收 `outfit_snapshot`，限制文件类型、8 MiB 文件长度和 1024 像素边长，重新编码 PNG 后回收文件。显式开启辅助视觉时优先尝试辅助模型，失败可以回退主模型。服务通过有前置条件的 Patch 合并描述，旧 `OUTFIT_DESCRIPTION` 仅接受归属当前活动角色的发送者。服装识别和桌面抓屏为独立的授权路径。
 - `facts.characters` 为可选系统通知角色 ID 列表。气泡目标必须可见，定位消息的 instance 必须匹配，宽高必须为正。只有启用屏幕感知且有可用目标时，单个可取消工作线程才会检查前台策略、身份和会话尾部、Windows 活动会话及默认输入桌面。截图之前与模型每次实际写入之前复核。权限撤销再立即恢复也会改变路由代次。沿用已有 pet-screen 的 Scope::Python 选择显示器，该枚举表示抓屏范围，不会调用 Python。原有 Linux 和 macOS 路径只依靠系统抓屏权限，尚无与 Windows 锁屏检查等价的证据。
 
 ## 基准与验证
+
+2026-12-31 15:51 UTC，pet-services 79 单元、4 HTTP 集成、Clippy 通过。旧 test_outfit_description 和 test_background_worker_lifecycle 中的提示词、图片、视觉优先级与取消行为迁入 outfit/tests，配置兼容和 Qt 设置 Worker 的 5 项 Python 测试及 Ruff 通过。真实测试执行以下命令，各一次。
+
+```powershell
+venv/Scripts/python tools/smoke_native_outfit.py --program native/pet_backend/target/debug/BandoriPet.exe
+venv/Scripts/python tools/smoke_native_outfit.py --program native/pet_backend/target/debug/BandoriPet.exe --fallback
+```
+
+Windows 隔离临时目录包含中文和空格。Debug 主机带 Release 渲染器启动 Pixel 及 Live2D。两轮均禁用桌面抓屏。只有 Live2D 发出视觉请求，渲染图片为 279×317 像素，模型服务仅在 127.0.0.1 监听。首轮辅助成功，第二轮辅助 HTTP 400 后主模型成功。两轮均验证了文件落盘、重新加载命中指纹缓存、临时目录为空、应用进程树和内存映射无 Python/Qt，每轮先后启动的 6 个桌宠子进程全部回收。此混合构建仅作为功能测试。
 
 2026-12-31 15:41 UTC，pet-services 72 个单元、4 个 HTTP 集成、Clippy 通过。真实回环 WSS 的两台模拟设备验证了 `tts.replay` 重放、伪造来源、PCM 分片及重复包处理。测试还覆盖了解码中换用户、开始新一次播放、端口冲突、挂起的 mDNS 注册与异步注销、无凭据的公告字段。基线仅运行不会启动局域网监听的 8 个旧伴侣测试。其余 4 个原来会绑定通配地址的测试改用受限回环和模拟 mDNS，未在局域网广播。
 
