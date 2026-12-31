@@ -3275,6 +3275,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "if-addrs",
  "image",
  "mdns-sd",
  "pet-agent",

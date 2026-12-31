@@ -24,6 +24,7 @@ futures-util = { version = "0.3", default-features = false, features = ["sink", 
 http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
+if-addrs = "0.15"
 image = { version = "0.25", default-features = false, features = ["png"] }
 regex = "1"
 rcgen = "0.14"
