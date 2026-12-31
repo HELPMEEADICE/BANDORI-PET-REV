@@ -10,7 +10,7 @@
 | bandori_core/screen_round，bandori_platform/screen_awareness、screen_transport、desktop_state、capture_safety | 提醒 → 现场检查、pet-screen、视觉模型、compact、DB | 每轮独占，退役需取消，展示确认后记历史 | 按配置，Qt + Python | screen、desktop | [x] 合成场景和 TLS 回环测试通过，已移除旧服务。capture_safety 由电脑工具保留。实机权限未验 |
 | bandori_core/event_db_manager、special_event_manager | main → 资源 JSON、系统通知 | 首次及本地午夜检查，每日一次 | 常驻，Qt + Python | events | [x] 生日开关、跨年、失败重试、挂起恢复调度通过，已清理 Qt 定时器。提示词所用 event_db_manager 随 LLM 迁移 |
 | bandori_companion/companion_server、companion_security，bandori_core/native_chat_gateway | Chat gateway → TLS、WebSocket、chat-host 私管道 | 仅启用后绑定局域网端口，设备认证与 profile 隔离 | 按配置，Qt + Python | companion | [~] 配对、撤销、权限、音频分片和回执测试后清理网络服务，保留设置配对界面 |
-| bandori_audio/tts_manager、tts_common | 提醒、屏幕 → TTS 和 pet-audio | 最新一次语音独占，取消清口型 | 按需，Qt + Python | voice → pet-speech | [~] 原生提醒语音、口型和关闭已验证，设置页播放测试待接入同一核心 |
+| bandori_audio/tts_manager、tts_realtime、tts_common | 提醒、屏幕、设置试听 → TTS 和 pet-audio | 最新一次语音独占，取消清口型。试听请求由设置进程持有 | 按需，Qt + Python | voice → pet-speech，Qt → audio.test_speech | [~] 语音、双宠口型、原生和离线试听及断线关闭已验证，旧单测迁移后清理 |
 | bandori_models/outfit_description，bandori_ui/native_pet_services，bandori_core/main_events | 就绪模型 → NATIVE_CONTROL → 渲染器 → pet-agent → 配置 | 单独临时目录，按实例绑定，最多两路并发，关闭或换角色取消 | 按配置，Qt + Python | outfit、outfit/capture | [~] 真机 Live2D、Pixel、回环模型与缓存通过。旧模型提示词及原生服务调用方清理后删除 Worker，保留设置规范化 |
 | bandori_services/usage_session | main → pet-db | 启动后 1.3 秒建立独立连接，300 秒心跳，关闭时结束一次 | 常驻，Qt + Python | usage | [x] 故障注入、提前退出和真实 SQLite 关账验证通过，已删除旧模块 |
 | main.apply_chat_attachment_retention | main → bandori_chat/chat_attachment_manager → pet-db | 显式启用才在启动后 2.5 秒及每 6 小时清理受管副本和数据库引用，修改设置时立即重新评估 | 定时，Qt + Python | attachments | [x] 临时目录、时间边界、禁止递归和引用清理通过，设置页保留手动清理入口 |
@@ -26,10 +26,13 @@
 - `android:state` 是仅限内部状态轮询的来源。120 毫秒内最多发出一个未完成请求，最后一个授权设备退出后暂停。私有 `_ifRevision` 含进程内连接标识、SQLite 本地和外部写入计数、活动会话及生成状态。修订相同时只返回流式文本，跳过完整历史读取。设备传入的内部字段先剥离，变更标识只留在本机。
 - `PresentScreen { context, text, reply }` 请求 compact 展示并等待真实回执，context 含 character、instance、user_key、conv_id、request、expires_ms。compact 在展示后核对消息尾部并保存历史，主机仅在 presented 时用回执中的 conv_id 发送 SCREEN_HISTORY。服务依据回执触发语音和冷却。状态通过 `ScreenStatus(Value)` 发布。
 - `set_lip_queue(paths[0])` 在启动后绑定一次当前 main-in 映射。语音工作线程通过 pet-ipc 原生 LipFrame 发送口型和结束归零，UI 线程不转发逐帧数据。
+- `audio.test_speech` 接收 text、character 和只含允许的 TTS、翻译字段的 config。设备接受首个数据包后按请求 ID 发一次私有 `audio.started` 事件，播放完成才回复。取消或断开撤销所属任务，超时上限 120 秒。离线 Qt 通过 `BandoriPet --test-speech <root>` 使用同一协议，单个私有管道只许一个试听请求。此路径不读取主配置，不初始化托盘、数据库和桌宠。进程参数和文件不携带试听文本及密钥。
 - 私有 `facts.outfit_targets` 仅含当前已就绪实例。服装识别默认关闭，显式授权后由渲染器生成模型图像。按实例和精确临时路径验收 `outfit_snapshot`，限制文件类型、8 MiB 文件长度和 1024 像素边长，重新编码 PNG 后回收文件。显式开启辅助视觉时优先尝试辅助模型，失败可以回退主模型。服务通过有前置条件的 Patch 合并描述，旧 `OUTFIT_DESCRIPTION` 仅接受归属当前活动角色的发送者。服装识别和桌面抓屏为独立的授权路径。
 - `facts.characters` 为可选系统通知角色 ID 列表。气泡目标必须可见，定位消息的 instance 必须匹配，宽高必须为正。只有启用屏幕感知且有可用目标时，单个可取消工作线程才会检查前台策略、身份和会话尾部、Windows 活动会话及默认输入桌面。截图之前与模型每次实际写入之前复核。权限撤销再立即恢复也会改变路由代次。沿用已有 pet-screen 的 Scope::Python 选择显示器，该枚举表示抓屏范围，不会调用 Python。原有 Linux 和 macOS 路径只依靠系统抓屏权限，尚无与 Windows 锁屏检查等价的证据。
 
 ## 基准与验证
+
+2026-12-31 16:22 UTC，主机 Debug 编译和 23 项主机测试、严格 Clippy 通过。Qt 的 RuntimeClient、TTS 设置测试 11 项通过，包含试听按钮恢复、仅响应当前请求一次、窗口关闭撤销及迟到结果丢弃。基线归档中的旧音频、翻译、回退、参考文本、设置及取消测试 40 项和 11 个子测试通过。扩展后的 `tools/smoke_native_services.py --audio` 在 Debug 真机验证受控试听、离线 Qt 工作线程启动独立 Rust 进程、一次性播放、提前关闭标准输入后回环断开，均使用隔离目录和本地模型。
 
 2026-12-31 16:14 UTC，`venv/Scripts/python tools/smoke_native_services.py --program native/pet_backend/target/release/BandoriPet.exe --audio` 用隔离的模型与 Irodori 回环，向默认音频输出播放低电平校准信号。主机加载临时安装目录内的 PortAudio，进程树只有 Rust 主机、Pixel、Live2D 和 compact。通过订阅 `pet.event` 和 `pet.control` 读取渲染器真实状态，目标 Pixel 在间隔 800 毫秒后仍有非零口型，另一只口型为零。关闭语音到观察到归零实测 Debug 15 毫秒、Release 31 毫秒，均早于 750 毫秒过期时间。IPC 可靠和实时消息丢弃、事件溢出、读写错误计数为零，三个子进程全部回收。未改动系统音量，未获取麦克风或录音，未评估模型音质。省略 `--audio` 的默认无声路径也通过。
 

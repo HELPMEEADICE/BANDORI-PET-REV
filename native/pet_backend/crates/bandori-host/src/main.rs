@@ -13,6 +13,12 @@ mod settings;
 mod windows;
 
 fn main() -> anyhow::Result<()> {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|v| v == "--test-speech")
+    {
+        return api::speech::offline();
+    }
     pet_platform::initialize();
     let Some(install) = paths::Install::discover()? else {
         return Ok(());

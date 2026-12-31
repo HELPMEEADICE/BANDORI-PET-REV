@@ -102,28 +102,6 @@ from bandori_core.reminder_core import (
 from bandori_core.proactive_care_policy import CARE_DESKTOP_STATES, CARE_RULE_MODES
 from bandori_platform.win32_dwm import apply_windows_11_border_fix, frame_changed
 
-TTSPlayer = None
-TTSRequestWorker = None
-_SETTINGS_TTS_AVAILABLE = True
-_SETTINGS_TTS_CHECKED = False
-
-
-def _ensure_settings_tts_available() -> bool:
-    global TTSPlayer, TTSRequestWorker, _SETTINGS_TTS_AVAILABLE, _SETTINGS_TTS_CHECKED
-    if _SETTINGS_TTS_CHECKED:
-        return _SETTINGS_TTS_AVAILABLE
-    _SETTINGS_TTS_CHECKED = True
-    try:
-        from bandori_audio.tts_manager import TTSPlayer as player_class, TTSRequestWorker as worker_class
-    except (ImportError, OSError):
-        _SETTINGS_TTS_AVAILABLE = False
-        return False
-    TTSPlayer = player_class
-    TTSRequestWorker = worker_class
-    _SETTINGS_TTS_AVAILABLE = True
-    return True
-
-
 import json
 
 from bandori_core.startup_manager import (

@@ -737,9 +737,6 @@ class SettingsWindow(
         if running:
             return False
         self._retired_settings_workers.clear()
-        player = getattr(self, '_tts_test_player', None)
-        if player is not None:
-            player.stop()
         return True
 
     def _make_theme_widget(self, w: QWidget) -> QWidget:

@@ -60,6 +60,14 @@ class RuntimeClient:
             if not isinstance(envelope, dict) or envelope.get("version") != 1:
                 raise ValueError("invalid reply")
             if isinstance(envelope.get("event"), str):
+                if envelope["event"] == "audio.started":
+                    if type(envelope.get("id")) is not int:
+                        raise ValueError("invalid audio event")
+                    with self._lock:
+                        entry = self._pending.get(envelope["id"])
+                        if entry and entry[2] == "audio.test_speech" and entry[3] is not None:
+                            entry[3].set()
+                    return
                 if self._event is not None:
                     self._event(envelope["event"], envelope.get("data"))
                 return
@@ -70,7 +78,7 @@ class RuntimeClient:
             with self._lock:
                 entry = self._pending.pop(envelope["id"], None)
             if entry:
-                future, _, _ = entry
+                future, _, _, _ = entry
                 if future.set_running_or_notify_cancel():
                     if "result" in envelope:
                         future.set_result(envelope["result"])
@@ -87,7 +95,7 @@ class RuntimeClient:
         except (OSError, ValueError):
             self._disconnect()
 
-    def request(self, method, params=None, timeout=30):
+    def request(self, method, params=None, timeout=30, *, started=None):
         future = Future()
         with self._lock:
             if self._closed:
@@ -105,7 +113,7 @@ class RuntimeClient:
                 self._outbox.put_nowait(data)
             except queue.Full as exc:
                 raise RuntimeErrorResponse("busy") from exc
-            self._pending[key] = future, time.monotonic() + timeout, method
+            self._pending[key] = future, time.monotonic() + timeout, method, started
         return key, future
 
     def send_command(self, command, body=""):
@@ -131,7 +139,7 @@ class RuntimeClient:
         with self._lock:
             entry = self._pending.pop(key, None)
         if entry:
-            future, _, method = entry
+            future, _, method, _ = entry
             if expired and future.set_running_or_notify_cancel():
                 future.set_exception(TimeoutError("Runtime request expired"))
             elif not expired:
@@ -147,15 +155,18 @@ class RuntimeClient:
     def expire(self):
         now = time.monotonic()
         with self._lock:
-            keys = [k for k, (_, deadline, _) in self._pending.items() if deadline <= now]
+            keys = [k for k, (_, deadline, _, _) in self._pending.items() if deadline <= now]
         for key in keys:
             self.cancel(key, expired=True)
 
-    def worker_call(self, method, params, cancelled, timeout=30):
+    def worker_call(self, method, params, cancelled, timeout=30, *, on_started=None):
         """Blocking adapter exclusively for existing settings worker threads."""
         if threading.current_thread() is threading.main_thread():
             raise RuntimeError("Cannot block the Qt event loop")
-        key, future = self.request(method, params, timeout)
+        if cancelled():
+            return None
+        started = threading.Event() if on_started is not None else None
+        key, future = self.request(method, params, timeout, started=started)
         end = time.monotonic() + timeout
         while not cancelled():
             try:
@@ -164,6 +175,12 @@ class RuntimeClient:
                 if future.done() or time.monotonic() >= end:
                     self.cancel(key)
                     raise
+            finally:
+                # Notify from this worker, never the pipe reader. Even a very
+                # short clip can finish before our first 50 ms wait expires.
+                if started is not None and started.is_set() and not cancelled():
+                    started = None
+                    on_started()
         self.cancel(key)
         return None
 
@@ -173,7 +190,7 @@ class RuntimeClient:
                 return
             self._closed = True
             pending, self._pending = self._pending, {}
-        for future, _, _ in pending.values():
+        for future, _, _, _ in pending.values():
             if future.set_running_or_notify_cancel():
                 future.set_exception(ConnectionError("Runtime disconnected"))
         if not closing:

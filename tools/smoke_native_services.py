@@ -19,6 +19,7 @@ import shutil
 import socket
 import sqlite3
 import struct
+import subprocess
 import sys
 import sysconfig
 import tempfile
@@ -43,14 +44,14 @@ def audio_libraries(folder):
                 shutil.copy2(src, dest / src.name)
 
 
-def calibration():
+def calibration(seconds=4):
     buffer = io.BytesIO()
     with wave.open(buffer, "wb") as audio:
         rate = 44100
         audio.setparams((1, 2, rate, 0, "NONE", "not compressed"))
         cycle = b"".join(struct.pack("<h", round(300 * math.sin(2 * math.pi * i / 175)))
                          for i in range(175))
-        audio.writeframes(cycle * (4 * rate // 175))
+        audio.writeframes(cycle * int(seconds * rate // 175))
     return buffer.getvalue()
 
 
@@ -58,6 +59,7 @@ class Peers:
     def __init__(self, audio):
         self.audio = audio
         self.speech = asyncio.Queue(4)
+        self.cancelled = asyncio.Event()
         self.token = secrets.token_hex(24)
         self.connected = asyncio.Queue(4)
         self.replies = asyncio.Queue(8)
@@ -98,7 +100,14 @@ class Peers:
     async def voice(self, req):
         data = await req.json()
         self.speech.put_nowait((data["text"], Path(data["refer_wav_path"]).stem))
-        return web.Response(body=calibration(), content_type="audio/wav")
+        if data["text"] == "cancel-preview":
+            transport = req.transport
+            while not transport.is_closing():
+                await asyncio.sleep(0.03)
+            self.cancelled.set()
+            return web.Response(status=408)
+        return web.Response(body=calibration(0.35 if data["text"] == "preview" else 4),
+                            content_type="audio/wav")
 
     async def start(self):
         app = web.Application()
@@ -196,6 +205,69 @@ def playback(host, folder):
     for key in ["dropped_reliable", "dropped_transient", "event_overflow", "read_errors", "publish_errors"]:
         assert stats[key] == 0, stats
     print("OK native speech, one targeted pet", active_mouth, "reset seconds", round(reset, 4), flush=True)
+
+
+async def preview(host, binary, folder, env, peers, url):
+    # Complete one audition through the controller and one via the exact
+    # offline pipe adapter used by Qt. Neither route updates the active pet.
+    character = PIXEL["character"]
+    params = dict(text="preview", character=character,
+                  config=dict(tts_api_url=url, tts_reference_character=character,
+                              tts_preset="irodori", tts_streaming=False,
+                              tts_translate_to_selected_language=False))
+    host.events.clear()
+    assert await asyncio.to_thread(host.call, "audio.test_speech", **params) is True
+    assert await asyncio.wait_for(peers.speech.get(), timeout=3) == ("preview", character)
+    assert [m["id"] for m in host.events if m["event"] == "audio.started"] == [host.counter]
+    assert await asyncio.to_thread(poses, host) == [0, 0]
+
+    # Run the Qt adapter in the staged directory. The host receives neither
+    # credentials nor test text via argv or the filesystem.
+    code = """
+import json, sys
+from PySide6.QtCore import QCoreApplication, QTimer
+from bandori_audio.preview import SpeechPreview
+
+events = []
+app = QCoreApplication([])
+worker = SpeechPreview(parent=app, **json.load(sys.stdin))
+worker.playing.connect(lambda: events.append(True))
+worker.error.connect(events.append)
+worker.finished.connect(app.quit)
+QTimer.singleShot(7000, worker.cancel)
+worker.start()
+app.exec()
+assert worker.wait(2000)
+assert events == [True]
+"""
+    helper_env = dict(env, BANDORI_HOST=str(binary), QT_QPA_PLATFORM="offscreen")
+    result = await asyncio.to_thread(subprocess.run, [sys.executable, "-c", code], cwd=folder,
+                                     env=helper_env, input=json.dumps(params).encode(), timeout=12,
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    assert result.returncode == 0, result.stderr.decode(errors="replace")
+    assert await asyncio.wait_for(peers.speech.get(), timeout=3) == ("preview", character)
+
+    # Start another offline request, then lose the owner during synthesis.
+    # EOF must immediately close the socket and reap the helper.
+    params["text"] = "cancel-preview"
+    child = await asyncio.create_subprocess_exec(binary, "--test-speech", folder, cwd=folder, env=env,
+                                                 stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    try:
+        request = dict(version=1, id=42, method="audio.test_speech", params=params)
+        child.stdin.write(b"RUNTIME\t" + json.dumps(request).encode() + b"\n")
+        await child.stdin.drain()
+        assert await asyncio.wait_for(peers.speech.get(), timeout=5) == ("cancel-preview", character)
+        child.stdin.close()
+        assert await asyncio.wait_for(child.wait(), timeout=3) == 0
+        response = await child.stdout.readline()
+        assert json.loads(response.split(b"\t", 1)[1])["error"]["code"] == "cancelled"
+        await asyncio.wait_for(peers.cancelled.wait(), timeout=3)
+    finally:
+        if child.returncode is None:
+            child.kill()
+            await child.wait()
+    print("OK managed preview, offline Qt preview and offline owner loss", flush=True)
 
 
 async def exercise(host, folder, peers, ports):
@@ -303,6 +375,8 @@ async def run(binary, audio):
             host = Host(binary, folder, env)
             try:
                 await exercise(host, folder, peers, ports)
+                if audio:
+                    await preview(host, binary, folder, env, peers, cfg["tts_api_url"])
             finally:
                 await asyncio.to_thread(host.close)
             storage(folder)

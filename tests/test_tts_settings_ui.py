@@ -1,16 +1,19 @@
 """TTS preset, settings and preview interactions without network or audio devices."""
 
+import io
+import json
 import os
+import time
 from unittest.mock import Mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import QCoreApplication, QEvent, QObject, Qt, Signal
+from PySide6.QtCore import QCoreApplication, QEvent, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from bandori_audio import tts_manager
+from bandori_core.runtime_client import RuntimeClient
 from bandori_core.config_manager import ConfigManager
 from bandori_core.i18n_manager import tr
 from bandori_models.model_manager import ModelManager
@@ -68,43 +71,79 @@ def test_tts_keyboard_presets_and_collapsed_parameters(window, tmp_path):
     assert saved.get("tts_reference_character") == "sample"
 
 
-class _Player(QObject):
-    error = Signal(str)
-    playback_finished = Signal()
-
-    def __init__(self, parent):
-        super().__init__(parent)
-        self.enqueue = Mock()
-        self.stop = Mock()
-
-
-class _Request(QObject):
-    audio_ready = Signal(int, int, bytes, str)
-    error = Signal(str)
-    finished = Signal()
-
-    def __init__(self, sequence, generation, text, character, config, parent):
-        super().__init__(parent)
-        self.text = text
-        self.character = character
-        self.start = Mock()
+def spin(predicate):
+    deadline = time.monotonic() + 3
+    while not predicate():
+        assert time.monotonic() < deadline
+        QCoreApplication.processEvents()
+        time.sleep(0.005)
 
 
 def test_preview_uses_sample_and_restores_button_after_playback(window, monkeypatch):
-    monkeypatch.setattr(tts, "_ensure_settings_tts_available", lambda: True)
-    monkeypatch.setattr(tts_manager, "TTSPlayer", _Player)
-    monkeypatch.setattr(tts_manager, "TTSRequestWorker", _Request)
-    window._tts_reference_character.setCurrentIndex(1)
-    button = window._tts_test_button
-    button.click()
-    request = window._tts_test_worker
-    request.start.assert_called_once()
-    assert request.text == window._tts_test_text.placeholderText()
-    assert request.character == "sample"
-    assert not button.isEnabled() and button.text() == tr("SettingsWindow.tts_test_running")
-    request.audio_ready.emit(0, 0, b"sample", "wav")
-    window._tts_test_player.enqueue.assert_called_once_with(b"sample", "wav")
-    request.finished.emit()
-    assert not button.isEnabled()
-    window._tts_test_player.playback_finished.emit()
-    assert button.isEnabled() and button.text() == tr("SettingsWindow.tts_test_button")
+    output = io.BytesIO()
+    runtime = RuntimeClient(output, lambda _: None)
+    monkeypatch.setattr(window, "_runtime_client", runtime, raising=False)
+    monkeypatch.setattr(tts.InfoBar, "success", Mock())
+    monkeypatch.setattr(tts.InfoBar, "error", Mock())
+    try:
+        window._tts_reference_character.setCurrentIndex(1)
+        button = window._tts_test_button
+        button.click()
+        request = window._tts_test_worker
+        spin(lambda: output.getvalue().endswith(b"\n"))
+        frame = json.loads(output.getvalue().split(b"\t", 1)[1])
+        assert frame["method"] == "audio.test_speech"
+        assert frame["params"]["text"] == window._tts_test_text.placeholderText()
+        assert frame["params"]["character"] == "sample"
+        cfg = frame["params"]["config"]
+        assert cfg["tts_reference_character"] == "sample"
+        assert "tts_qwen_settings" not in cfg and "tts_enabled" not in cfg
+        assert not button.isEnabled() and button.text() == tr("SettingsWindow.tts_test_running")
+        assert request.isRunning()
+
+        def send(**fields):
+            runtime.receive("RUNTIME\t" + json.dumps(dict(version=1, **fields)))
+
+        send(id=frame["id"] + 1, event="audio.started")
+        QTest.qWait(70)
+        assert not tts.InfoBar.success.called
+        send(id=frame["id"], event="audio.started")
+        spin(lambda: tts.InfoBar.success.called)
+        assert not button.isEnabled()
+        send(id=frame["id"], event="audio.started")
+        send(id=frame["id"], result=True)
+        spin(lambda: button.isEnabled())
+        assert button.text() == tr("SettingsWindow.tts_test_button")
+        assert window._tts_test_worker is None
+        send(id=frame["id"], event="audio.started")
+        tts.InfoBar.success.assert_called_once()
+        tts.InfoBar.error.assert_not_called()
+    finally:
+        runtime.close()
+
+
+def test_closing_settings_cancels_active_preview_and_drops_late_playback(window, monkeypatch):
+    output = io.BytesIO()
+    runtime = RuntimeClient(output, lambda _: None)
+    monkeypatch.setattr(window, "_runtime_client", runtime, raising=False)
+    monkeypatch.setattr(tts.InfoBar, "success", Mock())
+    monkeypatch.setattr(tts.InfoBar, "error", Mock())
+    try:
+        window._tts_reference_character.setCurrentIndex(1)
+        window._tts_test_button.click()
+        spin(lambda: output.getvalue().endswith(b"\n"))
+        request = window._tts_test_worker
+        window.close()
+        spin(lambda: not request.isRunning())
+        spin(lambda: b"runtime.cancel" in output.getvalue())
+        frames = [json.loads(line.split(b"\t", 1)[1]) for line in output.getvalue().splitlines()]
+        assert [frame["method"] for frame in frames] == ["audio.test_speech", "runtime.cancel"]
+        key = frames[0]["id"]
+        assert frames[1]["params"]["id"] == key
+        runtime.receive("RUNTIME\t" + json.dumps(dict(version=1, id=key, event="audio.started")))
+        runtime.receive("RUNTIME\t" + json.dumps(dict(version=1, id=key, error={"code": "cancelled"})))
+        QCoreApplication.processEvents()
+        tts.InfoBar.success.assert_not_called()
+        tts.InfoBar.error.assert_not_called()
+    finally:
+        runtime.close()

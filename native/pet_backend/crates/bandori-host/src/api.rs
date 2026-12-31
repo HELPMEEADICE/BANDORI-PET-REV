@@ -14,6 +14,8 @@ use std::{
 };
 use tokio::sync::mpsc;
 
+pub(crate) mod speech;
+
 pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -59,6 +61,8 @@ enum Method {
     Usage,
     #[serde(rename = "audio.list_devices")]
     Audio,
+    #[serde(rename = "audio.test_speech")]
+    Speech,
     #[serde(rename = "scheduler.reload")]
     Scheduler,
     #[serde(rename = "screen.status")]
@@ -272,6 +276,7 @@ impl Runtime {
                         | Method::Memory
                         | Method::Usage
                         | Method::Audio
+                        | Method::Speech
                         | Method::Plugins
                 ) {
                     if self.jobs.running.len() >= 16 {
@@ -326,7 +331,11 @@ impl Runtime {
             .get(&(owner, id))
             .is_some_and(|(n, _)| *n == stamp)
         {
-            self.jobs.running.remove(&(owner, id));
+            // A preview emits one start event before the terminal reply.
+            // Keep the same cancellation owner and generation for both.
+            if response.get("event").is_none() {
+                self.jobs.running.remove(&(owner, id));
+            }
             self.respond(owner, response)
         }
     }
@@ -362,6 +371,7 @@ impl Runtime {
         let root = self.install.root.clone();
         let plugins = self.plugins.as_ref().map(|h| h.client());
         let task = tokio::spawn(async move {
+            let progress = tx.clone();
             let work = async move {
                 let p = req.params;
                 match req.method {
@@ -388,6 +398,15 @@ impl Runtime {
                     Method::Audio => tokio::task::spawn_blocking(move || audio_devices(&root))
                         .await
                         .map_err(|_| "unavailable")?,
+                    Method::Speech => {
+                        speech::preview(root, p, || async {
+                            progress
+                                .send(Event::Response(owner, id, stamp, speech::started(id)))
+                                .await
+                                .map_err(|_| "unavailable")
+                        })
+                        .await
+                    }
                     Method::Usage | Method::Memory => tokio::task::spawn_blocking(move || {
                         let db = pet_db::Database::open(&db_path).map_err(|_| "database")?;
                         if let Some(cfg) = cfg {
@@ -474,6 +493,7 @@ impl Runtime {
             | Method::Memory
             | Method::Plugins
             | Method::Audio
+            | Method::Speech
             | Method::Cancel => bail!("invalid dispatch"),
             Method::Status => {
                 return Ok(

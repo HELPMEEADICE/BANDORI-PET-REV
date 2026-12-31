@@ -75,7 +75,20 @@ pub fn speak(
     cfg: Value,
     character: String,
     text: String,
+    sink: impl FnMut(f32, f32) + Send + 'static,
+) -> Result<SpeechJob> {
+    speak_with_start(assets, cfg, character, text, sink, || {})
+}
+
+/// Notifies a preview UI when the first packet is accepted by the output
+/// device. Failures before playback never trigger a false success message.
+pub fn speak_with_start(
+    assets: PathBuf,
+    cfg: Value,
+    character: String,
+    text: String,
     mut sink: impl FnMut(f32, f32) + Send + 'static,
+    started: impl FnOnce() + Send + 'static,
 ) -> Result<SpeechJob> {
     static SLOTS: Semaphore = Semaphore::const_new(4);
     let slot = SLOTS.try_acquire().map_err(|_| "语音任务已满")?;
@@ -89,7 +102,14 @@ pub fn speak(
     std::thread::Builder::new().name("pet-speech".into()).spawn(move || {
         let result = runtime().and_then(|rt| rt.block_on(async {
             let mut pose = |_,open,form| sink(open,form);
-            let task = play_voice(&assets, &cfg, &character, source, |_| {}, &mut pose);
+            let notify = std::cell::Cell::new(Some(started));
+            let task = play_voice(&assets, &cfg, &character, source, |active| {
+                if active {
+                    if let Some(started) = notify.take() {
+                        started();
+                    }
+                }
+            }, &mut pose);
             tokio::select! {
                 biased;
                 _=stop.wait_for(|&cancel|cancel)=>Err("已取消语音合成".into()),

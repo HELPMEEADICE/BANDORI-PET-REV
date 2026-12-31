@@ -160,7 +160,6 @@ class TTSPageMixin:
         actions.setSpacing(8)
         self._tts_test_button = PushButton(FluentIcon.PLAY, _tr("SettingsWindow.tts_test_button"), preview.body)
         self._tts_test_button.setFixedHeight(36)
-        self._tts_test_button.setEnabled(_SETTINGS_TTS_AVAILABLE)
         self._tts_test_button.clicked.connect(self._test_tts)
         actions.addWidget(self._tts_test_button)
         save = PrimaryPushButton(FluentIcon.SAVE, _tr("SettingsWindow.llm_save"), preview.body)
@@ -325,20 +324,10 @@ class TTSPageMixin:
     def _test_tts(self):
         if getattr(self, "_tts_test_running", False):
             return
-        if not _ensure_settings_tts_available():
-            self._set_tts_test_running(False)
-            InfoBar.warning(
-                _tr("SettingsWindow.tts_test_unavailable_title", default="TTS 不可用"),
-                _tr("SettingsWindow.tts_test_unavailable_content", default="当前环境缺少 TTS 播放依赖，无法进行测试播放。"),
-                duration=3000,
-                position=InfoBarPosition.TOP,
-                parent=self,
-            )
-            return
         if not (self._cfg and self._tts_config_widgets_ready()):
             return
 
-        from bandori_audio.tts_manager import TTSPlayer as _TTSPlayer, TTSRequestWorker as _TTSRequestWorker
+        from bandori_audio.preview import SpeechPreview
 
         config = self._current_tts_config(include_llm=True)
         test_text = self._tts_test_text.toPlainText().strip()
@@ -365,18 +354,8 @@ class TTSPageMixin:
         self._save_tts_config(show_info=False)
         self._stop_tts_test_playback()
         self._set_tts_test_running(True)
-        self._tts_test_failed = False
-        self._tts_test_received_audio = False
-        if getattr(self, "_tts_test_player", None) is None:
-            try:
-                self._tts_test_player = _TTSPlayer(self)
-            except (ImportError, OSError, RuntimeError) as exc:
-                self._on_tts_test_error(str(exc))
-                return
-            self._tts_test_player.error.connect(self._on_tts_test_error)
-            self._tts_test_player.playback_finished.connect(self._on_tts_test_playback_finished)
-        self._tts_test_worker = _TTSRequestWorker(0, 0, test_text, test_character, config, self)
-        self._tts_test_worker.audio_ready.connect(self._on_tts_test_audio_ready)
+        self._tts_test_worker = SpeechPreview(test_text, test_character, config, self)
+        self._tts_test_worker.playing.connect(self._on_tts_test_playing)
         self._tts_test_worker.error.connect(self._on_tts_test_error)
         self._tts_test_worker.finished.connect(self._on_tts_test_finished)
         start_settings_worker(self, self._tts_test_worker)
@@ -386,41 +365,21 @@ class TTSPageMixin:
         button = getattr(self, "_tts_test_button", None)
         if button is not None:
             button.setText(_tr("SettingsWindow.tts_test_running" if running else "SettingsWindow.tts_test_button"))
-            button.setEnabled(_SETTINGS_TTS_AVAILABLE and not running)
+            button.setEnabled(not running)
 
     def _stop_tts_test_playback(self):
         worker = getattr(self, "_tts_test_worker", None)
+        self._tts_test_worker = None
         if worker is not None and worker.isRunning():
             self._retire_settings_worker(worker)
-            self._tts_test_worker = None
-        player = getattr(self, "_tts_test_player", None)
-        if player is not None:
-            player.stop()
-
-    def _on_tts_test_audio_ready(self, _sequence: int, _generation: int, audio: bytes, media_type: str):
-        if self.sender() is not getattr(self, "_tts_test_worker", None):
-            return
-        if not audio or getattr(self, "_tts_test_player", None) is None:
-            return
-        self._tts_test_received_audio = True
-        self._tts_test_player.enqueue(audio, media_type)
 
     def _on_tts_test_finished(self):
+        if self.sender() is getattr(self, "_tts_test_worker", None):
+            self._tts_test_worker = None
+            self._set_tts_test_running(False)
+
+    def _on_tts_test_playing(self):
         if self.sender() is not getattr(self, "_tts_test_worker", None):
-            return
-        self._tts_test_worker = None
-        if getattr(self, "_tts_test_failed", False):
-            self._set_tts_test_running(False)
-            return
-        if not getattr(self, "_tts_test_received_audio", False):
-            self._set_tts_test_running(False)
-            InfoBar.warning(
-                _tr("SettingsWindow.tts_test_empty_title", default="测试未返回音频"),
-                _tr("SettingsWindow.tts_test_empty_content", default="TTS 请求已完成，但没有收到可播放的音频数据。"),
-                duration=3000,
-                position=InfoBarPosition.TOP,
-                parent=self,
-            )
             return
         InfoBar.success(
             _tr("SettingsWindow.tts_test_success_title", default="正在播放测试语音"),
@@ -430,18 +389,19 @@ class TTSPageMixin:
             parent=self,
         )
 
-    def _on_tts_test_playback_finished(self):
-        self._set_tts_test_running(False)
-
     def _on_tts_test_error(self, msg: str):
-        sender = self.sender()
-        if isinstance(sender, QThread) and sender is not getattr(self, "_tts_test_worker", None):
+        if self.sender() is not getattr(self, "_tts_test_worker", None):
             return
-        self._tts_test_failed = True
-        self._set_tts_test_running(False)
-        player = getattr(self, "_tts_test_player", None)
-        if player is not None:
-            player.stop()
+        if msg in ("audio_unavailable", "audio_empty"):
+            key = "unavailable" if msg == "audio_unavailable" else "empty"
+            InfoBar.warning(
+                _tr(f"SettingsWindow.tts_test_{key}_title"),
+                _tr(f"SettingsWindow.tts_test_{key}_content"),
+                duration=3000,
+                position=InfoBarPosition.TOP,
+                parent=self,
+            )
+            return
         InfoBar.error(
             _tr("SettingsWindow.tts_test_failed_title", default="TTS 测试失败"),
             msg,
