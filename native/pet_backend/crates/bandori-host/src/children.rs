@@ -72,6 +72,9 @@ impl Child {
     pub fn active(&self) -> bool {
         self.stop.is_some()
     }
+    pub fn pipe_closed(&self) -> bool {
+        self.input.as_ref().is_none_or(mpsc::Sender::is_closed)
+    }
     pub fn send(&self, line: String) -> Result<()> {
         ensure!(
             line.len() <= MAX_FRAME && !line.contains(['\r', '\n']),

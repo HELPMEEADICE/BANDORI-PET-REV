@@ -1,5 +1,6 @@
 //! Long-lived native chat, compact and radial IPC endpoints.
 mod compact;
+mod focus;
 mod music;
 mod radial;
 use crate::{
@@ -19,6 +20,7 @@ pub struct Windows {
     pub compact: HashMap<String, Value>,
     compact_idle: HashMap<String, std::time::Instant>,
     music: music::Service,
+    focus: focus::Focus,
     chat_failed: Option<std::time::Instant>,
 }
 impl Windows {
@@ -38,11 +40,14 @@ impl Runtime {
     pub fn chat(&mut self, character: Option<&str>, headless: bool) -> Result<()> {
         let key = character
             .unwrap_or_else(|| self.config.value["character"].as_str().unwrap_or_default());
-        if let Some(id) = self.children.find(&Kind::Chat) {
+        // The old process owns the OS lock until it has exited, even if its
+        // window has already disappeared. Wait for reap before a replacement.
+        if let Some((&id, child)) = self.children.all.iter().find(|(_, c)| c.kind == Kind::Chat) {
             if !headless {
-                self.children.all[&id].send(
-                    json!({"kind":"focus","character":character.unwrap_or_default()}).to_string(),
-                )?
+                self.windows.focus.request(id, child, character)?;
+                if child.active() && child.pipe_closed() {
+                    self.children.retire(id, Duration::from_secs(2));
+                }
             }
             return Ok(());
         }
@@ -153,12 +158,24 @@ impl Runtime {
                     child.ready = true;
                     self.emit("window.ready", json!(kind.name()));
                     if kind == Kind::Chat {
+                        self.windows.focus.ready(msg["focus_ack"] == true);
                         self.plugin_chat_refresh(id);
                     }
                 } else if child.ready && msg["kind"] == "compact" && kind == Kind::Compact {
                     self.compact_reply(&msg)?;
                 } else if child.ready && kind == Kind::Chat {
-                    self.gateway(id, &msg)?;
+                    match msg["kind"].as_str() {
+                        Some("focused") => self.windows.focus.acknowledge(id, &msg),
+                        Some("closing") => {
+                            self.windows.focus.acknowledge(id, &msg);
+                            if msg["exiting"] == true {
+                                self.children.retire(id, Duration::from_secs(2));
+                            } else if msg["exiting"] == false {
+                                self.windows.focus.reissue_if_hidden(id, child)?;
+                            }
+                        }
+                        _ => self.gateway(id, &msg)?,
+                    }
                 }
             }
             Kind::Radial => self.radial_line(id, line)?,
@@ -172,6 +189,11 @@ impl Runtime {
     }
     pub fn window_exited(&mut self, id: Token, child: &crate::children::Child) -> Result<()> {
         match &child.kind {
+            Kind::Chat if !self.stopping => {
+                if let Some(focus) = self.windows.focus.exited(id) {
+                    self.chat(focus.character.as_deref(), false)?;
+                }
+            }
             Kind::Settings if !self.stopping && self.windows.settings_owner == Some(id) => {
                 self.windows.settings_owner = None;
                 self.router.settings_exited(self.settings_peer.clone())?

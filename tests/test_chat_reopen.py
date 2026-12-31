@@ -58,3 +58,58 @@ class ChatReopenTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_focus_on_closing_chat_is_reissued_after_the_os_lock_is_released(tmp_path):
+    with running(tmp_path, roles=("anon", "rana"), plans=("chat.focus-ack", "chat.slow")) as h:
+        h.pet()
+        h.call("chat.open")
+        first = h.child("chat")
+        h.write(first, json.dumps(dict(kind="closing", exiting=True)))
+        h.until(lambda s: any(c["pid"] == first and c["retired"] for c in s["children"]))
+        h.call("chat.open", character="anon")
+        h.call("chat.open", character="rana")
+        second = h.child("chat", different=first)
+        assert not h.children[first].is_running()
+        assert len([c for c in h.status()["children"] if c["kind"] == "chat"]) == 1
+        args = h.start(second)["args"]
+        assert args[args.index("--character") + 1] == "rana" and "--start-private-chat" in args
+        assert not h.recorded(first, "stdin", '{"kind":"focus"')
+
+
+def test_late_focus_receipt_cannot_erase_an_unpresented_newer_request(tmp_path):
+    with running(tmp_path, roles=("anon", "rana"), plans=("chat.focus-ack",)) as h:
+        h.pet()
+        h.call("chat.open")
+        first = h.child("chat")
+        h.call("chat.open", character="anon")
+        h.call("chat.open", character="rana")
+        left, right = [json.loads(h.wait_line(first, "stdin", '{"kind":"focus"', i)) for i in (1, 2)]
+        assert right["seq"] > left["seq"] > 0
+        h.write(first, json.dumps(dict(kind="focused", seq=left["seq"])),
+                json.dumps(dict(kind="closing", exiting=True, seq=left["seq"])), dict(op="exit"))
+        second = h.child("chat", different=first)
+        args = h.start(second)["args"]
+        assert args[args.index("--character") + 1] == "rana"
+        h.call("chat.open")
+        seq = json.loads(h.wait_line(second, "stdin", '{"kind":"focus"'))["seq"]
+        assert seq > right["seq"]
+        h.write(second, json.dumps(dict(kind="closing", exiting=True, seq=seq)), dict(op="exit"))
+        h.until(lambda s: all(c["pid"] != second for c in s["children"]))
+        assert all(c["kind"] != "chat" for c in h.status()["children"])
+
+
+def test_companion_hide_replays_only_an_unconfirmed_focus_to_the_same_process(tmp_path):
+    with running(tmp_path, plans=("chat.focus-ack",), config={"companion_enabled": True}) as h:
+        h.pet()
+        first = h.child("chat")
+        h.call("chat.open", character="anon")
+        initial = json.loads(h.wait_line(first, "stdin", '{"kind":"focus"'))
+        h.write(first, json.dumps(dict(kind="closing", exiting=False)))
+        retry = json.loads(h.wait_line(first, "stdin", '{"kind":"focus"', 2))
+        assert retry["seq"] > initial["seq"] and retry["character"] == "anon"
+        h.write(first, json.dumps(dict(kind="focused", seq=retry["seq"])),
+                json.dumps(dict(kind="closing", exiting=False)), dict(op="exit"))
+        h.until(lambda s: all(c["pid"] != first for c in s["children"]))
+        assert all(c["kind"] != "chat" for c in h.status()["children"])
+        assert len(h.recorded(first, "stdin", '{"kind":"focus"')) == 2

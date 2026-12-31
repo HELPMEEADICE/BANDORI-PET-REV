@@ -146,6 +146,10 @@ fn main() -> Result<()> {
                 println!("READY");
             }
         }
+        "chat" if plan("focus-ack") => println!(
+            "{}",
+            json!({"kind":"ready","compact":false,"focus_ack":true})
+        ),
         _ if !plan("unready") => println!("{}", json!({"kind":"ready","compact":kind=="compact"})),
         _ => {}
     }
