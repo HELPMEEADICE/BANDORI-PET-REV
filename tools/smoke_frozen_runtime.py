@@ -84,6 +84,11 @@ def component(program, folder, env, *args):
                 sys.stderr.buffer.write(diagnostics)
             if b"Traceback (most recent call last)" in diagnostics:
                 raise RuntimeError(f"{program.name} or one of its workers logged a Python exception")
+            if "--no-tray" in args and b"calendar notification was not submitted" in diagnostics:
+                raise RuntimeError("A no-tray startup attempted to send a calendar notification")
+            if any(b"business event rejected" in line and b"configuration busy" in line
+                   for line in diagnostics.splitlines()):
+                raise RuntimeError("A competing configuration write dropped a runtime event")
 
 
 def settings_pipes(settings, folder, env):
