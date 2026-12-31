@@ -125,7 +125,16 @@ class Icon:
             raise ct.WinError(ct.get_last_error())
 
     def popup(self):
-        return next((w for w in windows(self.owner.pid) if self.class_name(w) == "#32768"), None)
+        for hwnd in windows(self.owner.pid):
+            try:
+                if self.class_name(hwnd) == "#32768":
+                    return hwnd
+            except OSError as error:
+                # Popup destruction can race the gap between EnumWindows
+                # and GetClassNameW. Propagate any other lookup failure.
+                if error.winerror != 1400:  # ERROR_INVALID_WINDOW_HANDLE
+                    raise
+        return None
 
     def settings_window(self):
         for child in self.owner.children(recursive=True):
