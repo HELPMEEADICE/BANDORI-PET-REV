@@ -264,10 +264,20 @@ def test_reveal_never_paints_a_partially_updated_layout(window, monkeypatch, key
             {"id": "rs_school_a", "characters": ["two", "three"]},
         ])
     if key == "plugins":
+        from PySide6.QtCore import QTimer
+
+        def request_async(method, params, done, *, timeout_ms):
+            if method == "component.plugins.list":
+                assert params == {} and timeout_ms > 0
+                result = [{"id": "my.plugin", "language": "lua"}]
+            else:
+                assert method == "component.contributions.list"
+                assert params == {"kind": "ui", "location": "settings_page"}
+                result = []
+            QTimer.singleShot(0, window, lambda: done(result, None))
+
         window._plugin_bridge = SimpleNamespace(
-            connect=lambda: True,
-            plugin_admin=lambda *args, **kwargs: [{"id": "my.plugin", "language": "lua"}],
-            contributions=lambda *args: [],
+            connect=lambda: True, peer=object(), available=True, request_async=request_async,
         )
     if key in {"asr", "companion", "download_management", "plugins", "relationship_guide", "about"}:
         # Keep the collapsed form taller than the viewport so each pixel
@@ -275,6 +285,11 @@ def test_reveal_never_paints_a_partially_updated_layout(window, monkeypatch, key
         window._page_scroll.setFixedHeight(320 if key in {"download_management", "plugins"} else 400)
     window._on_nav_selected(key)
     page = window._pages[key]
+    if key == "plugins":
+        QApplication.processEvents()
+        QApplication.processEvents()
+        assert "my.plugin" in window._plugin_cards
+        assert not window._plugin_ui_pending
     if key == "download_management":
         window._populate_download_management_page([
             dict(character=name, display=name, archives=[], folders=[], archive_size=0, folder_size=0, catalogued=True)
