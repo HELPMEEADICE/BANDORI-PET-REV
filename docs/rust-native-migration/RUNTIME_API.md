@@ -40,3 +40,7 @@ id 在每个连接内是无符号 64 位整数。请求可附加 expires_ms 表�
 - audio.test_speech 使用 text、character 和经白名单校验的 config。只在用户发起预览后打开设备，audio.started 事件与请求共用 id。离线设置通过 BandoriPet --test-speech 传相同的单个请求，配置在管道内传递。
 - 共享队列上的闹钟、番茄钟和聊天偏好通知只触发重新读取磁盘，不能借此写入配置。alarms、pomodoros 等敏感值不进入订阅或广播。导入以字段名通知，过大的常规数据也通过已持久化字段失效通知传输。屏幕测试在保存成功后触发，界面按操作号、epoch 和 revision 处理迟到的进度。
 - diagnostics.ipc 返回 rejected 总计和三个互斥子计数 rejected_retired、rejected_malformed、rejected_route，分别表示已退役实例、损坏内容和路由校验失败。拒绝时不记录消息正文。
+
+## 重启的管道语义
+
+runtime.restart 先回复发起者，随后关闭原会话。设置进程从同一专用管道依次读取回复和 EOF，避免共享关停帧抢先退出。替换进程重建独立 IPC 会话并重新读取持久化配置。保留 --root、--data-dir、--safe-mode、--debug、--no-tray，不继承 --stdio、--settings、--chat 或旧的标准句柄。正常启动的第 0 号桌宠持有主进程意外退出后的恢复命令。诊断模式关闭这一恢复路径，确保测试控制器结束时不会留下后台实例。
