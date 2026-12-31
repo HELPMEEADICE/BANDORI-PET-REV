@@ -4,7 +4,7 @@ import json
 import os
 
 from bandori_core import _pet_config as _bundle, _pet_update
-from bandori_core.config_manager import BUILTIN_LLM_API_PROFILES, DEFAULTS, normalized_llm_profiles
+from bandori_core.config_manager import BUILTIN_LLM_API_PROFILES, DEFAULTS
 
 
 DATA_PACKAGE_FORMAT = "bandori_pet_settings_bundle"
@@ -260,17 +260,6 @@ def import_fields(values, keys):
     for field, value in patch.items():
         _pet_update.validate_numbers(value, field, _U64_MAX)
     return patch
-
-
-def _merge_import_profiles(current, imported):
-    return _bundle.merge_import_profiles(normalized_llm_profiles(current), imported)
-
-
-def commit_import_patch(cfg, patch):
-    from bandori_core.settings_bus import commit_settings_patch
-
-    options = {"merge_profiles": _merge_import_profiles} if "llm_api_profiles" in patch else {}
-    return commit_settings_patch(cfg, patch, **options)
 
 
 def package_sections(payload, selected_category):

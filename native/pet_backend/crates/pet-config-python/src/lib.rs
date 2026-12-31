@@ -47,7 +47,7 @@ fn cleanup_temp_files(py: Python<'_>, path: PathBuf, seconds: u64) -> usize {
 }
 
 #[pyfunction]
-#[pyo3(signature = (path, defaults, snapshot, care_runtime=false, patch=None, merge_profiles=None))]
+#[pyo3(signature = (path, defaults, snapshot, care_runtime=false, patch=None))]
 fn save<'py>(
     py: Python<'py>,
     path: PathBuf,
@@ -55,7 +55,6 @@ fn save<'py>(
     snapshot: (Bound<'py, PyDict>, Bound<'py, PyDict>, bool),
     care_runtime: bool,
     patch: Option<&Bound<'py, PyDict>>,
-    merge_profiles: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let (pending, loaded, loaded_from_file) = snapshot;
     let json = PyModule::import(py, "json")?;
@@ -93,12 +92,6 @@ fn save<'py>(
     )?;
     let document = PyDict::new(py);
     for (key, mut value) in merged {
-        if key == "llm_api_profiles" {
-            if let Some(merge) = merge_profiles {
-                // Resolve public imports against the actual locked document, never a pre-lock read.
-                value = merge.call1((current.get_item(&key)?, value))?;
-            }
-        }
         if key == "proactive_care_policy" {
             if let Ok(policy) = value.cast::<PyDict>() {
                 let disk = current.get_item(&key)?;
@@ -167,6 +160,5 @@ fn _pet_config(module: &Bound<'_, PyModule>) -> PyResult<()> {
     )?;
     module.add_function(wrap_pyfunction!(package::public_profiles, module)?)?;
     module.add_function(wrap_pyfunction!(package::import_fields, module)?)?;
-    module.add_function(wrap_pyfunction!(package::merge_import_profiles, module)?)?;
     module.add_function(wrap_pyfunction!(save, module)?)
 }

@@ -1,4 +1,4 @@
-use pet_config::package::{profile_merge_plan, SECRET_KEYS};
+use pet_config::package::SECRET_KEYS;
 use pyo3::{
     exceptions::PyValueError,
     prelude::*,
@@ -136,37 +136,6 @@ pub fn import_fields<'py>(
     Ok(patch)
 }
 
-#[pyfunction]
-pub fn merge_import_profiles<'py>(
-    current: Vec<Dict<'py>>,
-    incoming: Vec<Dict<'py>>,
-) -> PyResult<Vec<Dict<'py>>> {
-    let names = |profiles: &[Dict<'py>]| {
-        profiles
-            .iter()
-            .map(|p| p.as_any().get_item("name")?.extract::<String>())
-            .collect::<PyResult<Vec<_>>>()
-    };
-    let (retained, matches) = profile_merge_plan(&names(&current)?, &names(&incoming)?);
-    let mut result: Vec<_> = retained.into_iter().map(|i| current[i].clone()).collect();
-    for (profile, index) in incoming.into_iter().zip(matches) {
-        let out = profile.copy()?;
-        for key in SECRET_KEYS {
-            if out.contains(*key)? {
-                out.del_item(*key)?
-            }
-            if let Some(i) = index {
-                if let Some(secret) = current[i].get_item(*key)? {
-                    if secret.is_truthy()? {
-                        out.set_item(*key, secret)?
-                    }
-                }
-            }
-        }
-        result.push(out);
-    }
-    Ok(result)
-}
 #[pyfunction]
 pub fn package_sections<'py>(
     payload: &Bound<'py, PyAny>,

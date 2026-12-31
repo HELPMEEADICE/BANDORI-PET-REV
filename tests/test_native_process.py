@@ -4,29 +4,30 @@ import sys
 import threading
 
 import pytest
-from PySide6.QtCore import QProcess
-
-from bandori_core import owned_processes
+from tests.native_runtime import EXT, executable, running
 
 
-def test_launch_exception_reaps_once_even_on_reentry(monkeypatch):
-    owner = owned_processes.OwnedProcesses()
-    process = QProcess()
-    receipts = []
+def test_launch_exception_reaps_once_even_on_reentry(tmp_path):
+    import shutil
 
-    def fail(*args):
-        raise RuntimeError("launch failed")
-
-    def finished(p):
-        receipts.append(p)
-        owner.retire(p)
-
-    monkeypatch.setattr(owner, "_launch", fail)
-    with pytest.raises(RuntimeError, match="launch failed"):
-        owner.start(process, finished, stderr=lambda p: None)
-    assert receipts == [process]
-    assert not owner._children
-    assert owner._lifecycle.register(id(process))
+    with running(tmp_path, missing=("settings_process",)) as host:
+        pet = host.pet()
+        settings = tmp_path / ("settings_process" + EXT)
+        settings.write_bytes(b"cannot launch")
+        host.call("runtime.subscribe", topics=["process.exited"])
+        requests = [host.request("settings.open") for _ in range(2)]
+        assert all("error" in host.receive(key) for key in requests)
+        assert host.pet() == pet
+        assert not any(c["kind"] == "settings" for c in host.status()["children"])
+        assert not host.events
+        shutil.copy2(executable("examples/runtime_peer"), settings)
+        host.call("settings.open")
+        pid = host.child("settings")
+        host.call("settings.open")
+        assert host.child("settings") == pid
+        host.call("settings.close")
+        host.until(lambda _: host.events)
+        assert [event["data"]["pid"] for event in host.events] == [pid]
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows process handle")

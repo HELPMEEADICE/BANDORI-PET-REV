@@ -806,11 +806,11 @@ class ConfigManager:
             self._data["character"] = first["character"]
             self._data["costume"] = first["costume"]
 
-    def save(self, *, care_runtime=False, patch=None, merge_profiles=None) -> bool:
+    def save(self, *, care_runtime=False, patch=None) -> bool:
         try:
             saved = _native_config.save(
                 self._path, DEFAULTS, (self._data, self._loaded_data, self._loaded_from_file),
-                care_runtime, patch, merge_profiles,
+                care_runtime, patch,
             )
             self._data = saved
             self._loaded_data = copy.deepcopy(saved)
