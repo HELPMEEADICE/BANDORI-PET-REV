@@ -34,13 +34,16 @@ def resources(proc):
 
 
 class Host:
-    def __init__(self, binary, folder, env):
+    def __init__(self, binary, folder, env, *, safe_mode=False):
         self.counter = 0
         self.children = {}
         self.responses = queue.Queue(256)
         self.events = []
         self.start = time.perf_counter()
-        self.proc = subprocess.Popen([binary, "--stdio", "--safe-mode", "--root", folder], cwd=folder,
+        env = dict(env)
+        env.pop("BANDORI_PLUGIN_SAFE_MODE", None)
+        flags = ["--safe-mode"] if safe_mode else []
+        self.proc = subprocess.Popen([binary, "--stdio", *flags, "--root", folder], cwd=folder,
                                      env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      text=True, encoding="utf-8")
         self.owner = psutil.Process(self.proc.pid)
@@ -178,11 +181,12 @@ def main():
     parser.add_argument("--extensions", type=Path)
     parser.add_argument("--steady-seconds", type=int, default=0)
     parser.add_argument("--startup-only", action="store_true")
+    parser.add_argument("--safe-mode", action="store_true")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="Bandori 主机 test ") as tmp:
         folder = Path(tmp)
         env = prepare(folder, args.extensions)
-        host = Host(args.program.resolve(strict=True), folder, env)
+        host = Host(args.program.resolve(strict=True), folder, env, safe_mode=args.safe_mode)
         try:
             exercise(host, args)
         finally:

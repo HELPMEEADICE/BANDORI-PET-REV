@@ -39,10 +39,49 @@ struct Pending {
     reply: Reply,
 }
 struct Screen {
+    child: Token,
     context: Value,
     deadline: Instant,
     reply: oneshot::Sender<String>,
 }
+impl Screen {
+    fn complete(
+        self,
+        name: &str,
+        data: &Value,
+        current: Option<&str>,
+        publish: impl FnOnce(Value),
+    ) {
+        if self.reply.is_closed() {
+            return;
+        }
+        let result = if current.is_none() || current != self.context["instance"].as_str() {
+            "changed"
+        } else if Instant::now() >= self.deadline {
+            "timeout"
+        } else {
+            data["code"]
+                .as_str()
+                .filter(|s| {
+                    matches!(
+                        *s,
+                        "presented" | "history_failed" | "changed" | "busy" | "timeout"
+                    )
+                })
+                .unwrap_or("presentation_failed")
+        };
+        if result == "presented" {
+            let conv = data.get("conv_id").unwrap_or(&self.context["conv_id"]);
+            if conv.is_i64() {
+                publish(
+                    json!({"character":name,"user_key":self.context["user_key"],"conv_id":conv}),
+                );
+            }
+        }
+        let _ = self.reply.send(result.into());
+    }
+}
+
 #[derive(Default)]
 pub struct Bridge {
     next: u64,
@@ -57,6 +96,26 @@ pub struct Bridge {
     pub round: (u64, u64, u64),
 }
 impl Bridge {
+    fn take_receipt(&mut self, name: &str, data: &Value) -> Option<Screen> {
+        let screen = self.screens.get(name)?;
+        if screen.context["request"] != data["request"]
+            || data["request"].as_u64().is_none()
+            || data
+                .get("instance")
+                .is_some_and(|v| *v != screen.context["instance"])
+        {
+            return None;
+        }
+        self.screens.remove(name)
+    }
+    pub fn has_screen(&self, name: &str) -> bool {
+        self.screens.contains_key(name)
+    }
+    pub fn cancel_screen(&mut self, name: &str) {
+        if let Some(screen) = self.screens.remove(name) {
+            let _ = screen.reply.send("changed".into());
+        }
+    }
     pub fn retire(&mut self, id: Token, kind: &Kind) {
         let keys: Vec<_> = self
             .pending
@@ -70,7 +129,7 @@ impl Bridge {
             }
         }
         if *kind == Kind::Compact {
-            for (_, s) in self.screens.drain() {
+            for (_, s) in self.screens.extract_if(|_, s| s.child == id) {
                 let _ = s.reply.send("presentation_failed".into());
             }
         }
@@ -175,8 +234,36 @@ impl Runtime {
                 .compact
                 .values()
                 .any(|state| state["busy"] == true || state["draft"] == true);
-            s.state(json!({"characters":self.models.characters().collect::<Vec<_>>(),"pets":self.pets(),"chat_busy":self.router.chat_busy().unwrap_or(true),"screen_busy":busy,
-                "music_active":self.children.find(&Kind::Music).is_some(),"notification_available":self.bridge.tray.is_some()}));
+            // Filesystem paths are private to the outfit service. The public
+            // pet snapshot never includes a local manifest or a captured file.
+            let targets = self
+                .roles
+                .iter()
+                .filter(|role| {
+                    self.children
+                        .all
+                        .get(&role.id)
+                        .is_some_and(|c| c.active() && c.ready)
+                })
+                .map(|role| {
+                    json!({
+                        "character":role.model.character,
+                        "costume":role.model.costume,
+                        "instance":role.instance,
+                        "mode":role.mode,
+                        "path":role.model.path,
+                    })
+                })
+                .collect::<Vec<_>>();
+            s.state(json!({
+                "characters":self.models.characters().collect::<Vec<_>>(),
+                "pets":self.pets(),
+                "outfit_targets":targets,
+                "chat_busy":self.router.chat_busy().unwrap_or(true),
+                "screen_busy":busy,
+                "music_active":self.children.find(&Kind::Music).is_some(),
+                "notification_available":self.bridge.tray.is_some()
+            }));
         }
     }
     pub fn service(&mut self, event: Service) -> Result<()> {
@@ -263,6 +350,10 @@ impl Runtime {
                         self.bridge.screens.insert(
                             name,
                             Screen {
+                                child: self
+                                    .children
+                                    .find(&Kind::Compact)
+                                    .context("compact disconnected")?,
                                 context,
                                 reply,
                                 deadline: Instant::now() + Duration::from_millis(3500),
@@ -277,39 +368,19 @@ impl Runtime {
         Ok(())
     }
     pub fn screen_receipt(&mut self, name: &str, data: &Value) {
-        if self
-            .bridge
-            .screens
-            .get(name)
-            .is_some_and(|s| s.context["request"] == data["request"])
-        {
-            if let Some(p) = self.bridge.screens.remove(name) {
-                let result = if !self
-                    .roles
-                    .iter()
-                    .any(|r| r.instance == p.context["instance"])
-                {
-                    "changed"
-                } else {
-                    data["code"]
-                        .as_str()
-                        .filter(|s| {
-                            matches!(
-                                *s,
-                                "presented" | "history_failed" | "changed" | "busy" | "timeout"
-                            )
-                        })
-                        .unwrap_or("presentation_failed")
-                };
-                if result == "presented" && !p.reply.is_closed() {
-                    let history = json!({"character":name,"user_key":p.context["user_key"],"conv_id":data.get("conv_id").unwrap_or(&p.context["conv_id"])});
-                    if let Err(e) = self.publish(&format!("SCREEN_HISTORY\t{history}")) {
-                        tracing::warn!(%e,"screen history broadcast failed")
-                    }
-                }
-                let _ = p.reply.send(result.into());
+        let Some(pending) = self.bridge.take_receipt(name, data) else {
+            return;
+        };
+        let instance = self
+            .roles
+            .iter()
+            .find(|r| r.model.character == name && r.visible && !r.pressed)
+            .map(|r| r.instance.as_str());
+        pending.complete(name, data, instance, |history| {
+            if let Err(e) = self.publish(&format!("SCREEN_HISTORY\t{history}")) {
+                tracing::warn!(%e,"screen history broadcast failed")
             }
-        }
+        });
     }
     pub fn chat_request(&mut self, source: String, method: String, params: Value, reply: Reply) {
         if self.bridge.pending.len() >= 64 {
@@ -396,5 +467,83 @@ impl Runtime {
                 let _ = s.reply.send("timeout".into());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn start(bridge: &mut Bridge, child: Token) -> oneshot::Receiver<String> {
+        let (reply, rx) = oneshot::channel();
+        bridge.screens.insert("a".into(), Screen {
+            child, context:json!({"character":"a","instance":"pet","request":8,"user_key":"u","conv_id":13}),
+            deadline:Instant::now()+Duration::from_secs(1),reply,
+        });
+        rx
+    }
+
+    #[test]
+    fn receipt_requires_matching_request_and_writes_before_broadcast() {
+        for code in [
+            "presented",
+            "history_failed",
+            "changed",
+            "timeout",
+            "unsupported",
+        ] {
+            let mut b = Bridge::default();
+            let mut rx = start(&mut b, 1);
+            assert!(b.take_receipt("a", &json!({"request":7})).is_none());
+            assert!(b
+                .take_receipt("a", &json!({"request":8,"instance":"stale"}))
+                .is_none());
+            let data = json!({"request":8,"code":code,"conv_id":42});
+            let p = b.take_receipt("a", &data).unwrap();
+            let mut history = vec![];
+            p.complete("a", &data, Some("pet"), |v| {
+                assert!(matches!(
+                    rx.try_recv(),
+                    Err(oneshot::error::TryRecvError::Empty)
+                ));
+                history.push(v);
+            });
+            assert_eq!(
+                rx.try_recv().unwrap(),
+                if code == "unsupported" {
+                    "presentation_failed"
+                } else {
+                    code
+                }
+            );
+            assert!(b.take_receipt("a", &data).is_none());
+            assert_eq!(history.len(), usize::from(code == "presented"));
+            if code == "presented" {
+                assert_eq!(
+                    history[0],
+                    json!({"character":"a","user_key":"u","conv_id":42})
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn replaced_pet_cancelled_or_late_request_cannot_publish() {
+        let mut b = Bridge::default();
+        let data = json!({"request":8,"code":"presented","conv_id":13});
+        let mut rx = start(&mut b, 2);
+        b.retire(1, &Kind::Compact);
+        let p = b.take_receipt("a", &data).unwrap();
+        p.complete("a", &data, Some("other"), |_| panic!("obsolete pet"));
+        assert_eq!(rx.try_recv().unwrap(), "changed");
+        drop(start(&mut b, 3));
+        b.take_receipt("a", &data)
+            .unwrap()
+            .complete("a", &data, Some("pet"), |_| panic!("cancelled"));
+        let mut rx = start(&mut b, 4);
+        let mut p = b.take_receipt("a", &data).unwrap();
+        p.deadline = Instant::now();
+        p.complete("a", &data, Some("pet"), |_| panic!("expired"));
+        assert_eq!(rx.try_recv().unwrap(), "timeout");
     }
 }

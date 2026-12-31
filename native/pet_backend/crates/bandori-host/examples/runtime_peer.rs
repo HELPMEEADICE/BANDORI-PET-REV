@@ -79,7 +79,10 @@ fn main() -> Result<()> {
         "start",
         &json!({
             "kind":kind,"args":env::args().skip(1).collect::<Vec<_>>(),
-            "owner":env::var("BANDORI_PET_MAIN_PID")?,"id":id
+            "owner":env::var("BANDORI_PET_MAIN_PID")?,"id":id,
+            "inherited_plugin_auth":env::var_os("BANDORI_PLUGIN_COMPONENT_TOKEN").is_some()
+                || env::var_os("BANDORI_PLUGIN_RPC_TOKEN").is_some(),
+            "audio_hints": [env::var("BANDORI_CHAT_SNDFILE_DLL").ok(),env::var("BANDORI_CHAT_PORTAUDIO_DLL").ok()]
         })
         .to_string(),
     )?;
@@ -169,6 +172,16 @@ fn main() -> Result<()> {
                 match cmd["op"].as_str() {
                     Some("exit") => return Ok(()),
                     Some("crash") => bail!("requested crash"),
+                    Some("fragment") => {
+                        let mut stdout = io::stdout().lock();
+                        for chunk in msg.as_bytes().chunks(3) {
+                            stdout.write_all(chunk)?;
+                            stdout.flush()?;
+                            thread::sleep(Duration::from_millis(2));
+                        }
+                        stdout.write_all(b"\n")?;
+                        stdout.flush()?;
+                    }
                     Some("lossy") => emit(&mut normal, sender, msg)?,
                     Some("shared") if kind == "settings" => emit(&mut reliable, sender, msg)?,
                     _ => emit(&mut pet, sender, msg)?,

@@ -11,7 +11,7 @@ use std::{
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    sync::{mpsc, oneshot},
+    sync::{mpsc, oneshot, OwnedSemaphorePermit, Semaphore},
 };
 
 pub const MAX_FRAME: usize = 2 * 1024 * 1024 + 1024;
@@ -37,12 +37,23 @@ impl Kind {
         }
     }
 }
+// A burst of short streaming events should not contend with a single
+// multi-MiB configuration reply. Bound the queue by both count and bytes.
+struct Frame {
+    line: String,
+    _bytes: OwnedSemaphorePermit,
+}
+
+const PIPE_BUDGET: usize = 2 * MAX_FRAME + 4096;
+const PIPE_FRAMES: usize = 256;
+
 pub struct Child {
     pub kind: Kind,
     pub pid: u32,
     pub ready: bool,
     pub started: Instant,
-    input: Option<mpsc::Sender<String>>,
+    input: Option<mpsc::Sender<Frame>>,
+    budget: std::sync::Arc<Semaphore>,
     stop: Option<oneshot::Sender<Duration>>,
 }
 impl Child {
@@ -54,10 +65,24 @@ impl Child {
             line.len() <= MAX_FRAME && !line.contains(['\r', '\n']),
             "invalid child frame"
         );
-        self.input
-            .as_ref()
-            .context("child pipe closed")?
-            .try_send(line)
+        let input = self.input.as_ref().context("child pipe closed")?;
+        let bytes = line.len() + 1;
+        if line != r#"{"kind":"shutdown"}"# {
+            ensure!(
+                input.capacity() > 1 && self.budget.available_permits() >= bytes + 64,
+                "child pipe busy"
+            );
+        }
+        let permit = self
+            .budget
+            .clone()
+            .try_acquire_many_owned(bytes as u32)
+            .map_err(|_| anyhow::anyhow!("child pipe busy"))?;
+        input
+            .try_send(Frame {
+                line,
+                _bytes: permit,
+            })
             .map_err(|_| anyhow::anyhow!("child pipe busy or disconnected"))
     }
 }
@@ -144,7 +169,7 @@ impl Children {
             None
         };
         let (stop, rx) = oneshot::channel();
-        let (input, mut lines) = mpsc::channel::<String>(32);
+        let (input, mut lines) = mpsc::channel::<Frame>(PIPE_FRAMES);
         let events = self.events.clone();
         let reader = child.stdout.take().map(|stdout| {
             let sender = events.clone();
@@ -183,9 +208,9 @@ impl Children {
         });
         let writer = child.stdin.take().map(|mut stdin| {
             tokio::spawn(async move {
-                while let Some(mut line) = lines.recv().await {
-                    line.push('\n');
-                    if stdin.write_all(line.as_bytes()).await.is_err() {
+                while let Some(mut frame) = lines.recv().await {
+                    frame.line.push('\n');
+                    if stdin.write_all(frame.line.as_bytes()).await.is_err() {
                         break;
                     }
                 }
@@ -234,6 +259,7 @@ impl Children {
                 ready: false,
                 started: Instant::now(),
                 input: pipe.then_some(input),
+                budget: std::sync::Arc::new(Semaphore::new(PIPE_BUDGET)),
                 stop: Some(stop),
             },
         );
@@ -245,7 +271,9 @@ impl Children {
         }
         if let Some(c) = self.all.get_mut(&id) {
             if matches!(c.kind, Kind::Chat | Kind::Compact) {
-                let _ = c.send(json!({"kind":"shutdown"}).to_string());
+                if let Err(error) = c.send(json!({"kind":"shutdown"}).to_string()) {
+                    tracing::warn!(%error, pid=c.pid, "shutdown pipe unavailable");
+                }
             }
             c.input.take();
             if let Some(stop) = c.stop.take() {

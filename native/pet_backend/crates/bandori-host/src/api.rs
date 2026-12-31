@@ -260,7 +260,9 @@ impl Runtime {
         let response = match serde_json::from_str::<Request>(line) {
             Ok(req) => {
                 let id = req.id;
-                let result = if req.version != 1 {
+                let result = if !crate::config::exact_integers(line.as_bytes()) {
+                    Err("invalid_request")
+                } else if req.version != 1 {
                     Err("version")
                 } else if req.expires_ms.is_some_and(|e| e <= now_ms()) {
                     Err("timeout")
@@ -484,7 +486,7 @@ impl Runtime {
             | Method::Cancel => bail!("invalid dispatch"),
             Method::Status => {
                 return Ok(
-                    json!({"pid":std::process::id(),"revision":self.config.revision,"children":self.children.status(),"pets":self.pets(),"wizard":self.wizard,"radial":self.windows.opened()}),
+                    json!({"pid":std::process::id(),"revision":self.config.revision,"children":self.children.status(),"pets":self.pets(),"wizard":self.wizard,"radial":self.windows.opened(),"compact":self.windows.compact}),
                 )
             }
             Method::Shutdown | Method::Restart => {

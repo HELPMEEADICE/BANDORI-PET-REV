@@ -456,6 +456,16 @@ impl Runtime {
                 let Some(c) = self.children.reap(id, forced) else {
                     return Ok(());
                 };
+                if !c.ready
+                    && c.active()
+                    && !self.stopping
+                    && matches!(c.kind, Kind::Chat | Kind::Compact)
+                {
+                    tracing::error!(
+                        component = c.kind.name(),
+                        "child exited before startup handshake"
+                    );
+                }
                 if forced {
                     self.escalated |= self.stopping;
                     tracing::warn!(
@@ -531,8 +541,33 @@ impl Runtime {
             }
         } else if !self.stopping {
             match kind {
-                "PEER_POS" | "POSITION_READY" | "PEER_OFFLINE" | "CHAT_INTERACTION"
-                | "CONVERSATION_LEFT" => self.facts(),
+                "PEER_POS" | "POSITION_READY" => {
+                    // The router wakes the owner only on the first position or
+                    // a readiness change. Compact follows the full stream itself.
+                    self.facts();
+                    if let Some(role) = self.roles.iter().find(|r| r.instance == sender) {
+                        self.position_compact(&role.model.character.clone())?;
+                    }
+                }
+                "PEER_OFFLINE" | "CHAT_INTERACTION" | "CONVERSATION_LEFT" => self.facts(),
+                "OUTFIT_DESCRIPTION" => {
+                    let Some(role) = self.roles.iter().find(|r| r.instance == sender) else {
+                        return Ok(());
+                    };
+                    let entry: Value = serde_json::from_str(raw)?;
+                    ensure!(
+                        entry["character"] == role.model.character
+                            && entry["costume"] == role.model.costume,
+                        "obsolete outfit"
+                    );
+                    ensure!(
+                        self.bridge
+                            .services
+                            .as_ref()
+                            .is_some_and(|s| s.outfit_description(sender, entry)),
+                        "outfit description queue unavailable"
+                    );
+                }
                 "OPEN_SETTINGS" => self.open_settings(false, raw.strip_prefix("costumes\t"))?,
                 "SETTINGS"
                 | "MODEL"

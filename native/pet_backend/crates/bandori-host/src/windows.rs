@@ -14,7 +14,9 @@ use std::{collections::HashMap, path::PathBuf, time::Duration};
 pub struct Windows {
     pub labels: Value,
     radial: Option<radial::Radial>,
+    radial_sequence: u64,
     pub compact: HashMap<String, Value>,
+    compact_idle: HashMap<String, std::time::Instant>,
     music: Option<(Token, PathBuf)>,
 }
 impl Windows {
@@ -130,7 +132,8 @@ impl Runtime {
                 let (cmd, raw) = line.split_once('\t').unwrap_or((line, ""));
                 match cmd {
                     "RUNTIME" => self.request(raw, Some(id)),
-                    "SETTINGS" | "MODEL" | "LAUNCH" | "EXIT" | "SCREEN_SETTINGS_QUERY" => {
+                    "SETTINGS" => self.legacy_settings(raw)?,
+                    "MODEL" | "LAUNCH" | "EXIT" | "SCREEN_SETTINGS_QUERY" => {
                         self.settings_line(&self.settings_peer.clone(), cmd, raw)?
                     }
                     _ => {}
@@ -138,7 +141,19 @@ impl Runtime {
             }
             Kind::Chat | Kind::Compact => {
                 let msg: Value = serde_json::from_str(line)?;
-                if msg["kind"] == "ready" && msg["compact"] == matches!(kind, Kind::Compact) {
+                if msg["kind"] == "delegated"
+                    && !child.ready
+                    && msg["compact"] == matches!(kind, Kind::Compact)
+                {
+                    // The incumbent owns the window. This process must never
+                    // become an authorized chat RPC endpoint during handoff.
+                    self.children.retire(id, Duration::from_secs(1));
+                    return Ok(());
+                }
+                if msg["kind"] == "ready"
+                    && !child.ready
+                    && msg["compact"] == matches!(kind, Kind::Compact)
+                {
                     child.ready = true;
                     self.emit("window.ready", json!(kind.name()));
                     if kind == Kind::Chat {
@@ -164,7 +179,10 @@ impl Runtime {
             Kind::Settings if !self.stopping => {
                 self.router.settings_exited(self.settings_peer.clone())?
             }
-            Kind::Compact => self.windows.compact.clear(),
+            Kind::Compact if self.children.find(&Kind::Compact).is_none() => {
+                self.windows.compact.clear();
+                self.windows.compact_idle.clear();
+            }
             Kind::Radial if self.windows.radial.as_ref().is_some_and(|r| r.id == id) => {
                 self.windows.radial = None
             }
@@ -256,6 +274,17 @@ impl Runtime {
                 role.music = data["active"] == true;
                 self.sync_music()?
             }
+            "snapshot" => {
+                let path = data["path"].as_str().context("missing snapshot path")?;
+                ensure!(
+                    self.bridge
+                        .services
+                        .as_ref()
+                        .is_some_and(|s| s.outfit_snapshot(character, &role.instance, path)),
+                    "outfit snapshot queue unavailable"
+                );
+                return Ok(());
+            }
             "context_menu" => self.menu(character, data.clone())?,
             "hover" => {
                 let reveal = self.config.value["compact_ai_window_enabled"] == true
@@ -318,6 +347,7 @@ impl Runtime {
             tracing::warn!(id, "component startup timed out");
             self.children.retire(id, Duration::ZERO)
         }
+        self.release_idle_compact()?;
         self.check_radial()?;
         Ok(())
     }

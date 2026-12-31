@@ -68,6 +68,8 @@ class Host:
             self.env["BANDORI_PET_PLUGIN_HOME"] = str(plugin_home)
         if session is not None:
             self.env["BANDORI_PET_IPC_SERVER_NAME"] = session
+        self.env["BANDORI_PLUGIN_COMPONENT_TOKEN"] = "fixture-must-be-stripped"
+        self.env["BANDORI_PLUGIN_RPC_TOKEN"] = "fixture-must-be-stripped"
         self.env["RUST_LOG"] = "warn,BandoriPet=info"
         self.env.update(HTTP_PROXY="http://127.0.0.1:1", HTTPS_PROXY="http://127.0.0.1:1", NO_PROXY="localhost,127.0.0.1")
         for key in ("USERPROFILE", "HOME", "XDG_CONFIG_HOME", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "TMPDIR"):
@@ -211,6 +213,16 @@ class Host:
         ack = next(item for item in reversed(acks) if item["operation"] == op)
         assert ack["accepted"] == ("result" in result)
         return ack
+
+    def compact_frames(self, pid, command=None, character=None):
+        frames = [json.loads(line) for line in self.logs(pid, "stdin")]
+        return [f for f in frames if f["kind"] == "compact" and
+                (command is None or f["command"] == command) and
+                (character is None or f["character"] == character)]
+
+    def compact_wait(self, pid, command, count=1):
+        self.until(lambda _: len(self.compact_frames(pid, command)) >= count)
+        return self.compact_frames(pid, command)[count-1]
 
     def saved(self):
         return json.loads((self.root / "config.json").read_text(encoding="utf-8"))
