@@ -243,7 +243,10 @@ mod tests {
             std::sync::Arc::make_mut(cfg)["birthday_tray_notifications_enabled"] = json!(true)
         });
         let ((), ()) = tokio::join!(states[0].check(&ctx, next, Calendar::Birthdays), async {
-            let Event::Notify { title, text, reply } = host.event().await else {
+            let Event::Notify {
+                title, text, reply, ..
+            } = host.event().await
+            else {
                 panic!("missing birthday")
             };
             assert_eq!(title, "🎉 乙的生日");

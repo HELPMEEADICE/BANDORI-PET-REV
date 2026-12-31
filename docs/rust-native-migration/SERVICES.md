@@ -19,20 +19,22 @@
 
 ## 主机边界
 
-`Services::start(data_dir, assets, cfg, send)` 仅启动独立的 Tokio 服务线程。通过 `reload(cfg)` 收取主机已确认的配置，`state(facts)` 覆盖最近桌面事实，`screen_test()` 请求手动检查，`screen_resumed()` 撤销旧轮并延迟恢复，`chat_audio(msg)` 接收 Chat 专管道音频，`shutdown()` 关闭。事实包括 chat_busy、notification_available、screen_busy 和 pets 数组。每只宠物携带 character、instance、visible、pressed、position。回调 `send(Event) -> bool` 必须快速返回队列接收结果。
+`Services::start(data_dir, assets, cfg, send)` 仅启动独立的 Tokio 服务线程。通过 `reload(cfg)` 收取主机已确认的配置，`state(facts)` 覆盖最近桌面事实，`screen_test(operation)` 请求手动检查，`screen_resumed()` 撤销旧轮并延迟恢复，`chat_audio(msg)` 接收 Chat 专管道音频，`shutdown()` 关闭。事实包括 chat_busy、notification_available、screen_busy 和 pets 数组。每只宠物携带 character、instance、visible、pressed、position。回调 `send(Event) -> bool` 必须快速返回队列接收结果。
 
 - `Broadcast(String)` 向既有可靠或实时 IPC 路由投递。不得把专用 RPC、凭据和二进制音频混入全局广播。
-- `Notify { title, text, reply }` 由主机提交系统通知并回复是否成功。提醒的屏幕展示不能以入队代替展示回执。
+- `Notify { title, text, permit, reply }` 由主机提交系统通知并回复是否成功。屏幕感知通知和气泡的 permit 随最初的操作发放，在配置授权变化或恢复时同步撤销。主机分派通知、气泡与接收回执时再校验。提醒的屏幕展示不能以入队代替展示回执。
 - `Patch { expected, changes, reply }` 在主机对比所列键并原子合并，失败返回 false。调用后需要经 reload 获得新快照。
 - `Chat { source, method, params, reply }` 经 chat-host 专管道发 kind=request，携带独立 id、来源 android:<uuid> 或 android:state、method、params、expires_ms，3.5 秒超时。回复 result 或 error。断开立即清理未答复项。
 - `android:state` 是仅限内部状态轮询的来源。120 毫秒内最多发出一个未完成请求，最后一个授权设备退出后暂停。私有 `_ifRevision` 含进程内连接标识、SQLite 本地和外部写入计数、活动会话及生成状态。修订相同时只返回流式文本，跳过完整历史读取。设备传入的内部字段先剥离，变更标识只留在本机。
-- `PresentScreen { context, text, reply }` 请求 compact 展示并等待真实回执，context 含 character、instance、user_key、conv_id、request、expires_ms。compact 在展示后核对消息尾部并保存历史，主机仅在 presented 时用回执中的 conv_id 发送 SCREEN_HISTORY。服务依据回执触发语音和冷却。状态通过 `ScreenStatus(Value)` 发布。
+- `PresentScreen { context, text, permit, reply }` 请求 compact 展示并等待真实回执，context 含 character、instance、user_key、conv_id、request、expires_ms。compact 在展示后核对消息尾部并保存历史，主机仅在授权有效且 presented 时用回执中的 conv_id 发送 SCREEN_HISTORY。服务依据回执触发语音和冷却。状态通过 `ScreenStatus(Value)` 发布。
 - `set_lip_queue(paths[0])` 在启动后绑定一次当前 main-in 映射。语音工作线程通过 pet-ipc 原生 LipFrame 发送口型和结束归零，UI 线程不转发逐帧数据。
 - `audio.test_speech` 接收 text、character 和只含允许的 TTS、翻译字段的 config。设备接受首个数据包后按请求 ID 发一次私有 `audio.started` 事件，播放完成才回复。取消或断开撤销所属任务，超时上限 120 秒。离线 Qt 通过 `BandoriPet --test-speech <root>` 使用同一协议，单个私有管道只许一个试听请求。此路径不读取主配置，不初始化托盘、数据库和桌宠。进程参数和文件不携带试听文本及密钥。
 - 私有 `facts.outfit_targets` 仅含当前已就绪实例。服装识别默认关闭，显式授权后由渲染器生成模型图像。按实例和精确临时路径验收 `outfit_snapshot`，限制文件类型、8 MiB 文件长度和 1024 像素边长，重新编码 PNG 后回收文件。显式开启辅助视觉时优先尝试辅助模型，失败可以回退主模型。服务通过有前置条件的 Patch 合并描述，旧 `OUTFIT_DESCRIPTION` 仅接受归属当前活动角色的发送者。服装识别和桌面抓屏为独立的授权路径。
 - `facts.characters` 为可选系统通知角色 ID 列表。气泡目标必须可见，定位消息的 instance 必须匹配，宽高必须为正。只有启用屏幕感知且有可用目标时，单个可取消工作线程才会检查前台策略、身份和会话尾部、Windows 活动会话及默认输入桌面。截图之前与模型每次实际写入之前复核。权限撤销再立即恢复也会改变路由代次。沿用已有 pet-screen 的 Scope::Python 选择显示器，该枚举表示抓屏范围，不会调用 Python。原有 Linux 和 macOS 路径只依靠系统抓屏权限，尚无与 Windows 锁屏检查等价的证据。
 
 ## 基准与验证
+
+2026-12-31 16:56 UTC，屏幕测试覆盖排队后、读取显示器布局后且取像前、气泡回执返回前的快速禁用再启用。即使 Tokio watch 将两次变更合并，过期授权也不能获取像素、恢复语音或发布历史。使用受控探针、合成图像及模拟回环，共 85 个服务单测、4 个 HTTP 集成测试、5 个宿主服务测试和严格服务 Clippy 通过。未采集真实桌面。
 
 2026-12-31 16:50 UTC，语音识别设置和适配器 56 项测试、Ruff 通过。Debug 与 Release 主机均用隔离资源运行 `smoke_native_services.py --audio`，输入设备检查均返回 3 个唯一 ID，未记录设备名、未请求打开输入流。受管和离线试听、双宠定向口型、SQLite、HTTP 和 OneBot 回环复测均通过。麦克风录音与真实语音推理未运行。
 

@@ -63,7 +63,10 @@ async fn unavailable_audio_and_notification_cannot_stop_reminders_or_select_scre
     let ctx = host.ctx.clone();
     let worker = tokio::spawn(async move { notify::run(&ctx, queue).await });
     sender.send(reminder(&host.ctx)).await.unwrap();
-    let Event::Notify { title, text, reply } = host.event().await else {
+    let Event::Notify {
+        title, text, reply, ..
+    } = host.event().await
+    else {
         panic!("wrong notification route");
     };
     assert_eq!(title, "one");

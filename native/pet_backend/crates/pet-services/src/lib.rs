@@ -5,6 +5,7 @@
 //! return means enqueued, never that the user saw a message.
 
 mod attachments;
+mod authority;
 mod care;
 mod companion;
 mod context;
@@ -22,13 +23,14 @@ mod test_support;
 mod usage;
 mod voice;
 
+pub use authority::{Authority, Permit};
 use context::Context;
 use serde_json::{json, Value};
 use std::{
     io,
     path::PathBuf,
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
         Arc, OnceLock,
     },
     thread::{self, JoinHandle},
@@ -47,6 +49,7 @@ pub enum Event {
     Notify {
         title: String,
         text: String,
+        permit: Option<Permit>,
         reply: oneshot::Sender<bool>,
     },
     Patch {
@@ -63,6 +66,7 @@ pub enum Event {
     PresentScreen {
         context: Value,
         text: String,
+        permit: Permit,
         reply: oneshot::Sender<String>,
     },
     ScreenStatus(Value),
@@ -74,10 +78,9 @@ pub struct Services {
     settings: watch::Sender<Arc<Value>>,
     facts: watch::Sender<Arc<Value>>,
     audio: mpsc::Sender<Value>,
-    manual: mpsc::Sender<String>,
+    manual: mpsc::Sender<screen::Manual>,
     resumed: watch::Sender<u64>,
-    screen_generation: Arc<AtomicU64>,
-    outfit_generation: Arc<AtomicU64>,
+    routes: Arc<authority::Routes>,
     outfits: mpsc::Sender<outfit::Input>,
     lip_queue: Arc<OnceLock<PathBuf>>,
     stopping: Arc<AtomicBool>,
@@ -107,8 +110,7 @@ impl Services {
         let stopping = Arc::new(AtomicBool::new(false));
         let context = Context::new(data_dir, assets, cfg, desktop, send, stopping.clone());
         let lip_queue = context.lip_queue.clone();
-        let screen_generation = context.screen_generation.clone();
-        let outfit_generation = context.outfit_generation.clone();
+        let routes = context.routes.clone();
         let task = thread::Builder::new()
             .name("bandori-services".into())
             .spawn(move || {
@@ -123,8 +125,7 @@ impl Services {
             audio,
             manual,
             resumed,
-            screen_generation,
-            outfit_generation,
+            routes,
             outfits,
             stopping,
             lip_queue,
@@ -134,21 +135,7 @@ impl Services {
     }
 
     pub fn reload(&self, cfg: Value) {
-        self.settings.send_if_modified(|old| {
-            if old.as_ref() == &cfg {
-                return false;
-            }
-            // A disable followed immediately by a re-enable may be coalesced
-            // by watch. An in-flight capture must still lose its authority.
-            if !screen::same_route(old, &cfg) {
-                self.screen_generation.fetch_add(1, Ordering::AcqRel);
-            }
-            if !outfit::same_route(old, &cfg) {
-                self.outfit_generation.fetch_add(1, Ordering::AcqRel);
-            }
-            *old = Arc::new(cfg);
-            true
-        });
+        self.routes.reload(&self.settings, cfg);
     }
 
     /// Keep the latest low-frequency semantic state only. The position and
@@ -163,11 +150,13 @@ impl Services {
     }
 
     pub fn screen_test(&self, operation: String) -> bool {
-        self.manual.try_send(operation).is_ok()
+        self.manual
+            .try_send((operation, self.routes.screen.issue()))
+            .is_ok()
     }
 
     pub fn screen_resumed(&self) {
-        self.screen_generation.fetch_add(1, Ordering::AcqRel);
+        self.routes.screen.revoke();
         self.resumed
             .send_modify(|generation| *generation = generation.wrapping_add(1));
     }
@@ -229,7 +218,7 @@ async fn run(
     ctx: Context,
     mut exit: oneshot::Receiver<()>,
     frames: mpsc::Receiver<Value>,
-    tests: mpsc::Receiver<String>,
+    tests: mpsc::Receiver<screen::Manual>,
     resume: watch::Receiver<u64>,
     captures: mpsc::Receiver<outfit::Input>,
 ) {

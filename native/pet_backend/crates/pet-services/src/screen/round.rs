@@ -9,7 +9,7 @@ use crate::{
 use pet_db::Database;
 use pet_screen::{Backend, Frame, Scope};
 use serde_json::{json, Value};
-use std::sync::{atomic::Ordering, Arc, OnceLock};
+use std::sync::{Arc, OnceLock};
 use tokio::{
     sync::{oneshot, watch},
     time::Instant,
@@ -65,19 +65,19 @@ pub(super) struct Round {
     pub request: u64,
     pub deadline: Instant,
     pub attempt: OnceLock<Instant>,
-    generation: u64,
+    pub permit: crate::Permit,
     manual: bool,
     probe: Probe,
 }
 
 impl Round {
     pub fn new(ctx: &Context, manual: bool, request: u64, deadline: Instant, probe: Probe) -> Self {
-        let generation = ctx.screen_generation.load(Ordering::Acquire);
+        let permit = ctx.routes.screen.issue();
         let cfg = ctx.cfg();
         let target = target::Target::select(&cfg, &ctx.facts.borrow());
         Self {
             ctx: ctx.clone(),
-            generation,
+            permit,
             target,
             request,
             deadline,
@@ -100,7 +100,7 @@ impl Round {
         if cfg["screen_awareness_enabled"] != true {
             return Err("disabled");
         }
-        if self.generation != self.ctx.screen_generation.load(Ordering::Acquire)
+        if !self.permit.valid()
             || !target::same_route(&self.cfg, &cfg)
             || self.user != pet_agent::user_key(&cfg)
         {
@@ -278,7 +278,11 @@ impl Round {
         let code = if self.target.system {
             if !self
                 .ctx
-                .notify(self.ctx.display_name(&self.target.character), text.clone())
+                .notify_if(
+                    self.ctx.display_name(&self.target.character),
+                    text.clone(),
+                    Some(self.permit.clone()),
+                )
                 .await
             {
                 return Err("notification_unavailable");
@@ -294,6 +298,7 @@ impl Round {
             let context = json!({"character":self.target.character,"instance":self.target.instance,
                 "user_key":self.user,"conv_id":conversation,"request":self.request,"expires_ms":expires});
             if !self.ctx.send(Event::PresentScreen {
+                permit: self.permit.clone(),
                 context,
                 text: text.clone(),
                 reply,

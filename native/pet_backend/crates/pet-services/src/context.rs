@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 use std::{
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
         Arc, OnceLock,
     },
     time::Duration,
@@ -99,8 +99,7 @@ pub(crate) struct Context {
     pub facts: watch::Receiver<Arc<Value>>,
     pub store: Arc<Store>,
     pub lip_queue: Arc<OnceLock<PathBuf>>,
-    pub screen_generation: Arc<AtomicU64>,
-    pub outfit_generation: Arc<AtomicU64>,
+    pub routes: Arc<crate::authority::Routes>,
     stopping: Arc<AtomicBool>,
     send: Arc<dyn Fn(Event) -> bool + Send + Sync>,
     pub agent: pet_agent::Agent,
@@ -130,8 +129,7 @@ impl Context {
             settings,
             facts,
             store,
-            screen_generation: Arc::new(AtomicU64::new(0)),
-            outfit_generation: Arc::new(AtomicU64::new(0)),
+            routes: Arc::default(),
             stopping,
             lip_queue: Arc::default(),
             send: Arc::new(send),
@@ -170,9 +168,22 @@ impl Context {
     }
 
     pub async fn notify(&self, title: String, text: String) -> bool {
+        self.notify_if(title, text, None).await
+    }
+
+    pub async fn notify_if(
+        &self,
+        title: String,
+        text: String,
+        permit: Option<crate::Permit>,
+    ) -> bool {
         let (reply, result) = oneshot::channel();
-        self.send(Event::Notify { title, text, reply })
-            && matches!(timeout(Duration::from_secs(3), result).await, Ok(Ok(true)))
+        self.send(Event::Notify {
+            title,
+            text,
+            permit,
+            reply,
+        }) && matches!(timeout(Duration::from_secs(3), result).await, Ok(Ok(true)))
     }
 
     /// Compare just the keys touched by this operation. Changes to unrelated

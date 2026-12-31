@@ -27,6 +27,7 @@ use tokio::{
 pub(crate) use target::same_route;
 type Code = &'static str;
 type Result<T> = std::result::Result<T, Code>;
+pub(crate) type Manual = (String, crate::Permit);
 
 struct Status {
     operation: String,
@@ -99,7 +100,7 @@ impl Schedule {
 
 struct Supervisor {
     ctx: Context,
-    tests: mpsc::Receiver<String>,
+    tests: mpsc::Receiver<Manual>,
     resume: watch::Receiver<u64>,
     worker: Arc<Semaphore>,
     recent: output::Recent,
@@ -112,7 +113,10 @@ impl Supervisor {
     async fn run(&mut self) {
         let mut settings = self.ctx.settings.clone();
         loop {
-            let cfg = settings.borrow_and_update().clone();
+            let (cfg, scheduled) = {
+                let cfg = settings.borrow_and_update();
+                (cfg.clone(), self.ctx.routes.screen.issue())
+            };
             let wall = now();
             let first = self.schedule.enabled.is_none();
             let next = self.schedule.next(&cfg, wall, self.probe);
@@ -155,22 +159,34 @@ impl Supervisor {
                     continue;
                 }
             }
-            self.status.operation = operation.unwrap_or_default();
+            let (operation, permit) = operation.unwrap_or_else(|| (String::new(), scheduled));
+            self.status.operation = operation;
             self.status.request += 1;
+            if !permit.valid() {
+                self.status.publish(
+                    &self.ctx,
+                    if self.ctx.cfg()["screen_awareness_enabled"] == true {
+                        "changed"
+                    } else {
+                        "disabled"
+                    },
+                );
+                continue;
+            }
             self.status.publish(&self.ctx, "checking");
             let deadline = Instant::now() + Duration::from_secs(50);
-            let round = Arc::new(Round::new(
-                &self.ctx,
-                manual,
-                self.status.request,
-                deadline,
-                self.probe,
-            ));
+            let mut round =
+                Round::new(&self.ctx, manual, self.status.request, deadline, self.probe);
+            // The authorization belongs to the click (or automatic deadline),
+            // not the possibly newer configuration visible to this worker.
+            round.permit = permit;
+            let round = Arc::new(round);
             let outcome = self.execute(round.clone()).await;
             if let Some(&time) = round.attempt.get() {
                 self.schedule.paid = Some(time);
             }
             let (code, skip) = match outcome {
+                Ok(_) if !round.permit.valid() => ("changed", "changed"),
                 Ok((code, message)) => {
                     self.recent
                         .accept(&round.user, &round.target.character, message.clone());
@@ -188,7 +204,7 @@ impl Supervisor {
                 _ if skip.is_empty() => None,
                 _ => Some(wall + TimeDelta::minutes(2)),
             };
-            if !self.ctx.stopped() && code != "disabled" {
+            if !self.ctx.stopped() && code != "disabled" && round.permit.valid() {
                 self.record(&round.user, wall, skip).await;
             }
             self.status.next = self.schedule.next(&self.ctx.cfg(), now(), self.probe);
@@ -239,7 +255,12 @@ impl Supervisor {
                     if reporting {self.status.publish(&self.ctx,*progress.borrow_and_update());}
                 }
                 item=self.tests.recv()=>{
-                    let Some(op) = item else {return Err("cancelled");};
+                    let Some((op, permit)) = item else {return Err("cancelled");};
+                    if !permit.valid() || !round.permit.valid() {
+                        self.status.operation = op;
+                        self.status.last = None;
+                        return Err("changed");
+                    }
                     // Coalesce a second click, including ownership of its
                     // status. No second capture or network call is issued.
                     self.status.operation = op;
@@ -276,7 +297,7 @@ impl Supervisor {
 
 pub(super) async fn supervise(
     ctx: Context,
-    tests: mpsc::Receiver<String>,
+    tests: mpsc::Receiver<Manual>,
     resume: watch::Receiver<u64>,
 ) {
     create(ctx, tests, resume, round::SYSTEM).run().await;
@@ -284,7 +305,7 @@ pub(super) async fn supervise(
 
 fn create(
     ctx: Context,
-    tests: mpsc::Receiver<String>,
+    tests: mpsc::Receiver<Manual>,
     resume: watch::Receiver<u64>,
     probe: Probe,
 ) -> Supervisor {

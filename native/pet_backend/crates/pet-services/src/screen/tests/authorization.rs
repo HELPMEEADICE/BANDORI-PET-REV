@@ -98,11 +98,100 @@ async fn cancelled_capture_retains_the_only_worker_slot_until_it_returns() {
 }
 
 #[tokio::test]
+async fn queued_manual_click_does_not_gain_authority_from_a_later_reenable() {
+    let model = Model::bind().await;
+    let probe = Probe {
+        capture: |_, _| panic!("a stale click cannot request pixels"),
+        ..FIXTURE
+    };
+    let (mut host, manual, _resume, task) = setup(&model, probe);
+    manual.send("stale".into()).await.unwrap();
+    toggle_screen(&host);
+    let status = await_status(&mut host, "changed").await;
+    assert_eq!(status["operation"], "stale");
+    drop(manual);
+    task.await.unwrap();
+    assert!(host.ctx.cfg()["proactive_care_policy"].is_null());
+    assert!(timeout(Duration::from_millis(60), model.0.accept())
+        .await
+        .is_err());
+}
+
+#[tokio::test]
+async fn transient_revocation_after_layout_refuses_pixel_access() {
+    static LAYOUT: AtomicBool = AtomicBool::new(false);
+    static RELEASE: AtomicBool = AtomicBool::new(false);
+    static PIXELS: AtomicBool = AtomicBool::new(false);
+    let model = Model::bind().await;
+    let host = host(&model);
+    let probe = Probe {
+        capture: |width, guard| {
+            LAYOUT.store(true, Ordering::Release);
+            let limit = Instant::now() + Duration::from_secs(3);
+            while !RELEASE.load(Ordering::Acquire) && Instant::now() < limit {
+                std::thread::sleep(Duration::from_millis(3));
+            }
+            guard()?;
+            PIXELS.store(true, Ordering::Release);
+            (FIXTURE.capture)(width, guard)
+        },
+        ..FIXTURE
+    };
+    let job = synthetic(&host.ctx, probe);
+    let (stage, _rx) = watch::channel("checking");
+    let task = spawn_blocking(move || Handle::current().block_on(job.run(&stage, vec![])));
+    timeout(Duration::from_secs(2), async {
+        while !LAYOUT.load(Ordering::Acquire) {
+            sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await
+    .unwrap();
+    toggle_screen(&host);
+    RELEASE.store(true, Ordering::Release);
+    assert_eq!(task.await.unwrap(), Err("changed"));
+    assert!(!PIXELS.load(Ordering::Acquire));
+    assert!(timeout(Duration::from_millis(60), model.0.accept())
+        .await
+        .is_err());
+}
+
+#[tokio::test]
+async fn stale_bubble_receipt_cannot_resume_speech_or_change_care_history() {
+    let model = Model::bind().await;
+    let (mut host, manual, _resume, task) = setup(&model, FIXTURE);
+    host.settings
+        .send_modify(|cfg| Arc::make_mut(cfg)["tts_enabled"] = json!(true));
+    manual.send("checking".into()).await.unwrap();
+    model.request().await.answer("hello").await;
+    loop {
+        match host.event().await {
+            Event::PresentScreen { permit, reply, .. } => {
+                assert!(permit.valid());
+                toggle_screen(&host);
+                // The host is still dispatching previously queued messages.
+                // No service poll is needed for the permit to have expired.
+                assert!(!permit.valid());
+                let _ = reply.send("presented".into());
+                break;
+            }
+            Event::ScreenStatus(_) => (),
+            _ => panic!("unexpected operation before receipt"),
+        }
+    }
+    await_status(&mut host, "changed").await;
+    assert!(host.ctx.cfg()["proactive_care_policy"].is_null());
+    assert!(!host.ctx.voice.busy());
+    drop(manual);
+    task.await.unwrap();
+}
+
+#[tokio::test]
 async fn transient_route_revocation_survives_a_coalesced_reenable() {
     let model = Model::bind().await;
     let host = host(&model);
     let round = synthetic(&host.ctx, FIXTURE);
-    host.ctx.screen_generation.fetch_add(2, Ordering::AcqRel);
+    toggle_screen(&host);
     let (stage, _rx) = watch::channel("checking");
     assert_eq!(round.run(&stage, vec![]).await, Err("changed"));
     assert!(round.attempt.get().is_none());

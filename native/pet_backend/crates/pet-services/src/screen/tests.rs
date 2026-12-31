@@ -15,15 +15,18 @@ const FIXTURE: Probe = Probe {
     },
 };
 
-fn setup(
-    model: &Model,
-    probe: Probe,
-) -> (
-    Host,
-    mpsc::Sender<String>,
-    watch::Sender<u64>,
-    JoinHandle<()>,
-) {
+struct ManualTests(mpsc::Sender<Manual>, Arc<crate::authority::Routes>);
+
+impl ManualTests {
+    async fn send(&self, operation: String) -> Result<()> {
+        self.0
+            .send((operation, self.1.screen.issue()))
+            .await
+            .map_err(|_| "closed")
+    }
+}
+
+fn setup(model: &Model, probe: Probe) -> (Host, ManualTests, watch::Sender<u64>, JoinHandle<()>) {
     let host = Host::new(
         json!({
             "screen_awareness_enabled":true,"screen_awareness_max_screenshot_width":9000,
@@ -39,7 +42,16 @@ fn setup(
     let handle = tokio::spawn(async move {
         supervisor.run().await;
     });
+    let manual = ManualTests(manual, host.ctx.routes.clone());
     (host, manual, resume, handle)
+}
+
+fn toggle_screen(host: &Host) {
+    let old = host.ctx.cfg();
+    let mut off = (*old).clone();
+    off["screen_awareness_enabled"] = json!(false);
+    host.ctx.routes.reload(&host.settings, off);
+    host.ctx.routes.reload(&host.settings, (*old).clone());
 }
 
 async fn await_status(host: &mut Host, code: &str) -> Value {
@@ -192,8 +204,10 @@ async fn display_receipt_precedes_success_and_repeat_filter() {
             Event::PresentScreen {
                 context,
                 text,
+                permit,
                 reply,
             } => {
+                assert!(permit.valid());
                 assert_eq!(context["instance"], "id-1");
                 assert_eq!(context["character"], "one");
                 assert_eq!(context["request"], 1);

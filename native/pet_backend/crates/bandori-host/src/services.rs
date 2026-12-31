@@ -49,6 +49,7 @@ struct Displayed {
 
 struct Screen {
     child: Token,
+    permit: pet_services::Permit,
     context: Value,
     deadline: Instant,
     reply: oneshot::Sender<String>,
@@ -64,7 +65,10 @@ impl Screen {
         if self.reply.is_closed() {
             return None;
         }
-        let result = if current.is_none() || current != self.context["instance"].as_str() {
+        let result = if !self.permit.valid()
+            || current.is_none()
+            || current != self.context["instance"].as_str()
+        {
             "changed"
         } else if Instant::now() >= self.deadline {
             "timeout"
@@ -343,7 +347,16 @@ impl Runtime {
                     }
                 }
             }
-            Service::Notify { title, text, reply } => {
+            Service::Notify {
+                title,
+                text,
+                reply,
+                permit,
+            } => {
+                if reply.is_closed() || permit.is_some_and(|p| !p.valid()) {
+                    let _ = reply.send(false);
+                    return Ok(());
+                }
                 if let Some(tray) = &self.bridge.tray {
                     tray.notify(title, text, reply)
                 } else {
@@ -388,14 +401,17 @@ impl Runtime {
                 context,
                 text,
                 reply,
+                permit,
             } => {
                 let name = context["character"].as_str().unwrap_or_default().to_owned();
-                if !self.roles.iter().any(|r| {
-                    r.model.character == name
-                        && r.instance == context["instance"]
-                        && r.visible
-                        && !r.pressed
-                }) {
+                if !permit.valid()
+                    || !self.roles.iter().any(|r| {
+                        r.model.character == name
+                            && r.instance == context["instance"]
+                            && r.visible
+                            && !r.pressed
+                    })
+                {
                     let _ = reply.send("changed".into());
                 } else if self.bridge.screens.contains_key(&name)
                     || self
@@ -416,6 +432,7 @@ impl Runtime {
                                     .find(&Kind::Compact)
                                     .context("compact disconnected")?,
                                 context,
+                                permit,
                                 reply,
                                 deadline: Instant::now() + Duration::from_millis(3500),
                             },
@@ -540,6 +557,7 @@ impl Runtime {
             .iter()
             .filter(|(_, p)| {
                 now >= p.deadline
+                    || !p.permit.valid()
                     || p.reply.is_closed()
                     || !self
                         .roles
@@ -567,9 +585,24 @@ mod tests {
         let (reply, rx) = oneshot::channel();
         bridge.screens.insert("a".into(), Screen {
             child, context:json!({"character":"a","instance":"pet","request":8,"user_key":"u","conv_id":13}),
+            permit:pet_services::Authority::default().issue(),
             deadline:Instant::now()+Duration::from_secs(1),reply,
         });
         rx
+    }
+
+    #[test]
+    fn revoked_presentation_never_announces_history_even_if_receiver_has_not_polled() {
+        let mut bridge = Bridge::default();
+        let mut rx = start(&mut bridge, 1);
+        let route = pet_services::Authority::default();
+        let mut screen = bridge.screens.remove("a").unwrap();
+        screen.permit = route.issue();
+        route.revoke();
+        let receipt = json!({"request":8,"code":"presented","conv_id":13});
+        let result = screen.complete("a", &receipt, Some("pet"), |_| panic!("stale history"));
+        assert!(result.is_none());
+        assert_eq!(rx.try_recv().unwrap(), "changed");
     }
 
     #[test]

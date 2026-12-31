@@ -8,7 +8,6 @@ use chrono::{SecondsFormat, Utc};
 use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet},
-    sync::atomic::Ordering,
     time::Duration,
 };
 use tokio::{
@@ -126,7 +125,7 @@ struct Request {
 impl Request {
     fn authorized(&self, cfg: &Value) -> bool {
         !self.ctx.stopped()
-            && self.generation == self.ctx.outfit_generation.load(Ordering::Acquire)
+            && self.generation == self.ctx.routes.outfit.current()
             && cfg[ENABLED] == true
     }
     async fn revoked(&self) {
@@ -237,14 +236,14 @@ struct Pending {
 pub(super) async fn supervise(ctx: Context, mut inbound: mpsc::Receiver<Input>) {
     let mut settings = ctx.settings.clone();
     let mut facts = ctx.facts.clone();
-    let mut generation = ctx.outfit_generation.load(Ordering::Acquire);
+    let mut generation = ctx.routes.outfit.current();
     let mut attempted = HashSet::new();
     let mut jobs = JoinSet::new();
     let mut pending = HashMap::<String, Pending>::new();
     loop {
         let enabled = settings.borrow_and_update()[ENABLED] == true;
         let roles = facts.borrow_and_update()["outfit_targets"].clone();
-        let current = ctx.outfit_generation.load(Ordering::Acquire);
+        let current = ctx.routes.outfit.current();
         if current != generation || !enabled {
             attempted.clear();
             generation = current;
