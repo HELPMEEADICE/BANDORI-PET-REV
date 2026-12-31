@@ -34,3 +34,9 @@ id 在每个连接内是无符号 64 位整数。请求可附加 expires_ms 表�
 - 设置保存和导入用 screen_settings_operation 标识，缓存最近 128 个操作回执。丢包时只通过 SCREEN_SETTINGS_QUERY 查询回执，不能重发测试命令。设置进程退出前读完管道尾部，随后同步控制环。旧代的迟到事件不可提交新改动。
 - 不改变 [原 IPC](../rust-ipc.md) 的 BDIPC01! 四个环、BDLEVEL! 音频级别、口型、拖动和位置编码。共享环的发送者标识不能替代私有授权。配置含敏感字段时只广播失效字段名。高频实时数据在 Rust 内合并，常规 Qt 窗口只跟踪控制通道。
 - 工作实现与具体字段见 native/pet_backend/crates/bandori-host/src/api.rs、settings.rs 和 bandori_core/runtime_client.py。
+
+## 设置回执与诊断
+
+- audio.test_speech 使用 text、character 和经白名单校验的 config。只在用户发起预览后打开设备，audio.started 事件与请求共用 id。离线设置通过 BandoriPet --test-speech 传相同的单个请求，配置在管道内传递。
+- 共享队列上的闹钟、番茄钟和聊天偏好通知只触发重新读取磁盘，不能借此写入配置。alarms、pomodoros 等敏感值不进入订阅或广播。导入以字段名通知，过大的常规数据也通过已持久化字段失效通知传输。屏幕测试在保存成功后触发，界面按操作号、epoch 和 revision 处理迟到的进度。
+- diagnostics.ipc 返回 rejected 总计和三个互斥子计数 rejected_retired、rejected_malformed、rejected_route，分别表示已退役实例、损坏内容和路由校验失败。拒绝时不记录消息正文。
