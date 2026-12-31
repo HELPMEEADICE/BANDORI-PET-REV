@@ -31,7 +31,9 @@ impl Runtime {
             .unwrap_or_else(|| self.config.value["character"].as_str().unwrap_or_default());
         if let Some(id) = self.children.find(&Kind::Chat) {
             if !headless {
-                self.children.all[&id].send(json!({"kind":"focus","character":key}).to_string())?
+                self.children.all[&id].send(
+                    json!({"kind":"focus","character":character.unwrap_or_default()}).to_string(),
+                )?
             }
             return Ok(());
         }

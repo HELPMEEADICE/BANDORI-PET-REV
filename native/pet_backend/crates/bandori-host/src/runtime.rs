@@ -61,6 +61,7 @@ pub struct Runtime {
     pub roles: Vec<Role>,
     pub windows: Windows,
     pub stopping: bool,
+    escalated: bool,
     pub restart: bool,
     failures: HashMap<String, u32>,
     retries: Vec<Retry>,
@@ -137,6 +138,7 @@ pub async fn run(mut install: Install) -> Result<bool> {
         roles: Vec::new(),
         windows: Windows::default(),
         stopping: false,
+        escalated: false,
         restart: false,
         failures: HashMap::new(),
         retries: Vec::new(),
@@ -190,6 +192,10 @@ pub async fn run(mut install: Install) -> Result<bool> {
         tracing::error!("IPC listener failed")
     }
     startup?;
+    ensure!(
+        !rt.escalated || rt.restart,
+        "shutdown required forced termination"
+    );
     Ok(rt.restart)
 }
 
@@ -198,12 +204,14 @@ impl Runtime {
         if let Err(e) = self.refresh_tray() {
             tracing::error!(%e,"tray startup failed")
         }
-        self.start_plugins()?;
         let selected = self.models.selected(&self.config.value);
-        if selected.is_empty() {
+        if !selected.is_empty() {
+            self.replace(selected)?;
+        }
+        self.start_plugins()?;
+        if self.roles.is_empty() {
             self.open_settings(true, None)?
         } else {
-            self.replace(selected)?;
             if self.install.settings {
                 self.open_settings(false, None)?
             }
@@ -448,6 +456,14 @@ impl Runtime {
                 let Some(c) = self.children.reap(id, forced) else {
                     return Ok(());
                 };
+                if forced {
+                    self.escalated |= self.stopping;
+                    tracing::warn!(
+                        pid = c.pid,
+                        component = c.kind.name(),
+                        "forced child termination"
+                    );
+                }
                 tracing::info!(pid = c.pid, success, forced, "reaped");
                 self.emit(
                     "process.exited",
@@ -497,10 +513,13 @@ impl Runtime {
             let Some(r) = self.roles.iter().find(|r| r.instance == sender) else {
                 return Ok(());
             };
-            let evt: Value = serde_json::from_str(raw)?;
+            let mut evt: Value = serde_json::from_str(raw)?;
             if evt["character"] != r.model.character || evt["costume"] != r.model.costume {
                 return Ok(());
             }
+            // Older peers can omit instance. Only the currently owned sender
+            // is authoritative, including for subsequent event subscribers.
+            evt["instance"] = json!(sender);
             let char = r.model.character.clone();
             if evt["event"] == "placement" {
                 return self
@@ -512,7 +531,8 @@ impl Runtime {
             }
         } else if !self.stopping {
             match kind {
-                "PEER_POS" | "CHAT_INTERACTION" | "CONVERSATION_LEFT" => self.facts(),
+                "PEER_POS" | "POSITION_READY" | "PEER_OFFLINE" | "CHAT_INTERACTION"
+                | "CONVERSATION_LEFT" => self.facts(),
                 "OPEN_SETTINGS" => self.open_settings(false, raw.strip_prefix("costumes\t"))?,
                 "SETTINGS"
                 | "MODEL"
