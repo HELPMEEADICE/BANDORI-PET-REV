@@ -13,6 +13,10 @@ import sys
 import tempfile
 import time
 
+import psutil
+
+from smoke_native_tray_clicks import Icon as TrayIcon
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from tests.native_runtime import Host, install  # noqa: E402
@@ -60,6 +64,28 @@ def exercise(host):
         assert host.saved()["revue_theme"] is flag
     assert registered()
     assert not any("failed to load tray image" in msg for msg in host.errors)
+    tray = TrayIcon(psutil.Process(host.proc.pid))
+    tray.click("sent", right=True)
+    until("tray menu", tray.popup, timeout=3)
+    try:
+        assert notify(2) and not registered()
+        host.call("config.patch", changes={"language": "ja"})
+        # Let TrackPopupMenu dispatch the update before dismissing the menu.
+        time.sleep(.15)
+        assert tray.popup(), "config refresh closed the menu prematurely"
+    finally:
+        user.PostMessageW(handle, 0x1F, 0, 0)
+    until("menu dismissed", lambda: not tray.popup(), timeout=2)
+    until("update while menu open", registered, timeout=1)
+    tray.click("sent", right=True)
+    until("tray menu before hotkey", tray.popup, timeout=3)
+    # Post a toggle to our window only. Do not register or generate keys.
+    assert user.PostMessageW(handle, 0x312, 3, 0)
+    until("hotkey while menu open", lambda: host.saved().get("hide_live2d_model") is True, timeout=2)
+    until("hotkey dismissed menu", lambda: not tray.popup(), timeout=2)
+    print("OK update and hotkey across popup", flush=True)
+    tray.click("sent", right=True)
+    until("open popup at shutdown", tray.popup, timeout=3)
 
 
 def main():
@@ -78,6 +104,7 @@ def main():
             exercise(host)
         finally:
             host.stop()
+            print("OK tray stopped", flush=True)
 
 
 if __name__ == "__main__":

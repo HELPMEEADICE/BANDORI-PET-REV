@@ -79,6 +79,24 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
                 }
                 return 0;
             }
+            // TrackPopupMenu runs a nested pump. It dispatches messages to
+            // the procedure instead of returning them through GetMessageW.
+            // Keep the open menu's snapshot stable. The command payloads
+            // stay in our bounded queue until the outer loop drains them.
+            COMMAND => return 0,
+            EXIT => {
+                EndMenu();
+                PostQuitMessage(0);
+                return 0;
+            }
+            WM_HOTKEY | TRAY_CLICK | END | RESUME | DISPLAY | TASKBAR => {
+                // Finish tracking before the outer loop handles the action.
+                // These scalar messages are consumed there, never dispatched
+                // back here by our own pump.
+                EndMenu();
+                PostMessageW(hwnd, msg, w, l);
+                return 0;
+            }
             WM_POWERBROADCAST
                 if matches!(w as u32, PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND) =>
             {
@@ -139,19 +157,7 @@ impl Tray {
                 unsafe {
                     while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
                         match msg.message {
-                            COMMAND => {
-                                while let Ok(command) = rx.try_recv() {
-                                    match command {
-                                        Command::Notify(title, text, reply) => {
-                                            let _ = reply.send(state.notify(&title, &text));
-                                        }
-                                        Command::Update(spec) => {
-                                            state.spec = spec;
-                                            state.configure();
-                                        }
-                                    }
-                                }
-                            }
+                            COMMAND => state.drain_commands(&rx),
                             EXIT => break,
                             END => send(Action::Exit),
                             RESUME => send(Action::Resume),
@@ -172,6 +178,8 @@ impl Tray {
                                     if let Some(action) = state.menu() {
                                         send(action)
                                     }
+                                    // The modal loop may have consumed all COMMAND wakes.
+                                    state.drain_commands(&rx);
                                 }
                                 _ => {}
                             },
@@ -273,6 +281,19 @@ impl Window {
                 tracing::warn!("tray visibility timer unavailable");
             }
             Ok(window)
+        }
+    }
+    fn drain_commands(&mut self, rx: &mpsc::Receiver<Command>) {
+        while let Ok(command) = rx.try_recv() {
+            match command {
+                Command::Notify(title, text, reply) => {
+                    let _ = reply.send(self.notify(&title, &text));
+                }
+                Command::Update(spec) => {
+                    self.spec = spec;
+                    self.configure();
+                }
+            }
         }
     }
     fn data(&self) -> NOTIFYICONDATAW {
