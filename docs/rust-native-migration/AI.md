@@ -6,10 +6,10 @@
 
 | 原模块与调用者 | 被调用方与功能 | 状态及生命周期 | 旧依赖 | 目标及状态 | 复核与移除条件 |
 |---|---|---|---|---|---|
-| bandori_llm/llm_manager.py → NapcatReplies | NonStreamWorker、最近外部上下文 | WS 连接代次，超时与断开即失效 | Python Qt | [~] pet-agent external | 回环 HTTP、无工具、按角色及所在群过滤 |
-| bandori_core/alarm_manager.py | 提醒、番茄钟、主动陪伴 | 触发后 50 秒，最多四项，调度器回收 | Python Qt | [~] pet-agent reminder | 控制组验证任务描述、关系、动作及降级 |
-| bandori_core/screen_round.py、bandori_platform/screen_awareness.py | 主辅视觉、授权、截图 | 单轮授权及写入前安全检查 | Python Qt | [~] pet-agent screen | 主模型直发、辅助摘要、权限撤销、超时 |
-| bandori_llm/character_prompts.py、outfit_description.py | 角色 Markdown、人设、服装、POV、事件 | 应用资源版本，按角色有界缓存 | Python Qt | [~] pet-agent prompt | Python 固定输入差分，保留 Qt 人设编辑 |
+| bandori_llm/llm_manager.py → NapcatReplies | NonStreamWorker、最近外部上下文 | WS 连接代次，超时与断开即失效 | Python Qt | [x] pet-agent external | 回环 HTTP、无工具、按角色及所在群过滤 |
+| bandori_core/alarm_manager.py | 提醒、番茄钟、主动陪伴 | 触发后 50 秒，最多四项，调度器回收 | Python Qt | [x] pet-agent reminder | 控制组验证任务描述、关系、动作及降级 |
+| bandori_core/screen_round.py、bandori_platform/screen_awareness.py | 主辅视觉、授权、截图 | 单轮授权及写入前安全检查 | Python Qt | [x] pet-agent screen | 主模型直发、辅助摘要、权限撤销、超时 |
+| bandori_llm/character_prompts.py、outfit_description.py | 角色 Markdown、人设、服装、POV、事件 | 应用资源版本，按角色有界缓存 | Python Qt | [x] pet-agent prompt | Python 固定输入差分，保留 Qt 人设编辑 |
 | bandori_core/relationship_memory.py | 用户隔离及长期记忆 | SQLite 会话，归用户角色键 | Python | [~] pet-agent、pet-db、pet-memory | 区分用户、角色及全局记忆 |
 | bandori_llm/token_usage.py、stream_text.py、llm_thinking.py | 流式、估计、用量、推理和工具 | 按请求，底层 pet-llm 取消、限流 | Python Qt | [~] pet-agent、chat-services | 混合 Unicode、工具与两套 API 回放 |
 | bandori_llm/llm_api_compat.py、native.py、settings_window/workers.py | 连接测试及模型列表 | Qt 请求，默认 30 秒取消 | Python Qt | [~] pet-agent 探测 | 旧设置 UI 与离线模式保留，拒绝响应体外泄 |
@@ -60,6 +60,53 @@ Windows x86_64 GNU，独立 CARGO_TARGET_DIR 为 .runtime/migration/ai-target。
 | 40 条记录与角色上下文 | 无同口径数据 | 无同口径数据 | 0.4873 | 1.6443 |
 | 请求构建及 JSON 序列化 | 无同口径数据 | 无同口径数据 | 0.0225 | 0.0250 |
 
-## 尚待复核
+## 取消与工具边界
 
-原生宿主与 UI 联调、第三方凭据、真实音频设备、macOS 与 Linux 实机、完整安装包验证及旧 Python AI 运行时代码清理分别跟踪。通过离线回环并不代表真实网络或设备已验收。
+- 4672894 统一聊天轮次，保留 256 个事件槽与至多 16 个活动请求。后台记忆提取在 4 个许可内执行，使用弱引用并可取消。两套 API 的思考、工具、来源、缺失调用 ID、上限、动作位置、空回包与取消分别由固定输入和真实回环覆盖。32 次工具调用上限按整个轮次累计。
+- f494bf4 把 Windows WTS 会话与桌面检查移到 pet-screen，原桌面服务与手动工具都在获取屏幕时复核。Windows 7 锁定标志的取值与新系统相反。Linux 与 macOS 原有非 WTS 路径仍需各平台的锁屏实测。pet-screen 单测 3 项和 pet-services 82 项通过，另 1 项设备依赖的原有忽略保持不变。
+- 5e63d1e 的桌面工具仅可由本地编辑器请求。远程伴侣沿用原生聊天的限制，不能调桌面工具、MCP、提醒、插件、搜索或网页读取。网页访问校验所有 DNS 结果，固定每跳地址并拒绝重定向。传输和 gzip 解压分别限为 4 MiB。搜索和电脑操作互斥。授权或会话在截图前后和模型续发前改变都会使本轮失效。MCP 省略图像二进制，保留文本和结构化值。
+- 设置写入成功后通过 SETTINGS 发送只含键名的 JSON 数组。可写键为 alarms、pomodoros、llm_show_reasoning、llm_web_search_enabled 和 llm_custom_system_prompt_enabled。宿主重新读取磁盘。保存失败不发布，发布失败保留磁盘结果并提示重启。测试驱动只在临时目录制造锁失败和关闭管道。
+- 191cf14 将非流式思考分离和兼容请求头下沉到 pet-llm。回环核对辅助模型使用单个 User-Agent、独立授权与无私密推理的正文。与旧实现的 137 条差分在清理后复跑仍无差异。
+
+## 旧实现移除与测试对应关系
+
+| 旧路径 | 承接位置与实际检查 |
+|---|---|
+| bandori_llm/llm_manager.py、stream_text.py、llm_error_hints.py | chat-services、pet-agent、pet-llm，tests/test_llm_wire.py 及 tests/test_llm_stream_lifecycle.py 经 llm_probe 连接本机模拟服务，真实写入隔离数据库。 |
+| emotion_tool.py、vision_fallback.py、event_db_manager.py | pet-agent 的 emotion、vision、prompt 与事件读取。辅助视觉失败时禁止改投主模型。事件对照使用独立基线目录。 |
+| bandori_tools/local_tools.py、computer_tools.py | chat-services 的 tools、commands、web、computer。test_local_tool_safety.py、test_local_reminder_tool_save_semantics.py 使用真实 Rust 调用，模拟错误配置路径和恶意请求。 |
+| tests/test_screen_computer.py | 原设备模拟、无效坐标、会话隔离、授权撤销、捕获期间中断、锁定、安全探测和键盘限制移植到 chat-services/src/computer/mod.rs 原生测试。 |
+| tests/test_screen_stream_permissions.py | chat-services/src/tests/screen.rs 使用隔离的模拟设备和真实 HTTP，分别覆盖 Chat、Responses 有状态和无状态。核对同批截图不能授权鼠标，先前截图不能在撤销后重发，HTTP 错误及持久化历史都无屏幕数据。 |
+
+最近一次 Windows Debug 实测 bandori-chat 37 项、chat-services 73 项、pet-agent 8 项单测和 9 项回环、pet-llm 11 项通过，7 项原有设备或交互忽略单列。针对上述 crate 运行全部目标的 Clippy 并拒绝警告。Python 私有目录中本轮 17 项工具、保存与思考测试通过。旧实现仅可在外部独立检出的测试基线运行，正式程序不再导入上述模块。
+
+## 原生基准驱动
+
+bc0b416 提供 Release 的 agent_probe 与 llm_bench 示例程序。前者无网络，后者只接受数字端口并固定连接 127.0.0.1。原始旧驱动在独立进程中运行。测量不加载真实会话或密钥。
+
+~~~powershell
+cargo build --locked --release --manifest-path native/chat/Cargo.toml -p pet-agent --examples
+python tools/benchmarks/llm_runtime.py --root . --samples 31
+python tools/benchmarks/llm_runtime.py --root .runtime/migration/base --samples 31
+python tools/benchmark_llm_backend.py --baseline .runtime/migration/base
+~~~
+
+移除 Python 主控后重测。ai-replay-base.json 与 ai-replay-new.json 各预热 3 次并采样 31 次。ai-loopback-1.json 至 ai-loopback-3.json 记录相同 SSE 固定响应的 3 轮独立比较。数据位于未提交的 .runtime/migration 下。表中首字和取消为 3 轮中位数的中位数，每轮分别采样 9 与 5 次。初次单轮首字延迟为 0.430 和 0.718 毫秒，随后三轮分别为 0.619、0.458、0.345 与 0.324、0.446、0.258 毫秒。编译进程并发及调度波动使单轮结果不能说明稳定提速。
+
+| 测量 | 旧主控 | Rust |
+|---|---:|---:|
+| 角色 Markdown 缓存 P50 / P95 毫秒 | 0.3284 / 0.3719 | 0.0793 / 0.0880 |
+| 8192 次增量累积 P50 / P95 毫秒 | 11.1305 / 19.7058 | 0.4331 / 0.5073 |
+| 4096 B 分块回放 P50 / P95 毫秒 | 7.0329 / 12.5028 | 3.4894 / 6.3425 |
+| 37 B 分块回放 P50 / P95 毫秒 | 14.3177 / 17.2415 | 3.7146 / 6.3233 |
+| Unicode 估算 P50 / P95 毫秒 | 5.3804 / 9.4101 | 0.3591 / 0.4482 |
+| 40 条上下文 P50 / P95 毫秒 | 未测 | 0.4113 / 0.5141 |
+| 请求构建与序列化 P50 / P95 毫秒 | 未测 | 0.0288 / 0.0397 |
+| 回环 10 / 100 / 1024 KiB 毫秒 | 0.600 / 1.306 / 10.283 | 0.282 / 0.587 / 3.759 |
+| 4096 个单字节增量毫秒 | 5.305 | 4.027 |
+| 首字 / 取消毫秒 | 0.458 / 0.169 | 0.324 / 0.033 |
+| 客户端 100 次请求前后线程 | 10 / 10 | 10 / 10 |
+| 客户端 100 次请求前后句柄 | 259 / 259 | 104 / 104 |
+| 客户端采样峰值 RSS MiB | 45.621 | 8.789 |
+
+RSS 仅指基准驱动进程，两个驱动都排除同一个外部回环服务与测量进程。应用总体内存、设备及长期稳定性须采用完整进程树另测。旧 Python 驱动依赖工作线程，Rust 使用 Tokio 任务，调度机制不同。没有计入真实供应商响应或绘制耗时。
