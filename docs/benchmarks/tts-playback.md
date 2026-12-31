@@ -1,8 +1,12 @@
-# TTS 设备播放与解码基准
+# TTS 设备播放与解码历史基准
+
+本页比较设备输出和解码的早期两版实现。当前原生聊天、提醒和屏幕语音通过 `pet-speech` 与 `pet-audio` 播放，Qt 设置通过 `audio.test_speech` 按需试听。PyO3 `_pet_audio` 保留用于开发测试，完整安装包不依赖该扩展。历史 Qt 路径的端点延迟和 CPU 不能代替本次主机测量。当前用例、回环服务和限制见[后台服务记录](../rust-native-migration/SERVICES.md)。
+
+## 2026-12-07 的测试条件
 
 2026-12-07，在 Windows 10 x86_64 上用 CPython 3.14.6、Rust 1.100.0 GNU release 和系统默认的 Realtek 扬声器（PortAudio MME）对比 `498d22a` 与 Rust 设备输出。两版使用相同的合成音频和实际 Qt 播放入口。
 
-Rust 以项目现有的 libsndfile 解码 WAV、OGG Vorbis 和 OGG Opus。解码结果直接交给播放队列，PortAudio 回调在 Rust 中写入设备缓冲。设备启动前已收到首包，输出优先采用设备报告的低延迟配置，打开失败时回退到 PortAudio 默认缓冲。聊天、设置和提醒继续使用原有 Qt 接口，手机伴侣复用同一解码器。
+Rust 以项目现有的 libsndfile 解码 WAV、OGG Vorbis 和 OGG Opus。解码结果直接交给播放队列，PortAudio 回调在 Rust 中写入设备缓冲。设备启动前已收到首包，输出优先采用设备报告的低延迟配置，打开失败时回退到 PortAudio 默认缓冲。测试时聊天、设置和提醒仍使用当时的 Qt 接口，手机伴侣复用同一解码器。
 
 ## 首包到端点输出
 
@@ -29,7 +33,7 @@ Qt 定时器按音频长度投递 20 ms PCM 或 200 ms OGG Vorbis 数据。每�
 
 ## 复现
 
-先从基线提交构建 `bandori_core/_pet_audio.pyd` 并保存一份，再从当前源码构建扩展。保持默认输出端点空闲，两轮基准依次运行。
+[基准脚本](../../tools/benchmarks/tts_playback_benchmark.py) 从本地 Git 提取历史 `TTSPlayer`。`legacy` 默认取 `498d22a`，`native` 取 `1dbf09b` 的 Qt 播放外层和当前开发绑定。运行时需要完整的相关 Git 历史。先在独立基线目录构建并保留 `bandori_core/_pet_audio.pyd`，再从当前源码构建扩展。保持默认输出端点空闲，两轮基准依次运行。该测试会实际播放合成音频。
 
 ```powershell
 python tools/build_audio.py

@@ -35,6 +35,8 @@
 
 ## 基准与验证
 
+2026-12-31 18:38 UTC，修订[宿主 IPC](../rust-ipc.md)、[音乐采样](../native-music-bounce.md)、[历史路由](../rust-ipc-benchmarks.md)及[TTS 端点历史测量](../benchmarks/tts-playback.md)。`cargo test --all-targets --locked --offline -p pet-ipc` 37 项通过，不重复计入测试子进程。Windows 18:31:01 UTC Release 主机配合 Debug 测试端通过 7 项路由和 13 项音乐测试。另以 `music_bounce_benchmark.py --seconds 1 --roles 1 8` 在隔离目录复核 4 对场景的输出结构、每角色探针与启用时唯一的服务。该次与其他构建并行，仅检查工具可用性。20 条本地文档链接有效，34 行历史数值表未变化。
+
 2026-12-31 18:35 UTC，`native-backend.yml` 在托管 Runtime API 测试中加入真实配对、撤销和脱敏校验。先等待受管桌宠观测到变更再检查控制环，避免把进程退出误当成广播已送达。本机 `actionlint`、Ruff 通过。Windows 18:29:45 UTC Debug 主机副本复跑工作流对应的 5 个测试文件，36 项通过。18:31:01 UTC Release 主机副本复跑配对、Qt 和安全测试，18 项通过。仅本地检查，未运行远端 CI。
 
 2026-12-31 18:27 UTC，托管配对、撤销及二维码生成使用设置存储线程，配置保存成功后才发起配对。独立设置在线程中使用独立配置副本。新增防重复、关闭取消、切换用户、撤销确认、离线子线程和私管道失败禁止降级测试。`tests/test_companion_settings_ui.py`、`test_companion_security.py`、`test_companion_runtime.py` 共 18 项通过，Ruff 通过。界面测试使用 offscreen 与模拟设备，实际管理管道测试由 Debug 主机创建受管 RuntimeClient 进程，无外部模型或局域网连接。

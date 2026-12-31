@@ -1,49 +1,25 @@
-# Native Music Bounce
+# 音乐弹性服务
 
-## Audit and migration design
-
-Baseline: `main` before `refactor/rust-native-music-bounce`. The production
-`NativePetServices._poll` runs every 30 ms, starts one Python Core Audio worker
-(60 Hz), maintains one Python spring per role and broadcasts one JSON
-`music_scale` per role per poll. Each role is a separate native process.
-`MusicBounceController` has no production callers; its 16 ms timer and per-window
-monitor are legacy test-only interfaces. Configuration defaults to false on all
-platforms; only Windows supports output metering.
-
-The native executable gains a non-graphical `--music-service PATH` mode, managed
-by Python through QProcess. One service serves all roles belonging to that main
-application session. Its stdin pipe is the lifetime lease (EOF ends sampling).
-No Python interpreter, GUI, GPU or audio stream capture is initialized in this mode.
-Reusing the packaged executable covers source, frozen Windows, Linux and macOS
-layouts without a second payload. Non-Windows output metering remains unsupported.
-
-`pet-ipc` supplies a fixed latest-value mapping using its existing owner/lease
-locks and last-participant cleanup. Python announces only source changes over
-the existing reliable control lane; peaks never travel through Python. A new
-random path per service generation prevents reconnecting to stale mappings.
-Each role advances its independent f64 MusicSpring in the existing frame loop,
-then uses the existing matrix setter for drawing and inverse hit testing.
-All constants, time-step cap, substeps and scale limits retain the Python baseline.
-Tests compare Rust positions with reference traces captured at commit 2812ac7.
+`BandoriPet` 在 Windows 上按需启动一个原生采样进程。同一宿主的多个桌宠共享峰值，各自在渲染帧内更新弹簧。`music_bounce_enabled` 默认关闭。Linux 和 macOS 暂无系统输出电平采样支持，宿主不会在这些平台启动服务。
 
 ## 生产数据流和生命周期
 
-旧路径：Core Audio → Python worker（请求 60 Hz）→ Qt 30 ms 轮询 →
-每角色 Python MusicSpring → JSON / 主程序广播队列 → 每角色 Rust 矩阵。
+```text
+bandori-host ──继承的 stdin──→ bandori-pet-native --music-service PATH
+     ↑                                  │ Windows Core Audio，目标 60 Hz
+     ├── READY ─────────────────────────┤
+     ├── music_active ←────────── Pet    ↓
+     └── NATIVE_MUSIC_SOURCE ──→ Pet ←── BDLEVEL! 映射
+                                ↓
+                         每个实例的 MusicSpring
+                                ↓
+                     渲染与逆向命中检测共用矩阵
+```
 
-新路径：Core Audio → 单个 Rust 服务（请求 60 Hz）→ `BDLEVEL!` 映射 →
-各角色已有帧循环 / 独立 MusicSpring → 原有 GPU 和命中检测共用矩阵。
-Python 仅发送 `NATIVE_MUSIC_SOURCE` 源变化通知和原有 `SETTINGS` 配置。
-稳态没有音乐电平或缩放 JSON 消息，也没有音乐 Qt 定时回调。
-
-- 同一主程序的多个角色共用一个 QProcess 服务；不同主程序实例独立管理。
-  `set_running(True)` 幂等，不会因新增角色再启动一个采样器。
-- 管理器只在有可活动角色、已启用且未全局隐藏时启动服务。
-  Rust 的 `music_active` 仅在状态变化时报告。最后一个角色离线、隐藏、
-  拖动暂停或执行窗口位移动画时停止服务，重新活动时恢复。
-- 停止先撤销源通知，再异步关闭 stdin；服务的阻塞管道读取线程收到 EOF 后
-  唤醒采样线程。异常退出后以 1 秒单次定时器重试，每次使用新的 UUID 路径。
-  主程序崩溃也会由 OS 关闭管道。应用退出最多等待 1.5 秒，超时强制终止服务。
+- `bandori-host/src/windows/music.rs` 只在启用、未全局隐藏并有就绪的活动角色需要采样时启动服务。角色通过 `music_active` 上报活动状态。最后一只宠物退出、隐藏或暂停弹性后停止采样。新宠物加入时复用当前服务。
+- 每次启动使用独立的 `music-<随机值>.shm`。宿主收到当前子进程的 `READY` 才经控制环发布 `NATIVE_MUSIC_SOURCE` 和路径。桌宠就绪时可重发来源。稳态电平通过二进制映射传递，缩放在桌宠内部计算。
+- 停用时宿主关闭子进程 stdin，在控制环将来源置空。服务的管道线程收到 EOF 后唤醒采样线程。宿主异常退出时系统也会关闭管道。通常停用给服务 1.5 秒退出，整个应用关闭时统一给子进程 1.4 秒。超时由进程管理器终止并回收。
+- 服务意外退出后，若仍需采样，按 500、1000、2000 毫秒的间隔安排最多三次重试，到期由宿主维护循环执行。已连续运行超过 60 秒的服务发生故障时先重置计数，应用音乐开关或全局隐藏配置变更也会重置计数。旧进程的迟到退出事件不能清除新服务。
 - COM apartment、枚举器和 meter 都在服务采样线程创建、调用和释放。
   `PhantomData<Rc<()>>` 禁止把 apartment 移至其他线程；字段顺序保证先释放
   COM 接口再 `CoUninitialize`。创建失败同样通过 RAII 清理。
@@ -59,11 +35,7 @@ Python 仅发送 `NATIVE_MUSIC_SOURCE` 源变化通知和原有 `SETTINGS` 配�
   没有声音源时以零电平自然回弹。缩放只更新矩阵，不修改窗口位置或尺寸。
   MOC、MOC3、VRM 和像素模型继续经过同一个既有矩阵入口。
 
-旧 Python `MusicSpring`、`OutputLevelMonitor`、`MusicBounceController` 已从生产模块
-删除：代码搜索未找到任何非测试调用方。没有保留会重新启动旧采样器的兼容层。
-迁移后测试对原行为的验证转为 Rust 单元测试、历史轨迹的数值对照以及
-原生服务和 GPU 集成测试。原 `music_scale` 的 IPC 分类仍保留，旧消息不会挤占
-可靠通道，但原生角色已不接受该控制命令，避免形成第二条缩放驱动路径。
+`bandori_audio/music_bounce.py` 仅供设置页读取键名和判断平台支持。Python 的 `MusicSpring`、`OutputLevelMonitor`、`MusicBounceController` 和管理服务的 `QProcess` 均已移除。旧 `music_scale` 消息保留普通通道分类，原生桌宠只由本地弹簧控制缩放。
 
 ## 共享数据契约
 
@@ -85,54 +57,46 @@ Acquire/Release fence 配合锁保证内存可见性。写入先使 committed �
 样本均视为静音。读者还按 sequence 使用本地单调时钟超时，防止系统时间回调
 重新激活已经冻结的数据。每帧读取不创建 Vec、不解析 JSON、不复制整个映射。
 
-复用 `pet-ipc::Storage` 的 `.owner`、`.lease` 协议：活 owner 不允许第二个
-生产者；存在任何读者时不允许截断或复用文件；最后一个参与者释放后删除映射。
-管理器还通过轻量 Rust FFI 清理“生产者在第一个消费者连接前被杀死”的映射。
-正常主程序崩溃由 stdin EOF 触发服务正常释放。所有路径都由已有用户临时目录
-生成器和随机 UUID 创建，不写配置，不要求用户设置环境变量；Unix 沿用目录
-0700、文件 0600，Windows 沿用用户临时目录的 ACL。独立用户及主程序会话不会
-共用一个固定全局名字。
+`pet-ipc::Storage` 复用 `.owner` 和 `.lease` 锁。在已有生产者时拒绝第二个生产者，有读者时禁止截断或复用文件。最后一个参与者退出后回收映射。若生产者在第一个消费者连接前崩溃，宿主调用 `pet_ipc::level::cleanup` 清理残留。映射位于当前会话的 IPC 目录。详见[数据锁与回收](rust-ipc.md)。
 
 与现有 IPC 一样，锁 sidecar 必须保留，不能 unlink 后产生两个锁命名空间。
 同时强杀全部参与者或系统掉电仍可能留下临时文件；新一代不会读取或复用它，
 它不含音频数据，仅有峰值和时间戳。这些残留不参与下一次运行。
 现有有限可靠控制环仍没有 ACK，未改变其已有协议保证。
 
-## 修改文件和模块职责
+## 代码与验证
+
+下表列出的首个路径相对于 `native/pet_backend/`。同一行内的后续文件位于同一个 crate 中。
 
 | 文件 | 职责 |
 |---|---|
-| `native/pet_backend/Cargo.toml` | 为现有 windows 依赖启用 Core Audio、COM、Variant 所需 features；没有新增依赖或 workspace 成员 |
-| `crates/pet-behavior/src/music.rs`、`src/lib.rs` | 独立 f64 弹簧、包络、重拍、复位、安全缩放及单元测试 |
-| `crates/pet-behavior/examples/music_trace.rs` | stdin/stdout 确定性轨迹对照工具 |
-| `crates/pet-ipc/src/level.rs`、`src/lib.rs`、`src/storage.rs` | 版本化最新电平、非阻塞锁、所有权和回收 |
-| `crates/pet-ipc/tests/level.rs`、`examples/level_peer.rs` | 并发、过期、半写入、异常退出、多进程验证 |
-| `crates/pet-ipc-python/src/lib.rs` | 只暴露映射回收，不向 Python 暴露音频采样或物理 |
-| `crates/pet-config/src/config.rs` | 明确 `music_bounce_enabled: false` 数据契约，保留未知配置 |
-| `native/pet_backend/src/music_service.rs` | 非图形服务入口、COM RAII、设备恢复、管道生命周期、可选性能计数 |
-| `native/pet_backend/src/music_source.rs` | 角色的共享源连接、重连、禁用释放和最新电平读取 |
-| `native/pet_backend/src/main.rs`、`src/role.rs` | 每帧独立弹簧、状态变化事件、立即复位、共用矩阵和诊断状态 |
-| `native/pet_backend/examples/music_benchmark.rs` | 纯物理和无 GPU 多角色资源测量 |
-| `bandori_audio/music_bounce.py` | 配置支持判断、幂等服务管理、异常恢复和退出 |
-| `bandori_ui/native_pet_services.py` | 按配置与角色活动管理服务；无菜单时停止 30 ms 轮询 |
-| `bandori_core/ipc_bus.py` | 共享源通知进入原有可靠控制通道 |
-| `tests/baselines/music_trace.json` | 保存 30、60 和 144 FPS 的参考轨迹 |
-| `tests/test_music_bounce.py`、`tests/test_native_pet_services.py` | 数值对照、生命周期、无高频 Python 工作、多角色服务控制 |
-| `tools/benchmarks/music_bounce_benchmark.py` | 可复跑旧 / 新实际计时与 IPC / RSS 测量 |
-| `tools/smoke_music_bounce.py` | 确定性测试电平驱动的真实窗口 / GPU / 几何 / 禁用冒烟 |
-| `.github/workflows/native-backend.yml`、`ci.yml` | 在现有平台矩阵构建对照工具并执行音乐回归 |
-| `setup.py` | 说明共用原生可执行文件的打包要求 |
-| `docs/native-music-bounce.md`、`rust-ipc.md`、`benchmarks/native-music-windows-debug.json` | 数据契约、限制、验证和原始测量 |
+| `crates/bandori-host/src/windows/music.rs`、`src/windows.rs`、`src/children.rs` | 就绪、源变更、进程退出、退避与回收 |
+| `crates/pet-behavior/src/music.rs`、`examples/music_trace.rs` | f64 弹簧、包络、安全缩放、复位和轨迹对照 |
+| `crates/pet-ipc/src/level.rs`、`src/storage.rs` | 版本化最新电平、非阻塞锁、租约与回收 |
+| `crates/pet-ipc/tests/level.rs`、`examples/level_peer.rs` | 并发、过期、半写入、异常退出和多进程验证 |
+| `crates/pet-config/src/config.rs` | `music_bounce_enabled` 默认值 |
+| `src/music_service.rs` | 服务入口、COM 资源、设备恢复、管道寿命和性能计数 |
+| `src/music_source.rs`、`src/main.rs`、`src/role.rs` | 连接、读取、禁用释放、每帧弹簧和共用矩阵 |
+| `examples/music_benchmark.rs` | 物理和无 GPU 多角色测量 |
 
-表中 `crates/` 路径相对于 `native/pet_backend/`。
+`setup.py` 分发同一个 `bandori-pet-native`。宿主在安装目录或开发构建目录解析该程序，无需另装服务。开发测试可从仓库根目录运行以下命令。
 
-## 构建与验证
+```text
+cargo build --manifest-path native/pet_backend/Cargo.toml --locked -p bandori-host -p bandori-pet-native
+cargo build --manifest-path native/pet_backend/Cargo.toml --locked -p bandori-host --example runtime_peer
+cargo build --manifest-path native/pet_backend/Cargo.toml --locked -p pet-ipc --example level_peer
+cargo build --manifest-path native/pet_backend/Cargo.toml --locked -p pet-behavior --example music_trace
+cargo test --manifest-path native/pet_backend/Cargo.toml --locked -p pet-ipc --all-targets
+python tools/build_ipc.py --debug
+python -m pytest -q tests/test_music_bounce.py
+python -m pytest -q tests/test_native_pet_services.py -k "music or all_paused_roles"
+```
 
-沿用 `native_executable()` 的源码 / 冻结包发现逻辑，无需手设环境变量。
-`setup.py` 已经构建并复制 `bandori-pet-native`；Windows MSI / Inno、Linux
-portable / AppImage / DEB / RPM、macOS DMG 均已有该可执行文件的验证、复制和
-签名路径。因此服务作为同一可执行文件的模式随包交付，没有第二个服务文件遗漏
-的风险。`Cargo.lock`、workspace 成员和 GPL-3.0-only 许可均无需改变。
+2026-12-31 在 Windows 本地复测，使用 Release 宿主副本、Debug `runtime_peer` 和 Debug 原生探针。`tests/test_music_bounce.py` 的 10 项与 `tests/test_native_pet_services.py` 中 3 项音乐用例通过，覆盖冻结轨迹、多读者、父进程异常退出、崩溃重启、重试上限、多角色暂停和恢复、可靠源通知。`tests/test_native_router.py` 另有 7 项通过。此处没有重新测量整机性能、设备拔插或其他平台实机。
+
+## 2026-11-14 的验证记录
+
+下文保留采样与物理迁到 Rust 时的历史测试结果。当时 Python 仍负责管理服务进程。
 
 本机 Windows x86_64 GNU、Rust 1.98.1、CPython 3.14.6：
 
@@ -152,25 +116,23 @@ portable / AppImage / DEB / RPM、macOS DMG 均已有该可执行文件的验证
   和像素 `arisa.webp` 均通过。观察到 scale 约 0.778..1.102，所有采集到的窗口
   坐标和尺寸不变，禁用 / 隐藏复位为 1，GPU 截图成功，最后参与者删除共享映射。
 
-复跑：先构建 debug 原生后端、`pet-ipc --example level_peer`、
-`pet-behavior --example music_trace` 及 `python tools/build_ipc.py --debug`。
-随后运行测试或：
+### 当前可用的图形探针和独立计时
+
+图形探针要求可用的图形设备和本地模型。Windows 计时脚本从本地 Git 的 `a20bf47` 提取旧版 Qt 定时器、Python Core Audio 和弹簧。当前路径直接启动 Rust 采样进程与每角色独立的无图形帧探针，排除了宿主管理与 GPU 开销。脚本已随本次迁移调整，下面命令用于生成单独的新记录。
 
 ```text
 python tools/smoke_music_bounce.py --model native/pet_backend/vendor/neocari/assets/models/Wanko/Wanko.model3.json
 python tools/smoke_music_bounce.py --model pixels/arisa.webp --pixel
 python tools/smoke_music_bounce.py --model native/pet_backend/crates/pet-vrm/tests/fixtures/minimal-vrm1.vrm
 cargo build --manifest-path native/pet_backend/Cargo.toml --example music_benchmark --locked
-python tools/benchmarks/music_bounce_benchmark.py --seconds 5 --roles 1 8 --output docs/benchmarks/native-music-windows-debug.json
+python tools/benchmarks/music_bounce_benchmark.py --seconds 5 --roles 1 8 --output .runtime/benchmarks/music-current.json
 ```
 
-Linux/macOS 的音乐采样支持仍为 false；条件编译保留可启动的安全零电平服务桩，
-不宣称支持其他平台的系统输出采样。现有六项 OS/架构 CI 矩阵已增加 parity / 服务
-生命周期验证，本机没有执行远端 CI、Linux/macOS/ARM64 构建、发行包安装或 DMG
-签名验证。真实设备拔插与默认输出切换、独占音频模式、人工拖动观感亦未实测；
-设备失败恢复和拖动 / 位移动画暂停的状态逻辑分别由测试和代码路径覆盖。
+Linux 和 macOS 的非图形测试可显式启动零电平服务以验证管道与回收。生产宿主在这两个平台不会启动采样进程。真实设备拔插、默认输出切换、独占音频模式和人工拖动观感均不在下列测量范围内。
 
-## 实测性能（2026-11-14）
+## 2026-11-14 的历史性能对照
+
+本节中的“旧”指 Python 定时器直接分发缩放值，“新”指 Python 管理 Rust 采样服务的中间版本。它们都早于 `bandori-host` 全面接管。当前 Rust 主机测量见[运行时性能记录](rust-native-migration/PERFORMANCE.md)。
 
 原始数据：`docs/benchmarks/native-music-windows-debug.json`。Windows 10 x86_64，
 debug profile（本项目 dev opt-level=1），每组稳态计时 5 秒，测量前预热，编译和
@@ -217,4 +179,5 @@ debug profile（本项目 dev opt-level=1），每组稳态计时 5 秒，测量
 - `c09da4c`：角色渲染循环集成。
 - `7734521`：Python 生产路径清理及服务生命周期。
 - `303aee3`：回归、故障恢复、GPU 冒烟、基准和构建检查。
-- 最后一个文档提交记录本报告与原始实测数据，具体 hash 见 `git log -8`。
+- `e286364` 记录上述历史测量和验证限制。
+- `fcf3db4` 在 Rust 宿主中实现音乐服务有界恢复。

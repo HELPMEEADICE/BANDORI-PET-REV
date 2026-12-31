@@ -1,4 +1,8 @@
-# 原生 IPC 路由实测
+# 原生 IPC 路由历史实测
+
+本页记录 Qt 主线程中继和独立 Rust 路由的早期对照。下文的 Python 驱动负责建队列和计时，当时仍由 Qt 管理进程。当前 `bandori-host` 在 Tokio 事件循环中等待 `Router::ready`，通过 `drain` 批量读取业务事件。下列延迟、CPU 和工作集只对应记录中的版本与负载。当前进程边界见[路由说明](rust-ipc.md)，本次主机测试见[性能记录](rust-native-migration/PERFORMANCE.md)。
+
+## 早期路由对照
 
 三路位置加一路口型、每路 60 Hz 时，在同样的 8/32/8/8 槽配置下，实时帧 P95
 从 **15.255 ms** 降至 **2.020 ms**。空订阅的 Rust 路由在整个测量期间没有向 Python 交付事件，
@@ -117,7 +121,9 @@ python tools/benchmarks/router_benchmark.py --defaults --output defaults.json
 可用 `--seconds` 和 `--repeats` 更改持续时间与轮数。旧版 240 Hz 组预期出现环形队列覆盖日志。
 原始 JSON 每个场景独立记录读取、覆盖、合并、控制消息缺失、意外输出、线程 CPU、工作集和分位数。
 
-## 最终路由的复测
+## `c397c1f` 的历史复测
+
+当时的 `tools/smoke_main_router.py` 运行 Qt 主程序。该命令现已转至 `tools/smoke_native_host.py`，测试 Rust 宿主、原生桌宠和受管进程。重复执行当前命令会产生新版本的测量。
 
 [Windows 传输与桌面记录](benchmarks/router-steady-windows-x86_64.json) 单列 `c397c1f` 的两次验证。其间另有编译及桌面负载，不与前面的三轮受控对照混算。
 
