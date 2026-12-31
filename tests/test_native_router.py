@@ -1,4 +1,4 @@
-"""Real Rust transport in a CPython owner. No mock queues or Qt timer pump."""
+"""Real Rust owner, low-level transport and Qt subscriber integration."""
 from contextlib import closing
 import ctypes
 import json
@@ -114,28 +114,14 @@ def test_late_terminal_drag_and_poke_do_not_loop_back(tmp_path):
 def test_wizard_exit_waits_for_locked_reliable_batch_without_blocking_ui(tmp_path):
     import struct
     import time
-    from bandori_core.settings_bus import SettingsIngress
 
     paths = [tmp_path / name for name in ("in", "reliable", "out", "control")]
-    applied, exits = [], []
-    child = object()
     with closing(native.NativeRouter(paths, "owner", ["SETTINGS", "LAUNCH"])) as router, \
             closing(native.NativeMemory.attach(paths[1])) as held:
-        def dispatch():
-            events = router.drain()
-            for peer, line in events:
-                if line == "SETTINGS_DRAINED":
-                    ingress.drained(peer)
-                else:
-                    ingress.receive(line, peer)
-            return bool(events)
-
-        ingress = SettingsIngress(lambda line, peer: applied.append(line), dispatch,
-                                  lambda: exits.append(True), notify_exit=router.settings_exited)
-        peer = ingress.bind(child, first_run=True)
+        peer = "owned-settings-" + uuid.uuid4().hex
         batch = ["SETTINGS\t{}", "LAUNCH"]
-        # Simulate a v1 producer stopped in a transaction, including the last
-        # two commands. Its commit becomes visible only after releasing the lock.
+        # Simulate an already-started transaction whose last commands become
+        # visible after the producer exits and its mapping lock is released.
         buf = bytearray(held.lock())
         try:
             size, = struct.unpack_from("<I", buf, 16)
@@ -145,100 +131,135 @@ def test_wizard_exit_waits_for_locked_reliable_batch_without_blocking_ui(tmp_pat
                 struct.pack_into("<QI", buf, start, seq, len(raw))
                 buf[start + 12:start + 12 + len(raw)] = raw
             struct.pack_into("<Q", buf, 20, len(batch))
-            ingress.finished(child)
+            router.settings_exited(peer)
             time.sleep(.55)
-            ingress.poll()
-            assert ingress.process is child and not exits and not applied
+            assert not router.drain()
         finally:
             held.unlock(buf)
         router.sync_settings()
         assert router.wait_ready()
-        ingress.poll()
-        assert applied == batch and ingress.process is None and not exits
+        assert router.drain() == [(peer, cmd) for cmd in (*batch, "SETTINGS_DRAINED")]
+        assert not router.drain()
 
 
-def _run_qt_case(case, *args):
-    # A QCoreApplication needs no desktop and must not outlive its test
-    # in the same interpreter as tests that subsequently create widgets.
-    code = f"import sys; from tests.test_native_router import {case.__name__}; {case.__name__}(*sys.argv[1:])"
-    env = dict(os.environ, BANDORI_PET_IPC_SERVER_NAME="subscriber-" + uuid.uuid4().hex)
-    result = subprocess.run([sys.executable, "-c", code, *args], cwd=ROOT, env=env,
-                            capture_output=True, timeout=20, text=True, encoding="utf-8")
+def test_private_wizard_commit_survives_exit_and_stalled_shared_lane(tmp_path):
+    from bandori_core.mapped_memory import queue_file_path
+    from bandori_core.shared_memory_ipc import make_shared_memory_key
+    from tests.native_settings import active_settings
+
+    with active_settings(tmp_path, first_run=True) as session:
+        host = session.host
+        locator, = tmp_path.glob("bandori-ipc-*/*.session")
+        key = make_shared_memory_key(locator.read_text(encoding="utf-8"), "main-reliable-in")
+        path = locator.with_name(queue_file_path(key).name)
+        assert host.status()["wizard"]
+        with closing(native.NativeMemory.attach(path)) as held:
+            buf = held.lock()
+            try:
+                patch = dict(character="anon", costume="casual",
+                             models=[dict(character="anon", costume="casual")])
+                host.write(session.pid, "SETTINGS\t" + json.dumps(patch), "LAUNCH", dict(op="exit"))
+                state = host.until(lambda s: all(c["kind"] != "settings" for c in s["children"]))
+                assert state["wizard"] and host.saved()["models"] == patch["models"]
+                assert host.call("config.get", key="costume")["value"] == "casual"
+                assert not any("IPC sync failed" in line for line in host.errors)
+            finally:
+                held.unlock(buf)
+        host.until(lambda s: not s["wizard"])
+        assert host.pet() and host.proc.poll() is None
+
+
+def test_native_session_qt_delivery_reentrancy_shutdown_and_restart(tmp_path):
+    # Exercise a real Qt nested event loop without sharing QApplication state
+    # with other GUI tests in this interpreter.
+    code = "from tests.test_native_router import _qt_subscriber; import sys; _qt_subscriber(sys.argv[1])"
+    result = subprocess.run([sys.executable, "-c", code, str(tmp_path)], cwd=ROOT, capture_output=True,
+                            timeout=35, text=True, encoding="utf-8", errors="replace")
     assert result.returncode == 0, (result.stdout, result.stderr)
-    return result.stdout.strip()
+    assert result.stdout.strip().endswith("restarted")
 
 
-def test_native_session_qt_delivery_reentrancy_shutdown_and_restart():
-    assert _run_qt_case(_qt_main).endswith("restarted")
-
-
-def _qt_main():
-    import threading
+def _qt_subscriber(directory):
+    from PySide6.QtCore import QCoreApplication, QEventLoop, QObject, Qt, QTimer, Signal
+    from bandori_core.runtime_client import RuntimeClient
+    from tests.native_runtime import running
     import time
-    from PySide6.QtCore import QCoreApplication
-    from bandori_core import ipc_bus
-    from bandori_core.main_ipc import MainIpc
-    from bandori_core.settings_bus import SettingsIngress
+
+    class Delivery(QObject):
+        changed = Signal(str, object)
+
+    class Output:
+        def write(self, data):
+            host.write(child, data.decode().rstrip("\n"))
+
+        def flush(self):
+            pass
 
     app = QCoreApplication([])
-    ipc = MainIpc(app)
     for cycle in range(3):
-        seen = []
-        def read():
-            assert threading.current_thread() is threading.main_thread()
-            events = ipc.drain()
-            assert events, "duplicate queued notice"
-            seen.extend(line for _, line in events)
-            if len(seen) == 1:
-                assert ipc_bus.send_ipc_message("MODEL\ta\tb")
-                ipc.sync()
-                # Emulate a nested modal dialog consuming the second queued notification.
-                until = time.monotonic() + 0.08
-                while time.monotonic() < until:
+        seen, futures = [], []
+        with running(Path(directory) / str(cycle), options=("--settings",)) as host:
+            child = host.child("settings")
+            host.pet()
+            delivery = Delivery()
+            client = RuntimeClient(Output(), lambda _: None, event=delivery.changed.emit)
+            offset = 0
+
+            def deliver_events():
+                nonlocal offset
+                frames = host.recorded(child, "stdin", "RUNTIME\t")
+                for msg in frames[offset:]:
+                    offset += 1
+                    client.receive(msg)
+
+            def consume(topic, event):
+                seen.append((topic, event["changes"], threading.current_thread()))
+                if len(seen) == 1:
+                    futures.append(client.request("config.patch", {"changes": {"fps": 89}})[1])
+                    nested = QEventLoop()
+                    QTimer.singleShot(120, nested.quit)
+                    nested.exec()
+
+            delivery.changed.connect(consume, Qt.ConnectionType.QueuedConnection)
+            timer = QTimer()
+            timer.timeout.connect(deliver_events)
+            timer.start(5)
+            try:
+                futures.append(client.request("runtime.subscribe", {"topics": ["configuration.changed"]})[1])
+                futures.append(client.request("config.patch", {"changes": {"fps": 88}})[1])
+                until = time.monotonic() + 4
+                while time.monotonic() < until and (len(seen) < 2 or not all(f.done() for f in futures)):
                     app.processEvents()
-                    time.sleep(.001)
-            return bool(events)
-        ingress = SettingsIngress(None, read, None)
-        ipc.start(ingress.poll, {})
-        try:
-            assert ipc_bus.send_ipc_message("SETTINGS\t{}")
-            until = time.monotonic() + 3
-            while len(seen) < 2 and time.monotonic() < until:
-                app.processEvents()
-                time.sleep(.001)
-            assert seen == ["SETTINGS\t{}", "MODEL\ta\tb"], seen
-            assert ipc.plugins["peers"] == {}
-            assert ipc.plugins["inbound"].is_attached()
-            assert ipc_bus.send_ipc_message("AI_EVENT\t{}")
-            ipc.sync()
-            assert not ipc.drain()
-        finally:
-            ipc.close()
-        assert not any(path.exists() for path in ipc_bus.main_queue_paths())
-        assert not any(t.name == "IPC business events" for t in threading.enumerate())
+                    time.sleep(.002)
+                assert len(futures) == 3
+                for result in futures:
+                    result.result(0)
+                assert seen == [("configuration.changed", {"fps": fps}, threading.main_thread())
+                                for fps in [88, 89]]
+                assert host.saved()["fps"] == 89
+                assert not host.call("diagnostics.ipc")["event_overflow"]
+            finally:
+                timer.stop()
+                client.close()
+            assert not client._writer.is_alive()
+        assert not list(host.root.rglob("*.shm"))
+        assert not list(host.root.rglob("*.session"))
     print("restarted")
 
 
 def test_listener_start_failure_releases_session_and_allows_retry(tmp_path):
-    assert _run_qt_case(_qt_listener_failure, tmp_path).endswith("released")
-
-
-def _qt_listener_failure(directory):
-    from unittest.mock import patch
-    from PySide6.QtCore import QCoreApplication
-    from bandori_core import main_ipc
-
-    app = QCoreApplication([])
-    ipc = main_ipc.MainIpc(app)
-    paths = [Path(directory) / name for name in ("in", "reliable", "out", "control")]
-    with patch.object(main_ipc, "main_queue_paths", return_value=paths):
-        with patch.object(threading.Thread, "start", side_effect=RuntimeError("listener unavailable")):
-            with pytest.raises(RuntimeError, match="listener unavailable"):
-                ipc.start(lambda: None, {})
-        assert ipc.router is None and not any(path.exists() for path in paths)
-        ipc.start(lambda: None, {})
-        ipc.close()
-        ipc.close()
+    blocker = tmp_path / "block"
+    blocker.write_bytes(b"preserve")
+    paths = [tmp_path / name for name in ("in", "reliable", "out", "control")]
+    # Failure creating the last queue occurs after both wake listeners exist.
+    with pytest.raises(RuntimeError):
+        native.NativeRouter([*paths[:3], blocker / "control"], "owner", [])
     assert not any(path.exists() for path in paths)
-    assert not any(t.name == "IPC business events" for t in threading.enumerate())
-    print("released")
+    assert blocker.read_bytes() == b"preserve"
+    with closing(native.NativeRouter(paths, "owner", ["SETTINGS"])) as router:
+        with closing(native.NativeQueue.attach(paths[1])) as writer:
+            assert writer.publish(encode_ipc_envelope("sender", "SETTINGS\t{}", reliable=True))
+            router.sync_settings()
+            assert router.drain() == [("sender", "SETTINGS\t{}")]
+        router.close()
+    assert not any(path.exists() for path in paths)

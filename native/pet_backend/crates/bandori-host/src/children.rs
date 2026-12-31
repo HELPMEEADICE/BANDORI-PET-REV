@@ -2,11 +2,13 @@
 //! exit event, so a wizard can commit and launch just before closing.
 use crate::runtime::Event;
 use anyhow::{ensure, Context, Result};
+use pet_ipc::router::Router;
 use pet_process::Lifecycle;
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
     process::{Command, Stdio},
+    sync::Arc,
     time::{Duration, Instant},
 };
 use tokio::{
@@ -92,14 +94,16 @@ pub struct Children {
     lifetime: Lifecycle,
     next: Token,
     events: mpsc::Sender<Event>,
+    router: Arc<Router>,
 }
 impl Children {
-    pub fn new(events: mpsc::Sender<Event>) -> Self {
+    pub fn new(events: mpsc::Sender<Event>, router: Arc<Router>) -> Self {
         Self {
             all: BTreeMap::new(),
             lifetime: Lifecycle::default(),
             next: 0,
             events,
+            router,
         }
     }
     pub fn find(&self, kind: &Kind) -> Option<Token> {
@@ -116,7 +120,7 @@ impl Children {
             )
             .collect()
     }
-    pub fn spawn(&mut self, kind: Kind, mut cmd: Command) -> Result<Token> {
+    pub fn spawn(&mut self, kind: Kind, cmd: Command) -> Result<Token> {
         ensure!(self.find(&kind).is_none(), "component already running");
         self.next = self
             .next
@@ -124,21 +128,22 @@ impl Children {
             .context("process token exhausted")?;
         let id = self.next;
         ensure!(self.lifetime.register(id), "runtime stopping");
+        let result = self.spawn_registered(id, kind, cmd);
+        if result.is_err() {
+            self.lifetime.begin_reap(id);
+            self.lifetime.release(id);
+        }
+        result
+    }
+
+    fn spawn_registered(&mut self, id: Token, kind: Kind, mut cmd: Command) -> Result<Token> {
         let pipe = !matches!(kind, Kind::Pet(_));
         cmd.stdin(if pipe { Stdio::piped() } else { Stdio::null() })
             .stdout(if pipe { Stdio::piped() } else { Stdio::null() })
             .stderr(Stdio::inherit());
-        let child = tokio::process::Command::from(cmd)
+        let mut child = tokio::process::Command::from(cmd)
             .kill_on_drop(true)
-            .spawn();
-        let mut child = match child {
-            Ok(c) => c,
-            Err(e) => {
-                self.lifetime.begin_reap(id);
-                self.lifetime.release(id);
-                return Err(e.into());
-            }
-        };
+            .spawn()?;
         let pid = child.id().context("child PID unavailable")?;
         #[cfg(windows)]
         let job = if matches!(
@@ -160,8 +165,9 @@ impl Children {
                 Ok(job) => Some(job),
                 Err(e) => {
                     let _ = child.start_kill();
-                    self.lifetime.begin_reap(id);
-                    self.lifetime.release(id);
+                    tokio::spawn(async move {
+                        let _ = child.wait().await;
+                    });
                     return Err(e.into());
                 }
             }
@@ -216,6 +222,9 @@ impl Children {
                 }
             })
         });
+        // Only renderer placement travels on the reliable ring just before
+        // process exit. Pipe-based clients already drain above the exit event.
+        let final_snapshot = matches!(kind, Kind::Pet(_)).then(|| self.router.clone());
         tokio::spawn(async move {
             let mut forced = false;
             let status = tokio::select! {
@@ -245,6 +254,13 @@ impl Children {
             }
             if let Err(ref err) = status {
                 tracing::error!(pid,%err,"wait failed")
+            }
+            if let Some(router) = final_snapshot {
+                match tokio::task::spawn_blocking(move || router.sync_settings()).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => tracing::error!(pid, %error, "final IPC snapshot failed"),
+                    Err(error) => tracing::error!(pid, %error, "snapshot task stopped"),
+                }
             }
             let _ = events
                 .send(Event::Exited(id, status.is_ok_and(|s| s.success()), forced))
@@ -318,6 +334,30 @@ mod tests {
             stop: Some(stop),
         };
         (child, rx)
+    }
+
+    #[tokio::test]
+    async fn failed_spawn_releases_ownership_once_and_allows_later_attempts() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let paths = ["a", "b", "c", "d"].map(|p| root.path().join(p));
+        let router = Router::start(paths, "owner".into(), vec![], [2; 4])?;
+        let (tx, mut rx) = mpsc::channel(2);
+        let mut children = Children::new(tx, Arc::new(router));
+        for id in 1..=2 {
+            let invalid = Command::new(root.path().join("missing-chat"));
+            assert!(children.spawn(Kind::Chat, invalid).is_err());
+            assert_eq!(children.next, id);
+            assert!(children.all.is_empty());
+            assert!(children.reap(id, true).is_none());
+            assert!(children.lifetime.register(id));
+            assert!(children.lifetime.begin_reap(id));
+            assert!(!children.lifetime.begin_reap(id));
+            children.lifetime.release(id);
+        }
+        assert!(rx.try_recv().is_err());
+        children.shutdown();
+        assert!(children.lifetime.drain(false));
+        Ok(())
     }
 
     #[test]

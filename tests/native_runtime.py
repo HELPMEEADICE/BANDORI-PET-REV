@@ -60,7 +60,7 @@ def install(folder, *, roles=("anon",), config=None, missing=(), plans=(), dev=F
 
 
 class Host:
-    def __init__(self, root, options=(), *, plugin_home=None, session=None):
+    def __init__(self, root, options=(), *, plugin_home=None, session=None, ipc_directory=None):
         self.root = root
         self.fixture = root / "fixture"
         self.cmd = [executable("BandoriPet"), "--root", root, "--data-dir", root,
@@ -79,6 +79,9 @@ class Host:
         self.env.update(HTTP_PROXY="http://127.0.0.1:1", HTTPS_PROXY="http://127.0.0.1:1", NO_PROXY="localhost,127.0.0.1")
         for key in ("USERPROFILE", "HOME", "XDG_CONFIG_HOME", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "TMPDIR"):
             self.env[key] = str(root)
+        if ipc_directory is not None:
+            for name in ("TEMP", "TMP", "TMPDIR"):
+                self.env[name] = str(ipc_directory)
         self.proc = subprocess.Popen(self.cmd, cwd=root, env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE, encoding="utf-8", errors="replace")
         self.expected_exit = 0
@@ -248,8 +251,9 @@ class Host:
 
 
 @contextmanager
-def running(folder, *, options=(), plugin_home=None, session=None, **kwargs):
-    host = Host(install(folder, **kwargs), options, plugin_home=plugin_home, session=session)
+def running(folder, *, options=(), plugin_home=None, session=None, ipc_directory=None, **kwargs):
+    host = Host(install(folder, **kwargs), options, plugin_home=plugin_home, session=session,
+                ipc_directory=ipc_directory)
     try:
         yield host
     finally:

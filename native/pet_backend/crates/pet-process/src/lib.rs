@@ -1,4 +1,4 @@
-//! Each token identifies one owned QProcess object, never a reusable OS PID.
+//! Each token identifies one supervised process generation, never a reusable OS PID.
 use std::collections::{hash_map::Entry, HashMap};
 
 #[derive(Debug, PartialEq)]
@@ -48,7 +48,7 @@ impl Lifecycle {
         false
     }
 
-    // Keep ownership through final output callbacks, even when they reenter Qt.
+    // Keep ownership through final output callbacks, including reentrant exit notifications.
     pub fn begin_reap(&mut self, token: usize) -> bool {
         match self.children.get_mut(&token) {
             None | Some(Stage::Reaping) => false,

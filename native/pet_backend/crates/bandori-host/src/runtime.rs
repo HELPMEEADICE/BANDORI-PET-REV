@@ -24,6 +24,8 @@ pub enum Event {
     PluginChat(Token, crate::plugin_chat::PluginReply),
     RadialAction(String, u64, String),
     Router,
+    #[cfg(windows)]
+    RepairLogin,
     Line(Token, String),
     Exited(Token, bool, bool),
     PipeError(Token),
@@ -134,7 +136,7 @@ pub async fn run(mut install: Install) -> Result<bool> {
         config,
         models,
         router: router.clone(),
-        children: Children::new(tx.clone()),
+        children: Children::new(tx.clone(), router.clone()),
         roles: Vec::new(),
         windows: Windows::default(),
         stopping: false,
@@ -169,6 +171,14 @@ pub async fn run(mut install: Install) -> Result<bool> {
     let startup = rt.start();
     if startup.is_err() {
         rt.stop()
+    }
+    #[cfg(windows)]
+    if !rt.stopping && !rt.install.safe && !rt.install.stdio && rt.install.root == rt.install.data {
+        let timer = tx.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(1600)).await;
+            let _ = timer.send(Event::RepairLogin).await;
+        });
     }
     let mut maintenance = tokio::time::interval(Duration::from_millis(500));
     maintenance.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -479,6 +489,20 @@ impl Runtime {
             }
             Event::PluginChat(..) | Event::Contributions(..) | Event::RadialAction(..) => {}
             Event::Router => self.drain()?,
+            #[cfg(windows)]
+            Event::RepairLogin => {
+                if !self.stopping && self.config.value["auto_start"] == true {
+                    let exe = std::env::current_exe()?;
+                    let root = self.install.root.clone();
+                    tokio::task::spawn_blocking(move || {
+                        match pet_platform::repair_auto_start(&exe, &root) {
+                            Ok(true) => tracing::info!("repaired legacy login command"),
+                            Ok(false) => {}
+                            Err(error) => tracing::warn!(%error, "login command check failed"),
+                        }
+                    });
+                }
+            }
             Event::PipeError(id) => self.children.retire(id, Duration::ZERO),
             Event::Line(id, line) => {
                 if !self.stopping {
@@ -491,12 +515,7 @@ impl Runtime {
                 }
             }
             Event::Exited(id, success, forced) => {
-                if let Err(e) = self
-                    .router
-                    .sync_settings()
-                    .map_err(anyhow::Error::from)
-                    .and_then(|_| self.drain())
-                {
+                if let Err(e) = self.drain() {
                     tracing::error!(%e,"final IPC sync failed")
                 }
                 let Some(c) = self.children.reap(id, forced) else {

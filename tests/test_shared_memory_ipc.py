@@ -1,6 +1,9 @@
+import json
 import uuid
 
 import pytest
+
+from tests.native_settings import settings_runtime as settings_runtime
 
 
 def _unique_key(prefix: str) -> str:
@@ -305,30 +308,22 @@ def test_reliable_classifier_covers_control_and_user_visible_events():
     assert not is_reliable_ipc_line("PEER_POS\t{}")
 
 
-def test_new_ipc_peer_gets_only_accepted_settings_never_paid_command():
-    import json
-    from bandori_core.settings_bus import SettingsRelay
-    from bandori_core.shared_memory_ipc import SharedMemoryLineQueue
+def test_new_ipc_peer_gets_only_accepted_settings_never_paid_command(settings_runtime):
+    from tests.test_config_save_result import _block_config_replace
 
-    key = _unique_key("settings-snapshot")
-    queue = SharedMemoryLineQueue.create(key, slot_count=4, slot_size=512)
-    receiver = None
-    try:
-        relay = SettingsRelay(lambda line, **_: queue.publish(line))
-        calls = []
-        test = lambda: calls.append(True)
-        assert relay.accept({"language": "ja", "screen_awareness_test_requested": True}, lambda _: True, test)
-        receiver = SharedMemoryLineQueue.attach(key, start_at_tail=True)
-        assert not relay.accept({"fps": 90, "screen_awareness_test_requested": True}, lambda _: False, test)
-        relay.replay()
-        failed, line = receiver.read_available()
-        assert json.loads(failed.partition("\t")[2])["code"] == "save_failed"
-        kind, raw = line.split("\t", 1)
-        assert kind == "SETTINGS" and json.loads(raw) == {"language": "ja"} and calls == [True]
-    finally:
-        if receiver is not None:
-            receiver.close()
-        queue.close()
+    relay = settings_runtime
+    command = dict(language="ja", screen_awareness_test_requested=True, screen_settings_operation="one")
+    assert relay.submit(command)
+    assert relay.test_dispatched
+    before = relay.value("fps")
+    with _block_config_replace(relay.path):
+        assert not relay.submit(dict(command, screen_settings_operation="two", fps=90))
+    assert relay.value("fps") == before
+    assert relay.status["code"] == "save_failed"
+    kind, raw = relay.replay().split("\t", 1)
+    assert kind == "SETTINGS" and json.loads(raw) == {"language": "ja"}
+    statuses = relay.host.recorded(relay.pid, "stdin", "SCREEN_STATUS\t")
+    assert sum(json.loads(msg.partition("\t")[2])["code"] == "processing" for msg in statuses) == 1
 
 
 @pytest.mark.parametrize("kind", ["CHAT", "SETTINGS"])
@@ -336,7 +331,7 @@ def test_pending_registration_after_control_becomes_available(monkeypatch, kind)
     from contextlib import ExitStack, closing
     from bandori_core import ipc_bus as bus
     from tests.chat_peer import ChatPeer
-    from bandori_core.settings_bus import SettingsRelay, SettingsSender
+    from bandori_core.settings_bus import SettingsSender
     from bandori_core.shared_memory_ipc import SharedMemoryLineQueue, decode_ipc_envelope
 
     monkeypatch.setenv("BANDORI_PET_IPC_SERVER_NAME", _unique_key("late-control"))
@@ -368,8 +363,7 @@ def test_pending_registration_after_control_becomes_available(monkeypatch, kind)
         inbound = stack.enter_context(closing(SharedMemoryLineQueue.attach(bus.ipc_reliable_inbound_queue_key())))
         def broadcast(line, **kwargs):
             return router.publish(line, replay=True, **kwargs)
-        relay = SettingsRelay(broadcast)
-        assert relay.accept({"fps": 75}, lambda _: True, pytest.fail)
+        assert broadcast('SETTINGS\t{"fps":75}')
         assert broadcast("SHUTDOWN")
         assert attach()  # Ordinary poll; do not wait for the next periodic heartbeat.
         for q in queues.values():
@@ -477,19 +471,33 @@ def test_main_clears_stale_pet_peers_when_pet_processes_close(routed):
     assert read("control")[0].line == 'PEER_OFFLINE\t{"character":"Kasumi"}'
 
 
-def test_main_retries_ipc_with_fresh_session_name_on_create_failure():
-    from pathlib import Path
+def test_main_retries_ipc_with_fresh_session_name_on_create_failure(tmp_path):
+    from tests.native_runtime import running
 
-    source = Path("main.py").read_text(encoding="utf-8")
+    session = _unique_key("conflict")
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    with running(tmp_path / "first", session=session, ipc_directory=shared) as first:
+        original = first.pet()
+        first_args = first.start(original)["args"]
+        original_path = first_args[first_args.index("--inbound") + 1]
+        with running(tmp_path / "second", session=session, ipc_directory=shared) as second:
+            child = second.pet()
+            second_args = second.start(child)["args"]
+            assert original_path != second_args[second_args.index("--inbound") + 1]
+            assert any("retrying IPC with new session" in line for line in second.errors)
+            assert first.pet() == original
+            assert second.pet() == child
+        assert first.pet() == original
+    assert not list(shared.rglob("*.shm"))
+    assert not list(shared.rglob("*.session"))
 
-    assert "refresh_ipc_session_name()" in source
 
-
-def test_stdout_only_replies_queries_and_reconnection_do_not_replay_paid_test(capsys):
+def test_stdout_only_replies_queries_and_reconnection_do_not_replay_paid_test(capsys, settings_runtime):
     import json
     import os
     from unittest.mock import Mock
-    from bandori_core.settings_bus import SettingsRelay, SettingsSender, deliver_screen_reply, read_settings_replies
+    from bandori_core.settings_bus import SettingsSender, deliver_screen_reply, read_settings_replies
     from bandori_core.shared_memory_ipc import decode_ipc_envelope
     queue = Mock()
     sender = SettingsSender({"reliable_inbound": queue}, "settings", attach=lambda _: False)
@@ -499,22 +507,23 @@ def test_stdout_only_replies_queries_and_reconnection_do_not_replay_paid_test(ca
     sender.send("SETTINGS\t" + json.dumps(payload))
     sender.send("SCREEN_SETTINGS_QUERY\t" + op)
     lines = capsys.readouterr().out.splitlines()
-    calls, replies = [], []
-    relay = SettingsRelay(lambda line, **kw: replies.append(line))
-    assert relay.accept(json.loads(lines[0].partition("\t")[2]), lambda p: p == {"fps": 80}, lambda: calls.append(1))
-    replies.clear()  # Initial return message was lost.
-    relay.query(lines[1].split("\t")[1])
-    assert len(replies) == 1
+    relay = settings_runtime
+    assert relay.submit(json.loads(lines[0].partition("\t")[2]))
+    assert relay.test_dispatched and relay.value("fps") == 80
+    original, = (line for line in relay.replies if line.startswith("SCREEN_SETTINGS_ACK\t"))
+    relay.replies.clear()  # Initial return message was lost.
+    response = relay.query(lines[1].split("\t")[1])
+    assert response == original
     r, w = os.pipe()
     page = Mock()
     try:
         with os.fdopen(w, "wb") as stream:
-            stream.write((replies[0] + "\n").encode("ascii"))
+            stream.write((response + "\n").encode("ascii"))
         read_settings_replies(r, lambda line: deliver_screen_reply(page, line))
     finally:
         os.close(r)
     receipt, = page.accept_screen_receipt.call_args.args
-    assert receipt["operation"] == op and receipt["accepted"] and calls == [1]
+    assert receipt["operation"] == op and receipt["accepted"]
     for command in ["MODEL\ta\tb", "LAUNCH"]:
         sender.send(command)
     assert capsys.readouterr().out.splitlines() == ["MODEL\ta\tb", "LAUNCH"]
@@ -522,7 +531,10 @@ def test_stdout_only_replies_queries_and_reconnection_do_not_replay_paid_test(ca
     assert sender.flush()
     queue.publish.assert_called_once()
     assert decode_ipc_envelope(queue.publish.call_args.args[0]).line == "REGISTER\tSETTINGS"
-    assert not relay.accept(payload, lambda _: True, lambda: calls.append(2)) and calls == [1]
+    assert relay.submit(dict(payload, fps=81))
+    assert relay.replies == [original] and relay.value("fps") == 80
+    statuses = relay.host.recorded(relay.pid, "stdin", "SCREEN_STATUS\t")
+    assert sum(json.loads(msg.partition("\t")[2])["code"] == "processing" for msg in statuses) == 1
 
 
 def test_create_reclaims_stale_segment_left_by_killed_owner():
