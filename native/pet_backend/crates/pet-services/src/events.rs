@@ -101,7 +101,10 @@ impl Daily {
         self.warned = None;
     }
     async fn check(&mut self, ctx: &Context, date: NaiveDate, calendar: Calendar) {
-        if self.checked == Some(date) || ctx.stopped() {
+        if self.checked == Some(date)
+            || ctx.stopped()
+            || ctx.facts.borrow()["notification_available"] != true
+        {
             return;
         }
         if matches!(calendar, Calendar::Birthdays)
@@ -116,6 +119,9 @@ impl Daily {
         })
         .await;
         if let Ok(Ok(messages)) = rows {
+            if ctx.facts.borrow()["notification_available"] != true {
+                return;
+            }
             self.done(date);
             for (title, message) in messages {
                 if matches!(calendar, Calendar::Birthdays)
@@ -155,7 +161,18 @@ pub(crate) async fn run(ctx: Context, mut resume: tokio::sync::watch::Receiver<u
     // renderer get priority. A wake from sleep may have crossed midnight.
     tokio::time::sleep(Duration::from_millis(1150)).await;
     let mut calendars = [Daily::default(), Daily::default()];
+    let mut facts = ctx.facts.clone();
     loop {
+        // An explicitly tray-less host has no channel for these events.
+        // Wait for a real notification sink before reading the calendar,
+        // without marking the day checked or arming any periodic wakeup.
+        if facts
+            .wait_for(|state| state["notification_available"] == true)
+            .await
+            .is_err()
+        {
+            return;
+        }
         let date = Local::now().date_naive();
         calendars[0].check(&ctx, date, Calendar::Birthdays).await;
         calendars[1].check(&ctx, date, Calendar::Festivals).await;
@@ -189,10 +206,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn no_tray_defers_calendar_reads_until_notifications_are_available() {
+        use tokio::{sync::watch, time::timeout};
+        let mut host = Host::new(
+            json!({"birthday_tray_notifications_enabled":false}),
+            json!({"notification_available":false}),
+        );
+        let mut state = Daily::default();
+        state
+            .check(&host.ctx, Local::now().date_naive(), Calendar::Festivals)
+            .await;
+        assert!(state.checked.is_none() && state.warned.is_none());
+        let events = host.ctx.assets.join("events");
+        std::fs::create_dir(&events).unwrap();
+        std::fs::write(
+            events.join("festival_db.json"),
+            json!({"festivals":{"all":{
+                "month":1,"day":1,"duration_days":366,"name_zh":"合成节日"
+            }}})
+            .to_string(),
+        )
+        .unwrap();
+        let (sender, resume) = watch::channel(0);
+        let task = tokio::spawn(run(host.ctx.clone(), resume));
+        assert!(timeout(Duration::from_millis(1300), host.events.recv())
+            .await
+            .is_err());
+        host.facts
+            .send_replace(std::sync::Arc::new(json!({"notification_available":true})));
+        let Event::Notify { title, reply, .. } = host.event().await else {
+            panic!("missing deferred festival");
+        };
+        assert_eq!(title, "🎉 合成节日");
+        reply.send(true).unwrap();
+        sender.send_replace(1);
+        assert!(timeout(Duration::from_millis(100), host.events.recv())
+            .await
+            .is_err());
+        drop(sender);
+        timeout(Duration::from_secs(2), task)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
     async fn birthday_opt_out_and_bad_calendar_retries_do_not_repeat_other_notifications() {
         let mut host = Host::new(
             json!({"birthday_tray_notifications_enabled":false}),
-            Value::Null,
+            json!({"notification_available":true}),
         );
         let ctx = host.ctx.clone();
         let dir = ctx.assets.join("events");
