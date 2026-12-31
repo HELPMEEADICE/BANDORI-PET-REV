@@ -130,7 +130,7 @@ def main():
         def send_command(line):
             command, _, body = line.partition("\t")
             if command in {"SETTINGS", "MODEL", "EXIT", "LAUNCH", "SCREEN_SETTINGS_QUERY"}:
-                return client.request("settings.command", {"command": command, "body": body})
+                return client.send_command(command, body)
             return sender.send(line)
 
         send_ipc_line = send_command
@@ -146,8 +146,8 @@ def main():
                            if isValid(window) and name == "configuration.changed" and isinstance(data, dict) else None,
                            Qt.ConnectionType.QueuedConnection)
         pipe.disconnected.connect(app.quit, Qt.ConnectionType.QueuedConnection)
-        client.start()
         client.request("runtime.subscribe", {"topics": ["configuration.changed"]})
+        client.start()
         send_ipc_line("SCREEN_SETTINGS_QUERY\tstatus")
     elif args.receipt_stdin:
         pipe = _ReplyPipe(app)

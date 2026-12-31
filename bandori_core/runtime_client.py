@@ -108,6 +108,25 @@ class RuntimeClient:
             self._pending[key] = future, time.monotonic() + timeout, method
         return key, future
 
+    def send_command(self, command, body=""):
+        """Handle Qt signals that can still fire while a dead owner is closing the window."""
+        try:
+            return self.request("settings.command", {"command": command, "body": body})
+        except ConnectionError:
+            # EOF is already queued on the Qt thread. In particular closeEvent
+            # may emit EXIT as a result of that very EOF. Never replay it.
+            return None
+        except (RuntimeErrorResponse, ValueError):
+            # A local refusal is definitive. Once admitted, only the owner's
+            # receipt (or a query for that receipt) decides an Apply operation.
+            if command == "SETTINGS":
+                operation = json.loads(body).get("screen_settings_operation")
+                if operation:
+                    self._notify("SCREEN_SETTINGS_ACK\t" + json.dumps(
+                        dict(operation=operation, accepted=False, reason="save_failed")))
+                    return None
+            raise
+
     def cancel(self, key, expired=False):
         with self._lock:
             entry = self._pending.pop(key, None)

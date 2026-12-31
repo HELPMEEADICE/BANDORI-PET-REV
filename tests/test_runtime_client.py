@@ -124,3 +124,38 @@ def test_invalid_reply_or_excess_frame_never_commits():
         assert not future.done()
     finally:
         client.close()
+
+
+def test_window_exit_after_owner_eof_does_not_requeue_commands():
+    output = io.BytesIO()
+    disconnected = threading.Event()
+    client = RuntimeClient(output, lambda _: None, disconnected=disconnected.set)
+    read, write = os.pipe()
+    try:
+        client.start(read)
+    finally:
+        os.close(read)
+        os.close(write)
+    assert disconnected.wait(2)
+    assert client.send_command("EXIT") is None
+    assert client.send_command("SCREEN_SETTINGS_QUERY", "status") is None
+    assert not output.getvalue()
+    client.close()
+
+
+def test_local_backpressure_rejects_apply_without_sending_paid_command():
+    output = io.BytesIO()
+    received = []
+    client = RuntimeClient(output, received.append)
+    try:
+        for _ in range(client.LIMIT):
+            client.request("runtime.status")
+        body = json.dumps(dict(screen_settings_operation="apply:2", screen_awareness_test_requested=True))
+        assert client.send_command("SETTINGS", body) is None
+        assert len(received) == 1
+        kind, body = received[0].split("\t")
+        assert kind == "SCREEN_SETTINGS_ACK"
+        assert json.loads(body) == dict(operation="apply:2", accepted=False, reason="save_failed")
+    finally:
+        client.close()
+    assert b"settings.command" not in output.getvalue()
