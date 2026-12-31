@@ -70,7 +70,12 @@ for line in sys.stdin.buffer:
         continue
     print(json.dumps({"jsonrpc":"2.0","id":r["id"],"result":result}), flush=True)
 """, encoding="utf-8")
-        return dict(command=sys.executable, args=[str(script), mode], cwd=str(self.root), timeout_seconds=3)
+        # The Windows venv redirector keeps its own copy of both pipe ends.
+        # These two fixtures must close the last handle while remaining alive.
+        command = sys.executable
+        if sys.platform == "win32" and mode in {"closed", "broken"}:
+            command = getattr(sys, "_base_executable", command)
+        return dict(command=command, args=[str(script), mode], cwd=str(self.root), timeout_seconds=3)
 
     def wait_for(self, name):
         deadline = time.monotonic() + 2

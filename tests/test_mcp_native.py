@@ -37,10 +37,11 @@ for line in sys.stdin.buffer:
             sys.exit(0)
         if "inherit" in args:
             import subprocess
-            # An unrelated helper keeps the pipe open after the server exits.
+            # A descendant keeps the pipe open after the server exits.
             helper = '''
 from pathlib import Path
-import time
+import os, time
+Path("inherited").write_text(str(os.getpid()))
 for _ in range(500):
     if Path("release").exists():
         break
@@ -49,6 +50,10 @@ Path("released").touch()
 '''
             subprocess.Popen([sys.executable, "-c", helper], stdin=subprocess.DEVNULL,
                              stdout=sys.stdout, stderr=subprocess.DEVNULL)
+            for _ in range(200):
+                if Path("inherited").exists():
+                    break
+                time.sleep(.01)
             sys.exit(0)
         result = {"structuredContent":{"pid":pid, "env":os.getenv("OPT"), "args":args}}
     elif m == "notifications/cancelled":
@@ -214,9 +219,21 @@ def test_child_exit_detected_when_descendant_keeps_stdout(server, tmp_path):
                 client.call_tool("echo", {"inherit": True})
             assert time.monotonic() - start < 3
             assert not client._handle.alive
+            # The supervisor must retire the pipe owner without waiting for
+            # the descendant's release flag. An external init process owns
+            # reaping orphaned Unix zombies after they have terminated.
+            pid = int((tmp_path / "inherited").read_text())
+
+            def stopped():
+                try:
+                    return psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
+                except psutil.NoSuchProcess:
+                    return True
+
+            wait_until(stopped)
+            assert not (tmp_path / "released").exists()
         finally:
             (tmp_path / "release").touch()
-            wait_until((tmp_path / "released").exists)
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="Node.js not installed")
