@@ -145,7 +145,7 @@ pub fn command(program: &Path) -> Command {
 struct ChildTree {
     child: Child,
     #[cfg(windows)]
-    _job: pet_process::windows::Job,
+    job: pet_process::windows::Job,
     #[cfg(unix)]
     group: libc::pid_t,
 }
@@ -178,7 +178,7 @@ fn launch(command: &mut Command) -> Result<ChildTree> {
             .filter(|id| *id > 1)
             .ok_or(Error::Disconnected)?,
         #[cfg(windows)]
-        _job: job,
+        job,
         child,
     })
 }
@@ -650,6 +650,27 @@ async fn supervise(
             () = sleep_until(deadline), if signal==Control::Starting => break Some("Worker activation timed out"),
         }
     };
+    // A venv launcher may be a different process from the interpreter.
+    // Wait for both before reporting a forced stop to the plugin manager.
+    #[cfg(windows)]
+    {
+        let members = tree.job.members().unwrap_or_else(|err| {
+            tracing::warn!(kind=?err.kind(), "Could not enumerate plugin job");
+            Vec::new()
+        });
+        if tree.job.terminate().is_ok() {
+            let _ = child.wait().await;
+            let drain = async {
+                while !members.iter().all(pet_process::windows::exited) {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            };
+            if timeout(Duration::from_millis(500), drain).await.is_err() {
+                tracing::warn!("Plugin descendants exceeded the shutdown deadline");
+            }
+            return reason;
+        }
+    }
     if let Err(e) = child.kill().await {
         tracing::debug!(kind=?e.kind(),"Plugin worker exited during termination");
         let _ = child.wait().await;

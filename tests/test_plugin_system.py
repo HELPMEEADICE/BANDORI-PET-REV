@@ -730,8 +730,17 @@ def deactivate(reason):
                 with NativeHost(plugin_paths(root / "home")) as host:
                     host.wait_ready(host.install(root / "plugin"))
                     children = host.children()
+                    # Windows owns the console host outside the plugin job. Its
+                    # exit notification can follow the last interpreter handle.
+                    consoles = []
+                    if os.name == "nt":
+                        conhost = Path(os.environ["SystemRoot"]) / "System32" / "conhost.exe"
+                        consoles = [child for child in children if Path(child.exe()) == conhost]
                     host.set_enabled(ID, False)
                     self.assertFalse(host.admin("status"))
+                    self.assertFalse(any(child.is_running() for child in children if child not in consoles))
+                    for console in consoles:
+                        console.wait(timeout=1)
                     self.assertFalse(any(child.is_running() for child in children))
 
     def test_app_started_reaches_plugin_after_async_activation(self):

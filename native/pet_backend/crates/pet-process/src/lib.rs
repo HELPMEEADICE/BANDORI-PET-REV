@@ -139,14 +139,68 @@ pub mod windows {
         unsafe { WaitForSingleObject(handle.as_raw_handle(), INFINITE) == WAIT_OBJECT_0 }
     }
 
+    pub fn exited(handle: &OwnedHandle) -> bool {
+        // SAFETY: handle is a borrowed SYNCHRONIZE handle from open().
+        unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) == WAIT_OBJECT_0 }
+    }
+
     /// An unnamed, non-inheritable job. Closing its last handle terminates the
     /// remaining descendants, including interpreter redirectors and workers.
     #[derive(Debug)]
     pub struct Job {
-        _owner: OwnedHandle,
+        owner: OwnedHandle,
     }
 
     impl Job {
+        /// Stop remaining descendants while keeping the job open for accounting.
+        pub fn terminate(&self) -> io::Result<()> {
+            use windows_sys::Win32::System::JobObjects::TerminateJobObject;
+            // SAFETY: this job handle is owned for the duration of the call.
+            if unsafe { TerminateJobObject(self.owner.as_raw_handle(), 1) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        }
+
+        /// Keep synchronization handles across termination. Job accounting
+        /// can reach zero before a terminating interpreter is signalled.
+        pub fn members(&self) -> io::Result<Vec<OwnedHandle>> {
+            use windows_sys::Win32::System::JobObjects::{
+                JobObjectBasicProcessIdList, QueryInformationJobObject,
+            };
+            #[repr(C)]
+            struct Members {
+                assigned: u32,
+                count: u32,
+                ids: [usize; 256],
+            }
+            let mut info = Members {
+                assigned: 0,
+                count: 0,
+                ids: [0; 256],
+            };
+            // SAFETY: Members is the variable-length JOBOBJECT_BASIC_PROCESS_ID_LIST
+            // with space for 256 IDs. The kernel receives the full buffer size.
+            if unsafe {
+                QueryInformationJobObject(
+                    self.owner.as_raw_handle(),
+                    JobObjectBasicProcessIdList,
+                    std::ptr::from_mut(&mut info).cast(),
+                    std::mem::size_of_val(&info) as u32,
+                    std::ptr::null_mut(),
+                )
+            } == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(info
+                .ids
+                .iter()
+                .take(info.count as usize)
+                .filter_map(|&pid| open(u32::try_from(pid).ok()?).ok())
+                .collect())
+        }
+
         /// # Safety
         /// `process` must be a live process handle owned by the caller for
         /// this entire call, with PROCESS_SET_QUOTA and PROCESS_TERMINATE.
@@ -195,7 +249,7 @@ pub mod windows {
                     return Err(io::Error::last_os_error());
                 }
             }
-            Ok(Self { _owner: owner })
+            Ok(Self { owner })
         }
     }
 }
