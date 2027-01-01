@@ -262,6 +262,15 @@ fn main() -> Result<()> {
             }
         }
         if done && !plan("ignore") {
+            if kind == "chat" && (plan("slow-close") || plan("slow-hide") || plan("stuck-close")) {
+                println!("{}", json!({"kind":"closing","exiting":!plan("slow-hide")}));
+                io::stdout().flush()?;
+                thread::sleep(Duration::from_millis(if plan("stuck-close") {
+                    8000
+                } else {
+                    1900
+                }));
+            }
             if plan("slow") {
                 thread::sleep(Duration::from_millis(400));
             }

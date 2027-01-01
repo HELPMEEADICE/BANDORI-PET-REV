@@ -1,8 +1,14 @@
 use crate::{ChatService, Inner, Result};
-use pet_config::AppConfigTransaction;
+use pet_config::{AppConfigTransaction, ConfigError};
 use pet_db::Database;
 use serde_json::{json, Value};
-use std::{collections::HashMap, fs, path::Path, sync::Arc};
+use std::{
+    collections::HashMap,
+    fs, io,
+    path::Path,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 pub(crate) fn string(v: &Value) -> &str {
     v.as_str().unwrap_or_default().trim()
@@ -111,29 +117,50 @@ impl ChatService {
     /// Read-modify-write under the same interprocess lock as the settings window.
     /// Keep unknown keys and runtime-owned fields intact.
     pub fn update_preferences(&self, patch: &Value) -> Result<()> {
-        let items = patch.as_object().ok_or("无效的窗口设置")?;
-        self.modify_config(|cfg| {
-            for (key, value) in items {
-                if !(key.starts_with("chat_window_")
-                    || key.starts_with("group_chat_sidebar_")
-                    || key.starts_with("compact_ai_window_")
-                    || matches!(
-                        key.as_str(),
-                        "chat_avatar_paths" | "chat_display_names" | "pinned_chat_keys"
-                    ))
-                {
-                    return Err("非聊天界面设置".into());
-                }
-                cfg[key] = value.clone();
-            }
-            Ok(())
-        })
+        self.modify_config(|cfg| apply_preferences(cfg, patch))
     }
 
-    pub(crate) fn modify_config<T>(&self, edit: impl FnOnce(&mut Value) -> Result<T>) -> Result<T> {
-        let transaction = AppConfigTransaction::begin(&self.inner.config)
-            .map_err(|_| "无法锁定配置，保存失败")?;
-        let mut cfg = match transaction
+    /// Terminal window cleanup shares a bounded grace period with the owner.
+    /// Retry transient contention using a fresh snapshot each time, without
+    /// waiting the normal ten-second lock acquisition plus replacement retries.
+    pub fn update_exit_preferences(&self, patch: &Value) -> Result<()> {
+        self.update_exit_preferences_until(patch, Instant::now() + Duration::from_secs(3))
+    }
+
+    pub(crate) fn update_exit_preferences_until(
+        &self,
+        patch: &Value,
+        deadline: Instant,
+    ) -> Result<()> {
+        loop {
+            match AppConfigTransaction::try_begin(&self.inner.config) {
+                Ok(transaction) => {
+                    let mut cfg = self.locked_config(&transaction)?;
+                    apply_preferences(&mut cfg, patch)?;
+                    let bytes = serde_json::to_vec_pretty(&cfg).map_err(|_| "配置序列化失败")?;
+                    match transaction.try_commit_and_inspect(&bytes, |_| ()) {
+                        Ok(()) => return Ok(()),
+                        Err(ConfigError::Replace { .. }) => {}
+                        Err(_) => return Err("保存配置失败，请检查磁盘空间和写入权限".into()),
+                    }
+                }
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                    ) => {}
+                Err(_) => return Err("无法锁定配置，保存失败".into()),
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err("退出时未能保存窗口设置，请检查文件占用和写入权限".into());
+            }
+            std::thread::sleep(remaining.min(Duration::from_millis(50)));
+        }
+    }
+
+    fn locked_config(&self, transaction: &AppConfigTransaction<'_>) -> Result<Value> {
+        let cfg = match transaction
             .read_current(false)
             .map_err(|_| "无法读取配置，保存失败")?
         {
@@ -143,10 +170,35 @@ impl ChatService {
         if user(&cfg) != self.user_key() {
             return Err("用户身份已更改".into());
         }
+        Ok(cfg)
+    }
+
+    pub(crate) fn modify_config<T>(&self, edit: impl FnOnce(&mut Value) -> Result<T>) -> Result<T> {
+        let transaction = AppConfigTransaction::begin(&self.inner.config)
+            .map_err(|_| "无法锁定配置，保存失败")?;
+        let mut cfg = self.locked_config(&transaction)?;
         let result = edit(&mut cfg)?;
         transaction
             .commit(&serde_json::to_vec_pretty(&cfg).map_err(|_| "配置序列化失败")?)
             .map_err(|_| "保存配置失败，请检查磁盘空间和写入权限")?;
         Ok(result)
     }
+}
+
+fn apply_preferences(cfg: &mut Value, patch: &Value) -> Result<()> {
+    let items = patch.as_object().ok_or("无效的窗口设置")?;
+    for (key, value) in items {
+        if !(key.starts_with("chat_window_")
+            || key.starts_with("group_chat_sidebar_")
+            || key.starts_with("compact_ai_window_")
+            || matches!(
+                key.as_str(),
+                "chat_avatar_paths" | "chat_display_names" | "pinned_chat_keys"
+            ))
+        {
+            return Err("非聊天界面设置".into());
+        }
+        cfg[key] = value.clone();
+    }
+    Ok(())
 }

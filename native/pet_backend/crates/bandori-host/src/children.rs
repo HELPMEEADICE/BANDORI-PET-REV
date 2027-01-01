@@ -8,7 +8,10 @@ use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
     process::{Command, Stdio},
-    sync::Arc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     time::{Duration, Instant},
 };
 use tokio::{
@@ -48,6 +51,11 @@ struct Frame {
 
 const PIPE_BUDGET: usize = 2 * MAX_FRAME + 4096;
 const PIPE_FRAMES: usize = 256;
+// A visible chat acknowledges closing before saving its window geometry,
+// releasing native window resources and draining its final output. This
+// deadline is total (not a sliding extension); an unresponsive child still
+// gets the ordinary grace period and an explicit zero-grace kill stays zero.
+const CHAT_CLOSE_GRACE: Duration = Duration::from_secs(6);
 
 pub struct Child {
     pub kind: Kind,
@@ -109,6 +117,11 @@ pub struct Children {
     events: mpsc::Sender<Event>,
     router: Arc<Router>,
 }
+fn is_terminal_chat_close(line: &str) -> bool {
+    serde_json::from_str::<Value>(line)
+        .is_ok_and(|msg| msg["kind"] == "closing" && msg["exiting"] == true)
+}
+
 impl Children {
     pub fn new(events: mpsc::Sender<Event>, router: Arc<Router>) -> Self {
         Self {
@@ -205,8 +218,11 @@ impl Children {
         let (stop, rx) = oneshot::channel();
         let (input, mut lines) = mpsc::channel::<Frame>(PIPE_FRAMES);
         let events = self.events.clone();
+        let closing = Arc::new(AtomicBool::new(false));
+        let chat = kind == Kind::Chat;
         let reader = child.stdout.take().map(|stdout| {
             let sender = events.clone();
+            let closing = closing.clone();
             tokio::spawn(async move {
                 let mut reader = BufReader::new(stdout);
                 let mut buf = Vec::new();
@@ -220,6 +236,16 @@ impl Children {
                         Ok(0) => return,
                         Ok(_) if buf.len() <= MAX_FRAME => {
                             if let Ok(text) = std::str::from_utf8(&buf) {
+                                // Runtime ignores ordinary child events while stopping.
+                                // Observe the trusted child's terminal acknowledgement
+                                // here, before forwarding it through the event queue.
+                                if chat
+                                    && !closing.load(Ordering::Relaxed)
+                                    && text.contains("\"closing\"")
+                                    && is_terminal_chat_close(text)
+                                {
+                                    closing.store(true, Ordering::Release);
+                                }
                                 if sender
                                     .send(Event::Line(
                                         id,
@@ -258,9 +284,23 @@ impl Children {
             let status = tokio::select! {
                 result=child.wait()=>result,
                 grace=rx=>{
-                    match tokio::time::timeout(grace.unwrap_or_default(),child.wait()).await{
-                        Ok(result)=>result,
-                        Err(_)=>{forced=true;child.kill().await.and_then(|_|child.try_wait()?.ok_or_else(||std::io::Error::other("child not reaped")))}
+                    let grace = grace.unwrap_or_default();
+                    let start = tokio::time::Instant::now();
+                    let mut result = tokio::time::timeout(grace, child.wait()).await;
+                    if result.is_err()
+                        && !grace.is_zero()
+                        && grace < CHAT_CLOSE_GRACE
+                        && closing.load(Ordering::Acquire)
+                    {
+                        tracing::info!(pid, "chat acknowledged shutdown; waiting for final cleanup");
+                        result = tokio::time::timeout_at(start + CHAT_CLOSE_GRACE, child.wait()).await;
+                    }
+                    match result {
+                        Ok(result) => result,
+                        Err(_) => {
+                            forced = true;
+                            child.kill().await.and_then(|_|child.try_wait()?.ok_or_else(||std::io::Error::other("child not reaped")))
+                        }
                     }
                 }
             };
@@ -364,6 +404,21 @@ mod tests {
             stop: Some(stop),
         };
         (child, rx)
+    }
+
+    #[test]
+    fn only_terminal_chat_close_acknowledges_cleanup() {
+        assert!(is_terminal_chat_close(
+            r#"{"kind":"closing","exiting":true}"#
+        ));
+        for line in [
+            r#"{"kind":"closing","exiting":false}"#,
+            r#"{"kind":"closing","exiting":"true"}"#,
+            r#"{"kind":"focused","exiting":true}"#,
+            "invalid",
+        ] {
+            assert!(!is_terminal_chat_close(line));
+        }
     }
 
     #[test]
