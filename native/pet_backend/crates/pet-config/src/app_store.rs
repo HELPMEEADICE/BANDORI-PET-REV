@@ -118,6 +118,15 @@ impl<'a> AppConfigTransaction<'a> {
     }
 }
 
+impl Drop for AppConfigTransaction<'_> {
+    fn drop(&mut self) {
+        // On Unix, closing one descriptor does not release a flock while a
+        // duplicate (e.g. inherited by a concurrently spawned child) is alive.
+        // Explicitly end the transaction's lock lifetime before closing it.
+        let _ = FileExt::unlock(&self._lock);
+    }
+}
+
 pub struct AppConfigSnapshots<'a, M> {
     pub pending: &'a M,
     pub loaded: &'a M,
@@ -163,6 +172,41 @@ pub fn merge_app_document<M, V: Clone, E>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn transaction_releases_lock_even_when_descriptor_is_duplicated() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("config.json");
+        let transaction = AppConfigTransaction::begin(&path).unwrap();
+        let duplicate = transaction._lock.try_clone().unwrap();
+
+        // A live transaction must still reject a genuinely competing writer.
+        assert_eq!(
+            AppConfigTransaction::try_begin(&path).err().unwrap().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        transaction
+            .commit_and_inspect(br#"{}"#, |committed| {
+                assert_eq!(fs::read(committed).unwrap(), b"{}");
+                assert_eq!(
+                    AppConfigTransaction::try_begin(&path).err().unwrap().kind(),
+                    io::ErrorKind::WouldBlock
+                );
+            })
+            .unwrap();
+
+        // The duplicated descriptor is intentionally alive until after the
+        // next acquisition, modelling the fork/dup lock lifetime.
+        let next = AppConfigTransaction::try_begin(&path).unwrap();
+        drop(duplicate);
+        assert_eq!(
+            AppConfigTransaction::try_begin(&path).err().unwrap().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        drop(next);
+        assert!(AppConfigTransaction::try_begin(&path).is_ok());
+    }
 
     #[test]
     fn read_error_requires_a_previously_loaded_snapshot() {
