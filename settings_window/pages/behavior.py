@@ -1,3 +1,4 @@
+from wayland import HYPRLAND_POINTER_CONSENT_KEY
 from settings_window.transactions import SavedValues, commit_settings, config_action
 from settings_window.constants import *
 from settings_window.setting_cards import SettingsComboBox, SettingsGroup, page_layout, setting_hint
@@ -38,8 +39,6 @@ class BehaviorPageMixin:
             if status["kwin_installed"] and not status["kwin_rule_installed"]:
                 companion = "已安装；请点击“安装/修复伴侣”补上窗口规则"
         elif compositor == "hyprland":
-            from wayland.types import HYPRLAND_POINTER_CONSENT_KEY
-
             companion = (
                 "已授权 cursorpos"
                 if self._cfg
@@ -67,8 +66,6 @@ class BehaviorPageMixin:
 
         compositor = detect_compositor()
         if compositor == "hyprland":
-            from wayland.types import HYPRLAND_POINTER_CONSENT_KEY
-
             action = "授权" if install else "撤销授权"
             reply = QMessageBox.question(
                 self,
