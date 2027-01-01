@@ -1,30 +1,18 @@
-import threading
-
 from bandori_core.mapped_memory import queue_file_path
 from bandori_core.process_utils import ipc_server_name
 from bandori_core.shared_memory_ipc import (
     SharedMemoryLineQueue,
-    make_peer_id,
     make_shared_memory_key,
 )
 
 from bandori_core._pet_ipc import (
     NativeRouter as NativeRouter,
-    NativeSender,
-    is_control_ipc_line as is_control_ipc_line,
     is_reliable_ipc_line as is_reliable_ipc_line,
 )
 
-_ipc_lock = threading.Lock()
-_ipc_sender_id = make_peer_id("oneshot")
-_sender = None
-_sender_session = None
-
 MAIN_IPC_SLOT_SIZE = 65536
 MAIN_RELIABLE_INBOUND_SLOT_COUNT = 32
-MAIN_RELIABLE_INBOUND_FALLBACK_SLOT_COUNTS = (16, 8)
 MAIN_CONTROL_SLOT_COUNT = 8
-MAIN_CONTROL_FALLBACK_SLOT_COUNTS = (4, 2)
 RADIAL_SLOT_COUNT = 8
 RADIAL_SLOT_SIZE = 32768
 IPC_ACTIVE_POLL_INTERVAL_MS = 30
@@ -86,33 +74,8 @@ def main_queue_paths():
     )]
 
 
-def close_ipc_sender():
-    global _sender
-    with _ipc_lock:
-        if _sender is not None:
-            _sender.close()
-            _sender = None
-
-
 def radial_command_queue_key(name: str) -> str:
     return make_shared_memory_key(name, "radial-cmd")
-
-
-def send_ipc_message(message: str) -> bool:
-    global _sender, _sender_session
-    if not message:
-        return False
-    with _ipc_lock:
-        try:
-            session = ipc_server_name()
-            if _sender is None or session != _sender_session:
-                paths = [queue_file_path(ipc_inbound_queue_key()), queue_file_path(ipc_reliable_inbound_queue_key())]
-                _sender = NativeSender(paths, _ipc_sender_id)
-                _sender_session = session
-            return _sender.send(str(message).splitlines())
-        except (RuntimeError, OSError, ValueError):
-            _sender = None
-            return False
 
 
 def attach_main_ipc_queues(ipc: dict) -> bool:

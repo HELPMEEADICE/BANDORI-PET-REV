@@ -435,8 +435,7 @@ def test_repeated_attach_close_does_not_leak_os_handles():
         q.close()
 
 
-def test_all_reliable_commands_preserve_envelope_and_failed_publish_semantics(monkeypatch):
-    from bandori_core import ipc_bus
+def test_all_reliable_commands_preserve_envelope_and_failed_publish_semantics():
     commands = ["SHUTDOWN", "SETTINGS\t{}", "FOCUS_CHAT", "FOCUS_SETTINGS", "OPEN_CHAT",
                 "SHOW_COSTUMES", "REGISTER\tPET\t愛音", "UNREGISTER\tPET\t愛音",
                 "PEER_OFFLINE\t{}", "PEER_DRAG_END\t{}", 'NATIVE_EVENT\t{"event":"context_menu"}',
@@ -445,23 +444,23 @@ def test_all_reliable_commands_preserve_envelope_and_failed_publish_semantics(mo
                 "NATIVE_CONTROL\t{\"command\":\"snapshot\"}", "OUTFIT_DESCRIPTION\t{}"]
     reliable = Queue.create(key(), slot_count=len(commands), slot_size=256)
     lossy = Queue.create(key(), slot_count=2, slot_size=256)
-    monkeypatch.setenv("BANDORI_PET_IPC_SERVER_NAME", key())
-    monkeypatch.setattr(ipc_bus, "ipc_reliable_inbound_queue_key", lambda: reliable.key)
-    monkeypatch.setattr(ipc_bus, "ipc_inbound_queue_key", lambda: lossy.key)
+    sender = _pet_ipc.NativeSender([queue_file_path(lossy.key), queue_file_path(reliable.key)], "oneshot-test")
     try:
         for line in commands:
-            assert ipc_bus.is_reliable_ipc_line(line)
-            assert ipc_bus.send_ipc_message(line)
+            assert _pet_ipc.is_reliable_ipc_line(line)
+            assert sender.send([line])
         for n in range(1000):
-            assert ipc_bus.send_ipc_message(f"PEER_POS\t{n}")
+            assert sender.send([f"PEER_POS\t{n}"])
         assert lossy.read_available()
         assert lossy.dropped_messages == 998
         envelopes = [decode_ipc_envelope(raw) for raw in reliable.read_available()]
         assert [e.line for e in envelopes] == commands
         assert all(e.reliable for e in envelopes)
         assert reliable.dropped_messages == 0
-        assert not ipc_bus.send_ipc_message("SETTINGS\t" + "x" * 300)
+        with pytest.raises(RuntimeError, match="payload exceeds"):
+            sender.send(["SETTINGS\t" + "x" * 300])
+        assert not reliable.read_available()
     finally:
-        ipc_bus.close_ipc_sender()
+        sender.close()
         reliable.close()
         lossy.close()
