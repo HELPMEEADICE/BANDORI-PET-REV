@@ -167,6 +167,23 @@ fn attachment_path(raw: &str, root: &Path) -> Option<PathBuf> {
         None
     }
 }
+/// Incoming messages tolerate malformed attachment data. Database maintenance
+/// separately rejects corrupt stored JSON so it can roll back the transaction.
+pub fn incoming_attachments(raw: &str, root: &Path) -> String {
+    let Ok(Value::Array(items)) = serde_json::from_str(raw) else {
+        return String::new();
+    };
+    let Ok(root) = root.canonicalize() else {
+        return String::new();
+    };
+    let cleaned = sanitize_payload(&Value::Array(items), &root);
+    if cleaned.as_array().is_some_and(Vec::is_empty) {
+        String::new()
+    } else {
+        cleaned.to_string()
+    }
+}
+
 fn sanitize_payload(payload: &Value, root: &Path) -> Value {
     let mut out = vec![];
     if let Some(items) = payload.as_array() {

@@ -1,6 +1,6 @@
 """Stable Python API for the Rust SQLite persistence engine.
 
-UI orchestration and incoming attachment policy remain Python. Schema, SQL,
+Python orchestrates the UI. Attachment filtering, schema, SQL,
 transactions, locking, queries, row conversion and backup run in pet-db.
 There is no Python SQLite fallback and imports never invoke Cargo.
 """
@@ -44,58 +44,10 @@ def _chat_attachment_dir() -> Path:
     return BASE_DIR / "chat_attachments"
 
 
-def _is_safe_chat_attachment_path(path: str) -> bool:
-    text = str(path or "").strip()
-    if not text:
-        return False
-    try:
-        resolved = Path(text).resolve()
-        resolved.relative_to(_chat_attachment_dir().resolve())
-    except (OSError, RuntimeError, ValueError):
-        return False
-    return resolved.exists() and resolved.is_file()
-
-
-def _sanitize_attachments_payload(value):
-    if isinstance(value, str):
-        try:
-            value = json.loads(value)
-        except (TypeError, ValueError):
-            return []
-    if not isinstance(value, list):
-        return []
-
-    cleaned = []
-    for item in value:
-        if not isinstance(item, dict):
-            continue
-        item_type = str(item.get("type", "") or "").strip().lower()
-        if item_type not in {"image", "file"}:
-            continue
-        path = str(item.get("path", "") or "").strip()
-        if not _is_safe_chat_attachment_path(path):
-            continue
-        cleaned_item = {
-            "type": item_type,
-            "path": path,
-            "name": str(item.get("name", "") or Path(path).name)[:240],
-            "mime": str(item.get("mime", "") or ("image/png" if item_type == "image" else "application/octet-stream"))[:160],
-        }
-        try:
-            cleaned_item["size"] = int(item.get("size", "") or Path(path).stat().st_size)
-        except (OSError, TypeError, ValueError):
-            pass
-        uploaded_at = str(item.get("uploaded_at", "") or "").strip()
-        if uploaded_at:
-            cleaned_item["uploaded_at"] = uploaded_at[:40]
-        vision_summary = str(item.get("vision_summary", "") or "").strip()
-        if item_type == "image" and vision_summary:
-            cleaned_item["vision_summary"] = vision_summary[:6000]
-        vision_error = str(item.get("vision_error", "") or "").strip()
-        if item_type == "image" and vision_error:
-            cleaned_item["vision_error"] = vision_error[:600]
-        cleaned.append(cleaned_item)
-    return cleaned
+def _attachments_json(value) -> str:
+    if not value or not isinstance(value, (list, str)):
+        return ""
+    return native_class().incoming_attachments(_json_text(value), _chat_attachment_dir())
 
 
 def _sanitize_database_attachments(conn):
@@ -208,7 +160,7 @@ class DatabaseManager:
         if operation == "upsert_relationship_state" and args["summary"] is not None:
             args["summary"] = str(args["summary"] or "")
         if operation in {"add_message", "add_group_message"}:
-            args["attachments_json"] = _json_text(_sanitize_attachments_payload(args.pop("attachments")))
+            args["attachments_json"] = _attachments_json(args.pop("attachments"))
             args["tool_trace_json"] = _json_text(args.pop("tool_trace"))
         elif operation == "add_external_chat_message":
             args["raw_json"] = _json_text(args["event"])
@@ -233,7 +185,7 @@ class DatabaseManager:
             batch.append({
                 "role": item["role"], "content": item["content"],
                 "reasoning_content": item.get("reasoning_content", ""),
-                "attachments_json": _json_text(_sanitize_attachments_payload(item.get("attachments"))),
+                "attachments_json": _attachments_json(item.get("attachments")),
                 "tool_trace_json": _json_text(item.get("tool_trace")),
             })
         return self._native.call("add_messages", {"conversation_id": conversation_id, "messages": batch})

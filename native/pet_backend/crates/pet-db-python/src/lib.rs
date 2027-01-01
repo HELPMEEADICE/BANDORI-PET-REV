@@ -161,6 +161,10 @@ impl NativeDatabase {
             .map_err(|e| error(py, e))
     }
     #[staticmethod]
+    fn incoming_attachments(py: Python<'_>, raw: String, root: PathBuf) -> String {
+        py.detach(|| pet_db::maintenance::incoming_attachments(&raw, &root))
+    }
+    #[staticmethod]
     fn summary(py: Python<'_>, path: PathBuf) -> PyResult<Py<PyAny>> {
         to_python(
             py,

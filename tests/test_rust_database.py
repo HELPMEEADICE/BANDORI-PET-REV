@@ -418,3 +418,32 @@ def test_interrupt_does_not_wait_for_connection_mutex(tmp_path):
             with pytest.raises(sqlite3.OperationalError, match="interrupt"):
                 future.result(timeout=3)
         assert db.integrity_check() == "ok"
+
+
+def test_incoming_attachments_share_native_cleanup_policy(tmp_path, monkeypatch):
+    monkeypatch.setattr(storage, "BASE_DIR", tmp_path)
+    root = tmp_path / "chat_attachments"
+    root.mkdir()
+    image = root / "猫.png"
+    image.write_bytes(b"image")
+    outside = tmp_path / "private.txt"
+    outside.write_text("private")
+    payload = [
+        {"type": " IMAGE ", "path": str(image), "vision_summary": "猫" * 6001, "extra": True},
+        {"type": "file", "path": str(root / ".." / outside.name)},
+        {"type": "file", "path": str(root / "missing")},
+        {"type": "unknown", "path": str(image)},
+    ]
+    expected = [{"type": "image", "name": image.name, "path": str(image), "mime": "image/png",
+                 "size": 5, "vision_summary": "猫" * 6000}]
+    with closing(DatabaseManager(tmp_path / "chat.db")) as db:
+        cid = db.create_conversation("a")
+        db.add_message(cid, "user", "one", attachments=payload)
+        db.add_group_message("group", "thread", "user", "two", attachments=json.dumps(payload))
+        db.add_messages(cid, [{"role": "user", "content": "batch", "attachments": value}
+                              for value in (payload, "{bad", {"path": str(image)})])
+        rows = db._conn.execute("SELECT attachments_json FROM messages ORDER BY id").fetchall()
+        assert [json.loads(raw or "[]") for raw, in rows] == [expected, expected, [], []]
+        group = db._conn.execute("SELECT attachments_json FROM group_messages").fetchone()
+        assert json.loads(group[0]) == expected
+        assert storage._sanitize_database_attachments(db._conn) == 0
