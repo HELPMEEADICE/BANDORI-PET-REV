@@ -40,25 +40,18 @@ def test_legacy_stdio_config_uses_bundled_server_without_python(tmp_path, monkey
         assert bridge._validated_stdio_command(other)[:2] == ("python", other["args"])
 
 
-def test_bundled_filesystem_proxy(tmp_path):
+def test_bundled_filesystem_server(tmp_path):
     root = tmp_path / "猫 フォルダ"
     root.mkdir()
     (root / "例.txt").write_text("你好、日本語 🐈", encoding="utf-8")
     server = dict(label="my files", command=sys.executable, transport="stdio",
                   args=[str(ROOT / "filesystem_mcp_server.py"), str(root)], cwd=str(root),
                   allowed_tools="read_text_file", require_approval="never")
-    config = dict(llm_mcp_enabled=True, llm_mcp_servers=[server])
-    try:
-        tools = bridge.mcp_proxy_tools(config)
-        name = "mcp__my_files__read_text_file"
-        assert [t["function"]["name"] for t in tools] == [name]
-        assert tools[0]["function"]["parameters"]["required"] == ["path"]
-        assert "你好、日本語 🐈" in bridge.call_mcp_tool(name, {"path": "例.txt"}, tool_config=config)
-        assert "outside allowed roots" in bridge.call_mcp_tool(name, {"path": ".."}, tool_config=config)
-        server["require_approval"] = "always"
-        assert "no longer approved" in bridge.call_mcp_tool(name, {}, tool_config=config)
-    finally:
-        bridge.close_mcp_clients()
+    with bridge.StdioMcpClient(server) as client:
+        tools = {item["name"]: item for item in client.list_tools()}
+        assert tools["read_text_file"]["inputSchema"]["required"] == ["path"]
+        assert "你好、日本語 🐈" in client.call_tool("read_text_file", {"path": "例.txt"})
+        assert "outside allowed roots" in client.call_tool("read_text_file", {"path": ".."})
 
 
 def test_bundled_pet_health(tmp_path):
@@ -88,7 +81,6 @@ def test_provider_connector_is_never_local():
         dict(transport="native", label="a", connector_id="stub", require_approval="never", allowed_tools="a, b"),
         dict(transport="native", label="b", connector_id="blocked", require_approval="always"),
     ])
-    assert bridge.mcp_proxy_tools(config) == []
-    assert bridge.mcp_native_tools(config) == [
-        dict(type="mcp", server_label="a", connector_id="stub", require_approval="never", allowed_tools=["a", "b"])
-    ]
+    ok, message = bridge.test_mcp_servers(config)
+    assert not ok
+    assert message.count("connector_id") == 2

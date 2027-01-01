@@ -6,7 +6,6 @@ cases use the native mock device in chat-services::computer and tests::screen.
 """
 import unittest
 
-from bandori_tools.tool_arguments import parse_tool_arguments
 from tests.native_llm import Turn, chat_frame, chat_call, sse
 
 
@@ -52,13 +51,6 @@ class LocalToolSafetyTests(unittest.TestCase):
                 self.assertFalse(turn.alarms)
                 self.assertFalse(turn.published)
                 self.assertNotEqual(turn.terminal, "done")
-
-    def test_tool_argument_normalizer_is_shared_and_preserves_fallbacks(self):
-        self.assertEqual({"value": 1}, parse_tool_arguments('{"value":1}'))
-        self.assertEqual({}, parse_tool_arguments("{broken"))
-        self.assertEqual({"query": "raw text"}, parse_tool_arguments("raw text", "query"))
-        self.assertEqual({}, parse_tool_arguments(["not", "an", "object"]))
-
 
 if __name__ == "__main__":
     unittest.main()

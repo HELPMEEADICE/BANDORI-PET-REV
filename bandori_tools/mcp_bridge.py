@@ -1,7 +1,5 @@
-"""MCP discovery and approval policy. All client I/O lives in pet-mcp."""
+"""Settings probes and transport adapters for pet-mcp. Chat dispatch lives in Rust."""
 import atexit
-from collections import Counter
-import copy
 import json
 import os
 from pathlib import Path
@@ -13,9 +11,7 @@ from bandori_core import _pet_mcp
 from bandori_tools.agent_cli import program as _cli_program
 from bandori_core.i18n_manager import tr as _tr
 from bandori_core.process_utils import app_base_dir
-from bandori_tools.tool_arguments import parse_tool_arguments
 
-_TOOL_PREFIX = "mcp__"
 _APP_DIR = Path(app_base_dir()).resolve()
 
 
@@ -25,96 +21,6 @@ def _server_timeout_seconds(server: dict) -> int:
     except (TypeError, ValueError, OverflowError):
         timeout = 30
     return max(1, min(3600, timeout))
-
-
-def mcp_proxy_tools(config: dict, exclude_native: bool = False) -> list[dict]:
-    # Discovery belongs to this request. Other requests must not lend it their
-    # tools or overwrite bindings when labels happen to match.
-    config["_mcp_tool_name_map"] = {}
-    if not _mcp_enabled(config) or config.get("_remote_companion_request", False):
-        return []
-    tools = []
-    tool_name_map_updates = {}
-    cancel_event = config.get("_cancel_event")
-    for server in _enabled_servers(config):
-        server = copy.deepcopy(server)
-        if _is_native_only(server):
-            continue
-        if exclude_native and _can_use_native_server(config, server):
-            continue
-        try:
-            for item in _list_server_tools(server, cancel_event):
-                public_name = _public_tool_name(server.get("label", ""), item.get("name", ""))
-                tool_name_map_updates[public_name] = (server, item.get("name", ""))
-                schema = item.get("inputSchema") or item.get("input_schema") or {"type": "object", "properties": {}}
-                if not isinstance(schema, dict):
-                    schema = {"type": "object", "properties": {}}
-                tools.append({
-                    "type": "function",
-                    "function": {
-                        "name": public_name,
-                        "description": _tool_description(server, item),
-                        "parameters": schema,
-                    },
-                })
-        except InterruptedError:
-            return []
-        except Exception as exc:
-            tools.append(_mcp_error_tool(server, exc, tool_name_map_updates))
-    # Sanitization and the 64-character limit can collapse distinct names.
-    # Never let the last server silently take another tool's authority.
-    counts = Counter(item["function"]["name"] for item in tools)
-    config["_mcp_tool_name_map"] = {
-        key: binding for key, binding in tool_name_map_updates.items() if counts[key] == 1
-    }
-    return [item for item in tools if counts[item["function"]["name"]] == 1]
-
-
-def mcp_native_tools(config: dict) -> list[dict]:
-    if not _mcp_enabled(config) or config.get("_remote_companion_request", False):
-        return []
-    native_tools = []
-    for server in _enabled_servers(config):
-        if not _can_use_native_server(config, server):
-            continue
-        url = str(server.get("url", "") or "").strip()
-        connector_id = str(server.get("connector_id", "") or "").strip()
-        item = {
-            "type": "mcp",
-            "server_label": str(server.get("label", "") or "mcp"),
-            "require_approval": "never",
-        }
-        description = str(server.get("description", "") or "").strip()
-        if description:
-            item["server_description"] = description
-        if connector_id:
-            item["connector_id"] = connector_id
-        else:
-            item["server_url"] = url
-        authorization = str(server.get("authorization", "") or "").strip()
-        if authorization:
-            item["authorization"] = authorization
-        allowed = _pet_mcp.tool_scope(server.get("allowed_tools", []))
-        if allowed is None:
-            continue
-        if allowed:
-            item["allowed_tools"] = allowed
-        native_tools.append(item)
-    return native_tools
-
-
-def _can_use_native_server(config: dict, server: dict) -> bool:
-    if config.get("llm_mcp_use_native", True) is not True:
-        return False
-    if server.get("transport") == "stdio":
-        return False
-    url = server.get("url")
-    connector_id = str(server.get("connector_id", "") or "").strip()
-    if not connector_id and (not isinstance(url, str) or not _pet_mcp.valid_endpoint(url)):
-        return False
-    require_approval = str(server.get("require_approval", "always") or "always").lower()
-    # This app has no interactive mcp_approval_response UI loop yet.
-    return require_approval == "never"
 
 
 def test_mcp_servers(config: dict) -> tuple[bool, str]:
@@ -186,40 +92,6 @@ def test_mcp_servers(config: dict) -> tuple[bool, str]:
     return success, "\n".join(lines)
 
 
-def is_mcp_tool_name(name: str) -> bool:
-    return str(name or "").startswith(_TOOL_PREFIX)
-
-
-def call_mcp_tool(public_name: str, arguments, cancel_event=None, *, tool_config: dict | None = None) -> str:
-    arguments = parse_tool_arguments(arguments)
-    config = tool_config or {}
-    if not _mcp_enabled(config) or config.get("_remote_companion_request", False):
-        return "MCP tool call blocked: MCP is disabled in this request."
-    tool_name_map = config.get("_mcp_tool_name_map", {})
-    server, tool_name = tool_name_map.get(public_name, ({}, ""))
-    if not server or not tool_name:
-        return f"MCP tool is not available in this request: {public_name}"
-    if server.get("transport") == "error":
-        return str(server.get("error", "MCP server is not available."))
-    if server not in _enabled_servers(config):
-        return f"MCP tool is no longer approved in this request: {public_name}"
-    if str(server.get("require_approval", "always")).strip().lower() != "never":
-        # Approval is represented as a settings-level permission in this app.
-        # If a server requires per-call approval, keep the call blocked until
-        # the user switches that server to never in settings.
-        return f"MCP tool blocked by approval setting: {server.get('label', '')}/{tool_name}"
-    try:
-        if cancel_event is not None and cancel_event.is_set():
-            return "MCP tool call cancelled."
-        if server.get("transport") == "http":
-            return _call_http_tool(server, tool_name, arguments, cancel_event=cancel_event)
-        return _stdio_client(server).call_tool(tool_name, arguments, cancel_event=cancel_event)
-    except InterruptedError:
-        return "MCP tool call cancelled."
-    except Exception as exc:
-        return f"MCP tool failed: {exc}"
-
-
 def _mcp_enabled(config: dict) -> bool:
     return isinstance(config, dict) and config.get("llm_mcp_enabled") is True
 
@@ -235,46 +107,10 @@ def _enabled_servers(config: dict) -> list[dict]:
     ]
 
 
-def _is_native_only(server: dict) -> bool:
-    return server.get("transport") == "native"
-
-
-def _public_tool_name(label: str, tool_name: str) -> str:
-    return f"{_TOOL_PREFIX}{_safe_name(label)}__{_safe_name(tool_name)}"[:64]
-
-
 def _safe_name(value: str) -> str:
     cleaned = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(value or "").strip())
     cleaned = cleaned.strip("_")
     return cleaned or "tool"
-
-
-def _tool_description(server: dict, item: dict) -> str:
-    label = str(server.get("label", "") or "mcp")
-    desc = str(item.get("description", "") or "").strip()
-    if desc:
-        return f"[MCP:{label}] {desc}"
-    return f"Call MCP tool {item.get('name', '')} on server {label}."
-
-
-def _mcp_error_tool(server: dict, exc: Exception, tool_name_map: dict) -> dict:
-    label = _safe_name(server.get("label", "mcp"))
-    name = f"{_TOOL_PREFIX}{label}__status"[:64]
-    error = _format_mcp_exception(server, exc)
-    tool_name_map[name] = ({
-        "transport": "error",
-        "label": label,
-        "require_approval": "never",
-        "error": error,
-    }, "status")
-    return {
-        "type": "function",
-        "function": {
-            "name": name,
-            "description": error,
-            "parameters": {"type": "object", "properties": {}},
-        },
-    }
 
 
 def _format_mcp_exception(server: dict, exc: Exception) -> str:

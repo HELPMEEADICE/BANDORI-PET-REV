@@ -12,7 +12,7 @@
 | --- | --- |
 | 配置和设置 | `ConfigManager` 和 `pet-config-python` 同步规范化服务器数组。设置页保留 JSON 编辑、错误定位、国际化和工作线程探测 |
 | 对话 | `chat-services` 和 `pet-llm` 处理连续工具调用。每轮复核授权后把结果与原 call ID 回填。Qt 设置进程只在测试连接时发起探测 |
-| Python 接口 | `mcp_proxy_tools`、`mcp_native_tools`、`call_mcp_tool`、`test_mcp_servers`、`StdioMcpClient` 和 `close_mcp_clients` 保留。结果文本、图片省略、结构化内容、空结果和业务错误前缀仍由 Python 统一格式化 |
+| Python 接口 | 设置使用 test_mcp_servers，传输测试与基准使用底层客户端。聊天工具注册、授权和调用由 chat-services 负责。 |
 | 原生扩展 | `bandori_core._pet_mcp` 由 `pet-mcp-python` 提供。用 `pet-python-json` 做有界对象转换，PyO3 仅持有请求句柄和取消令牌。没有导入时构建或旧网络后端回退 |
 | Slint Chat | `native/chat/crates/chat-services/src/tools.rs` 直接使用 `pet_mcp::Client` 和原有 Tokio Runtime，按对话回合保存服务器和授权快照，保留插件、远程伴侣及计算机工具隔离 |
 | Rust 核心 | `pet-mcp` 中 protocol、codec、sse 管理消息和分帧，client 管理握手、分页和并发，stdio 管理管道与子进程，http 管理传输和会话，pool 与 runtime 管理同步宿主资源，error 定义错误 |

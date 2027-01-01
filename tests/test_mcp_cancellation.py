@@ -11,7 +11,6 @@ import psutil
 import sys
 import tempfile
 from pathlib import Path
-from unittest.mock import patch
 
 import bandori_tools.mcp_bridge as mcp_bridge
 from bandori_tools.agent_cli import program
@@ -255,14 +254,10 @@ for line in sys.stdin.buffer:
     def test_tool_discovery_stops_on_cancellation(self):
         cancelled = threading.Event()
         cancelled.set()
-        config = {"llm_mcp_enabled": True, "_cancel_event": cancelled}
-        server = {"enabled": True, "transport": "http", "label": "test"}
-
-        with (
-            patch("bandori_tools.mcp_bridge._enabled_servers", return_value=[server]),
-            patch("bandori_tools.mcp_bridge._list_server_tools", side_effect=InterruptedError),
-        ):
-            self.assertEqual(mcp_bridge.mcp_proxy_tools(config), [])
+        config = {"llm_mcp_enabled": True, "_cancel_event": cancelled,
+                  "llm_mcp_servers": [{"transport": "http", "label": "test"}]}
+        with self.assertRaises(InterruptedError):
+            mcp_bridge.test_mcp_servers(config)
 
 
 if __name__ == "__main__":
