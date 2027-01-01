@@ -13,7 +13,6 @@ from bandori_core.i18n_manager import current_language, set_language
 from settings_window.pages.llm import LLMPageMixin
 from tests.native_usage import estimate_messages_tokens, estimate_untracked_history_usage
 from bandori_llm.token_usage import (
-    history_message_query_limit,
     normalize_history_message_limit,
 )
 
@@ -78,10 +77,7 @@ class ChatContextLimitTests(unittest.TestCase):
             for index in range(105):
                 db.add_message(conversation_id, "user", f"message {index}")
 
-            messages = db.get_messages(
-                conversation_id,
-                limit=history_message_query_limit(0, 40),
-            )
+            messages = db.get_messages(conversation_id, limit=None)
             db.close()
 
         self.assertEqual(105, len(messages))

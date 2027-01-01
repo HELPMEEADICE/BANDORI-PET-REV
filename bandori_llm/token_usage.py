@@ -37,8 +37,3 @@ def history_message_limit_from_slider(value) -> int:
     if parsed >= HISTORY_MESSAGE_LIMIT_SLIDER_MAX:
         return HISTORY_MESSAGE_LIMIT_UNLIMITED
     return max(2, min(100, parsed))
-
-
-def history_message_query_limit(value, default: int) -> int | None:
-    normalized = normalize_history_message_limit(value, default)
-    return None if normalized == HISTORY_MESSAGE_LIMIT_UNLIMITED else normalized

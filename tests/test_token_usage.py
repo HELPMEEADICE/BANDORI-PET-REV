@@ -15,7 +15,6 @@ from tests.native_usage import (
 from bandori_llm.token_usage import (
     history_message_limit_from_slider,
     history_message_limit_to_slider,
-    history_message_query_limit,
     normalize_history_message_limit,
 )
 
@@ -50,7 +49,6 @@ class TokenUsageTests(unittest.TestCase):
         self.assertEqual(normalize_history_message_limit(0, 40), 0)
         self.assertEqual(history_message_limit_to_slider(0, 40), 101)
         self.assertEqual(history_message_limit_from_slider(101), 0)
-        self.assertIsNone(history_message_query_limit(0, 40))
 
     def test_history_message_limit_tolerates_infinite_values(self):
         self.assertEqual(normalize_history_message_limit(float("inf"), 40), 40)

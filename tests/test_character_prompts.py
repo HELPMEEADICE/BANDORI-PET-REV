@@ -37,7 +37,7 @@ def test_read_and_invalidate_only_selected_character(tmp_path, monkeypatch):
 def test_optional_collection_can_appear_and_disappear(tmp_path, monkeypatch):
     monkeypatch.setattr(prompts, "_BASE_DIR", tmp_path)
     write_catalog(tmp_path, "kasumi", "香澄")
-    assert prompts.character_markdown("rs_101") == ""
+    assert prompts._store(tmp_path).markdown("rs_101") == ""
     prefix = "revue_starlight_"
     write_catalog(tmp_path, "rs_101", "華恋", prefix)
     directory = tmp_path / f"{prefix}characters" / "華恋"
@@ -45,4 +45,4 @@ def test_optional_collection_can_appear_and_disappear(tmp_path, monkeypatch):
     (directory / "a.md").write_text("Profile", encoding="utf-8")
     assert default_character_persona_prompt("rs_101") == "Profile"
     (tmp_path / f"{prefix}outfit.json").unlink()
-    assert prompts.character_markdown("rs_101") == ""
+    assert prompts._store(tmp_path).markdown("rs_101") == ""

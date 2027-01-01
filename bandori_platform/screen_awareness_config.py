@@ -33,7 +33,3 @@ def clamp_screen_awareness_interval(value) -> int:
 
 def clamp_screen_awareness_screenshot_width(value) -> int:
     return _normalized("screen_awareness_max_screenshot_width", value)
-
-
-def normalize_screen_awareness_model_mode(value) -> str:
-    return _normalized("screen_awareness_model_mode", value)

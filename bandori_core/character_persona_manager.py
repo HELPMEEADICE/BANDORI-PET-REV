@@ -67,21 +67,3 @@ def persona_title_from_prompt(prompt: str) -> str:
     if len(title) > 32:
         title = title[:32] + "..."
     return title or "Persona"
-
-
-def active_character_persona_prompt(config_manager, character: str) -> str:
-    if not config_manager or not character:
-        return ""
-    presets_by_character = normalize_character_persona_presets(
-        config_manager.get(CHARACTER_PERSONA_PRESETS_KEY, {})
-    )
-    active_by_character = normalize_character_persona_active(
-        config_manager.get(CHARACTER_PERSONA_ACTIVE_KEY, {})
-    )
-    active_id = active_by_character.get(character, "")
-    if not active_id:
-        return ""
-    for preset in presets_by_character.get(character, []):
-        if preset.get("id") == active_id:
-            return str(preset.get("prompt", "") or "").strip()
-    return ""

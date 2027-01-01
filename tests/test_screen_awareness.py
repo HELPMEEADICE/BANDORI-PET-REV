@@ -10,7 +10,7 @@ from bandori_platform.screen_awareness_config import (
     SCREEN_AWARENESS_MODEL_MODE_MAIN,
     clamp_screen_awareness_interval,
     clamp_screen_awareness_screenshot_width,
-    normalize_screen_awareness_model_mode,
+    normalize_screen_patch,
 )
 
 
@@ -20,9 +20,12 @@ class ScreenAwarenessTest(unittest.TestCase):
         self.assertEqual(1920, clamp_screen_awareness_screenshot_width(float("inf")))
 
     def test_model_mode_normalization_defaults_to_main(self):
-        self.assertEqual(SCREEN_AWARENESS_MODEL_MODE_MAIN, normalize_screen_awareness_model_mode(None))
-        self.assertEqual(SCREEN_AWARENESS_MODEL_MODE_MAIN, normalize_screen_awareness_model_mode("unknown"))
-        self.assertEqual(SCREEN_AWARENESS_MODEL_MODE_AUX, normalize_screen_awareness_model_mode("aux"))
+        for raw, expected in ((None, SCREEN_AWARENESS_MODEL_MODE_MAIN),
+                              ("unknown", SCREEN_AWARENESS_MODEL_MODE_MAIN),
+                              ("aux", SCREEN_AWARENESS_MODEL_MODE_AUX)):
+            patch = {"screen_awareness_model_mode": raw}
+            normalize_screen_patch(patch)
+            self.assertEqual(expected, patch["screen_awareness_model_mode"])
 
     def test_legacy_vision_fields_are_not_kept_in_config(self):
         with tempfile.TemporaryDirectory() as temp_dir:

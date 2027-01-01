@@ -15,7 +15,6 @@ from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 from bandori_core.character_persona_manager import (
     CHARACTER_PERSONA_ACTIVE_KEY,
     CHARACTER_PERSONA_PRESETS_KEY,
-    active_character_persona_prompt,
 )
 from bandori_core.config_manager import ConfigManager
 from bandori_core.i18n_manager import tr
@@ -133,12 +132,14 @@ def test_persona_create_copy_switch_and_confirm_delete(panel, tmp_path):
     assert panel._character_persona_preset_id() != first
     QTest.keyClick(combo, Qt.Key.Key_Up)
     assert panel._character_persona_preset_id() == first
-    assert active_character_persona_prompt(panel._cfg, character) == "# Sample\nFirst"
+    assert panel._cfg.get(CHARACTER_PERSONA_ACTIVE_KEY)[character] == first
+    assert panel._character_persona_prompt.toPlainText() == "# Sample\nFirst"
     panel._character_persona_prompt.setPlainText("Updated")
     panel._character_persona_prompt.insertPlainText("An ")
     panel._character_persona_save.click()
     assert combo.count() == 3 and panel._character_persona_preset_id() == first
-    assert active_character_persona_prompt(panel._cfg, character) == "An Updated"
+    presets = panel._cfg.get(CHARACTER_PERSONA_PRESETS_KEY)[character]
+    assert {item["id"]: item["prompt"] for item in presets}[first] == "An Updated"
     assert panel._character_persona_prompt.textCursor().position() == 3
     panel._character_persona_delete.click()
     assert combo.count() == 3
@@ -146,7 +147,7 @@ def test_persona_create_copy_switch_and_confirm_delete(panel, tmp_path):
     panel._character_persona_delete.click()
     assert combo.count() == 2 and not panel._character_persona_preset_id()
     saved = ConfigManager(tmp_path / "settings.json")
-    assert not active_character_persona_prompt(saved, character)
+    assert not saved.get(CHARACTER_PERSONA_ACTIVE_KEY).get(character)
     assert saved.get(CHARACTER_PERSONA_PRESETS_KEY)[character][0]["prompt"] == "Second"
 
 
@@ -170,7 +171,7 @@ def test_persona_keep_draft_on_cancel_or_save_failure(panel, monkeypatch):
     assert preset.currentData() == original_id
     assert panel._cfg.get(CHARACTER_PERSONA_ACTIVE_KEY)[original_character] == original_id
     panel._character_persona_save.click()
-    assert active_character_persona_prompt(panel._cfg, original_character) == "Original"
+    assert panel._cfg.get(CHARACTER_PERSONA_PRESETS_KEY)[original_character][0]["prompt"] == "Original"
     assert prompt.toPlainText() == "Draft"
     assert InfoBar.error.call_count == 2
 

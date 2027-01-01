@@ -14,9 +14,5 @@ def _store(root: Path):
     return _pet_llm.PromptStore(root)
 
 
-def character_markdown(character: str) -> str:
-    return _store(_BASE_DIR).markdown(character)
-
-
 def default_character_persona_prompt(character: str, config_manager=None) -> str:
     return _store(_BASE_DIR).default_persona(character)
