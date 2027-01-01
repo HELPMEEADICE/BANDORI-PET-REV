@@ -502,11 +502,19 @@ impl Desktop {
             let s = LogicalSize::new(self.ui.get_chat_width(), self.ui.get_chat_height());
             self.ui.invoke_finish_resize();
             if s.width > 0. && s.height > 0. {
-                if let Err(e)=self.view.svc.update_preferences(&json!({
+                let preferences = json!({
                     "chat_window_x":p.x.round() as i32,"chat_window_y":p.y.round() as i32,
                     "chat_window_width":s.width.round() as i32,"chat_window_height":s.height.round() as i32,
                     "group_chat_sidebar_ratio":self.ui.get_ratio(),"group_chat_sidebar_collapsed":self.ui.get_collapsed()
-                })){eprintln!("Chat preferences: {e}")}
+                });
+                let saved = if exiting {
+                    self.view.svc.update_exit_preferences(&preferences)
+                } else {
+                    self.view.svc.update_preferences(&preferences)
+                };
+                if let Err(e) = saved {
+                    eprintln!("Chat preferences: {e}");
+                }
             }
             if let Err(error) = self.ui.hide() {
                 if !exiting {

@@ -227,6 +227,42 @@ fn settings_patch_preserves_other_fields_and_rejects_unrelated_keys() {
     );
 }
 
+#[test]
+fn exit_preferences_retry_contention_without_overwriting_concurrent_updates() {
+    use pet_config::AppConfigTransaction;
+    use std::time::Instant;
+
+    let (tmp, svc) = setup(json!({"future":123,"user_name":"legacy"}));
+    let path = tmp.path().join("config.json");
+    let owner = AppConfigTransaction::begin(&path).unwrap();
+    // A busy lock must not consume the normal ten-second acquisition timeout.
+    assert!(svc
+        .update_exit_preferences_until(
+            &json!({"chat_window_width":700}),
+            Instant::now() + Duration::from_millis(100),
+        )
+        .is_err());
+    assert!(svc.settings().unwrap().get("chat_window_width").is_none());
+
+    thread::scope(|scope| {
+        scope.spawn(move || {
+            thread::sleep(Duration::from_millis(150));
+            owner
+                .commit(br#"{"future":456,"user_name":"legacy"}"#)
+                .unwrap();
+        });
+        svc.update_exit_preferences(&json!({"chat_window_width":860}))
+            .unwrap();
+    });
+    let cfg = svc.settings().unwrap();
+    assert_eq!(cfg["future"], 456);
+    assert_eq!(cfg["chat_window_width"], 860);
+    assert!(svc
+        .update_exit_preferences(&json!({"llm_api_url":"http://example.invalid"}))
+        .is_err());
+    assert!(svc.settings().unwrap().get("llm_api_url").is_none());
+}
+
 fn read_request(socket: &mut TcpStream) -> (String, Value) {
     socket
         .set_read_timeout(Some(Duration::from_secs(5)))

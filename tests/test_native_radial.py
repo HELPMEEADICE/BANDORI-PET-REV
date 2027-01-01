@@ -159,6 +159,18 @@ def test_lazy_start_flood_before_ready_and_idle_after_ack(tmp_path):
         assert len([c for c in host.status()["children"] if c["kind"] == "radial"]) == 1
 
 
+@pytest.mark.parametrize("plan,forced", [("slow-close", False), ("slow-hide", True), ("stuck-close", True)])
+def test_chat_terminal_ack_allows_bounded_cleanup(tmp_path, plan, forced):
+    root = install(tmp_path, plans=("chat." + plan,))
+    with managed(root) as host:
+        host.pet()
+        host.call("chat.open")
+        pid = host.child("chat")
+        host.expected_exit = int(forced)
+    assert host.logs(pid, "done") == ([] if forced else ["chat"])
+    assert sum("forced child termination" in e for e in host.errors) == int(forced)
+
+
 def test_exit_slot_survives_stalled_consumer(tmp_path):
     root = install(tmp_path, plans=("radial.noack", "radial.unready"))
     with managed(root) as host:
@@ -669,6 +681,19 @@ def test_direct_chat_without_controller_dispatch(tmp_path, headless):
             host.until(lambda s: not any(c["kind"] == "radial" for c in s["children"]))
             # Rust owns chat independently of the menu and its crash.
             assert host.child("chat") == chat.pid
+            if headless:
+                # A real settings writer can hold the same cross-process lock
+                # while the chat window closes. Keep it beyond the ordinary
+                # child timeout, then let the terminal geometry save finish.
+                from bandori_core.config_manager import _config_file_lock
+                with _config_file_lock(root / "config.json"):
+                    host.call("runtime.shutdown")
+                    time.sleep(1.8)
+                    assert chat.is_running(), host.errors[-8:]
+                host.proc.stdin.close()
         assert not chat.is_running() and not menu.is_running()
+        if headless:
+            saved = json.loads((root / "config.json").read_text(encoding="utf-8"))
+            assert saved["chat_window_width"] > 0 and saved["chat_window_height"] > 0
     finally:
         user.SetThreadDpiAwarenessContext(win.HANDLE(previous))
