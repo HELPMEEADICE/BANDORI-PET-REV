@@ -1,10 +1,6 @@
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QUrl
-from PySide6.QtGui import QDesktopServices, QIcon
-from PySide6.QtWidgets import QMessageBox
-
 from bandori_core.i18n_manager import tr as _tr
 from bandori_core.process_utils import app_base_dir, app_data_dir
 from bandori_models.collections_data import REVUE_MODELS, REVUE_PACKS, catalog, is_revue, model_key
@@ -23,36 +19,10 @@ BUNDLED_MODELS_DIR = BASE_DIR / "models"
 OUTFIT_JSON = BASE_DIR / "outfit.json"
 BAND_JSON = BASE_DIR / "band.json"
 CHARACTERS_DIR = BASE_DIR / "characters"
-MODELS_DOWNLOAD_URL = "https://modelscope.cn/datasets/HELPMEEADICE/BanG-Dream-Live2D/resolve/master/models.zip"
 MODEL_FORMAT_MOC = "moc"
 MODEL_FORMAT_MOC3 = "moc3"
 MODEL_FORMAT_VRM = "vrm"
 ARCHIVE_SCAN_CACHE_NAME = ".bandori_model_index.json"
-
-
-def models_dir_exists() -> bool:
-    """Return whether a usable model source is available.
-
-    A stale download ``.part`` file, an empty character folder, or unrelated
-    files must not suppress the missing-model prompt at startup.
-    """
-    for root in model_search_dirs():
-        try:
-            entries = list(root.iterdir()) if root.is_dir() else []
-        except OSError:
-            continue
-        for entry in entries:
-            if entry.name.startswith((".", "_")):
-                continue
-            if entry.is_file() and entry.suffix.lower() == ".zst":
-                try:
-                    if entry.stat().st_size > 0:
-                        return True
-                except OSError:
-                    continue
-            elif entry.is_dir() and has_valid_model_directory(entry):
-                return True
-    return False
 
 
 def has_valid_model_directory(character_dir: Path) -> bool:
@@ -75,19 +45,6 @@ def model_lookup_dirs() -> list[Path]:
         if path not in dirs:
             dirs.append(path)
     return dirs
-
-
-def prompt_download_model_resources(parent=None) -> None:
-    message_box = QMessageBox(parent)
-    message_box.setIcon(QMessageBox.Icon.Warning)
-    message_box.setWindowTitle(_tr("ModelResources.missing_title"))
-    message_box.setText(_tr("ModelResources.missing_content"))
-    message_box.setStandardButtons(QMessageBox.StandardButton.Ok)
-    icon_path = BASE_DIR / "logo.ico"
-    if icon_path.exists():
-        message_box.setWindowIcon(QIcon(str(icon_path)))
-    message_box.exec()
-    QDesktopServices.openUrl(QUrl(MODELS_DOWNLOAD_URL))
 
 
 class ModelManager:

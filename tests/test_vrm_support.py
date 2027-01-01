@@ -51,7 +51,7 @@ def test_import_vrm_scan_format_motions_and_expressions(tmp_path, version):
     with patch.object(model_manager, "MODELS_DIR", models), patch.object(model_manager, "BUNDLED_MODELS_DIR", models):
         manager = model_manager.ModelManager()
         assert manager.get_model_format("测试VRM", "default") == "vrm"
-        assert model_manager.models_dir_exists()
+        assert model_manager.has_valid_model_directory(models / "测试VRM")
         from settings_window.workers import ModelDetailMetadataWorker
 
         results = []
@@ -82,7 +82,7 @@ def test_invalid_sidecar_rejected_by_metadata_discovery_and_import(tmp_path, mon
 
     with pytest.raises(ValueError, match=error):
         vrm_capabilities(source)
-    assert not model_manager.models_dir_exists()
+    assert not model_manager.has_valid_model_directory(models / "Broken")
     assert model_manager.ModelManager().get_costumes("Broken") == []
     with pytest.raises(importer.CustomModelImportError, match="bad_model_json") as failure:
         importer.import_from_vrm(str(source), "Import")

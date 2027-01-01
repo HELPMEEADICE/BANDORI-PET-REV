@@ -1,11 +1,9 @@
 import atexit
-import hmac
 import os
 import sys
 import hashlib
 import subprocess
 import threading
-import time
 from datetime import datetime
 from pathlib import Path
 
@@ -264,20 +262,6 @@ def app_runtime_dir(base_dir: Path | str | None = None, *, create: bool = True) 
     return path
 
 
-def frozen_executable_name(script_name: str) -> str:
-    base, _ext = os.path.splitext(script_name)
-    return base + (".exe" if sys.platform == "win32" else "")
-
-
-def process_program_and_args(base_dir: str, script_name: str, args: list[str]) -> tuple[str, list[str]]:
-    if script_name == "main.py":
-        from bandori_core.host_program import host_program
-        return str(host_program(base_dir)), args
-    if getattr(sys, "frozen", False):
-        return os.path.join(base_dir, frozen_executable_name(script_name)), args
-    return sys.executable, [os.path.join(base_dir, script_name), *args]
-
-
 def set_windows_app_user_model_id(app_id: str) -> None:
     if sys.platform != "win32":
         return
@@ -377,63 +361,6 @@ def ipc_server_name() -> str:
     return f"BandoriPet-{digest}"
 
 
-RUNTIME_LOCK_MIN_AGE_SECONDS = 60
-
-
-def cleanup_stale_runtime_locks(
-    base_dir: Path | None = None,
-    min_age_seconds: int = RUNTIME_LOCK_MIN_AGE_SECONDS,
-) -> int:
-    """Remove leftover ``.runtime/*-chat.lock`` files from dead sessions.
-
-    Each app session creates a uniquely named chat lock (the IPC server name
-    embeds the parent PID + a uuid), so old files pile up after crashes or hard
-    kills. ``QLockFile`` knows whether the owning process is still alive, so we
-    only delete locks that are free or stale and never touch one held by a live
-    instance. A short minimum age avoids racing a concurrently launching peer.
-    """
-    runtime_dir = app_runtime_dir(base_dir, create=False)
-    if not runtime_dir.is_dir():
-        return 0
-    try:
-        from PySide6.QtCore import QLockFile
-    except Exception:
-        QLockFile = None
-    cutoff = time.time() - max(0, int(min_age_seconds))
-    removed = 0
-    try:
-        candidates = list(runtime_dir.glob("*-chat.lock"))
-    except OSError:
-        return 0
-    for lock_path in candidates:
-        try:
-            if not lock_path.is_file():
-                continue
-            if lock_path.stat().st_mtime > cutoff:
-                continue
-            if QLockFile is not None:
-                lock = QLockFile(str(lock_path))
-                # tryLock(0) succeeds when the lock is free or stale (owner
-                # dead); QLockFile then reclaims it and unlock() deletes the
-                # file. A live owner makes tryLock fail, so we leave it alone.
-                if lock.tryLock(0):
-                    lock.unlock()
-                    if lock_path.exists():
-                        try:
-                            lock_path.unlink()
-                        except OSError:
-                            continue
-                    removed += 1
-                else:
-                    lock.removeStaleLockFile()
-            else:
-                lock_path.unlink()
-                removed += 1
-        except OSError:
-            continue
-    return removed
-
-
 def clamp_int(value: object, minimum: int, maximum: int, default: int | None = None) -> int:
     if default is None:
         default = minimum
@@ -442,19 +369,6 @@ def clamp_int(value: object, minimum: int, maximum: int, default: int | None = N
     except (TypeError, ValueError, OverflowError):
         number = default
     return max(minimum, min(maximum, number))
-
-
-def clamp_float(value: object, minimum: float, maximum: float, default: float) -> float:
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        number = default
-    return max(minimum, min(maximum, number))
-
-
-def token_matches(expected: str, candidate: str) -> bool:
-    """Constant-time token comparison to avoid leaking the token via timing."""
-    return hmac.compare_digest(str(expected or ""), str(candidate or ""))
 
 
 def install_parent_death_watch(app, interval_ms: int = 2000, on_parent_death=None):
@@ -524,34 +438,6 @@ def hidden_subprocess_kwargs() -> dict:
         "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0),
         "startupinfo": startupinfo,
     }
-
-
-def run_off_gui_thread(fn):
-    try:
-        from PySide6.QtCore import QThread
-        from PySide6.QtWidgets import QApplication
-    except Exception:
-        return fn()
-    app = QApplication.instance()
-    if app is None or QThread.currentThread() is not app.thread():
-        return fn()
-
-    done = threading.Event()
-    result = {}
-
-    def worker():
-        try:
-            result["value"] = fn()
-        except Exception as exc:
-            result["error"] = exc
-        finally:
-            done.set()
-
-    threading.Thread(target=worker, daemon=True).start()
-    done.wait()
-    if "error" in result:
-        raise result["error"]
-    return result.get("value")
 
 
 def bootstrap_app() -> tuple[str, object]:

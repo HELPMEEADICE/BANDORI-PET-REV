@@ -58,7 +58,7 @@ class ModelManagerMetadataCacheTest(unittest.TestCase):
         manager._character_images = {}
         manager._characters = {}
 
-        with mock.patch("bandori_models.model_manager.models_dir_exists", side_effect=AssertionError("preflight")), \
+        with mock.patch("bandori_models.model_manager.has_valid_model_directory", side_effect=AssertionError("preflight")), \
              mock.patch("bandori_models.model_manager.model_search_dirs", return_value=[]):
             manager._scan_model_keys()
             manager._scan()
