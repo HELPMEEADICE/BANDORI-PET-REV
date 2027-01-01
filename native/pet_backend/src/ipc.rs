@@ -41,11 +41,12 @@ impl Bus {
         Ok(())
     }
 
-    pub fn position(&mut self, line: &str) -> io::Result<()> {
+    pub fn position(&mut self, line: &str, exiting: bool) -> io::Result<()> {
         // The main reader can drain the ordinary ring before the reliable
         // ring. Keep the first valid geometry ordered behind registration,
         // including after a heartbeat reconnect, without publishing twice.
-        self.send(line, self.registration_position_pending)?;
+        // UNREGISTER is reliable and can overtake a final transient update.
+        self.send(line, exiting || self.registration_position_pending)?;
         self.registration_position_pending = false;
         Ok(())
     }
@@ -135,9 +136,11 @@ mod tests {
         let (mut queues, paths) = fixture(temp.path());
         let mut bus = Bus::attach(&paths).unwrap();
         bus.register("test").unwrap();
-        assert!(bus.position(&"x".repeat(1024)).is_err());
-        bus.position("PEER_POS\t{}").unwrap();
-        bus.position("PEER_POS\t{\"x\":10}").unwrap();
+        assert!(bus.position(&"x".repeat(1024), false).is_err());
+        bus.position("PEER_POS\t{}", false).unwrap();
+        bus.position("PEER_POS\t{\"x\":10}", false).unwrap();
+        bus.position("PEER_POS\t{\"x\":20}", true).unwrap();
+        bus.send("UNREGISTER\tPET\ttest", true).unwrap();
         assert_eq!(
             read(&mut queues[0], false),
             [(bus.id.clone(), "PEER_POS\t{\"x\":10}".into())]
@@ -147,6 +150,8 @@ mod tests {
             [
                 (bus.id.clone(), "REGISTER\tPET\ttest".into()),
                 (bus.id.clone(), "PEER_POS\t{}".into()),
+                (bus.id.clone(), "PEER_POS\t{\"x\":20}".into()),
+                (bus.id.clone(), "UNREGISTER\tPET\ttest".into()),
             ]
         );
     }
@@ -176,7 +181,7 @@ mod tests {
                 ));
                 for step in 0..4 {
                     let position = format!("PEER_POS\t{{\"x\":{}}}", tick * 4 + step);
-                    bus.position(&position).unwrap();
+                    bus.position(&position, false).unwrap();
                     let lane = if step == 0 {
                         &mut reliable
                     } else {

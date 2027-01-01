@@ -336,7 +336,9 @@ impl App {
                 payload["scale"] = json!(role.window.scale_factor());
                 payload
             };
-            let _ = self.bus.position(&format!("PEER_POS\t{payload}"));
+            let _ = self
+                .bus
+                .position(&format!("PEER_POS\t{payload}"), self.stopped);
             if save {
                 let mut placement = serde_json::to_value(&role.placement).unwrap();
                 placement["pet_mode"] = json!(role.entry.pet_mode);
