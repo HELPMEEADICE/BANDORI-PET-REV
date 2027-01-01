@@ -25,9 +25,3 @@ def test_overnight_window_includes_last_minute(tz):
     now = datetime(2024, 2, 29, 7, 30, 59, tzinfo=tz)
     assert core.compute_next_proactive_at(item, now) == now + timedelta(minutes=30)
     assert core.compute_next_proactive_at(item, now + timedelta(seconds=1)) == now.replace(hour=22, minute=0, second=0)
-
-
-def test_pomodoro_finishes_after_final_break():
-    assert core.advance_pomodoro_phase("focus", 3, 4) == ("long_break", 4)
-    assert core.advance_pomodoro_phase("long_break", 4, 4) == ("completed", 4)
-    assert core.advance_pomodoro_phase("short_break", 1, 4) == ("focus", 1)

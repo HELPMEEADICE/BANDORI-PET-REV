@@ -145,4 +145,71 @@ mod tests {
         assert_eq!(policy["last_screen_awareness_at"], stamp(later));
         assert_eq!(policy["last_skip_reason"], "");
     }
+
+    #[test]
+    fn quiet_hours_and_manual_bypass_across_states() {
+        let now = parse(&json!("2026-06-09T23:59:45")).unwrap();
+        let mut policy = json!({"global_cooldown_minutes":35, "state_rules":{
+            "gaming":{"mode":"silent", "allow_lifestyle_reminders":false},
+            "web":{"allow_screen_awareness":false}
+        }});
+        mark(&mut policy, now, true, "");
+        for quiet in [true, false] {
+            policy["quiet_hours_enabled"] = json!(quiet);
+            for state in care::STATES {
+                for kind in [None, Some("water"), Some("bedtime")] {
+                    for manual in [true, false] {
+                        let result = decision(&policy, 35, state, now, kind, manual);
+                        let blocked = (state == "gaming" && kind != Some("bedtime"))
+                            || (state == "web" && kind.is_none());
+                        assert_eq!(result["allow"], manual && !quiet && !blocked);
+                        if quiet {
+                            assert_eq!(result["reason"], "quiet_hours");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn midnight_and_coding_intervals_respect_the_last_successful_check() {
+        use chrono::Duration;
+        let now = parse(&json!("2026-01-01T23:59:30")).unwrap();
+        let mut cfg = json!({"proactive_care_policy":{"quiet_hours_enabled":true,"global_cooldown_minutes":1}});
+        assert_eq!(
+            screen_ready(&cfg, "unknown", now, now),
+            parse(&json!("2026-01-02T08:01:00")).unwrap()
+        );
+        cfg["proactive_care_policy"]["enabled"] = json!(false);
+        assert_eq!(
+            screen_ready(&cfg, "unknown", now, now),
+            now + Duration::minutes(5)
+        );
+        cfg["proactive_care_policy"]["global_cooldown_minutes"] = json!(999);
+        assert_eq!(
+            screen_ready(&cfg, "unknown", now, now),
+            now + Duration::minutes(120)
+        );
+        let noon = parse(&json!("2026-01-01T12:00:00")).unwrap();
+        let later = noon + Duration::minutes(40);
+        let mut policy = json!({});
+        mark(&mut policy, noon, true, "");
+        mark(&mut policy, later, true, &"🙃".repeat(200));
+        assert_eq!(policy["last_skip_reason"], "🙃".repeat(160));
+        assert_eq!(policy["last_screen_awareness_at"], stamp(noon));
+        assert_eq!(
+            decision(&policy, 30, "coding", later, Some("water"), false)["reason"],
+            "cooldown"
+        );
+        assert_eq!(
+            decision(&policy, 30, "idle", later, Some("water"), false)["allow"],
+            true
+        );
+        cfg["proactive_care_policy"] = policy;
+        assert_eq!(
+            screen_ready(&cfg, "coding", later, noon),
+            noon + Duration::hours(1)
+        );
+    }
 }

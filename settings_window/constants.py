@@ -74,7 +74,6 @@ from bandori_core.relationship_memory import (
 )
 from bandori_core.reminder_core import (
     ALARM_CONFIG_KEY,
-    PROACTIVE_CARE_POLICY_CONFIG_KEY,
     PROACTIVE_COMPANION_CONFIG_KEY,
     DISPLAY_MODE_FLOATING,
     DISPLAY_MODE_SYSTEM,
@@ -87,13 +86,14 @@ from bandori_core.reminder_core import (
     normalize_alarms,
     normalize_display_mode,
     normalize_pomodoros,
-    normalize_proactive_care_policy,
     normalize_proactive_companion,
     parse_iso_datetime,
     pomodoro_phase_label,
     repeat_days_label,
 )
-from bandori_core.proactive_care_policy import CARE_DESKTOP_STATES, CARE_RULE_MODES
+from bandori_core.proactive_care_policy import (
+    CARE_DESKTOP_STATES, CARE_RULE_MODES, PROACTIVE_CARE_POLICY_CONFIG_KEY, normalize_proactive_care_policy,
+)
 from bandori_platform.win32_dwm import apply_windows_11_border_fix, frame_changed
 
 import json

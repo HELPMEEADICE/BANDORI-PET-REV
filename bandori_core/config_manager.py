@@ -8,11 +8,11 @@ from bandori_core import _pet_config as _native_config
 from bandori_core.app_theme import BANDORI_PRIMARY
 from bandori_live2d.live2d_click_actions import normalize_click_motion_actions
 from bandori_core.process_utils import app_base_dir, app_data_dir
+from bandori_core.proactive_care_policy import normalize_proactive_care_policy
 from bandori_core.reminder_core import (
     normalize_alarms,
     normalize_display_mode,
     normalize_pomodoros,
-    normalize_proactive_care_policy,
     normalize_proactive_companion,
 )
 from bandori_platform.screen_awareness_config import (

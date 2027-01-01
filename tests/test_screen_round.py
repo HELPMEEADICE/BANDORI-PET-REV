@@ -5,40 +5,9 @@ Windows handle ownership are covered in pet-screen/src/safety.rs.
 """
 
 import json
-from datetime import datetime, timedelta
 
 from bandori_core.config_manager import ConfigManager
-from bandori_core.proactive_care_policy import mark_proactive_care_result, screen_eligible_at
 from tests.native_settings import active_settings, settings_runtime as settings_runtime
-
-
-def test_exact_midnight_quiet_and_interval_bounds():
-    now = datetime(2026, 1, 1, 23, 59, 30)
-    policy = {
-        "quiet_hours_enabled": True,
-        "quiet_start": "23:30",
-        "quiet_end": "08:00",
-        "global_cooldown_minutes": 1,
-    }
-    assert screen_eligible_at(policy, now, {}, now) == datetime(2026, 1, 2, 8, 1)
-    assert screen_eligible_at(dict(policy, enabled=False), now, {}, now) == now + timedelta(minutes=5)
-    assert screen_eligible_at(
-        dict(policy, enabled=False, global_cooldown_minutes=999), now, {}, now
-    ) == now + timedelta(minutes=120)
-
-
-def test_coding_skip_and_first_interval():
-    noon = datetime(2026, 1, 1, 12)
-    policy = mark_proactive_care_result({}, kind="screen_awareness", now=noon)
-    skipped = mark_proactive_care_result(
-        policy, kind="screen_awareness", now=noon + timedelta(minutes=30), skip_reason="cooldown"
-    )
-    assert skipped["last_care_at"] == policy["last_care_at"] == skipped["last_screen_awareness_at"]
-    state = {"state": "coding"}
-    assert screen_eligible_at(skipped, noon + timedelta(minutes=30), state, noon) == noon + timedelta(hours=1)
-    assert screen_eligible_at({**skipped, "enabled": False}, noon, state, noon) == noon + timedelta(
-        minutes=30
-    )
 
 
 def test_screen_reply_rechecks_tail_after_another_writer_commits(tmp_path):

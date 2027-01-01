@@ -14,7 +14,6 @@ POMODORO_CONFIG_KEY = "pomodoros"
 REMINDER_DISPLAY_MODE_KEY = "reminder_display_mode"
 SCREEN_AWARENESS_DISPLAY_MODE_KEY = "screen_awareness_display_mode"
 PROACTIVE_COMPANION_CONFIG_KEY = "proactive_companion"
-PROACTIVE_CARE_POLICY_CONFIG_KEY = "proactive_care_policy"
 
 DISPLAY_MODE_FLOATING = "floating"
 DISPLAY_MODE_SYSTEM = "system"
@@ -250,10 +249,6 @@ def _minutes_of_day(time_text: str) -> int | None:
     return hour * 60 + minute
 
 
-def in_time_window(current: int, start: int, end: int) -> bool:
-    return _scheduler.in_window(current, start, end)
-
-
 def compute_next_proactive_at(item: dict, after: datetime | None = None) -> datetime | None:
     if not isinstance(item, dict):
         return None
@@ -421,10 +416,6 @@ def clamp_repeat_count(value) -> int:
     return max(1, min(24, count))
 
 
-def advance_pomodoro_phase(phase: str, completed: int, repeats: int) -> tuple[str, int]:
-    return _scheduler.advance(phase == "focus", completed, repeats)
-
-
 def normalize_pomodoro(item, now: datetime | None = None) -> dict | None:
     if not isinstance(item, dict):
         return None
@@ -514,9 +505,3 @@ def default_reminder_character(config) -> str:
                 if character:
                     return character
     return str(config.get("character", "") or "").strip() if config else ""
-
-
-def normalize_proactive_care_policy(value) -> dict:
-    from bandori_core.proactive_care_policy import normalize_proactive_care_policy as _normalize
-
-    return _normalize(value)

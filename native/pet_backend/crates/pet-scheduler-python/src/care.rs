@@ -1,4 +1,4 @@
-use pet_scheduler::care::{self, Care};
+use pet_scheduler::care;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
@@ -101,52 +101,6 @@ fn normalize_care<'py>(raw: &Dict<'py>, start: &str, end: &str) -> PyResult<Dict
     Ok(out)
 }
 
-type Parameters = (bool, u16, Option<(u16, u16)>, String, f64, bool, bool);
-fn policy(p: &Parameters) -> Care<'_> {
-    Care {
-        enabled: p.0,
-        base: p.1,
-        quiet: p.2,
-        mode: &p.3,
-        multiplier: p.4,
-        screen: p.5,
-        lifestyle: p.6,
-    }
-}
-
-#[pyfunction]
-fn screen_ready(params: Parameters, minute: u16, anchor: i64, last: Option<i64>) -> i64 {
-    policy(&params).screen_ready(minute, anchor, last)
-}
-
-#[pyfunction]
-fn evaluate_care(
-    params: Parameters,
-    minute: u16,
-    state: &str,
-    kind: &str,
-    subkind: &str,
-    bypass: bool,
-    elapsed: Option<f64>,
-) -> (String, Option<u16>, &'static str) {
-    let d = policy(&params).evaluate(minute, state, kind, subkind, bypass, elapsed);
-    (d.reason, d.delay, d.tone)
-}
-
-#[pyfunction]
-fn mark_care<'a>(
-    last: &'a str,
-    screen: &'a str,
-    now: &'a str,
-    kind: &str,
-    skip: &str,
-) -> (&'a str, &'a str, String) {
-    care::mark(last, screen, now, kind, skip)
-}
-
 pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
-    module.add_function(wrap_pyfunction!(normalize_care, module)?)?;
-    module.add_function(wrap_pyfunction!(screen_ready, module)?)?;
-    module.add_function(wrap_pyfunction!(evaluate_care, module)?)?;
-    module.add_function(wrap_pyfunction!(mark_care, module)?)
+    module.add_function(wrap_pyfunction!(normalize_care, module)?)
 }
